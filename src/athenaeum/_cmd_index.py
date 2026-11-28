@@ -195,7 +195,10 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "ingest",
         help="Compile new/changed raw intake into the wiki on demand "
         "(issue athenaeum#349). --incremental (default) compiles only files new/"
-        "changed since the last ingest; --full recompiles.",
+        "changed since the last ingest; --full recompiles. When a compile ran, the "
+        "one-line JSON summary carries phase_durations: each librarian phase the "
+        "run reached, with wall_s and cpu_s (process-wide CPU seconds), in run "
+        "order, including a run stopped early by its deadline.",
     )
     ingest_parser.add_argument(
         "--path",
