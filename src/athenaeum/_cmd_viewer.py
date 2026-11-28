@@ -781,6 +781,12 @@ def enrich_payload(
     return payload
 
 
+#: Version of the documented viewer payload (``/data.json`` and
+#: ``athenaeum viewer --json``). Additive keys keep the version; a removed or
+#: re-typed documented key bumps it.
+VIEWER_PAYLOAD_SCHEMA_VERSION = 1
+
+
 def build_viewer_data(
     *, session_id: str | None, path: Path, cache_dir: Path | None = None
 ) -> dict[str, Any]:
@@ -792,6 +798,10 @@ def build_viewer_data(
     # older code than what is currently installed on disk. Auxiliary
     # (best-effort, never raises) -- see _run_liveness_contract.
     payload["server_state"] = _run_liveness_contract(path=path, cache_dir=cache_dir)
+    # issue athenaeum#3408: the payload is a documented public contract
+    # (docs/reference/data-formats.md, "Viewer payload"). Bump on any
+    # breaking change to a documented key.
+    payload["schema_version"] = VIEWER_PAYLOAD_SCHEMA_VERSION
     return payload
 
 
@@ -1035,9 +1045,32 @@ def make_server(
     return HTTPServer(("127.0.0.1", port), handler_cls)
 
 
+def _print_viewer_json(args: argparse.Namespace, path: Path) -> int:
+    """One-shot ``--json`` mode: the ``/data.json`` payload to stdout, once.
+
+    The payload is built completely before anything is written, so a failed
+    ledger contract leaves stdout empty (exit 1, reason on stderr) and a
+    consumer never sees a partial object. No port is bound, no browser opened.
+    """
+    try:
+        payload = build_viewer_data(
+            session_id=args.session, path=path, cache_dir=args.cache_dir
+        )
+    except ViewerContractError as exc:
+        print(f"athenaeum viewer --json: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(payload)
+    sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+    return 0
+
+
 def cmd_viewer(args: argparse.Namespace) -> int:
-    """``athenaeum viewer`` -- serve until interrupted (Ctrl-C)."""
+    """``athenaeum viewer`` -- serve until interrupted (Ctrl-C), or with
+    ``--json`` print the payload once and exit (issue athenaeum#3408)."""
     path = _resolve_knowledge_root(args)
+    if getattr(args, "json", False):
+        return _print_viewer_json(args, path)
     editor = resolve_editor_command(getattr(args, "editor", None))
     server = make_server(
         session_id=args.session,
@@ -1121,5 +1154,14 @@ def add_viewer_subparser(subparsers: argparse._SubParsersAction) -> None:
         "lower this with care. Pass 0 to disable polling (manual reload "
         "only, the pre-athenaeum#1539 behaviour); an operator can also "
         "pause/resume live updates from the page itself.",
+    )
+    viewer_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the viewer payload (what /data.json serves) once to "
+        "stdout as one JSON object, then exit 0 without binding a port or "
+        "opening a browser. On a ledger failure exits 1 with the reason on "
+        "stderr and nothing on stdout. Shape: docs/reference/data-formats.md "
+        "('Viewer payload').",
     )
     viewer_p.set_defaults(func=cmd_viewer)

@@ -2202,6 +2202,7 @@ Serve a localhost-only, read-only page showing pushed-unbidden vs. pulled-delibe
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--editor` | — | — | Command used to open a clicked page (default: subl). Split with shell-like quoting and executed as an argv list, never via a shell. |
+| `--json` | off (flag absent) | — | Print the viewer payload (what /data.json serves) once to stdout as one JSON object, then exit 0 without binding a port or opening a browser. On a ledger failure exits 1 with the reason on stderr and nothing on stdout. Shape: docs/reference/data-formats.md ('Viewer payload'). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--poll-interval` | `3.0` | — | Seconds between the served page's automatic /data.json polls, so a live session updates without a manual reload (default: 3.0s). Each poll is a full ledger drain, so lower this with care. Pass 0 to disable polling (manual reload only, the pre- behaviour); an operator can also pause/resume live updates from the page itself. |
 | `--port` | `8756` | — | TCP port to bind on localhost (default: 8756). Pass 0 to let the OS assign a free port. |

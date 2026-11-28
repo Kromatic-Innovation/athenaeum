@@ -490,6 +490,89 @@ derives it from the key or credential. It must be 1 to 64 letters, digits,
 records its spend without a label. One label covers the whole installation.
 Existing records are not relabelled.
 
+## Viewer payload (`athenaeum viewer --json`)
+
+The recall viewer's data, as one JSON object. `athenaeum viewer --json
+[--session ID] [--path DIR] [--cache-dir DIR]` prints it once to stdout and
+exits 0. It binds no port and opens no browser. It is the same object the
+running viewer serves at `/data.json` for the same `--session`, `--path` and
+`--cache-dir`. Use it instead of importing `athenaeum._cmd_viewer`, which is
+not an interface.
+
+It is a sibling of the `athenaeum push-metrics tail --json` NDJSON stream: that
+stream carries page ids and token costs only, and this object adds the page
+names, the six-state classification, the last turn's topics and the server's
+liveness state.
+
+**Failure.** If the ledger read fails (`push-metrics tail --json` exits
+non-zero or emits a line that is not JSON), the command exits 1, writes the
+reason to stderr and writes nothing to stdout, so a reader never parses a
+partial object. An empty or missing ledger is not a failure: the object comes
+back with empty lists. A caller built against an older athenaeum sees argparse
+exit 2 with `unrecognized arguments: --json`.
+
+**Versioning.** `schema_version` is an integer, currently `1`. Adding a key
+does not change it. Removing or re-typing a documented key does. Read it before
+anything else and refuse a version you do not know. Keys not listed below are
+internal and may change without notice.
+
+Top-level keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | The payload version, `1`. |
+| `session_id` | string | The `--session` the view is scoped to, or `""` when none was given (every session in the ledger is then included). |
+| `has_reference_determination` | boolean | Whether a session-end reference determination record exists in the scope. |
+| `pages` | array of page rows | One row per distinct page id seen in the scope, whichever way it arrived. The main list. Sorted by classification (`pulled-cold`, `pushed-recalled`, `breadcrumb`, `pushed`, `unknown-provenance`, `pulled-no-edges`), then by name. |
+| `last_turn` | object | The most recent unbidden push (see below). |
+| `server_state` | object | Whether the running sidecar server is older than the installed code (see below). |
+| `pushed_unbidden` | array of ledger rows | Pages the passive path pushed without being asked (hook or sidecar source). |
+| `pulled_deliberately` | array of ledger rows | Pages an explicit `recall` pulled, from records written once the `source` field existed. |
+| `overlap` | array of ledger rows | Pages in both of the two lists above. |
+| `unknown_provenance` | array of ledger rows | Pages whose only record predates the `source` field, so pushed versus pulled cannot be told. Never counted in the three lists above. |
+
+The four ledger-row lists are kept for older readers. New readers should use
+`pages`.
+
+**Ledger row** (the four lists above): `id`, `tier`, `scope`, `token_cost`
+(integer, estimated tokens) and `referenced`.
+
+**Page row** (`pages`): `id`, `tier`, `scope`, `token_cost`, `referenced`,
+`classification`, and four fields read from the local wiki: `resolved`
+(boolean, false when no page carries the id any more), `name`, `description`
+and `path` (absolute path of the page, `""` when unresolved). A row from a
+ledger written before the retrieval-cost vocabulary was retired may also carry
+`memory_tier`.
+
+`referenced` is `true` or `false` once the session-end reference determination
+has run, saying whether the session went on to use the page. It is `null` until
+then. That determination runs once, at session end, so on a live session every
+row has `referenced: null`. `null` means "not determined yet", never "no".
+
+`classification` is one of six values, tested in this order:
+
+| Value | Meaning |
+|---|---|
+| `pushed-recalled` | The sidecar pushed the page and the session also pulled it with `recall`. |
+| `pushed` | The sidecar pushed the page and the session did not pull it. An unused offer is the system working as designed, not a failure. |
+| `unknown-provenance` | Every record naming the page predates the `source` field, so whether it was pushed or pulled cannot be known. A page with any later record is classified from that record instead. |
+| `breadcrumb` | Pulled, not pushed, and named in the `related:` edges of a page pushed this session. The push started the thread the session followed. |
+| `pulled-no-edges` | Pulled, not pushed, not a breadcrumb, and none of the pages pushed this session carry any `related:` edge. There was nothing to follow, so this says nothing about the pull. |
+| `pulled-cold` | Pulled, not pushed, not a breadcrumb, although edges did exist among the pushed pages. The session found it alone. |
+
+"Pulled" means an explicit `recall` call landed on the page. It is not the
+reference determination.
+
+**`last_turn`**: `{"present": false}` when the scope has no unbidden push.
+Otherwise `present` (true), `ts`, `backend`, `query_hash`, `token_cost`,
+`items` (page rows without `referenced`), `topics` (array of strings, or
+`null`), `topics_status` (`"ok"` or `"not_instrumented"`, the latter exactly
+when `topics` is `null`) and `extractor` (string, `""` when not recorded).
+
+**`server_state`**: `state` is `current`, `stale-server` (the running server
+is older than the installed code) or `unknown` (liveness could not be read),
+with `running_version` (string) and `installed_version` (string or `null`).
+
 ## See also
 
 - [Intake](../modules/intake.md) — what may be written to `raw/`, and what is refused.
