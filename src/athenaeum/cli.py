@@ -71,6 +71,7 @@ from athenaeum._cli_shared import (
     EXIT_LOCK_HELD,  # noqa: F401 — re-exported for `from athenaeum.cli import EXIT_LOCK_HELD`
     lock_held_exit,
 )
+from athenaeum.store import register_known_commands
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
 # name). Keys are every name `build_parser()` registers on the top-level
@@ -603,6 +604,8 @@ def _removed_command_message(argv: list[str]) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     command = _peek_subcommand(argv)
+    # athenaeum#3362: the lock record names a command only from this table.
+    register_known_commands(_SUBCOMMAND_LOADERS)
 
     removed = _removed_command_message(argv)
     if removed is not None:

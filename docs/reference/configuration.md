@@ -1937,7 +1937,8 @@ yaml, then the command's own default (``0``, fail-fast, except for
 ``0`` in env or yaml is honoured as fail-fast. The per-command ``--wait``
 flag overrides this.
 No seed in ``_DEFAULTS`` so the code default stays reachable. ``bool``
-and non-numeric / negative values fall through to 0.0.
+and non-numeric values fall through to the command's default (3600 for
+``athenaeum run``, otherwise 0); a negative value means fail-fast (0).
 
 ### `resolve_lock_warn_stale_after`
 

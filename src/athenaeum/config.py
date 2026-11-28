@@ -2718,7 +2718,8 @@ def resolve_lock_timeout(config: dict[str, Any] | None, *, default: float = 0.0)
     ``0`` in env or yaml is honoured as fail-fast. The per-command ``--wait``
     flag overrides this.
     No seed in ``_DEFAULTS`` (athenaeum#231) so the code default stays reachable. ``bool``
-    and non-numeric / negative values fall through to 0.0.
+    and non-numeric values fall through to the command's default (3600 for
+    ``athenaeum run``, otherwise 0); a negative value means fail-fast (0).
     """
     # Issue athenaeum#528: malformed env now WARNs + falls back (was a silent hard-zero).
     value = _env_number("ATHENAEUM_LOCK_TIMEOUT", float)

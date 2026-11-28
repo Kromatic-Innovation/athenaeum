@@ -92,12 +92,15 @@ nothing to resume.
 **Scheduler contract (issue athenaeum#3362).** `75` from a lock refusal always means
 "could not take the lock, nothing ran, run again later" (`EX_TEMPFAIL`). Every
 command that takes the lock exits `75` for it, and a refusal that no command
-handler caught is converted to `75` by `athenaeum.cli.main` rather than ending in
-a traceback with exit `1`. The stderr message names the holder's PID, command
+handler caught is converted to `75` by `athenaeum.cli.main` (a defensive
+conversion) rather than propagating as a traceback. The stderr message names the holder's PID, command
 and label (`ATHENAEUM_RUN_TYPE`) when the holder recorded them. A real
 `athenaeum run` waits up to 3600 seconds for a live holder before giving up with
 `75`; other commands fail fast unless `--wait`, `ATHENAEUM_LOCK_TIMEOUT` or
-`librarian.lock_timeout` says otherwise.
+`librarian.lock_timeout` says otherwise. The wait happens before `--max-runtime`
+starts counting, so a scheduler step's own timeout must exceed it (or the caller
+should pass `--wait` explicitly). The wait never breaks a holder whose heartbeat is
+fresh; the existing stale-heartbeat break is unchanged.
 
 So a caller keying `rc == 75` off this document alone cannot tell "partial
 progress committed, resumable" (`EXIT_GRACEFUL_PARTIAL`) apart from "another

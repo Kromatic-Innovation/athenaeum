@@ -27,7 +27,9 @@ from athenaeum.logconf import configure_logging
 #: before exiting 75 (EXIT_LOCK_HELD) when neither ``--wait``, the
 #: ``ATHENAEUM_LOCK_TIMEOUT`` env var nor ``librarian.lock_timeout`` says
 #: (athenaeum#3362). One hour covers the longest triggered compile seen
-#: holding the lock; a waiter never breaks a live lock.
+#: holding the lock. The wait never breaks a holder whose heartbeat is fresh;
+#: the existing stale-heartbeat break (``librarian.lock_break_stale_after``)
+#: is unchanged. The wait happens before ``--max-runtime`` starts counting.
 RUN_DEFAULT_LOCK_WAIT_SECONDS = 3600.0
 
 
@@ -226,7 +228,8 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_lock_args(
         run_parser,
         default_wait_help=f"{RUN_DEFAULT_LOCK_WAIT_SECONDS:.0f} (a real run waits for "
-        "a live holder; --dry-run takes no lock). Exit 75 when still held",
+        "a live holder, before --max-runtime starts counting; --wait 0 fails fast; "
+        "--dry-run takes no lock). Exit 75 when still held",
     )
     run_parser.set_defaults(func=cmd_run)
 

@@ -4,16 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-from athenaeum import _cmd_run, cli
+from athenaeum import _cmd_run, cli, librarian, store
 from athenaeum._cli_shared import EXIT_LOCK_HELD, _acquire_or_exit
 from athenaeum.config import resolve_lock_timeout
 from athenaeum.runlock import LockHeld, RunLock, read_holder
-from athenaeum.store import holder_command
+from athenaeum.store import holder_command, lease_holds_current_inode
+
+
+@pytest.fixture(autouse=True)
+def _registered_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    # What cli.main registers; set directly so a test that never calls main
+    # still sees the real command table.
+    monkeypatch.setattr(store, "_known_commands", frozenset(cli._SUBCOMMAND_LOADERS))
 
 
 class TestHolderNamed:
@@ -35,10 +43,43 @@ class TestHolderNamed:
 
     def test_command_keeps_flag_names_drops_values_and_truncates(self) -> None:
         text = holder_command(
-            ["athenaeum", "run", "--api-key=sk-secret", "--path", "/home/x/kb", "tail-arg"]
+            ["athenaeum", "run", "--api-key=sk-secret", "--path", "/srv/kb", "tail-arg"]
         )
         assert text == "athenaeum run --api-key --path"
-        assert len(holder_command(["athenaeum", "x" * 500])) <= 120
+        assert len(holder_command(["athenaeum", "run", "--" + "x" * 500])) <= 120
+
+    def test_unregistered_leading_words_are_not_recorded(self) -> None:
+        text = holder_command(["python", "/srv/tool/script.py", "/srv/kb", "secret-token"])
+        assert text == "python"
+
+    def test_flag_before_subcommand_still_records_it(self) -> None:
+        assert holder_command(["athenaeum", "--verbose", "run", "--wait", "5"]) == (
+            "athenaeum run --verbose --wait"
+        )
+
+    def test_program_path_is_reduced_to_basename(self) -> None:
+        assert holder_command(["/opt/venv/bin/athenaeum", "run"]) == "athenaeum run"
+
+    @pytest.mark.parametrize(
+        "sep", ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
+    )
+    def test_line_separators_cannot_inject_a_record_line(self, sep: str) -> None:
+        text = holder_command(["athenaeum", "run", f"--x{sep}pid: 1{sep}heartbeat: z"])
+        assert len(text.splitlines()) == 1
+        assert "\n" not in text
+
+    def test_injected_separator_survives_a_real_lockfile_roundtrip(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", ["athenaeum", "run", "--x\x85pid: 1 host: evil"])
+        holder = RunLock(tmp_path).acquire()
+        try:
+            record = read_holder(tmp_path / ".athenaeum.lock")
+        finally:
+            holder.release()
+        assert record is not None
+        assert record["pid"] == str(os.getpid())
+        assert record["host"] != "evil"
 
     def test_lockfile_without_command_field_still_renders(self, tmp_path: Path) -> None:
         lockfile = tmp_path / ".athenaeum.lock"
@@ -79,9 +120,34 @@ class TestBoundedWait:
         try:
             with pytest.raises(LockHeld):
                 RunLock(tmp_path, wait=250, sleep=fake_sleep, monotonic=lambda: now[0]).acquire()
-            assert holder.acquired  # a waiter never breaks a live lock
+            # The holder still owns the inode now at the lock path: nothing
+            # unlinked or replaced the lockfile (a fresh-heartbeat holder is
+            # never broken by the wait).
+            assert holder._fd is not None
+            assert lease_holds_current_inode(holder._fd, tmp_path / ".athenaeum.lock")
         finally:
             holder.release()
+
+    def test_progress_line_is_logged_while_waiting(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        holder = RunLock(tmp_path).acquire()
+        now = [0.0]
+
+        def fake_sleep(seconds: float) -> None:
+            now[0] += 100.0
+
+        try:
+            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+                with pytest.raises(LockHeld):
+                    RunLock(
+                        tmp_path, wait=700, sleep=fake_sleep, monotonic=lambda: now[0]
+                    ).acquire()
+        finally:
+            holder.release()
+        text = [r.getMessage() for r in caplog.records]
+        assert any("--wait 0" in m for m in text)
+        assert sum("still waiting" in m for m in text) == 2  # at 300s and 600s
 
 
 class TestRunDefaultsAndExit:
@@ -96,9 +162,10 @@ class TestRunDefaultsAndExit:
         monkeypatch.setenv("ATHENAEUM_LOCK_TIMEOUT", "0")
         assert resolve_lock_timeout(None, default=3600.0) == 0.0
 
-    def test_run_waits_by_default_and_flag_overrides(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def _spy_waits(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str]
+    ) -> tuple[int, list[float]]:
+        """Drive ``cli.main(argv)`` with the lock always refused; return (rc, waits seen)."""
         monkeypatch.delenv("ATHENAEUM_LOCK_TIMEOUT", raising=False)
         seen: list[float] = []
         real_init = RunLock.__init__
@@ -107,17 +174,56 @@ class TestRunDefaultsAndExit:
             seen.append(float(kwargs["wait"]))  # type: ignore[arg-type]
             real_init(self, root, **kwargs)  # type: ignore[arg-type]
 
+        def refuse(self: RunLock) -> RunLock:
+            raise LockHeld(self.lockfile, {"pid": "42"})
+
         monkeypatch.setattr(RunLock, "__init__", spy)
-        for wait in (None, 5.0):
-            lock = _acquire_or_exit(
-                tmp_path,
-                argparse.Namespace(wait=wait),
-                None,
-                default_wait=_cmd_run.RUN_DEFAULT_LOCK_WAIT_SECONDS,
-            )
-            assert isinstance(lock, RunLock)
-            lock.release()
-        assert seen == [_cmd_run.RUN_DEFAULT_LOCK_WAIT_SECONDS, 5.0]
+        monkeypatch.setattr(RunLock, "acquire", refuse)
+        return cli.main(argv), seen
+
+    def test_cli_run_waits_by_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rc, seen = self._spy_waits(
+            monkeypatch, tmp_path, ["run", "--knowledge-root", str(tmp_path)]
+        )
+        assert rc == 75
+        assert seen == [_cmd_run.RUN_DEFAULT_LOCK_WAIT_SECONDS]
+
+    def test_cli_run_wait_flag_overrides_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        argv = ["run", "--knowledge-root", str(tmp_path), "--wait", "5"]
+        rc, seen = self._spy_waits(monkeypatch, tmp_path, argv)
+        assert rc == 75
+        assert seen == [5.0]
+
+    def test_cli_run_dry_run_takes_no_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(librarian, "run", lambda **kwargs: 0)
+        argv = ["run", "--knowledge-root", str(tmp_path), "--dry-run"]
+        rc, seen = self._spy_waits(monkeypatch, tmp_path, argv)
+        assert rc == 0
+        assert seen == []
+
+    def test_cli_reindex_stays_fail_fast(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "wiki").mkdir()
+        rc, seen = self._spy_waits(monkeypatch, tmp_path, ["reindex", "--path", str(tmp_path)])
+        assert rc == 75
+        assert seen == [0.0]
+
+    def test_ingest_lock_refusal_is_not_swallowed_into_exit_1(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refused(**kwargs: object) -> None:
+            raise LockHeld(tmp_path / ".athenaeum.lock", {"pid": "42"})
+
+        monkeypatch.setattr(librarian, "ingest", refused)
+        rc = cli.main(["ingest", "--path", str(tmp_path)])
+        assert rc == 75
 
     def test_other_commands_still_fail_fast_by_default(self, tmp_path: Path) -> None:
         holder = RunLock(tmp_path).acquire()

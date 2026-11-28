@@ -34,8 +34,9 @@ misread:
 Behavior:
 
 * **Default (``wait=0``, ``force=False``)** — non-blocking acquire. If the lock
-  is already held, fail fast with :class:`LockHeld` naming the holder (PID +
-  age), so the caller can exit non-zero.
+  is already held, fail fast with :class:`LockHeld` naming the holder (PID,
+  command, age), so the caller can exit non-zero. The class default is
+  fail-fast; ``athenaeum run`` overrides it with a 3600 s wait (athenaeum#3362).
 * **``wait=<seconds>``** — block up to *wait* seconds (polling ``LOCK_NB``),
   then raise :class:`LockHeld` if still held.
 * **``force=True``** — break the lock UNCONDITIONALLY: the lockfile is unlinked
@@ -229,6 +230,9 @@ log = logging.getLogger(__name__)
 
 #: Lockfile basename created directly under ``knowledge_root``.
 LOCKFILE_NAME = ".athenaeum.lock"
+
+#: Seconds between "still waiting" progress lines while blocking (athenaeum#3362).
+WAIT_PROGRESS_INTERVAL_SECONDS = 300.0
 
 #: Poll interval (seconds) while blocking for the lock under ``--wait``.
 _POLL_INTERVAL = 0.25
@@ -564,12 +568,21 @@ class RunLock:
         if self.wait > 0:
             deadline = self._monotonic() + self.wait
             log.warning(
-                "runlock: lock is held (%s); waiting up to %.0fs for it",
+                "runlock: lock is held (%s); waiting up to %.0fs for it "
+                "(pass --wait 0 to fail fast instead)",
                 LockHeld(self.lockfile, read_holder(self.lockfile)).holder_summary(),
                 self.wait,
             )
+            next_progress = self._monotonic() + WAIT_PROGRESS_INTERVAL_SECONDS
             while self._monotonic() < deadline:
                 self._sleep(_POLL_INTERVAL)
+                if self._monotonic() >= next_progress:
+                    next_progress += WAIT_PROGRESS_INTERVAL_SECONDS
+                    log.warning(
+                        "runlock: still waiting for the lock (%.0fs left): %s",
+                        max(0.0, deadline - self._monotonic()),
+                        LockHeld(self.lockfile, read_holder(self.lockfile)).holder_summary(),
+                    )
                 # Issue athenaeum#526 (M6): each poll's ``_attempt`` opens a
                 # FRESH fd and verifies the inode it flocked is still the one
                 # currently at the lock path (FileLease.__enter__ does this

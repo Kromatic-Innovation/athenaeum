@@ -851,6 +851,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # else (same precedence as every other librarian run type).
         run_type = librarian_run_type(cfg, default=RUN_TYPE_LIBRARIAN_TRIGGERED)
 
+    from athenaeum.runlock import LockHeld
+
     # Issue athenaeum#309 single-flight: a real compile mutates wiki/ and shares the
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.
     lock: RunLock | int | None = None
@@ -890,6 +892,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except LockHeld:
+        # athenaeum#3362: a refused lock is "retry later" (75, converted in
+        # cli.main), never the generic exit 1 below.
+        raise
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
             json.dumps(

@@ -107,11 +107,12 @@ asserts both the import list and the one-directional edge mechanically.
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -459,27 +460,47 @@ def lease_holds_current_inode(fd: int, lockfile: Path) -> bool:
 #: Longest holder command recorded in a lockfile (athenaeum#3362).
 _HOLDER_COMMAND_MAX = 120
 
+#: Every character ``str.splitlines()`` (what :func:`read_holder` uses) splits
+#: on, plus the other control characters: replaced by a space in anything
+#: recorded, so a token can never start a new ``key: value`` line.
+_LINE_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+#: Top-level command words the recorded command may name. Registered once by
+#: the CLI entry point from its command table (:func:`register_known_commands`),
+#: so this module keeps no hand-maintained list and imports nothing above it.
+_known_commands: frozenset[str] = frozenset()
+
+
+def register_known_commands(names: Iterable[str]) -> None:
+    """Tell :func:`holder_command` which words are athenaeum subcommands."""
+    global _known_commands
+    _known_commands = frozenset(names)
+
 
 def holder_command(argv: list[str] | None = None) -> str:
     """One-line, secret-free description of the process taking a lock.
 
-    Records the program name, the leading subcommand words and the flag NAMES
-    (never a flag's value or a trailing positional argument, which could carry
-    a path or a credential), truncated to :data:`_HOLDER_COMMAND_MAX`. Lets a
-    refused waiter say what holds the lock, not just which PID (athenaeum#3362).
+    Records exactly: the program's basename; the first token that is a
+    registered athenaeum top-level command (a flag may precede it, so
+    ``athenaeum --verbose run --wait 5`` records ``run``); and the NAMES of the
+    flags given (``--flag=value`` keeps ``--flag``). Never recorded: any flag
+    value, any positional argument, any token that is not a registered command
+    word (so ``python /path/script.py /path/kb token`` records just
+    ``python``). Control and line-separator characters are replaced by a space,
+    and the whole is cut to :data:`_HOLDER_COMMAND_MAX` characters.
     """
     args = list(sys.argv if argv is None else argv)
     if not args:
         return ""
     parts = [os.path.basename(args[0]) or args[0]]
-    seen_flag = False
+    command_found = False
     for token in args[1:]:
         if token.startswith("-"):
-            seen_flag = True
             parts.append(token.split("=", 1)[0])
-        elif not seen_flag:
-            parts.append(token)
-    text = " ".join(parts).replace("\n", " ").replace("\r", " ")
+        elif not command_found and token in _known_commands:
+            command_found = True
+            parts.insert(1, token)
+    text = _LINE_UNSAFE.sub(" ", " ".join(parts))
     if len(text) > _HOLDER_COMMAND_MAX:
         text = text[: _HOLDER_COMMAND_MAX - 3] + "..."
     return text
