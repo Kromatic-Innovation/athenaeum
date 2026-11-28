@@ -100,6 +100,11 @@ def _sub_usage(model: str = "claude-sonnet-4-6") -> TokenUsage:
     return u
 
 
+# Explicit "no dollar limit" (issue athenaeum#3372): an absent key now means the
+# shipped default, so tests that need an unconfigured ceiling say null.
+_NO_USD_LIMITS = {"spend": {"max_usd_per_run": None, "max_usd_per_day": None}}
+
+
 def _api_usage(model: str = "claude-opus-4") -> TokenUsage:
     u = TokenUsage()
     u.add(100_000, 100_000, 0, 0, model=model)
@@ -689,7 +694,7 @@ class TestCeiling:
 
 class TestBudgetWindowStatus:
     def test_neither_path_configured(self, ledger: Path) -> None:
-        result = spend.budget_window_status(None, ledger_path=ledger)
+        result = spend.budget_window_status(_NO_USD_LIMITS, ledger_path=ledger)
         assert result["api"] == {
             "configured": False,
             "cap_usd": None,
@@ -751,7 +756,7 @@ class TestBudgetWindowStatus:
             + "\n"
         )
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY", "5000")
-        result = spend.budget_window_status(None, ledger_path=ledger, now=now)
+        result = spend.budget_window_status(_NO_USD_LIMITS, ledger_path=ledger, now=now)
         assert result["subscription"]["configured"] is True
         assert result["subscription"]["cap_tokens"] == 5000
         assert result["subscription"]["consumed_tokens"] == 4000.0
@@ -801,7 +806,7 @@ class TestBudgetWindowStatus:
 
 class TestFormatBudgetWindow:
     def test_none_when_nothing_configured(self) -> None:
-        result = spend.budget_window_status(None, ledger_path=Path("/nonexistent"))
+        result = spend.budget_window_status(_NO_USD_LIMITS, ledger_path=Path("/nonexistent"))
         assert spend.format_budget_window(result) is None
 
     def test_renders_configured_api_slot(self) -> None:
@@ -862,7 +867,7 @@ class TestHeadroom:
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         headroom = spend.spend_headroom(self._usage(40), ledger_path=ledger)
         slot = headroom["per_run"]
         assert slot["configured"] is True
@@ -874,8 +879,8 @@ class TestHeadroom:
     def test_headroom_unset_cap_is_a_distinct_value_not_zero(
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", raising=False)
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         headroom = spend.spend_headroom(self._usage(9999), ledger_path=ledger)
         for slot in (headroom["per_run"], headroom["per_day"]):
             assert slot["configured"] is False
@@ -895,7 +900,7 @@ class TestHeadroom:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         caplog.set_level(logging.WARNING, logger="athenaeum.spend")
         usage = self._usage(74)  # 74% < the default 75% threshold
         assert spend.spend_headroom_warning(usage, ledger_path=ledger) is None
@@ -909,7 +914,7 @@ class TestHeadroom:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         caplog.set_level(logging.WARNING, logger="athenaeum.spend")
         usage = self._usage(80)  # 80%: at/above warning threshold, below ceiling
         warning = spend.spend_headroom_warning(usage, ledger_path=ledger)
@@ -925,7 +930,7 @@ class TestHeadroom:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         caplog.set_level(logging.WARNING, logger="athenaeum.spend")
         usage = self._usage(100)  # exactly at the ceiling
         reason = spend.ceiling_tripped(usage, provider="api", ledger_path=ledger)
@@ -939,8 +944,8 @@ class TestHeadroom:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", raising=False)
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         caplog.set_level(logging.WARNING, logger="athenaeum.spend")
         usage = self._usage(999_999)  # huge spend, but no ceiling configured
         assert spend.spend_headroom_warning(usage, ledger_path=ledger) is None
@@ -953,7 +958,7 @@ class TestHeadroom:
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         warning = spend.spend_headroom_warning(self._usage(90), ledger_path=ledger)
         assert warning is not None
         assert "per-run" in warning
@@ -965,7 +970,7 @@ class TestHeadroom:
     def test_warning_names_per_day_cap_separately_from_per_run(
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "100")
         warning = spend.spend_headroom_warning(self._usage(80), ledger_path=ledger)
         assert warning is not None
@@ -988,7 +993,7 @@ class TestHeadroom:
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "100")
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         usage = self._usage(60)  # silent at the default 75%, warns at 50%
         monkeypatch.delenv("ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT", raising=False)
         assert spend.spend_headroom_warning(usage, ledger_path=ledger) is None
@@ -1011,7 +1016,7 @@ class TestHeadroom:
             )
             + "\n"
         )
-        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "100")
         headroom = spend.spend_headroom(self._usage(10), ledger_path=ledger, now=now)
         slot = headroom["per_day"]
@@ -1127,7 +1132,7 @@ class TestConfigResolvers:
         got = resolve_spend_ledger_path({"spend": {"ledger_path": "/x/y.jsonl"}})
         assert got == Path("/x/y.jsonl")
 
-    def test_ceilings_default_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_ceilings_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for var in (
             "ATHENAEUM_SPEND_MAX_TOKENS_PER_RUN",
             "ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY",
@@ -1137,8 +1142,9 @@ class TestConfigResolvers:
             monkeypatch.delenv(var, raising=False)
         assert resolve_spend_max_tokens_per_run(None) is None
         assert resolve_spend_max_tokens_per_day(None) is None
-        assert resolve_spend_max_usd_per_run(None) is None
-        assert resolve_spend_max_usd_per_day(None) is None
+        # The dollar ceilings ship defaults (issue athenaeum#3372).
+        assert resolve_spend_max_usd_per_run(None) == 10.0
+        assert resolve_spend_max_usd_per_day(None) == 20.0
 
     def test_ceiling_yaml_and_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_SPEND_MAX_TOKENS_PER_RUN", raising=False)
@@ -1334,8 +1340,14 @@ class TestSpendCommand:
         assert "Budget window" in out
 
     def test_human_output_omits_budget_window_when_unconfigured(
-        self, ledger: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self,
+        ledger: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
+        monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
         # athenaeum#2256: cmd_spend's ``--path`` defaults to ``~/knowledge``
         # (DEFAULT_KNOWLEDGE_ROOT) and, when that directory exists, loads
         # whatever spend config lives there -- so a caller whose REAL

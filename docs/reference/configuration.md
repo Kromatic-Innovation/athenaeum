@@ -54,8 +54,9 @@ rather than silently accepting every model-proposed date.
 
 Resolve the nightly re-audit drain's per-run page cap.
 
-Strictly opt-in, like the spend ceilings this module already resolves
-(`_resolve_optional_positive_number`): unset means ``None``, and
+Strictly opt-in, like the subscription token ceilings this module resolves
+(`_resolve_optional_positive_number`; the API dollar limits are the
+exception, they ship defaults): unset means ``None``, and
 `athenaeum.audit_queue.run_nightly_drain` treats ``None`` as "the
 phase does not run at all" — the librarian's nightly re-audit phase
 (``athenaeum.librarian._run_audit_nightly_drain_phase``) is OFF by
@@ -80,11 +81,12 @@ page window as skipped for budget — see
 `athenaeum.audit_queue.run_nightly_drain`. This knob NEVER changes
 the underlying daily USD ceiling itself, via yaml or otherwise (out of
 scope for); it only narrows how much of that
-ALREADY-configured ceiling the nightly drain, specifically, may claim
-on top of whatever else has already spent today. When no daily ceiling
-is configured at all, this knob does
-nothing (mirrors every other share/percent-of-an-unset-ceiling knob in
-this module) — the drain is then bounded only by
+ceiling the nightly drain, specifically, may claim on top of whatever
+else has already spent today. The daily ceiling now ships a default
+(20 US dollars while the spend ledger is on), so this share applies on a
+default install too. Only when the daily limit is switched off (``null`` /
+``none``, or the ledger is off so the default is skipped) does this knob
+do nothing — the drain is then bounded only by
 `resolve_audit_nightly_max_pages`. NOT opt-in itself — always
 resolves to a usable fraction (`DEFAULT_AUDIT_NIGHTLY_SPEND_SHARE`
 when unset). Precedence: ``ATHENAEUM_AUDIT_NIGHTLY_SPEND_SHARE`` env >
@@ -6159,32 +6161,37 @@ budget). Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_RUN`` env >
 - **YAML path:** `spend.max_usd_per_day`
 - **Environment variable:** `ATHENAEUM_SPEND_MAX_USD_PER_DAY`
 - **CLI flag:** —
-- **Default:** `None`
+- **Default:** `20.0`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve the per-day API DOLLAR ceiling (env > yaml > None).
+Resolve the per-day API DOLLAR ceiling (env > yaml > 20.0).
 
 Summed across every ledger record on the metered API path since the
 start of the current ACCOUNTING day (— see
 `resolve_spend_accounting_timezone`; UTC by default only when the
 operator's own local timezone is UTC), plus the current run's accrued
-USD. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env >
-``spend.max_usd_per_day`` yaml > ``None`` (no ceiling).
+USD. An absent key takes the shipped default of 20 US dollars, but only
+while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
+environment variable means no limit. Precedence:
+``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
+``20.0`` (ledger on) or ``None`` (ledger off).
 
 ### `resolve_spend_max_usd_per_run`
 
 - **YAML path:** `spend.max_usd_per_run`
 - **Environment variable:** `ATHENAEUM_SPEND_MAX_USD_PER_RUN`
 - **CLI flag:** —
-- **Default:** `None`
+- **Default:** `10.0`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve the per-run API DOLLAR ceiling (env > yaml > None).
+Resolve the per-run API DOLLAR ceiling (env > yaml > 10.0).
 
 A run served by the metered ``anthropic`` API path is constrained in real
 dollars. When set and the run's estimated USD reaches it, the pass stops
-early and loudly. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
-``spend.max_usd_per_run`` yaml > ``None`` (no ceiling).
+early and loudly. Absent keys take the shipped default of 10 US dollars;
+``null`` in yaml or the word ``none`` in the environment variable means no
+limit. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
+``spend.max_usd_per_run`` yaml > ``10.0``.
 
 ### `resolve_spend_warning_threshold_pct`
 
@@ -6200,9 +6207,9 @@ API dollar cap.
 Unlike the ceilings above, this knob is NOT opt-in — it always resolves to
 a usable value (`DEFAULT_SPEND_WARNING_THRESHOLD_PCT` when unset),
 because the warning it gates is meant to fire by default the first time a
-run gets close to a ceiling the operator already configured; there is
-nothing to warn about when neither ``max_usd_per_run`` nor
-``max_usd_per_day`` is set (see `athenaeum.spend.spend_headroom`,
+run gets close to a dollar limit in force (the shipped defaults count);
+there is nothing to warn about only when both ``max_usd_per_run`` and
+``max_usd_per_day`` are switched off (see `athenaeum.spend.spend_headroom`,
 which reports a distinct "not configured" state for that case rather than
 reading as 0% or 100% consumed). Precedence:
 ``ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT`` env > ``spend.warning_threshold_pct``
@@ -6228,7 +6235,8 @@ denominator — combined with `resolve_spend_max_pct_per_day` it
 produces an effective daily subscription token ceiling of
 ``weekly_token_limit / 7 * (max_pct_per_day / 100)`` (see
 `athenaeum.spend.ceiling_tripped`). On its own (the other knob
-unset) it does nothing — strictly opt-in, like every other ceiling.
+unset) it does nothing — strictly opt-in, like the subscription token
+ceilings. (The API dollar limits are the exception: they ship defaults.)
 Precedence: ``ATHENAEUM_SPEND_WEEKLY_TOKEN_LIMIT`` env >
 ``spend.weekly_token_limit`` yaml > ``None`` (no ceiling).
 
@@ -6653,6 +6661,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE` | `src/athenaeum/config.py` |
 | `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |

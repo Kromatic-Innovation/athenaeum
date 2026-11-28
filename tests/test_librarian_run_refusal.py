@@ -56,6 +56,17 @@ from tests.test_budget_deferred import _fake_process_one_factory, _seed_knowledg
 from tests.test_librarian_run_phases import _make_ctx
 
 
+@pytest.fixture(autouse=True)
+def _no_default_usd_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests assume no dollar limit unless one sets it (athenaeum#3372).
+
+    An absent key now takes the shipped default, so "unconfigured" is spelled
+    ``none`` in the environment; a test that wants a cap sets its own value.
+    """
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
+
+
 def _finalize_ctx(tmp_path: Path, **overrides) -> RunContext:
     """A minimal, finalize-ready RunContext (mirrors
     ``test_librarian_zero_yield.py``'s ``_finalize_ctx``, duplicated rather
@@ -215,6 +226,40 @@ def _write_ledger_record(ledger: Path, **fields: object) -> None:
 
 
 class TestLibrarianRunFinalizeIntegration:
+    def test_marker_line_carries_the_default_per_day_window(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Pins the DEFAULT shape of the marker (athenaeum#3372): with no dollar
+        limit set anywhere, a metered-API run's marker now ends in
+        ``spend=$<today>/$20.00``, the shipped per-day default. Undoes this
+        file's autouse override so the default is what is measured."""
+        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", raising=False)
+        monkeypatch.delenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", raising=False)
+        monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(tmp_path / "spend.jsonl"))
+        ctx = _finalize_ctx(tmp_path)
+        ctx.provider = "api"
+        ctx.config = {}
+        ctx.usage = TokenUsage(api_calls=0)
+        ctx.raw_files = ["a.md", "b.md"]
+        ctx.deferred_refs = ["a.md", "b.md"]
+        ctx.entity_exit_reason = "spend-ceiling"
+        ctx.spend_ceiling_tripped = True
+
+        caplog.clear()
+        caplog.set_level(logging.INFO, logger="athenaeum.librarian")
+        assert _run_finalize_phase(ctx) == EXIT_LIBRARIAN_REFUSAL
+        markers = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("librarian-run-degraded")
+        ]
+        assert markers == [
+            "librarian-run-degraded reason=spend-ceiling files=0 spend=$0.00/$20.00"
+        ]
+
     def test_spend_ceiling_refusal_exits_nonzero_and_logs_marker(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

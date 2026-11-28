@@ -128,7 +128,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config import (
+    DEFAULT_SPEND_MAX_USD_PER_DAY,
+    SPEND_DRAIN_BUDGET_ENV,
+    SPEND_SOURCE_ENV,
+    SPEND_SOURCE_SKIPPED,
+    SpendLimit,
+    resolve_cache_dir,
+)
 from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
@@ -996,6 +1003,23 @@ def _parse_ts(raw: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+_undecodable_ledgers_warned: set[str] = set()
+
+
+def _warn_undecodable_ledger_once(ledger_path: Path, reason: str) -> None:
+    """Warn once per process per ledger path (the check reads it many times)."""
+    key = str(ledger_path)
+    if key in _undecodable_ledgers_warned:
+        return
+    _undecodable_ledgers_warned.add(key)
+    log.warning(
+        "spend ledger %s holds bytes that are not valid UTF-8 (%s); "
+        "skipping the unreadable parts",
+        ledger_path,
+        reason,
+    )
+
+
 def read_ledger(
     ledger_path: Path,
     *,
@@ -1013,9 +1037,18 @@ def read_ledger(
         return []
     records: list[dict[str, Any]] = []
     try:
-        raw_text = ledger_path.read_text(encoding="utf-8")
+        raw_bytes = ledger_path.read_bytes()
     except OSError:
         return []
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # Same tolerance as a torn line: keep what decodes, drop what cannot
+        # be read, warn once. A ledger problem must never crash the ceiling
+        # check that reads it (issue athenaeum#3372: that check now runs on
+        # every default install).
+        _warn_undecodable_ledger_once(ledger_path, exc.reason)
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
     for line in raw_text.splitlines():
         line = line.strip()
         if not line:
@@ -1847,8 +1880,9 @@ def ceiling_tripped(
     per-day token figure from a declared weekly limit and a percentage of it
     (``weekly_token_limit / 7 * max_pct_per_day / 100``); it is independent of
     the absolute per-day token ceiling above and never touches the API branch.
-    Returns ``None`` when no ceiling is configured or none is breached — a
-    ceiling is strictly opt-in.
+    Returns ``None`` when no ceiling is in force or none is breached. The API
+    dollar limits ship defaults (issue athenaeum#3372: 10 per run, 20 per day
+    while the spend ledger is on); the subscription token ceilings are opt-in.
 
     Issue athenaeum#926: on the metered API path, this is also the SAME path a
     headroom warning is surfaced on — every caller that checks for a trip
@@ -1876,9 +1910,9 @@ def ceiling_tripped(
         resolve_spend_max_pct_per_day,
         resolve_spend_max_tokens_per_day,
         resolve_spend_max_tokens_per_run,
-        resolve_spend_max_usd_per_day,
-        resolve_spend_max_usd_per_run,
         resolve_spend_weekly_token_limit,
+        spend_usd_per_day_limit,
+        spend_usd_per_run_limit,
     )
 
     is_subscription = ledger_provider(provider) == PROVIDER_CLAUDE_CLI
@@ -1910,7 +1944,7 @@ def ceiling_tripped(
                 )
         # Weekly-token-limit + max-percent-per-day (issue athenaeum#785): a SECOND,
         # independent way to bound the subscription per-day figure, derived
-        # rather than absolute. Both knobs are strictly opt-in — either unset
+        # rather than absolute. Both knobs are opt-in — either unset
         # means this ceiling does nothing, so setting only one of the two
         # leaves behavior unchanged (there is no denominator/no percentage to
         # apply). Deliberately token-denominated and subscription-only: it
@@ -1974,15 +2008,22 @@ def ceiling_tripped(
         else ")"
     )
 
-    run_cap_usd = resolve_spend_max_usd_per_run(config)
+    run_limit = spend_usd_per_run_limit(config)
+    day_limit = spend_usd_per_day_limit(config)
+    notice_default_spend_limits(run_limit, day_limit)
+    run_cap_usd = run_limit.value
     if run_cap_usd is not None:
         run_total = usage.estimated_cost_usd + outstanding_usd
         if run_total >= run_cap_usd:
             return (
                 f"per-run API dollar ceiling reached "
-                f"(${run_total:.2f}/${run_cap_usd:.2f}" + _in_flight
+                f"(${run_total:.2f}/${run_cap_usd:.2f}"
+                + _in_flight
+                + _default_limit_hint(
+                    run_limit, "max_usd_per_run", "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
+                )
             )
-    day_cap_usd = resolve_spend_max_usd_per_day(config)
+    day_cap_usd = day_limit.value
     if day_cap_usd is not None:
         target = ledger_path or resolve_ledger_path(config, cache_dir=cache_dir)
         prior = spend_today(target, config=config, now=now)["api_usd"]
@@ -1990,9 +2031,115 @@ def ceiling_tripped(
         if day_total >= day_cap_usd:
             return (
                 f"per-day API dollar ceiling reached "
-                f"(${day_total:.2f}/${day_cap_usd:.2f} today" + _in_flight
+                f"(${day_total:.2f}/${day_cap_usd:.2f} today"
+                + _in_flight
+                + _default_limit_hint(
+                    day_limit, "max_usd_per_day", "ATHENAEUM_SPEND_MAX_USD_PER_DAY"
+                )
             )
     return None
+
+
+def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
+    """Suffix for a dollar-limit trip message (issue athenaeum#3372).
+
+    EVERY trip names what to change, and the text follows where the limit in
+    force came from, so the advice always works: an environment-sourced limit
+    names the variable and says the yaml key is overridden while it is set; a
+    config-sourced one names the key first; a true default (key absent) says
+    so. A per-run limit that is the drain's own per-window budget says that
+    instead of naming a config key.
+    """
+    off = (
+        "set it to null (the word none or null in the environment variable) "
+        "for no limit"
+    )
+    if (
+        limit.source == SPEND_SOURCE_ENV
+        and env_var == _PER_RUN_ENV
+        and os.environ.get(SPEND_DRAIN_BUDGET_ENV)
+    ):
+        return (
+            "; this limit is the drain's own budget for this window (the "
+            "`athenaeum drain --max-usd` figure minus what earlier windows "
+            "spent), not a config key. Raise --max-usd to give the drain more"
+        )
+    if limit.source == SPEND_SOURCE_ENV:
+        return (
+            f"; this limit comes from {env_var}, which overrides "
+            f"`spend.{key}` in athenaeum.yaml while it is set. Raise it by "
+            f"changing {env_var}, or set that variable to none or null for no limit"
+        )
+    if limit.is_default:
+        return (
+            f"; this is the default limit, not one you set. Raise it with "
+            f"`spend.{key}` in athenaeum.yaml (or {env_var}, which overrides "
+            f"the key), or {off}"
+        )
+    return (
+        f"; raise it with `spend.{key}` in athenaeum.yaml (or {env_var}, which "
+        f"overrides the key), or {off}"
+    )
+
+
+_PER_RUN_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
+
+
+_default_notice_emitted = False
+
+
+def default_spend_limit_notice(
+    run_limit: SpendLimit, day_limit: SpendLimit
+) -> str | None:
+    """One line naming the default dollar limits in force, or None (athenaeum#3372).
+
+    Also says so when the per-day default was skipped because the spend ledger
+    is off, since that is a limit the operator might expect.
+    """
+    parts: list[str] = []
+    if run_limit.is_default and run_limit.value is not None:
+        parts.append(f"${run_limit.value:.2f} per run (spend.max_usd_per_run)")
+    if day_limit.is_default and day_limit.value is not None:
+        parts.append(f"${day_limit.value:.2f} per day (spend.max_usd_per_day)")
+    skipped = day_limit.source == SPEND_SOURCE_SKIPPED
+    if not parts and not skipped:
+        return None
+    line = ""
+    if parts:
+        line = (
+            "Default spending limits apply: "
+            + " and ".join(parts)
+            + ". Set the key in athenaeum.yaml to change it, or to null for no "
+            "limit (in the environment, ATHENAEUM_SPEND_MAX_USD_PER_RUN or "
+            "ATHENAEUM_SPEND_MAX_USD_PER_DAY set to the word none or null)."
+        )
+    if skipped:
+        line += (
+            f"{' ' if line else ''}The per-day default of "
+            f"${DEFAULT_SPEND_MAX_USD_PER_DAY:.2f} was skipped because the spend "
+            "ledger is off (spend.ledger_enabled). A per-day value you set is "
+            "still enforced, against whatever the ledger can report."
+        )
+    return line
+
+
+def notice_default_spend_limits(
+    run_limit: SpendLimit, day_limit: SpendLimit
+) -> bool:
+    """Log the default-limit notice the first time a default applies in this process.
+
+    Returns True when it logged. Once per process so a run that checks the
+    ceiling thousands of times prints it once.
+    """
+    global _default_notice_emitted
+    if _default_notice_emitted:
+        return False
+    line = default_spend_limit_notice(run_limit, day_limit)
+    if line is None:
+        return False
+    _default_notice_emitted = True
+    log.warning("%s", line)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -2382,6 +2529,10 @@ def _knob_configs(
     def _cfg(spend_overrides: dict[str, Any]) -> dict[str, Any]:
         spend_cfg = dict(base_spend)
         spend_cfg.update(spend_overrides)
+        # A replay tests ONE knob in isolation: an explicit null keeps the
+        # shipped default of the other dollar limit (athenaeum#3372) out of it.
+        for _usd_key in ("max_usd_per_run", "max_usd_per_day"):
+            spend_cfg.setdefault(_usd_key, None)
         return {**base_rest, "spend": spend_cfg}
 
     configs: dict[str, dict[str, Any]] = {}

@@ -400,7 +400,12 @@ class TestNightlyDrainBudget:
         """Unset spend.max_usd_per_day -- the nightly_spend_share knob does
         nothing (mirrors every other share-of-an-unset-ceiling knob)."""
         _seed_stale_pages(wiki, 3)
-        config = {"audit": {"nightly_max_pages": 3, "nightly_spend_share": 0.0001}}
+        config = {
+            "audit": {"nightly_max_pages": 3, "nightly_spend_share": 0.0001},
+            # Explicit null: an absent key now means the shipped default
+            # (issue athenaeum#3372).
+            "spend": {"max_usd_per_day": None},
+        }
         summary = run_nightly_drain(
             wiki,
             client=_FakeBatchClient(),

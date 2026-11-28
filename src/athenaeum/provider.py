@@ -2001,3 +2001,19 @@ def build_llm_client(
     return _construct_client(
         provider, api_key=api_key, max_retries=max_retries, timeout=timeout
     )
+
+
+def global_provider_is_metered(config: dict[str, Any] | None) -> bool:
+    """True when the GLOBAL provider is metered per call (issue athenaeum#3372).
+
+    DISPLAY ONLY: ``doctor`` and ``status`` use it to add a qualifier to the
+    dollar limits they print. It never decides whether a limit is enforced: a
+    per-step provider override to the metered API, and ``athenaeum drain``
+    (which forces the metered API on every window), are held to the limits
+    even when this is False. A provider value that cannot be resolved reads as
+    metered; reporting that problem is another check's job.
+    """
+    try:
+        return resolve_provider(config) != "claude-cli"
+    except ProviderConfigError:
+        return True

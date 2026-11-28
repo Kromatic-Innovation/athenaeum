@@ -130,6 +130,9 @@ class StatusInfo(TypedDict):
     last_commit_date: str
     last_commit_message: str
     pending_questions: int
+    # Issue athenaeum#3372: the API dollar limits in force, as the display lines
+    # ``doctor`` also prints (each says whether it is the shipped default).
+    spend_limits: list[str]
     # Issue athenaeum#1988: count of `email-handle-no-match` corrections
     # currently parked (`_corrections_parked.json`), and the age in days of
     # the oldest one (``None`` when the store is empty/missing).
@@ -628,6 +631,22 @@ def _record_section_names() -> list[str]:
         return []
 
 
+def _spend_limit_lines(config: dict[str, Any]) -> list[str]:
+    """Display lines for the API dollar limits in force (issue athenaeum#3372)."""
+    from athenaeum.config import (
+        format_spend_limit,
+        spend_usd_per_day_limit,
+        spend_usd_per_run_limit,
+    )
+    from athenaeum.provider import global_provider_is_metered
+
+    metered = global_provider_is_metered(config)
+    return [
+        format_spend_limit("per run", spend_usd_per_run_limit(config), metered=metered),
+        format_spend_limit("per day", spend_usd_per_day_limit(config), metered=metered),
+    ]
+
+
 def status(knowledge_root: Path) -> StatusInfo:
     """Gather status information about a knowledge base."""
     wiki_root = knowledge_root / "wiki"
@@ -1030,6 +1049,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         "last_commit_date": last_commit_date,
         "last_commit_message": last_commit_message,
         "pending_questions": pending_questions,
+        "spend_limits": _spend_limit_lines(config),
         "corrections_parked": corrections_parked,
         "corrections_parked_oldest_days": corrections_parked_oldest_days,
         "pages_warn": pages_warn,
@@ -1170,6 +1190,10 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
             lines.append(f"  {etype}: {info['entities_by_type'][etype]}")
 
     lines.append(f"Pending questions:    {info['pending_questions']}")
+
+    # Issue athenaeum#3372: always shown, so a default limit is never invisible.
+    for spend_line in info.get("spend_limits", []):
+        lines.append(f"Spend limit, {spend_line}")
 
     # Issue athenaeum#1988: shown only when non-zero (same "quiet when
     # healthy" convention as the zero-yield/refusal counters below).
