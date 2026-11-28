@@ -2001,3 +2001,18 @@ def build_llm_client(
     return _construct_client(
         provider, api_key=api_key, max_retries=max_retries, timeout=timeout
     )
+
+
+def dollar_limits_apply(config: dict[str, Any] | None) -> bool:
+    """True when the global provider is metered per call (issue athenaeum#3372).
+
+    The API dollar limits never apply on the ``claude-cli`` subscription path,
+    so ``doctor`` and ``status`` say "not applicable" there. A per-knob
+    provider override is not consulted: this answers for the global provider. A
+    provider value that cannot be resolved reads as metered (the limits are
+    shown), since reporting the problem is another check's job.
+    """
+    try:
+        return resolve_provider(config) != "claude-cli"
+    except ProviderConfigError:
+        return True

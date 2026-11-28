@@ -4635,7 +4635,7 @@ SPEND_SOURCE_DEFAULT = "default"
 SPEND_SOURCE_NONE = "none"  # explicitly disabled, or an unusable explicit value
 SPEND_SOURCE_SKIPPED = "skipped"  # per-day default skipped: spend ledger off
 
-_SPEND_NO_LIMIT_WORD = "none"
+_SPEND_NO_LIMIT_WORDS = ("none", "null")
 
 
 class SpendLimit(NamedTuple):
@@ -4659,8 +4659,9 @@ def _resolve_spend_usd_limit(
 ) -> SpendLimit:
     """Resolve a dollar limit with a shipped default (issue athenaeum#3372).
 
-    Precedence: env > yaml > shipped default. The environment word ``none``
-    (case-insensitive) means "no limit" and beats yaml. An env number above
+    Precedence: env > yaml > shipped default. The environment word ``none`` or
+    ``null`` (case-insensitive, padding ignored) means "no limit" and beats
+    yaml. An env number above
     zero wins; an env value of zero or below, or a malformed one, is read as
     unset (its meaning before the default existed). In yaml, an ABSENT key
     takes the default, while an explicit ``null`` means no limit; an explicit
@@ -4672,7 +4673,7 @@ def _resolve_spend_usd_limit(
     explicitly configured per-day value still applies.
     """
     raw_env = os.environ.get(env_var)
-    if raw_env is not None and raw_env.strip().lower() == _SPEND_NO_LIMIT_WORD:
+    if raw_env is not None and raw_env.strip().lower() in _SPEND_NO_LIMIT_WORDS:
         return SpendLimit(None, SPEND_SOURCE_NONE)
     value = _env_number(env_var, float)
     if value is not None and value > 0:
@@ -4726,12 +4727,16 @@ _SPEND_SHIPPED_DEFAULTS = {
 }
 
 
-def format_spend_limit(label: str, limit: SpendLimit) -> str:
+def format_spend_limit(
+    label: str, limit: SpendLimit, *, applies: bool = True
+) -> str:
     """One human line for a dollar limit in force, shared by ``doctor`` and ``status``.
 
     Says whether the value is the shipped default, so the operator can tell a
     limit they chose from one they inherited (issue athenaeum#3372).
     """
+    if not applies:
+        return f"{label}: not applicable (provider is not metered per call)"
     if limit.source == SPEND_SOURCE_SKIPPED:
         return f"{label}: no limit (default skipped: the spend ledger is off)"
     if limit.value is None:
@@ -4800,7 +4805,8 @@ def resolve_spend_weekly_token_limit(config: dict[str, Any] | None) -> int | Non
     produces an effective daily subscription token ceiling of
     ``weekly_token_limit / 7 * (max_pct_per_day / 100)`` (see
     :func:`athenaeum.spend.ceiling_tripped`). On its own (the other knob
-    unset) it does nothing — strictly opt-in, like every other ceiling.
+    unset) it does nothing — strictly opt-in, like the subscription token
+    ceilings. (The API dollar limits are the exception: they ship defaults.)
     Precedence: ``ATHENAEUM_SPEND_WEEKLY_TOKEN_LIMIT`` env >
     ``spend.weekly_token_limit`` yaml > ``None`` (no ceiling).
     """
@@ -4848,9 +4854,9 @@ def resolve_spend_warning_threshold_pct(config: dict[str, Any] | None) -> float:
     Unlike the ceilings above, this knob is NOT opt-in — it always resolves to
     a usable value (:data:`DEFAULT_SPEND_WARNING_THRESHOLD_PCT` when unset),
     because the warning it gates is meant to fire by default the first time a
-    run gets close to a ceiling the operator already configured; there is
-    nothing to warn about when neither ``max_usd_per_run`` nor
-    ``max_usd_per_day`` is set (see :func:`athenaeum.spend.spend_headroom`,
+    run gets close to a dollar limit in force (the shipped defaults count);
+    there is nothing to warn about only when both ``max_usd_per_run`` and
+    ``max_usd_per_day`` are switched off (see :func:`athenaeum.spend.spend_headroom`,
     which reports a distinct "not configured" state for that case rather than
     reading as 0% or 100% consumed). Precedence:
     ``ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT`` env > ``spend.warning_threshold_pct``
@@ -5076,8 +5082,9 @@ def _resolve_decay_horizon_knob(
 def resolve_audit_nightly_max_pages(config: dict[str, Any] | None) -> int | None:
     """Resolve the nightly re-audit drain's per-run page cap (issue athenaeum#1630).
 
-    Strictly opt-in, like the spend ceilings this module already resolves
-    (:func:`_resolve_optional_positive_number`): unset means ``None``, and
+    Strictly opt-in, like the subscription token ceilings this module resolves
+    (:func:`_resolve_optional_positive_number`; the API dollar limits are the
+    exception, they ship defaults): unset means ``None``, and
     :func:`athenaeum.audit_queue.run_nightly_drain` treats ``None`` as "the
     phase does not run at all" — the librarian's nightly re-audit phase
     (``athenaeum.librarian._run_audit_nightly_drain_phase``) is OFF by
@@ -5104,11 +5111,12 @@ def resolve_audit_nightly_spend_share(config: dict[str, Any] | None) -> float:
     :func:`athenaeum.audit_queue.run_nightly_drain`. This knob NEVER changes
     the underlying daily USD ceiling itself, via yaml or otherwise (out of
     scope for athenaeum#1630); it only narrows how much of that
-    ALREADY-configured ceiling the nightly drain, specifically, may claim
-    on top of whatever else has already spent today. When no daily ceiling
-    is configured at all, this knob does
-    nothing (mirrors every other share/percent-of-an-unset-ceiling knob in
-    this module) — the drain is then bounded only by
+    ceiling the nightly drain, specifically, may claim on top of whatever
+    else has already spent today. The daily ceiling now ships a default
+    (20 US dollars while the spend ledger is on), so this share applies on a
+    default install too. Only when the daily limit is switched off (``null`` /
+    ``none``, or the ledger is off so the default is skipped) does this knob
+    do nothing — the drain is then bounded only by
     :func:`resolve_audit_nightly_max_pages`. NOT opt-in itself — always
     resolves to a usable fraction (:data:`DEFAULT_AUDIT_NIGHTLY_SPEND_SHARE`
     when unset). Precedence: ``ATHENAEUM_AUDIT_NIGHTLY_SPEND_SHARE`` env >
@@ -6657,7 +6665,7 @@ search_backend: vector
 # (the per-day limit needs the spend ledger, which is on by default). These
 # are the shipped defaults; raise them if a first large import needs more.
 # Set a key to null for no limit (ATHENAEUM_SPEND_MAX_USD_PER_RUN / _PER_DAY
-# accept the word none in the environment).
+# accept the word none or null in the environment).
 spend:
   max_usd_per_run: 10.0
   max_usd_per_day: 20.0

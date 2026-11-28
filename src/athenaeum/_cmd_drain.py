@@ -59,7 +59,10 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
         metavar="N",
         help="Mandatory cost ceiling in USD applied CUMULATIVELY across the whole "
         "drain (not per window). Maps onto the athenaeum#378 spend.max_usd_per_run ceiling "
-        "for each window as the remaining budget.",
+        "for each window as the remaining budget. The per-day dollar limit "
+        "(spend.max_usd_per_day, default 20) still applies to every window, so a "
+        "--max-usd above it stops at the per-day limit; the drain warns when that "
+        "is so, and ATHENAEUM_SPEND_MAX_USD_PER_DAY raises it for this drain.",
     )
     parser.add_argument(
         "--max-files",
@@ -166,6 +169,10 @@ def cmd_drain(args: argparse.Namespace) -> int:
             f"  NOTE: the estimate exceeds the ceiling — the drain will stop at "
             f"${args.max_usd:g} before the backlog is fully drained."
         )
+
+    day_warning = drain.per_day_limit_warning(args.max_usd, config)
+    if day_warning:
+        print(day_warning, file=sys.stderr)
 
     # Pre-flight guard 3: cost confirmation. --yes proceeds; otherwise prompt on
     # a TTY, and refuse loudly when neither is available.

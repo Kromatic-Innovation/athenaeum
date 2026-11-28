@@ -880,7 +880,7 @@ Supervised API+batch drain of the raw-intake backlog (cost-guarded)
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--knowledge-root`, `--path` | — | — | Knowledge directory (default: ~/knowledge). |
 | `--max-files` | — | — | Intake window size — files compiled per window (default: librarian.max_files / 50). The drain loops windows until the backlog empties or the cost ceiling trips. |
-| `--max-usd` | — | — | Mandatory cost ceiling in USD applied CUMULATIVELY across the whole drain (not per window). Maps onto the spend.max_usd_per_run ceiling for each window as the remaining budget. |
+| `--max-usd` | — | — | Mandatory cost ceiling in USD applied CUMULATIVELY across the whole drain (not per window). Maps onto the spend.max_usd_per_run ceiling for each window as the remaining budget. The per-day dollar limit (spend.max_usd_per_day, default 20) still applies to every window, so a --max-usd above it stops at the per-day limit; the drain warns when that is so, and ATHENAEUM_SPEND_MAX_USD_PER_DAY raises it for this drain. |
 | `--raw-root` | — | — | Raw intake directory (default: <knowledge-root>/raw). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: <knowledge-root>/wiki). |

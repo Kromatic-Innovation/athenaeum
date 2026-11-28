@@ -1176,11 +1176,13 @@ def check_spend_limits(config: dict) -> CheckResult:
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
+    from athenaeum.provider import dollar_limits_apply
 
+    applies = dollar_limits_apply(config)
     detail = " | ".join(
         (
-            format_spend_limit("per-run", spend_usd_per_run_limit(config)),
-            format_spend_limit("per-day", spend_usd_per_day_limit(config)),
+            format_spend_limit("per-run", spend_usd_per_run_limit(config), applies=applies),
+            format_spend_limit("per-day", spend_usd_per_day_limit(config), applies=applies),
         )
     )
     return CheckResult("spend_limits", "ok", detail)

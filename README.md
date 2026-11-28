@@ -188,7 +188,7 @@ bad day into an unbounded bill, and two overlapping runs writing the same store 
 correctness bug. Every run takes a single-writer lock and enforces a hard per-run API
 budget. API spending also has default limits of $10 per run and $20 per day; raise them
 with `spend.max_usd_per_run` and `spend.max_usd_per_day` in `athenaeum.yaml`, or set a key
-to `null` for no limit. → [modules/librarian](docs/modules/librarian.md)
+to `null` (the word `none` or `null` in the matching environment variable) for no limit. → [modules/librarian](docs/modules/librarian.md)
 
 **Page recompile restructures oversized pages automatically, on by default.** It costs
 model calls every night; the cost, bounds and off switch are in

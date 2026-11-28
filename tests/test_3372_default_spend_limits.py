@@ -36,6 +36,9 @@ _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 def _hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for var in (*_ENV, "ATHENAEUM_SPEND_LEDGER_ENABLED"):
         monkeypatch.delenv(var, raising=False)
+    # Pin the metered provider: the init template writes claude-cli on a host
+    # that has the Claude CLI, where the dollar limits do not apply.
+    monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "api")
     monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(tmp_path / "spend.jsonl"))
     monkeypatch.setattr(spend, "_default_notice_emitted", False)
 
@@ -79,7 +82,9 @@ class TestResolution:
         assert resolve_spend_max_usd_per_run(config) is None
         assert resolve_spend_max_usd_per_day(config) == 20.0
 
-    @pytest.mark.parametrize("word", ["none", "None", " NONE "])
+    @pytest.mark.parametrize(
+        "word", ["none", "None", " NONE ", "null", "NULL", " Null "]
+    )
     def test_env_none_disables_and_beats_yaml(
         self, monkeypatch: pytest.MonkeyPatch, word: str
     ) -> None:
@@ -144,10 +149,57 @@ class TestStopAndNotice:
     def test_under_the_default_does_not_stop(self) -> None:
         assert spend.ceiling_tripped(_usage(0.2), provider="api", config={}) is None
 
-    def test_explicit_limit_message_does_not_claim_default(self) -> None:
+    def test_explicit_limit_message_names_the_key_but_does_not_claim_default(
+        self,
+    ) -> None:
         config = {"spend": {"max_usd_per_run": 1}}
         reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
-        assert reason is not None and "default" not in reason
+        assert reason is not None
+        assert "default limit" not in reason
+        assert "spend.max_usd_per_run" in reason
+        assert "ATHENAEUM_SPEND_MAX_USD_PER_RUN" in reason
+        assert "null" in reason
+
+    def test_explicit_per_day_limit_message_names_its_key(self) -> None:
+        config = {"spend": {"max_usd_per_run": None, "max_usd_per_day": 3}}
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
+        assert reason is not None and reason.startswith("per-day")
+        assert "default limit" not in reason
+        assert "spend.max_usd_per_day" in reason
+        assert "ATHENAEUM_SPEND_MAX_USD_PER_DAY" in reason
+
+    def test_fresh_init_config_trip_names_the_key_and_how_to_raise_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The template writes the keys, so the source is 'config', yet the
+        message must still tell a new user how to raise the limit."""
+        write_default_config(tmp_path)
+        reason = spend.ceiling_tripped(
+            _usage(5), provider="api", config=load_config(tmp_path)
+        )
+        assert reason is not None
+        assert "$25.00/$10.00" in reason
+        assert "spend.max_usd_per_run" in reason
+        assert "ATHENAEUM_SPEND_MAX_USD_PER_RUN" in reason
+        assert "no limit" in reason
+
+    def test_notice_says_the_per_day_default_was_skipped_when_ledger_off(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = {"spend": {"ledger_enabled": False}}
+        with caplog.at_level(logging.WARNING, logger="athenaeum.spend"):
+            spend.ceiling_tripped(_usage(0.1), provider="api", config=config)
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert "$10.00 per run" in text
+        assert "per-day default of $20.00 was skipped" in text
+        assert "spend ledger is off" in text
+
+    def test_notice_when_only_the_per_day_default_was_skipped(self) -> None:
+        config = {"spend": {"ledger_enabled": False, "max_usd_per_run": 5}}
+        line = spend.default_spend_limit_notice(
+            spend_usd_per_run_limit(config), spend_usd_per_day_limit(config)
+        )
+        assert line is not None and "skipped" in line and "per run" not in line
 
     def test_null_disables_the_stop(self) -> None:
         config = {"spend": {"max_usd_per_run": None, "max_usd_per_day": None}}
@@ -242,3 +294,151 @@ class TestInitTemplate:
             "max_usd_per_day": DEFAULT_SPEND_MAX_USD_PER_DAY,
         }
         assert "null" in text and "none" in text  # the how-to-disable comment
+
+
+class TestLedgerTolerance:
+    def test_non_utf8_ledger_does_not_crash_the_check(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = tmp_path / "spend.jsonl"
+        good = (
+            '{"ts": "2026-01-01T00:00:00Z", "provider": "anthropic", '
+            '"estimated_cost_usd": 1.0}\n'
+        )
+        ledger.write_bytes(
+            good.encode() + b"\xff\xfe not utf8 \x80\n" + good.encode()
+        )
+        with caplog.at_level(logging.WARNING, logger="athenaeum.spend"):
+            records = spend.read_ledger(ledger)
+            reason = spend.ceiling_tripped(
+                _usage(0.1), provider="api", config={}, ledger_path=ledger
+            )
+        assert len(records) == 2  # the readable lines survive
+        assert reason is None
+        assert any("not valid UTF-8" in r.getMessage() for r in caplog.records)
+
+
+def _ledger_with_spend_today(path: Path, usd: float) -> Path:
+    from datetime import datetime, timezone
+
+    ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    path.write_text(
+        f'{{"ts": "{ts}", "provider": "anthropic", "estimated_cost_usd": {usd}}}\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+class TestDrain:
+    def test_warns_when_max_usd_exceeds_the_per_day_default(self) -> None:
+        from athenaeum.drain import per_day_limit_warning
+
+        text = per_day_limit_warning(50.0, {})
+        assert text is not None
+        assert "$20.00 (the shipped default)" in text
+        assert "ATHENAEUM_SPEND_MAX_USD_PER_DAY" in text
+        assert "spend.max_usd_per_day" in text
+
+    def test_warning_says_when_the_limit_was_set(self) -> None:
+        from athenaeum.drain import per_day_limit_warning
+
+        text = per_day_limit_warning(50.0, {"spend": {"max_usd_per_day": 30}})
+        assert text is not None and "$30.00 (set by you)" in text
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"spend": {"max_usd_per_day": None}},
+            {"spend": {"ledger_enabled": False}},
+            {"spend": {"max_usd_per_day": 100}},
+        ],
+    )
+    def test_no_warning_without_a_binding_per_day_limit(self, config) -> None:
+        from athenaeum.drain import per_day_limit_warning
+
+        assert per_day_limit_warning(50.0, config) is None
+
+    def test_no_warning_when_max_usd_is_within_the_limit(self) -> None:
+        from athenaeum.drain import per_day_limit_warning
+
+        assert per_day_limit_warning(15.0, {}) is None
+
+    def test_stop_note_names_the_limit_once_it_is_reached(
+        self, tmp_path: Path
+    ) -> None:
+        from athenaeum.drain import per_day_limit_stop_note
+
+        ledger = tmp_path / "ledger.jsonl"
+        assert per_day_limit_stop_note({}, ledger) is None
+        _ledger_with_spend_today(ledger, 21.5)
+        note = per_day_limit_stop_note({}, ledger)
+        assert note is not None
+        assert "per-day dollar limit stopped it" in note
+        assert "$21.50" in note and "$20.00 (the shipped default)" in note
+
+    def test_zero_progress_exit_message_names_the_per_day_limit(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum import drain
+
+        ledger = _ledger_with_spend_today(tmp_path / "ledger.jsonl", 25.0)
+        with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            rc = drain.run_drain(
+                knowledge_root=tmp_path,
+                raw_root=tmp_path / "raw",
+                wiki_root=tmp_path / "wiki",
+                max_usd=1000.0,
+                max_files=None,
+                config={},
+                ledger_path=ledger,
+                backlog_fn=lambda _root: 5,
+                run_fn=lambda **_kw: 0,
+            )
+        assert rc == 1
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert "ZERO progress" in text
+        assert "per-day dollar limit stopped it" in text
+
+    def test_zero_progress_exit_keeps_the_old_hint_without_a_binding_limit(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum import drain
+
+        with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            rc = drain.run_drain(
+                knowledge_root=tmp_path,
+                raw_root=tmp_path / "raw",
+                wiki_root=tmp_path / "wiki",
+                max_usd=1000.0,
+                max_files=None,
+                config={},
+                ledger_path=tmp_path / "ledger.jsonl",
+                backlog_fn=lambda _root: 5,
+                run_fn=lambda **_kw: 0,
+            )
+        assert rc == 1
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert "Inspect wiki/_deferred_work.md" in text
+        assert "per-day" not in text
+
+
+class TestProviderApplicability:
+    def test_doctor_and_status_say_not_applicable_on_the_subscription_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER")
+        config = {"llm": {"provider": "claude-cli"}}
+        detail = doctor.check_spend_limits(config).detail
+        assert "per-run: not applicable (provider is not metered per call)" in detail
+        assert "per-day: not applicable" in detail
+        (tmp_path / "athenaeum.yaml").write_text(
+            "llm:\n  provider: claude-cli\n", encoding="utf-8"
+        )
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / "raw").mkdir()
+        out = format_status(status(tmp_path))
+        assert "Spend limit, per run: not applicable" in out
+
+    def test_metered_provider_still_shows_the_limits(self) -> None:
+        result = doctor.check_spend_limits({"llm": {"provider": "api"}})
+        assert "per-run: $10.00 (default)" in result.detail

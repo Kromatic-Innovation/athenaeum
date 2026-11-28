@@ -54,8 +54,9 @@ rather than silently accepting every model-proposed date.
 
 Resolve the nightly re-audit drain's per-run page cap.
 
-Strictly opt-in, like the spend ceilings this module already resolves
-(`_resolve_optional_positive_number`): unset means ``None``, and
+Strictly opt-in, like the subscription token ceilings this module resolves
+(`_resolve_optional_positive_number`; the API dollar limits are the
+exception, they ship defaults): unset means ``None``, and
 `athenaeum.audit_queue.run_nightly_drain` treats ``None`` as "the
 phase does not run at all" — the librarian's nightly re-audit phase
 (``athenaeum.librarian._run_audit_nightly_drain_phase``) is OFF by
@@ -80,11 +81,12 @@ page window as skipped for budget — see
 `athenaeum.audit_queue.run_nightly_drain`. This knob NEVER changes
 the underlying daily USD ceiling itself, via yaml or otherwise (out of
 scope for); it only narrows how much of that
-ALREADY-configured ceiling the nightly drain, specifically, may claim
-on top of whatever else has already spent today. When no daily ceiling
-is configured at all, this knob does
-nothing (mirrors every other share/percent-of-an-unset-ceiling knob in
-this module) — the drain is then bounded only by
+ceiling the nightly drain, specifically, may claim on top of whatever
+else has already spent today. The daily ceiling now ships a default
+(20 US dollars while the spend ledger is on), so this share applies on a
+default install too. Only when the daily limit is switched off (``null`` /
+``none``, or the ledger is off so the default is skipped) does this knob
+do nothing — the drain is then bounded only by
 `resolve_audit_nightly_max_pages`. NOT opt-in itself — always
 resolves to a usable fraction (`DEFAULT_AUDIT_NIGHTLY_SPEND_SHARE`
 when unset). Precedence: ``ATHENAEUM_AUDIT_NIGHTLY_SPEND_SHARE`` env >
@@ -6201,9 +6203,9 @@ API dollar cap.
 Unlike the ceilings above, this knob is NOT opt-in — it always resolves to
 a usable value (`DEFAULT_SPEND_WARNING_THRESHOLD_PCT` when unset),
 because the warning it gates is meant to fire by default the first time a
-run gets close to a ceiling the operator already configured; there is
-nothing to warn about when neither ``max_usd_per_run`` nor
-``max_usd_per_day`` is set (see `athenaeum.spend.spend_headroom`,
+run gets close to a dollar limit in force (the shipped defaults count);
+there is nothing to warn about only when both ``max_usd_per_run`` and
+``max_usd_per_day`` are switched off (see `athenaeum.spend.spend_headroom`,
 which reports a distinct "not configured" state for that case rather than
 reading as 0% or 100% consumed). Precedence:
 ``ATHENAEUM_SPEND_WARNING_THRESHOLD_PCT`` env > ``spend.warning_threshold_pct``
@@ -6229,7 +6231,8 @@ denominator — combined with `resolve_spend_max_pct_per_day` it
 produces an effective daily subscription token ceiling of
 ``weekly_token_limit / 7 * (max_pct_per_day / 100)`` (see
 `athenaeum.spend.ceiling_tripped`). On its own (the other knob
-unset) it does nothing — strictly opt-in, like every other ceiling.
+unset) it does nothing — strictly opt-in, like the subscription token
+ceilings. (The API dollar limits are the exception: they ship defaults.)
 Precedence: ``ATHENAEUM_SPEND_WEEKLY_TOKEN_LIMIT`` env >
 ``spend.weekly_token_limit`` yaml > ``None`` (no ceiling).
 

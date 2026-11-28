@@ -128,7 +128,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import SpendLimit, resolve_cache_dir
+from athenaeum.config import (
+    DEFAULT_SPEND_MAX_USD_PER_DAY,
+    SPEND_SOURCE_SKIPPED,
+    SpendLimit,
+    resolve_cache_dir,
+)
 from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
@@ -1013,9 +1018,23 @@ def read_ledger(
         return []
     records: list[dict[str, Any]] = []
     try:
-        raw_text = ledger_path.read_text(encoding="utf-8")
+        raw_bytes = ledger_path.read_bytes()
     except OSError:
         return []
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # Same tolerance as a torn line: keep what decodes, drop what cannot
+        # be read, warn once. A ledger problem must never crash the ceiling
+        # check that reads it (issue athenaeum#3372: that check now runs on
+        # every default install).
+        log.warning(
+            "spend ledger %s holds bytes that are not valid UTF-8 (%s); "
+            "skipping the unreadable parts",
+            ledger_path,
+            exc.reason,
+        )
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
     for line in raw_text.splitlines():
         line = line.strip()
         if not line:
@@ -1847,8 +1866,9 @@ def ceiling_tripped(
     per-day token figure from a declared weekly limit and a percentage of it
     (``weekly_token_limit / 7 * max_pct_per_day / 100``); it is independent of
     the absolute per-day token ceiling above and never touches the API branch.
-    Returns ``None`` when no ceiling is configured or none is breached — a
-    ceiling is strictly opt-in.
+    Returns ``None`` when no ceiling is in force or none is breached. The API
+    dollar limits ship defaults (issue athenaeum#3372: 10 per run, 20 per day
+    while the spend ledger is on); the subscription token ceilings are opt-in.
 
     Issue athenaeum#926: on the metered API path, this is also the SAME path a
     headroom warning is surfaced on — every caller that checks for a trip
@@ -1910,7 +1930,7 @@ def ceiling_tripped(
                 )
         # Weekly-token-limit + max-percent-per-day (issue athenaeum#785): a SECOND,
         # independent way to bound the subscription per-day figure, derived
-        # rather than absolute. Both knobs are strictly opt-in — either unset
+        # rather than absolute. Both knobs are opt-in — either unset
         # means this ceiling does nothing, so setting only one of the two
         # leaves behavior unchanged (there is no denominator/no percentage to
         # apply). Deliberately token-denominated and subscription-only: it
@@ -2007,18 +2027,22 @@ def ceiling_tripped(
 
 
 def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
-    """Suffix for a trip message when the limit that tripped was the shipped default.
+    """Suffix for a dollar-limit trip message (issue athenaeum#3372).
 
-    Says it was a default, and names the exact key and the environment variable
-    to raise (issue athenaeum#3372). Empty for an explicitly configured limit.
+    EVERY trip names the config key, the environment variable, and how to
+    raise or turn the limit off, because a fresh ``init`` install holds the
+    shipped values as explicit keys and would otherwise see a bare ceiling
+    message. The sentence saying it was the shipped default is added only for a
+    true default (key absent).
     """
-    if not limit.is_default:
-        return ""
-    return (
-        f"; this is the default limit, not one you set. Raise it with "
-        f"`spend.{key}` in athenaeum.yaml (or {env_var}), or set it to null "
-        f"(the word none in the environment variable) for no limit"
+    how = (
+        f"raise it with `spend.{key}` in athenaeum.yaml (or {env_var}), "
+        f"or set it to null (the word none or null in the environment "
+        f"variable) for no limit"
     )
+    if limit.is_default:
+        return f"; this is the default limit, not one you set. {how[0].upper()}{how[1:]}"
+    return f"; {how}"
 
 
 _default_notice_emitted = False
@@ -2027,21 +2051,35 @@ _default_notice_emitted = False
 def default_spend_limit_notice(
     run_limit: SpendLimit, day_limit: SpendLimit
 ) -> str | None:
-    """One line naming the default dollar limits in force, or None when none is (athenaeum#3372)."""
+    """One line naming the default dollar limits in force, or None (athenaeum#3372).
+
+    Also says so when the per-day default was skipped because the spend ledger
+    is off, since that is a limit the operator might expect.
+    """
     parts: list[str] = []
     if run_limit.is_default and run_limit.value is not None:
         parts.append(f"${run_limit.value:.2f} per run (spend.max_usd_per_run)")
     if day_limit.is_default and day_limit.value is not None:
         parts.append(f"${day_limit.value:.2f} per day (spend.max_usd_per_day)")
-    if not parts:
+    skipped = day_limit.source == SPEND_SOURCE_SKIPPED
+    if not parts and not skipped:
         return None
-    return (
-        "Default spending limits apply: "
-        + " and ".join(parts)
-        + ". Set the key in athenaeum.yaml to change it, or to null for no limit "
-        "(in the environment, ATHENAEUM_SPEND_MAX_USD_PER_RUN or "
-        "ATHENAEUM_SPEND_MAX_USD_PER_DAY set to the word none)."
-    )
+    line = ""
+    if parts:
+        line = (
+            "Default spending limits apply: "
+            + " and ".join(parts)
+            + ". Set the key in athenaeum.yaml to change it, or to null for no "
+            "limit (in the environment, ATHENAEUM_SPEND_MAX_USD_PER_RUN or "
+            "ATHENAEUM_SPEND_MAX_USD_PER_DAY set to the word none or null)."
+        )
+    if skipped:
+        line += (
+            f"{' ' if line else ''}The per-day default of "
+            f"${DEFAULT_SPEND_MAX_USD_PER_DAY:.2f} was skipped because the spend "
+            "ledger is off (spend.ledger_enabled); a per-day limit needs it."
+        )
+    return line
 
 
 def notice_default_spend_limits(

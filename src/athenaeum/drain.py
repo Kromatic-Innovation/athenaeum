@@ -186,6 +186,58 @@ def _ledger_writable(ledger_path: Path) -> bool:
         return False
 
 
+def _per_day_limit_label(limit: Any) -> str:
+    origin = "the shipped default" if limit.is_default else "set by you"
+    return f"${limit.value:.2f} ({origin})"
+
+
+def per_day_limit_warning(max_usd: float, config: dict[str, Any] | None) -> str | None:
+    """Pre-flight warning when ``--max-usd`` exceeds the per-day dollar limit (athenaeum#3372).
+
+    The drain maps its budget onto the per-run ceiling only, so the per-day
+    limit still applies to every window and ends the drain once today's spend
+    reaches it, however large ``--max-usd`` is. Returns ``None`` when no
+    per-day limit is in force or it is not below ``--max-usd``.
+    """
+    from athenaeum.config import spend_usd_per_day_limit
+
+    limit = spend_usd_per_day_limit(config)
+    if limit.value is None or max_usd <= limit.value:
+        return None
+    return (
+        f"WARNING: --max-usd ${max_usd:g} is above the per-day dollar limit in "
+        f"force, {_per_day_limit_label(limit)}. Each window also stops once "
+        f"today's spend reaches that limit, so the drain will stop at about "
+        f"${limit.value:.2f} for the day, not ${max_usd:g}. To raise it for this "
+        "drain, set ATHENAEUM_SPEND_MAX_USD_PER_DAY to a larger number (or "
+        "none for no limit), or set spend.max_usd_per_day in athenaeum.yaml."
+    )
+
+
+def per_day_limit_stop_note(
+    config: dict[str, Any] | None, ledger_path: Path
+) -> str | None:
+    """A sentence naming the per-day limit when it has been reached, else None.
+
+    Appended to the zero-progress exit so a window that made no progress
+    because the per-day limit stopped it says so (athenaeum#3372).
+    """
+    from athenaeum.config import spend_usd_per_day_limit
+
+    limit = spend_usd_per_day_limit(config)
+    if limit.value is None:
+        return None
+    today = spend.spend_today(ledger_path, config=config)["api_usd"]
+    if today < limit.value:
+        return None
+    return (
+        f"The per-day dollar limit stopped it: ${today:.2f} spent today against "
+        f"a limit of {_per_day_limit_label(limit)}. Raise it with "
+        "ATHENAEUM_SPEND_MAX_USD_PER_DAY (or spend.max_usd_per_day in "
+        "athenaeum.yaml), or set it to none / null for no limit, then re-run."
+    )
+
+
 def drain_spend_usd(ledger_path: Path, *, since: datetime) -> float:
     """Sum metered API dollars recorded in the ledger since *since*.
 
@@ -327,13 +379,15 @@ def run_drain(
 
             new_backlog = backlog_fn(raw_root)
             if new_backlog >= backlog:
+                day_note = per_day_limit_stop_note(config, ledger_path)
                 log.error(
                     "athenaeum drain: window %d made ZERO progress (backlog %d → "
-                    "%d) — stopping loudly to avoid a spin. Inspect "
-                    "wiki/_deferred_work.md and any failed files.",
+                    "%d) — stopping loudly to avoid a spin. %s",
                     window,
                     backlog,
                     new_backlog,
+                    day_note
+                    or "Inspect wiki/_deferred_work.md and any failed files.",
                 )
                 return 1
             if rc not in (0, EXIT_GRACEFUL_PARTIAL):
