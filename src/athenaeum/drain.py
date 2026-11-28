@@ -56,6 +56,8 @@ log = logging.getLogger(__name__)
 #: (issue athenaeum#2421).
 PROVIDER_ENV = "ATHENAEUM_LLM_PROVIDER"
 SPEND_CEILING_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
+#: Marker set while a window runs; see :func:`athenaeum.spend._default_limit_hint`.
+SPEND_DRAIN_BUDGET_ENV = spend.SPEND_DRAIN_BUDGET_ENV
 
 
 @contextlib.contextmanager
@@ -224,10 +226,14 @@ def per_day_limit_stop_note(
     """
     from athenaeum.config import spend_usd_per_day_limit
 
-    limit = spend_usd_per_day_limit(config)
-    if limit.value is None:
+    try:
+        limit = spend_usd_per_day_limit(config)
+        if limit.value is None:
+            return None
+        today = spend.spend_today(ledger_path, config=config)["api_usd"]
+    except Exception as exc:  # noqa: BLE001 — a hint must never break the drain
+        log.debug("drain: per-day limit stop note skipped (%s): %s", type(exc).__name__, exc)
         return None
-    today = spend.spend_today(ledger_path, config=config)["api_usd"]
     if today < limit.value:
         return None
     return (
@@ -316,7 +322,7 @@ def run_drain(
     # are assignments rather than a run_fn kwarg because env outranks yaml
     # inside `librarian.run()`, and they used to outlive the call -- a leak
     # that is invisible out of process and a cross-test contaminant in one.
-    with _env_restored(PROVIDER_ENV, SPEND_CEILING_ENV):
+    with _env_restored(PROVIDER_ENV, SPEND_CEILING_ENV, SPEND_DRAIN_BUDGET_ENV):
         # Force the API path: batch mode is Anthropic-endpoint-only (issue
         # athenaeum#330), so a claude-cli-configured repo must be overridden for
         # the drain. Loud, not silent — the operator asked for a batch drain.
@@ -351,6 +357,9 @@ def run_drain(
             # THIS window (env wins over yaml inside run(), issue athenaeum#378). The
             # cumulative guard is the loop re-reading spend from the ledger each pass.
             os.environ[SPEND_CEILING_ENV] = f"{remaining:.6f}"
+            # Marks the per-run variable as the drain's own budget, so a window
+            # it stops is not blamed on a config key (athenaeum#3372).
+            os.environ[SPEND_DRAIN_BUDGET_ENV] = "1"
             log.info(
                 "athenaeum drain: window %d — backlog %d, $%.2f of $%.2f spent, "
                 "$%.2f remaining this window.",

@@ -638,12 +638,12 @@ def _spend_limit_lines(config: dict[str, Any]) -> list[str]:
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
-    from athenaeum.provider import dollar_limits_apply
+    from athenaeum.provider import global_provider_is_metered
 
-    applies = dollar_limits_apply(config)
+    metered = global_provider_is_metered(config)
     return [
-        format_spend_limit("per run", spend_usd_per_run_limit(config), applies=applies),
-        format_spend_limit("per day", spend_usd_per_day_limit(config), applies=applies),
+        format_spend_limit("per run", spend_usd_per_run_limit(config), metered=metered),
+        format_spend_limit("per day", spend_usd_per_day_limit(config), metered=metered),
     ]
 
 

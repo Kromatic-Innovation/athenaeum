@@ -193,6 +193,7 @@ class TestStopAndNotice:
         assert "$10.00 per run" in text
         assert "per-day default of $20.00 was skipped" in text
         assert "spend ledger is off" in text
+        assert "still enforced" in text
 
     def test_notice_when_only_the_per_day_default_was_skipped(self) -> None:
         config = {"spend": {"ledger_enabled": False, "max_usd_per_run": 5}}
@@ -422,23 +423,208 @@ class TestDrain:
         assert "per-day" not in text
 
 
-class TestProviderApplicability:
-    def test_doctor_and_status_say_not_applicable_on_the_subscription_path(
+class TestProviderQualifier:
+    def test_non_metered_global_provider_keeps_the_value_and_adds_a_qualifier(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER")
         config = {"llm": {"provider": "claude-cli"}}
         detail = doctor.check_spend_limits(config).detail
-        assert "per-run: not applicable (provider is not metered per call)" in detail
-        assert "per-day: not applicable" in detail
+        qualifier = (
+            "applies to metered API calls, which this configuration makes only "
+            "for per-step overrides and drain"
+        )
+        assert f"per-run: $10.00 (default; {qualifier})" in detail
+        assert f"per-day: $20.00 (default; {qualifier})" in detail
+        assert "not applicable" not in detail
         (tmp_path / "athenaeum.yaml").write_text(
             "llm:\n  provider: claude-cli\n", encoding="utf-8"
         )
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
         out = format_status(status(tmp_path))
-        assert "Spend limit, per run: not applicable" in out
+        assert f"Spend limit, per run: $10.00 (default; {qualifier})" in out
+        assert "not applicable" not in out
+
+    def test_per_step_override_to_the_metered_api_is_still_enforced(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Why the display must not say the limit does not apply."""
+        monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER")
+        config = {"llm": {"provider": "claude-cli", "providers": {"audit": "api"}}}
+        assert "not applicable" not in doctor.check_spend_limits(config).detail
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
+        assert reason is not None and reason.startswith("per-run")
 
     def test_metered_provider_still_shows_the_limits(self) -> None:
         result = doctor.check_spend_limits({"llm": {"provider": "api"}})
         assert "per-run: $10.00 (default)" in result.detail
+
+
+_RUN_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
+_DAY_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_DAY"
+
+
+class TestHintFollowsTheSource:
+    def test_env_sourced_per_run_limit_names_the_variable_not_the_yaml_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(_RUN_ENV, "1")
+        config = {"spend": {"max_usd_per_run": 50}}
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
+        assert reason is not None
+        assert "$25.00/$1.00" in reason
+        assert f"comes from {_RUN_ENV}" in reason
+        assert "overrides `spend.max_usd_per_run`" in reason
+        assert "raise it with `spend.max_usd_per_run`" not in reason
+
+    def test_env_sourced_per_day_limit_names_the_variable_not_the_yaml_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(_DAY_ENV, "1")
+        config = {"spend": {"max_usd_per_run": None, "max_usd_per_day": 50}}
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
+        assert reason is not None and reason.startswith("per-day")
+        assert f"comes from {_DAY_ENV}" in reason
+        assert "overrides `spend.max_usd_per_day`" in reason
+        assert "raise it with `spend.max_usd_per_day`" not in reason
+
+    def test_config_sourced_limit_names_the_yaml_key_first(self) -> None:
+        config = {"spend": {"max_usd_per_run": 1}}
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config=config)
+        assert reason is not None
+        assert "raise it with `spend.max_usd_per_run` in athenaeum.yaml" in reason
+        assert _RUN_ENV in reason and "comes from" not in reason
+
+    def test_drain_budget_stop_says_it_is_the_drains_budget(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(_RUN_ENV, "1.5")
+        monkeypatch.setenv(spend.SPEND_DRAIN_BUDGET_ENV, "1")
+        reason = spend.ceiling_tripped(_usage(5), provider="api", config={})
+        assert reason is not None
+        assert "drain's own budget" in reason
+        assert "--max-usd" in reason
+        assert "spend.max_usd_per_run" not in reason
+
+    def test_drain_marks_its_windows_and_restores_the_environment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from athenaeum import drain
+
+        monkeypatch.delenv(spend.SPEND_DRAIN_BUDGET_ENV, raising=False)
+        seen: list[tuple[str | None, str | None]] = []
+        backlog = iter([5, 5, 0, 0])
+
+        def run_fn(**_kw: object) -> int:
+            seen.append(
+                (os.environ.get(spend.SPEND_DRAIN_BUDGET_ENV), os.environ.get(_RUN_ENV))
+            )
+            return 0
+
+        drain.run_drain(
+            knowledge_root=tmp_path,
+            raw_root=tmp_path / "raw",
+            wiki_root=tmp_path / "wiki",
+            max_usd=7.0,
+            max_files=None,
+            config={},
+            ledger_path=tmp_path / "ledger.jsonl",
+            backlog_fn=lambda _root: next(backlog),
+            run_fn=run_fn,
+        )
+        assert seen and seen[0][0] == "1" and seen[0][1] is not None
+        assert spend.SPEND_DRAIN_BUDGET_ENV not in os.environ
+
+
+class TestWarnOncePerLedger:
+    def test_undecodable_ledger_warns_once_per_process_per_path(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(spend, "_undecodable_ledgers_warned", set())
+        ledger = tmp_path / "spend.jsonl"
+        ledger.write_bytes(b"\xff\xfe\n")
+        with caplog.at_level(logging.WARNING, logger="athenaeum.spend"):
+            for _ in range(200):
+                spend.ceiling_tripped(
+                    _usage(0.1), provider="api", config={}, ledger_path=ledger
+                )
+        warnings = [r for r in caplog.records if "not valid UTF-8" in r.getMessage()]
+        assert len(warnings) == 1
+        other = tmp_path / "other.jsonl"
+        other.write_bytes(b"\xff\n")
+        with caplog.at_level(logging.WARNING, logger="athenaeum.spend"):
+            spend.read_ledger(other)
+        warnings = [r for r in caplog.records if "not valid UTF-8" in r.getMessage()]
+        assert len(warnings) == 2
+
+
+class TestNonFiniteValues:
+    @pytest.mark.parametrize("word", ["inf", "Infinity", "1e999", "-inf", "nan"])
+    def test_env_non_finite_is_malformed_and_falls_through(
+        self, monkeypatch: pytest.MonkeyPatch, word: str
+    ) -> None:
+        monkeypatch.setenv(_RUN_ENV, word)
+        monkeypatch.setenv(_DAY_ENV, word)
+        assert resolve_spend_max_usd_per_run({}) == 10.0
+        assert resolve_spend_max_usd_per_day({}) == 20.0
+        config = {"spend": {"max_usd_per_run": 6, "max_usd_per_day": 8}}
+        assert resolve_spend_max_usd_per_run(config) == 6.0
+        assert resolve_spend_max_usd_per_day(config) == 8.0
+        assert spend_usd_per_run_limit({}).is_default
+
+    @pytest.mark.parametrize("text", [".inf", "-.inf", ".nan", "1e999"])
+    def test_yaml_non_finite_falls_to_the_default_not_to_no_limit(
+        self, tmp_path: Path, text: str
+    ) -> None:
+        (tmp_path / "athenaeum.yaml").write_text(
+            f"spend:\n  max_usd_per_run: {text}\n  max_usd_per_day: {text}\n",
+            encoding="utf-8",
+        )
+        config = load_config(tmp_path)
+        assert resolve_spend_max_usd_per_run(config) == 10.0
+        assert resolve_spend_max_usd_per_day(config) == 20.0
+
+    def test_documented_spellings_still_disable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(_RUN_ENV, "null")
+        assert resolve_spend_max_usd_per_run({}) is None
+        assert resolve_spend_max_usd_per_day({"spend": {"max_usd_per_day": None}}) is None
+
+
+class TestDrainStopNoteGuard:
+    def test_garbage_ledger_cost_does_not_make_run_drain_raise(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from datetime import datetime, timezone
+
+        from athenaeum import drain
+
+        ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        ledger = tmp_path / "ledger.jsonl"
+        ledger.write_text(
+            f'{{"ts": "{ts}", "provider": "anthropic", "estimated_cost_usd": "abc"}}\n',
+            encoding="utf-8",
+        )
+        with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            rc = drain.run_drain(
+                knowledge_root=tmp_path,
+                raw_root=tmp_path / "raw",
+                wiki_root=tmp_path / "wiki",
+                max_usd=1000.0,
+                max_files=None,
+                config={},
+                ledger_path=ledger,
+                backlog_fn=lambda _root: 5,
+                run_fn=lambda **_kw: 0,
+            )
+        assert rc == 1
+        assert "Inspect wiki/_deferred_work.md" in " ".join(
+            r.getMessage() for r in caplog.records
+        )

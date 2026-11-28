@@ -4676,7 +4676,10 @@ def _resolve_spend_usd_limit(
     if raw_env is not None and raw_env.strip().lower() in _SPEND_NO_LIMIT_WORDS:
         return SpendLimit(None, SPEND_SOURCE_NONE)
     value = _env_number(env_var, float)
-    if value is not None and value > 0:
+    # ``inf`` / ``1e999`` parse as floats but are not limits: reading them as
+    # "no limit" would add undocumented spellings, so they fall through like
+    # any malformed value (``nan`` already does, since it is not above zero).
+    if value is not None and math.isfinite(value) and value > 0:
         return SpendLimit(value, SPEND_SOURCE_ENV)
 
     cfg = config.get("spend") if isinstance(config, dict) else None
@@ -4688,9 +4691,12 @@ def _resolve_spend_usd_limit(
             value = float(raw)
         except (TypeError, ValueError):
             return SpendLimit(None, SPEND_SOURCE_NONE)
-        if value > 0:
-            return SpendLimit(value, SPEND_SOURCE_CONFIG)
-        return SpendLimit(None, SPEND_SOURCE_NONE)
+        if math.isfinite(value):
+            if value > 0:
+                return SpendLimit(value, SPEND_SOURCE_CONFIG)
+            return SpendLimit(None, SPEND_SOURCE_NONE)
+        # A non-finite value (``.inf``, ``.nan``) is malformed, not "no limit":
+        # fall through to the default. Only ``null`` / ``none`` disable.
 
     if needs_ledger and not resolve_spend_ledger_enabled(config):
         return SpendLimit(None, SPEND_SOURCE_SKIPPED)
@@ -4727,16 +4733,29 @@ _SPEND_SHIPPED_DEFAULTS = {
 }
 
 
+#: Qualifier ``doctor`` / ``status`` add when the GLOBAL provider is not
+#: metered per call. The limit is still in force for a per-step provider
+#: override to the metered API and for ``athenaeum drain``, so the value is
+#: always printed (athenaeum#3372); this only says where it bites.
+SPEND_NON_METERED_QUALIFIER = (
+    "applies to metered API calls, which this configuration makes only for "
+    "per-step overrides and drain"
+)
+
+#: Set (to ``1``) in the environment by ``athenaeum drain`` while a window runs,
+#: so a stop caused by the drain's own per-window budget (which the drain writes
+#: into the per-run limit variable) is not blamed on a config key.
+SPEND_DRAIN_BUDGET_ENV = "ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE"
+
+
 def format_spend_limit(
-    label: str, limit: SpendLimit, *, applies: bool = True
+    label: str, limit: SpendLimit, *, metered: bool = True
 ) -> str:
     """One human line for a dollar limit in force, shared by ``doctor`` and ``status``.
 
     Says whether the value is the shipped default, so the operator can tell a
     limit they chose from one they inherited (issue athenaeum#3372).
     """
-    if not applies:
-        return f"{label}: not applicable (provider is not metered per call)"
     if limit.source == SPEND_SOURCE_SKIPPED:
         return f"{label}: no limit (default skipped: the spend ledger is off)"
     if limit.value is None:
@@ -4751,6 +4770,8 @@ def format_spend_limit(
         # The ``init`` template writes the shipped values, so a fresh config
         # holds exactly the default: say so rather than hiding it as "custom".
         origin = f"default value, {origin}"
+    if not metered:
+        origin = f"{origin}; {SPEND_NON_METERED_QUALIFIER}"
     return f"{label}: ${limit.value:.2f} ({origin})"
 
 

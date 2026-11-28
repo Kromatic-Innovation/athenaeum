@@ -130,6 +130,8 @@ from typing import TYPE_CHECKING, Any
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
+    SPEND_DRAIN_BUDGET_ENV,
+    SPEND_SOURCE_ENV,
     SPEND_SOURCE_SKIPPED,
     SpendLimit,
     resolve_cache_dir,
@@ -1001,6 +1003,23 @@ def _parse_ts(raw: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+_undecodable_ledgers_warned: set[str] = set()
+
+
+def _warn_undecodable_ledger_once(ledger_path: Path, reason: str) -> None:
+    """Warn once per process per ledger path (the check reads it many times)."""
+    key = str(ledger_path)
+    if key in _undecodable_ledgers_warned:
+        return
+    _undecodable_ledgers_warned.add(key)
+    log.warning(
+        "spend ledger %s holds bytes that are not valid UTF-8 (%s); "
+        "skipping the unreadable parts",
+        ledger_path,
+        reason,
+    )
+
+
 def read_ledger(
     ledger_path: Path,
     *,
@@ -1028,12 +1047,7 @@ def read_ledger(
         # be read, warn once. A ledger problem must never crash the ceiling
         # check that reads it (issue athenaeum#3372: that check now runs on
         # every default install).
-        log.warning(
-            "spend ledger %s holds bytes that are not valid UTF-8 (%s); "
-            "skipping the unreadable parts",
-            ledger_path,
-            exc.reason,
-        )
+        _warn_undecodable_ledger_once(ledger_path, exc.reason)
         raw_text = raw_bytes.decode("utf-8", errors="replace")
     for line in raw_text.splitlines():
         line = line.strip()
@@ -2029,20 +2043,46 @@ def ceiling_tripped(
 def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
     """Suffix for a dollar-limit trip message (issue athenaeum#3372).
 
-    EVERY trip names the config key, the environment variable, and how to
-    raise or turn the limit off, because a fresh ``init`` install holds the
-    shipped values as explicit keys and would otherwise see a bare ceiling
-    message. The sentence saying it was the shipped default is added only for a
-    true default (key absent).
+    EVERY trip names what to change, and the text follows where the limit in
+    force came from, so the advice always works: an environment-sourced limit
+    names the variable and says the yaml key is overridden while it is set; a
+    config-sourced one names the key first; a true default (key absent) says
+    so. A per-run limit that is the drain's own per-window budget says that
+    instead of naming a config key.
     """
-    how = (
-        f"raise it with `spend.{key}` in athenaeum.yaml (or {env_var}), "
-        f"or set it to null (the word none or null in the environment "
-        f"variable) for no limit"
+    off = (
+        "set it to null (the word none or null in the environment variable) "
+        "for no limit"
     )
+    if (
+        limit.source == SPEND_SOURCE_ENV
+        and env_var == _PER_RUN_ENV
+        and os.environ.get(SPEND_DRAIN_BUDGET_ENV)
+    ):
+        return (
+            "; this limit is the drain's own budget for this window (the "
+            "`athenaeum drain --max-usd` figure minus what earlier windows "
+            "spent), not a config key. Raise --max-usd to give the drain more"
+        )
+    if limit.source == SPEND_SOURCE_ENV:
+        return (
+            f"; this limit comes from {env_var}, which overrides "
+            f"`spend.{key}` in athenaeum.yaml while it is set. Raise it by "
+            f"changing {env_var}, or set that variable to none or null for no limit"
+        )
     if limit.is_default:
-        return f"; this is the default limit, not one you set. {how[0].upper()}{how[1:]}"
-    return f"; {how}"
+        return (
+            f"; this is the default limit, not one you set. Raise it with "
+            f"`spend.{key}` in athenaeum.yaml (or {env_var}, which overrides "
+            f"the key), or {off}"
+        )
+    return (
+        f"; raise it with `spend.{key}` in athenaeum.yaml (or {env_var}, which "
+        f"overrides the key), or {off}"
+    )
+
+
+_PER_RUN_ENV = "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
 
 
 _default_notice_emitted = False
@@ -2077,7 +2117,8 @@ def default_spend_limit_notice(
         line += (
             f"{' ' if line else ''}The per-day default of "
             f"${DEFAULT_SPEND_MAX_USD_PER_DAY:.2f} was skipped because the spend "
-            "ledger is off (spend.ledger_enabled); a per-day limit needs it."
+            "ledger is off (spend.ledger_enabled). A per-day value you set is "
+            "still enforced, against whatever the ledger can report."
         )
     return line
 
