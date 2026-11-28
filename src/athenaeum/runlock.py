@@ -206,6 +206,7 @@ import logging
 import socket
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -278,7 +279,8 @@ class LockHeld(RuntimeError):
         self.holder = holder or {}
         super().__init__(self._render())
 
-    def _render(self) -> str:
+    def holder_summary(self) -> str:
+        """Who holds the lock: PID, command, label, host, ages, liveness."""
         pid = self.holder.get("pid")
         host = self.holder.get("host")
         ts = self.holder.get("timestamp")
@@ -286,6 +288,14 @@ class LockHeld(RuntimeError):
         parts = []
         if pid:
             parts.append(f"PID {pid}")
+        # athenaeum#3362: name WHAT holds the lock. Lockfiles written before
+        # this field existed simply omit it.
+        command = self.holder.get("command")
+        label = self.holder.get("label")
+        if command:
+            parts.append(f"command `{command}`")
+        if label:
+            parts.append(f"label {label}")
         if host:
             parts.append(f"host {host}")
         acquired_age = _age_str(ts)
@@ -301,7 +311,10 @@ class LockHeld(RuntimeError):
         liveness = _liveness_str(self.holder)
         if liveness:
             parts.append(liveness)
-        who = ", ".join(parts) if parts else "another athenaeum process"
+        return ", ".join(parts) if parts else "another athenaeum process"
+
+    def _render(self) -> str:
+        who = self.holder_summary()
         return (
             f"another athenaeum run holds the lock ({who}); "
             f"lockfile: {self.lockfile}. Holder bumps heartbeat every "
@@ -415,7 +428,13 @@ class RunLock:
         break_stale_after: float | None = None,
         warn_stale_after: float | None = None,
         heartbeat_interval: float | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
+        # ``sleep`` / ``monotonic`` are injectable so a ``--wait`` test runs
+        # without real waiting (athenaeum#3362).
+        self._sleep = sleep
+        self._monotonic = monotonic
         self.knowledge_root = Path(knowledge_root)
         self.lockfile = self.knowledge_root / LOCKFILE_NAME
         self.wait = max(0.0, float(wait))
@@ -543,9 +562,14 @@ class RunLock:
             raise LockHeld(self.lockfile, read_holder(self.lockfile))
 
         if self.wait > 0:
-            deadline = time.monotonic() + self.wait
-            while time.monotonic() < deadline:
-                time.sleep(_POLL_INTERVAL)
+            deadline = self._monotonic() + self.wait
+            log.warning(
+                "runlock: lock is held (%s); waiting up to %.0fs for it",
+                LockHeld(self.lockfile, read_holder(self.lockfile)).holder_summary(),
+                self.wait,
+            )
+            while self._monotonic() < deadline:
+                self._sleep(_POLL_INTERVAL)
                 # Issue athenaeum#526 (M6): each poll's ``_attempt`` opens a
                 # FRESH fd and verifies the inode it flocked is still the one
                 # currently at the lock path (FileLease.__enter__ does this

@@ -343,12 +343,9 @@ class TestRunLockHeartbeatTimerThread:
                     if holder is None:
                         continue
                     saw_a_read = True
-                    assert set(holder.keys()) == {
-                        "pid",
-                        "timestamp",
-                        "host",
-                        "heartbeat",
-                    }
+                    # athenaeum#3362 added the holder's command (and label when set).
+                    required = {"pid", "timestamp", "host", "heartbeat"}
+                    assert required <= set(holder.keys()) <= required | {"command", "label"}
                     assert holder["pid"] == str(os.getpid())
                 assert saw_a_read
             finally:

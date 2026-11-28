@@ -69,6 +69,7 @@ import sys
 
 from athenaeum._cli_shared import (
     EXIT_LOCK_HELD,  # noqa: F401 — re-exported for `from athenaeum.cli import EXIT_LOCK_HELD`
+    lock_held_exit,
 )
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
@@ -651,8 +652,13 @@ def main(argv: list[str] | None = None) -> int:
         # athenaeum#3170: a sensitive read on undeclared vault data raises a
         # typed error; print it as a refusal instead of a traceback. Imported
         # here so the version/help paths pay nothing for it.
+        from athenaeum.runlock import LockHeld
         from athenaeum.storage import UndeclaredVaultDataError
 
+        # athenaeum#3362: a lock refusal that no handler caught still exits
+        # 75 (retry later), never a traceback with exit 1.
+        if isinstance(exc, LockHeld):
+            return lock_held_exit(exc)
         if not isinstance(exc, UndeclaredVaultDataError):
             raise
         print(f"error: {exc}", file=sys.stderr)

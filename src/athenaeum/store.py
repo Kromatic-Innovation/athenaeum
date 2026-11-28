@@ -109,6 +109,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -455,6 +456,48 @@ def lease_holds_current_inode(fd: int, lockfile: Path) -> bool:
         return False
 
 
+#: Longest holder command recorded in a lockfile (athenaeum#3362).
+_HOLDER_COMMAND_MAX = 120
+
+
+def holder_command(argv: list[str] | None = None) -> str:
+    """One-line, secret-free description of the process taking a lock.
+
+    Records the program name, the leading subcommand words and the flag NAMES
+    (never a flag's value or a trailing positional argument, which could carry
+    a path or a credential), truncated to :data:`_HOLDER_COMMAND_MAX`. Lets a
+    refused waiter say what holds the lock, not just which PID (athenaeum#3362).
+    """
+    args = list(sys.argv if argv is None else argv)
+    if not args:
+        return ""
+    parts = [os.path.basename(args[0]) or args[0]]
+    seen_flag = False
+    for token in args[1:]:
+        if token.startswith("-"):
+            seen_flag = True
+            parts.append(token.split("=", 1)[0])
+        elif not seen_flag:
+            parts.append(token)
+    text = " ".join(parts).replace("\n", " ").replace("\r", " ")
+    if len(text) > _HOLDER_COMMAND_MAX:
+        text = text[: _HOLDER_COMMAND_MAX - 3] + "..."
+    return text
+
+
+def _holder_lines() -> str:
+    """The ``command:`` / ``label:`` lockfile lines (athenaeum#3362).
+
+    ``label`` is the caller label already used to attribute a run
+    (``ATHENAEUM_RUN_TYPE``), omitted when unset.
+    """
+    lines = f"command: {holder_command()}\n"
+    label = " ".join(os.environ.get("ATHENAEUM_RUN_TYPE", "").split())[:60]
+    if label:
+        lines += f"label: {label}\n"
+    return lines
+
+
 def lease_write_metadata(fd: int) -> str:
     """Truncate *fd* and write this holder's diagnostics. Returns the ISO-8601
     acquire timestamp written (also the ``timestamp:`` line's value)."""
@@ -463,7 +506,7 @@ def lease_write_metadata(fd: int) -> str:
         f"pid: {os.getpid()}\n"
         f"timestamp: {now_iso}\n"
         f"host: {socket.gethostname()}\n"
-        f"heartbeat: {now_iso}\n"
+        f"heartbeat: {now_iso}\n" + _holder_lines()
     )
     os.lseek(fd, 0, os.SEEK_SET)
     os.ftruncate(fd, 0)
@@ -514,7 +557,7 @@ def lease_refresh_heartbeat(fd: int, acquired_at: str) -> None:
         f"pid: {os.getpid()}\n"
         f"timestamp: {acquired_at}\n"
         f"host: {socket.gethostname()}\n"
-        f"heartbeat: {now_iso}\n"
+        f"heartbeat: {now_iso}\n" + _holder_lines()
     )
     data = payload.encode("utf-8")
     os.lseek(fd, 0, os.SEEK_SET)

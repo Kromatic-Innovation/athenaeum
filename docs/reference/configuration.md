@@ -1932,7 +1932,10 @@ librarian:
 ```
 
 Precedence: ``ATHENAEUM_LOCK_TIMEOUT`` env, then ``librarian.lock_timeout``
-yaml, then ``0`` (fail-fast). The per-command ``--wait`` flag overrides this.
+yaml, then the command's own default (``0``, fail-fast, except for
+``athenaeum run``, which waits 3600 seconds). An explicit
+``0`` in env or yaml is honoured as fail-fast. The per-command ``--wait``
+flag overrides this.
 No seed in ``_DEFAULTS`` so the code default stays reachable. ``bool``
 and non-numeric / negative values fall through to 0.0.
 
@@ -6643,7 +6646,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RULE_PROPOSALS_MAX_TOKENS` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_THINKING` | `src/athenaeum/rule_proposals.py` |
-| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py` |
+| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/store.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |

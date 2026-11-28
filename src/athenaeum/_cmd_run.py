@@ -23,6 +23,13 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.logconf import configure_logging
 
+#: How long a real ``athenaeum run`` waits for a live holder of the run lock
+#: before exiting 75 (EXIT_LOCK_HELD) when neither ``--wait``, the
+#: ``ATHENAEUM_LOCK_TIMEOUT`` env var nor ``librarian.lock_timeout`` says
+#: (athenaeum#3362). One hour covers the longest triggered compile seen
+#: holding the lock; a waiter never breaks a live lock.
+RUN_DEFAULT_LOCK_WAIT_SECONDS = 3600.0
+
 
 def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``athenaeum run`` and its flags on *subparsers*."""
@@ -216,7 +223,11 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         "easier for an external cron/launchd invocation to set; pass "
         "'librarian-nightly' for that case.",
     )
-    _add_lock_args(run_parser)
+    _add_lock_args(
+        run_parser,
+        default_wait_help=f"{RUN_DEFAULT_LOCK_WAIT_SECONDS:.0f} (a real run waits for "
+        "a live holder; --dry-run takes no lock). Exit 75 when still held",
+    )
     run_parser.set_defaults(func=cmd_run)
 
 
@@ -317,7 +328,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     from athenaeum.config import load_config
 
-    lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+    lock = _acquire_or_exit(
+        knowledge_root,
+        args,
+        load_config(knowledge_root),
+        default_wait=RUN_DEFAULT_LOCK_WAIT_SECONDS,
+    )
     if isinstance(lock, int):
         return lock
     try:
