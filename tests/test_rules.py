@@ -1460,8 +1460,8 @@ class TestPhaseWiring:
         import athenaeum.librarian as librarian_mod
 
         source = inspect.getsource(librarian_mod.run)
-        shape_idx = source.index("_run_shape_rule_phase(ctx)")
-        corrections_idx = source.index("_run_correction_phase(ctx)")
+        shape_idx = source.index("_run_shape_rule_phase")
+        corrections_idx = source.index("_run_correction_phase")
         assert shape_idx < corrections_idx
 
     def test_shape_rule_phase_makes_zero_llm_calls(self, tmp_path: Path) -> None:

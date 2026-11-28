@@ -140,7 +140,10 @@ calls into this module only via its own deferred import (a one-way edge).
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import sqlite3
+import struct
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -280,6 +283,65 @@ _WIKI_FALLBACK_WARNED = False
 # detail of the chunking strategy, not a tunable policy like
 # ``cluster_threshold``.
 _CHUNK_CHARS = 900
+
+#: Issue athenaeum#3399: machine-local cache of each page's pooled embedding.
+#: Lives in the resolved cache dir beside the other index caches (never in the
+#: knowledge repo). Bump :data:`_EMBED_CACHE_SCHEMA` to invalidate every entry
+#: when the pooling or storage format changes.
+WIKI_EMBED_CACHE_NAME = "wiki-dedupe-embeddings.sqlite"
+_EMBED_CACHE_SCHEMA = "v1"
+
+
+def _default_embedder_id(provider: Any) -> str:
+    """Identity of the embedder behind *provider*, for the cache key.
+
+    The real default is the chromadb ONNX MiniLM function, identified by the
+    installed chromadb version (a model swap ships with a version bump). An
+    injected provider is identified by its qualified name; a caller that needs
+    something finer passes ``embedder_id`` explicitly.
+    """
+    if provider is embed_texts:
+        try:
+            from importlib.metadata import version
+
+            return f"chromadb-default:{version('chromadb')}"
+        except Exception:  # noqa: BLE001 - metadata lookup is best-effort
+            return "chromadb-default:unknown"
+    mod = getattr(provider, "__module__", "?")
+    qual = getattr(provider, "__qualname__", type(provider).__qualname__)
+    return f"{mod}.{qual}"
+
+
+def _page_embed_key(text: str, embedder_id: str, chunk_chars: int) -> str:
+    """Cache key: a hash of exactly the text embedded, the embedder and the
+    chunking parameters, so changing any of them invalidates cleanly."""
+    h = hashlib.sha256()
+    for part in (_EMBED_CACHE_SCHEMA, embedder_id, str(chunk_chars), text):
+        h.update(part.encode("utf-8", errors="surrogatepass"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _open_embed_cache(cache_dir: Path) -> sqlite3.Connection | None:
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(cache_dir / WIKI_EMBED_CACHE_NAME, timeout=30)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS page_vec "
+            "(path TEXT PRIMARY KEY, key TEXT NOT NULL, vec BLOB NOT NULL)"
+        )
+        return conn
+    except (sqlite3.Error, OSError) as exc:
+        log.warning("wiki-dedupe embedding cache unavailable (%s); embedding all", exc)
+        return None
+
+
+def _pack_vec(vec: Sequence[float]) -> bytes:
+    return struct.pack(f"<{len(vec)}d", *vec)
+
+
+def _unpack_vec(blob: bytes) -> list[float]:
+    return list(struct.unpack(f"<{len(blob) // 8}d", blob))
 
 
 def _chunk_page_text(text: str, *, chunk_chars: int = _CHUNK_CHARS) -> list[str]:
@@ -445,6 +507,8 @@ def _resolve_wiki_embeddings(
     files: Sequence[AutoMemoryFile],
     *,
     embedding_provider: EmbeddingProvider | None,
+    cache_dir: Path | None = None,
+    embedder_id: str | None = None,
 ) -> tuple[dict[str, list[float]], dict[str, str]]:
     """Embed candidate page bodies, falling back to the hashing trick.
 
@@ -489,33 +553,82 @@ def _resolve_wiki_embeddings(
     issue: 16,083/16,083 production wiki suppressions were already
     ``chromadb-default``, never ``fallback-hashing``), so chunking it would
     add cost with no defect to fix.
+
+    Issue athenaeum#3399: when *cache_dir* is given, each page's pooled vector
+    is cached there (``WIKI_EMBED_CACHE_NAME``), keyed on a hash of the exact
+    embedded text plus *embedder_id* (default: derived from the provider) and
+    the chunking parameters; only cache misses reach the provider, entries for
+    pages no longer present are evicted, and fallback vectors are never cached.
+    Vectors are stored as float64, so a cache hit is bit-identical to a fresh
+    embed and the clusters are unchanged.
     """
     if not files:
         return {}, {}
     provider = embedding_provider or embed_texts
 
-    chunk_lists = [_chunk_page_text(am.content) for am in files]
+    # Issue athenaeum#3399: a page whose embedded text is unchanged since an
+    # earlier run is served from the machine-local cache and is neither
+    # re-chunked nor re-embedded. ``cache_dir=None`` (every caller that does not
+    # opt in, and the whole existing test-suite) skips the cache entirely.
+    conn = _open_embed_cache(cache_dir) if cache_dir is not None else None
+    ident = embedder_id or _default_embedder_id(provider)
+    keys = {str(am.path): _page_embed_key(am.content, ident, _CHUNK_CHARS) for am in files}
+    cached: dict[str, list[float]] = {}
+    if conn is not None:
+        try:
+            for path, key, blob in conn.execute("SELECT path, key, vec FROM page_vec"):
+                if keys.get(path) == key:
+                    cached[path] = _unpack_vec(blob)
+        except (sqlite3.Error, struct.error) as exc:
+            log.warning("wiki-dedupe embedding cache unreadable (%s); embedding all", exc)
+            cached = {}
+
+    misses = [am for am in files if str(am.path) not in cached]
+    chunk_lists = [_chunk_page_text(am.content) for am in misses]
     flat_chunks = [chunk for chunks in chunk_lists for chunk in chunks]
-    vectors = provider(flat_chunks)
+    vectors = provider(flat_chunks) if flat_chunks else []
     if vectors is None or len(vectors) != len(flat_chunks):
         # Issue athenaeum#1032: one-time WARNING — this fallback used to engage with
         # no log call at all, so athenaeum#1005's over-cluster diagnosis had no way to
         # tell from run artifacts whether the hashing-trick embedder (rather
         # than real MiniLM vectors) produced a cluster's similarity scores.
         _warn_wiki_fallback_engaged_once(len(files))
+        if conn is not None:
+            conn.close()
+        # Fallback vectors are NEVER written to the cache (athenaeum#3399): a
+        # later run with a working embedder must not be served hashing vectors.
         fallback = _fallback_embeddings(files)
         sources = {str(am.path): EMBEDDER_FALLBACK_HASHING for am in files}
         return fallback, sources
 
-    embeddings: dict[str, list[float]] = {}
+    fresh: dict[str, list[float]] = {}
     offset = 0
-    for am, chunks in zip(files, chunk_lists):
+    for am, chunks in zip(misses, chunk_lists):
         n_chunks = len(chunks)
-        chunk_vectors = [
-            list(map(float, vec)) for vec in vectors[offset : offset + n_chunks]
-        ]
+        chunk_vectors = [list(map(float, vec)) for vec in vectors[offset : offset + n_chunks]]
         offset += n_chunks
-        embeddings[str(am.path)] = mean_pool(chunk_vectors)
+        fresh[str(am.path)] = mean_pool(chunk_vectors)
+
+    if conn is not None:
+        try:
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO page_vec (path, key, vec) VALUES (?, ?, ?)",
+                    [(p, keys[p], _pack_vec(v)) for p, v in fresh.items()],
+                )
+                # Evict entries for pages that no longer exist.
+                stale = [
+                    (row[0],)
+                    for row in conn.execute("SELECT path FROM page_vec")
+                    if row[0] not in keys
+                ]
+                conn.executemany("DELETE FROM page_vec WHERE path = ?", stale)
+        except sqlite3.Error as exc:
+            log.warning("wiki-dedupe embedding cache write failed (%s)", exc)
+        finally:
+            conn.close()
+
+    embeddings = {p: (cached[p] if p in cached else fresh[p]) for p in keys}
     sources = {str(am.path): EMBEDDER_CHROMADB_DEFAULT for am in files}
     return embeddings, sources
 
@@ -542,6 +655,7 @@ def find_wiki_page_clusters(
     embedding_provider: EmbeddingProvider | None = None,
     config: dict[str, Any] | None = None,
     out_embeddings: dict[str, list[float]] | None = None,
+    cache_dir: Path | None = None,
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
 
@@ -566,7 +680,7 @@ def find_wiki_page_clusters(
         return []
 
     embeddings, embedder_sources = _resolve_wiki_embeddings(
-        files, embedding_provider=embedding_provider
+        files, embedding_provider=embedding_provider, cache_dir=cache_dir
     )
     if out_embeddings is not None:
         out_embeddings.update(embeddings)
@@ -797,6 +911,7 @@ def propose_wiki_page_merges(
     max_api_calls: int | None = None,
     deadline: float | None = None,
     out_stop: dict[str, Any] | None = None,
+    cache_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Compare candidate duplicate wiki pages via the five-verdict comparator.
 
@@ -869,6 +984,9 @@ def propose_wiki_page_merges(
             UNTOUCHED on the three paths that never enter the loop
             (comparator disabled, no ``wiki/``, no lock on a non-dry run),
             so a default run's rendered summary line is unchanged.
+        cache_dir: Optional cache directory (issue athenaeum#3399) holding the
+            per-page embedding cache; ``None`` (the default) embeds every page
+            every call, as before.
 
     Stopping early is RESUMABLE and decides nothing by force (issue
     athenaeum#2132 AC1): the pairs not reached are simply not examined this
@@ -931,6 +1049,7 @@ def propose_wiki_page_merges(
         embedding_provider=embedding_provider,
         config=resolved_config,
         out_embeddings=pair_embeddings,
+        cache_dir=cache_dir,
     )
 
     # Issue athenaeum#2132 (AC2): the denominator for ``pairs_remaining``, and

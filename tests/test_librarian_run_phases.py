@@ -167,6 +167,7 @@ class TestRunContext:
         ctx.processed_count = 5
         ctx.export_run_stats()
         assert stats == {
+            "phase_durations": {},
             "beyond_window": 3,
             "deferred_refs": ["a.md", "b.md"],
             "failed_files": ["c.md"],

@@ -93,7 +93,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 from athenaeum import (
     batch_state,
@@ -6262,6 +6262,10 @@ class RunContext:
 
     # --- per-phase profiling / summary state ------------------------------
     run_profile: list[tuple[str, float, dict]] = field(default_factory=list)
+    #: Issue athenaeum#3399: ``{phase: {"wall_s", "cpu_s"}}`` for every librarian
+    #: phase :func:`_timed_phase` wrapped, in execution order. Exported through
+    #: ``out_run_stats["phase_durations"]`` and the ingest JSON summary line.
+    phase_durations: dict[str, dict[str, float]] = field(default_factory=dict)
     summary_emitted: bool = False
     # athenaeum#3178: the screening phase's report (``None`` until it ran).
     raw_screen: "raw_screening.RawScreenReport | None" = None
@@ -6722,6 +6726,9 @@ class RunContext:
 
     def export_run_stats(self) -> None:
         if self.out_run_stats is not None:
+            self.out_run_stats["phase_durations"] = {
+                k: dict(v) for k, v in self.phase_durations.items()
+            }
             self.out_run_stats["beyond_window"] = self.beyond_window
             self.out_run_stats["deferred_refs"] = list(self.deferred_refs)
             self.out_run_stats["failed_files"] = list(self.failed_files)
@@ -9449,6 +9456,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 max_api_calls=ctx.max_api_calls,
                 deadline=ctx.run_deadline,
                 out_stop=_wiki_dedup_stop,
+                cache_dir=_resolve_cache_dir(None),
             )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -13214,6 +13222,30 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     return 0
 
 
+_T = TypeVar("_T")
+
+
+def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
+    """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
+
+    One INFO line when the phase ends (``phase <name> done: wall=..s cpu=..s``)
+    and an entry in :attr:`RunContext.phase_durations`. CPU is the process-wide
+    ``time.process_time`` delta, so threads (tokenizers, ONNX) count: a phase
+    whose cpu is several times its wall is spending on multiple cores. Recorded
+    in a ``finally`` so a phase that raises or returns an early exit code is
+    still attributed. Never changes what ``fn`` returns or raises.
+    """
+    wall0 = time.monotonic()
+    cpu0 = time.process_time()
+    try:
+        return fn(ctx)
+    finally:
+        wall = time.monotonic() - wall0
+        cpu = time.process_time() - cpu0
+        ctx.phase_durations[name] = {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
+        log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
+
+
 def run(
     raw_root: Path = DEFAULT_RAW_ROOT,
     wiki_root: Path = DEFAULT_WIKI_ROOT,
@@ -13527,7 +13559,7 @@ def run(
 
     # Phase: git precondition + config resolution (provider, budgets,
     # retire/push/pull opt-ins) — any failure here is a clean run failure.
-    _rc = _run_preconditions(ctx)
+    _rc = _timed_phase(ctx, "preconditions", _run_preconditions)
     if _rc is not None:
         return _rc
     _rc = _resolve_run_config(ctx)
@@ -13535,7 +13567,7 @@ def run(
         return _rc
 
     # Phase: pre-run git VCS I/O (optional pull, HEAD capture).
-    _run_git_vcs_io(ctx)
+    _timed_phase(ctx, "git_vcs_io", _run_git_vcs_io)
 
     # Phase: build the shared LLM client, seed `usage`, arm the run-level
     # wall-clock deadline.
@@ -13548,7 +13580,7 @@ def run(
     # visible to the correction phase's OWN fresh raw_root walk later in
     # THIS SAME RUN -- see `_run_shape_rule_phase`'s docstring.
     if not targeted:
-        _run_shape_rule_phase(ctx)
+        _timed_phase(ctx, "shape_rule", _run_shape_rule_phase)
 
     # Phase: unrecognised-raw-intake audit (issue athenaeum#836) -- deterministic,
     # LLM-free, unbudgeted (see `_run_intake_audit_phase`'s docstring for
@@ -13558,7 +13590,7 @@ def run(
     # since none of them can affect which raw files are UNRECOGNISED (they
     # only ever act on files those phases' OWN discovery already claims).
     if not targeted:
-        _run_intake_audit_phase(ctx)
+        _timed_phase(ctx, "intake_audit", _run_intake_audit_phase)
 
     # Phase: configurable raw-intake size ceilings, per-file and per-source
     # aggregate (issue athenaeum#1269) -- deterministic, LLM-free, unbudgeted,
@@ -13567,19 +13599,19 @@ def run(
     # never blocks intake, moves a file, or writes an exempt row (see
     # `_run_raw_retention_phase`'s docstring).
     if not targeted:
-        _run_raw_retention_phase(ctx)
+        _timed_phase(ctx, "raw_retention", _run_raw_retention_phase)
 
     # Phase: field-correction fast path (issue athenaeum#797) -- deterministic,
     # LLM-free, own runtime share. Ordered here (after the deadline is armed,
     # before the entity tier phase) per docs/design/field-corrections.md §10.1 so an
     # entity-phase overrun never starves this cheap path.
     if not targeted:
-        _run_correction_phase(ctx)
+        _timed_phase(ctx, "correction", _run_correction_phase)
 
     # Phase: a store's raw intake on this install (athenaeum#3000) -- deterministic,
     # LLM-free; the discovery that feeds classify skips raw/_stores/.
     if not targeted:
-        _run_store_intake_phase(ctx)
+        _timed_phase(ctx, "store_intake", _run_store_intake_phase)
 
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
     # phase below (`_run_entity_tier_phase`), not as its own standalone
@@ -13592,24 +13624,24 @@ def run(
     # (deterministic/zero-cost, never folded into the expensive vector/LLM
     # dedup pass; see _run_name_collision_phase's docstring).
     if not targeted:
-        _run_name_collision_phase(ctx)
+        _timed_phase(ctx, "name_collision", _run_name_collision_phase)
 
     # Phase: athenaeum#1577 qualified-name entity-split scan. Runs right after
     # its exact-match sibling and before the expensive dedup pass, for the
     # reasons in _run_qualified_name_phase's docstring.
     if not targeted:
-        _run_qualified_name_phase(ctx)
+        _timed_phase(ctx, "qualified_name", _run_qualified_name_phase)
 
     # Phase: athenaeum#290 wiki-page dedup pass (independent of the C1-C4 auto-memory
     # pipeline; runs on every mode) + the deadline check right after it.
     if not targeted:
-        _rc = _run_wiki_dedup_phase(ctx)
+        _rc = _timed_phase(ctx, "wiki_dedup", _run_wiki_dedup_phase)
         if _rc is not None:
             return _rc
 
     if merge_only:
         # merge_only short-circuits the rest of the pipeline entirely.
-        return _run_merge_only_phase(ctx)
+        return _timed_phase(ctx, "merge_only", _run_merge_only_phase)
 
     # Issue athenaeum#461: shared state hoisted above BOTH the entity phase and the
     # auto-memory block. Safe defaults so the finalize return-code logic
@@ -13622,20 +13654,20 @@ def run(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
-    _run_entity_tier_phase(ctx)
+    _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
     # detect, retire, athenaeum#188 reresolve) — skipped entirely if the entity loop
     # already tripped the wall-clock deadline.
     if not ctx.deadline_tripped and not targeted:
-        _rc = _run_auto_memory_phase(ctx)
+        _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
 
     if targeted:
         # Issue athenaeum#3223: nothing after the entity loop touches files the
         # caller did not name; go straight to finalize (spend ledger, exit codes).
-        return _run_finalize_phase(ctx)
+        return _timed_phase(ctx, "finalize", _run_finalize_phase)
 
     if cluster_only:
         # Same contract as the merge-only early return above: a clean
@@ -13664,7 +13696,7 @@ def run(
     # than alongside the deterministic shape-rules/corrections/intake-audit
     # phases earlier in the run — see `_run_rule_proposal_phase`'s docstring
     # for the full ordering + deadline rationale.
-    _run_rule_proposal_phase(ctx)
+    _timed_phase(ctx, "rule_proposal", _run_rule_proposal_phase)
 
     # Phase: bounded nightly stale-page re-audit drain (issue athenaeum#1630) —
     # config-gated OFF by default (`audit.nightly_max_pages` unset), same
@@ -13673,7 +13705,7 @@ def run(
     # opt-in, unattended LLM-spend phases that must run LAST, after
     # entity/auto-memory have already spent whatever `ctx.run_deadline`
     # allowed — see `_run_audit_nightly_drain_phase`'s own docstring.
-    _run_audit_nightly_drain_phase(ctx)
+    _timed_phase(ctx, "audit_nightly_drain", _run_audit_nightly_drain_phase)
 
     # Phase: the nightly page-recompile pass (issue athenaeum#2547, and
     # issue athenaeum#2549 for the auto-apply its default mode now does) —
@@ -13687,7 +13719,7 @@ def run(
     # and is not reached by a merge_only/cluster_only run — see
     # `_run_page_recompile_phase`'s own docstring for the full ordering,
     # deadline and no-reserved-share rationale.
-    _run_page_recompile_phase(ctx)
+    _timed_phase(ctx, "page_recompile", _run_page_recompile_phase)
 
     # Phase: self-tuning loop mining + dimension-proposal drafting (issue
     # athenaeum#2020) — config-gated OFF by default
@@ -13697,7 +13729,7 @@ def run(
     # are opt-in phases that must run LAST, after entity/auto-memory have
     # already spent whatever `ctx.run_deadline` allowed — see
     # `_run_signal_mining_phase`'s own docstring.
-    _run_signal_mining_phase(ctx)
+    _timed_phase(ctx, "signal_mining", _run_signal_mining_phase)
 
     # Phase: sibling self-tuning-loop drafters (issues athenaeum#2019 /
     # athenaeum#2018, plus athenaeum#2219's attribution-threshold drafter
@@ -13706,8 +13738,8 @@ def run(
     # `_run_signal_mining_phase` directly above, run right after it for the
     # identical reason (both opt-in, zero-cost-until-enabled, LAST in the
     # run).
-    _run_tier_movement_proposals_phase(ctx)
-    _run_auto_apply_proposals_phase(ctx)
+    _timed_phase(ctx, "tier_movement_proposals", _run_tier_movement_proposals_phase)
+    _timed_phase(ctx, "auto_apply_proposals", _run_auto_apply_proposals_phase)
 
     # Phase: shadow attribution escalation (issue athenaeum#2212) — DEFAULT
     # OFF (`librarian.attribution.escalate`), same opt-in contract as the
@@ -13716,12 +13748,12 @@ def run(
     # `attribution-verification.md` §9.1 requires observe mode to leave each
     # writer's output unchanged, and it reads the suspects THIS run's writers
     # just parked. See `_run_attribution_shadow_phase`'s own docstring.
-    _run_attribution_shadow_phase(ctx)
+    _timed_phase(ctx, "attribution_shadow", _run_attribution_shadow_phase)
 
     # Phase: finalize (spend summary + ledger, post-run push, page-size
     # guardrail, pending-merge revalidation advisor, summary emit, drain
     # advisory, terminal return-code selection).
-    return _run_finalize_phase(ctx)
+    return _timed_phase(ctx, "finalize", _run_finalize_phase)
 
 
 # ---------------------------------------------------------------------------
@@ -13761,6 +13793,10 @@ class IngestResult:
     #: ``--raw`` ingest was asked to compile. ``None`` on every other ingest, so
     #: their summary is byte-identical to before.
     file_outcomes: list[dict[str, Any]] | None = None
+    #: Issue athenaeum#3399: ``{phase: {"wall_s", "cpu_s"}}`` for each librarian
+    #: phase the compile ran. ``None`` when no compile ran (a no-op or a
+    #: dry-run preview), so those summaries stay byte-identical to before.
+    phase_durations: dict[str, dict[str, float]] | None = None
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -13777,6 +13813,8 @@ class IngestResult:
             data["session"] = self.session
         if self.file_outcomes is not None:
             data["files"] = [dict(o) for o in self.file_outcomes]
+        if self.phase_durations is not None:
+            data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
 
 
@@ -14529,6 +14567,26 @@ def ingest(
     processed = set(before_all) - set(after_all)
     compiled = len(processed)
 
+    # Issue athenaeum#3399: an auto-memory raw file is compiled IN PLACE -- the
+    # auto-memory phase reads it, clusters it and merges it into the wiki, but
+    # the file itself stays on disk (it is the source of truth). The drained-set
+    # test above can therefore never see it as processed, so it was never
+    # stamped and every later ingest re-counted it as new: ``new_or_changed``
+    # never reached 0, the no-op fast path never fired, and each trigger ran the
+    # full compile. A clean run that handled the auto-memory phase has consumed
+    # every auto-memory file it was handed that is still byte-identical to the
+    # snapshot taken before the compile; stamp those too. They are NOT counted in
+    # ``compiled`` (that stays "files that left the intake queue").
+    stamped_in_place: set[str] = set()
+    if exit_code == 0 and not dry_run:
+        for rel in (*added, *changed):
+            if (
+                (knowledge_root / rel).resolve() in auto_changed
+                and rel in before_all
+                and after_all.get(rel) == before_all[rel]
+            ):
+                stamped_in_place.add(rel)
+
     # Stamp per file, on a clean non-dry run: every file this run drained is now
     # "seen", merged into the existing stamp so previously-consumed files stay
     # recorded (harmless, and it keeps a re-run with no new intake a fast no-op).
@@ -14549,11 +14607,11 @@ def ingest(
     # leaves the stamp entirely untouched.
     beyond_window = int(run_stats.get("beyond_window", 0) or 0)
     run_deferred = run_stats.get("deferred_refs") or []
-    remaining = len(before_all) - len(processed)
+    remaining = len(before_all) - len(processed) - len(stamped_in_place)
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
-        for rel in processed:
+        for rel in (*processed, *stamped_in_place):
             stamp[rel] = before_all[rel]
             if rel in before_all_stats:
                 stamp_stats[rel] = before_all_stats[rel]
@@ -14563,7 +14621,7 @@ def ingest(
         # Nothing drained and a stamp already exists → the stamp is unchanged;
         # skip the rewrite. With no stamp at all, write even an empty one so the
         # "a prior successful ingest exists" signal is recorded exactly as before.
-        if processed or stored is None:
+        if processed or stamped_in_place or stored is None:
             _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
         if remaining:
             log.info(
@@ -14584,6 +14642,7 @@ def ingest(
         exit_code=exit_code,
         duration_ms=int((time.monotonic() - start) * 1000),
         session=session,
+        phase_durations=run_stats.get("phase_durations"),
     )
 
 

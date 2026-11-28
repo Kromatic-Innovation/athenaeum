@@ -195,7 +195,12 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "ingest",
         help="Compile new/changed raw intake into the wiki on demand "
         "(issue athenaeum#349). --incremental (default) compiles only files new/"
-        "changed since the last ingest; --full recompiles.",
+        "changed since the last ingest; --full recompiles. The one-line JSON "
+        "summary carries new_or_changed (raw files whose content hash is absent "
+        "from or differs from the stored ingest stamp; an auto-memory file is "
+        "stamped once the compile has handled it) and, when a compile ran, "
+        "phase_durations (each librarian phase's wall_s and cpu_s, "
+        "process-wide CPU seconds, in run order).",
     )
     ingest_parser.add_argument(
         "--path",
