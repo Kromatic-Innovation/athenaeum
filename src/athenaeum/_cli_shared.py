@@ -157,7 +157,9 @@ EXIT_INTERNAL_ERROR = 70
 EXIT_PII_FOUND = 2
 
 
-def _add_lock_args(parser: argparse.ArgumentParser) -> None:
+def _add_lock_args(
+    parser: argparse.ArgumentParser, *, default_wait_help: str | None = None
+) -> None:
     """Add the shared run-lock ``--wait`` / ``--force`` flags (issue athenaeum#309).
 
     Mutating commands acquire an exclusive lock on
@@ -172,7 +174,7 @@ def _add_lock_args(parser: argparse.ArgumentParser) -> None:
         metavar="SECONDS",
         help="Block up to SECONDS for the run lock instead of failing fast. "
         "Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml "
-        "librarian.lock_timeout, then 0 (fail fast).",
+        "librarian.lock_timeout, then " + (default_wait_help or "0 (fail fast)") + ".",
     )
     group.add_argument(
         "--force",
@@ -184,17 +186,30 @@ def _add_lock_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def lock_held_exit(exc: Exception) -> int:
+    """Print a lock refusal and return :data:`EXIT_LOCK_HELD` (athenaeum#3362).
+
+    The one place "could not take the lock, retry later" becomes an exit code.
+    """
+    print(f"error: {exc}", file=sys.stderr)
+    return EXIT_LOCK_HELD
+
+
 def _acquire_or_exit(
     knowledge_root: Path,
     args: argparse.Namespace,
     config: dict[str, Any] | None = None,
+    *,
+    default_wait: float = 0.0,
 ) -> "RunLock | int":
     """Acquire the run lock or return :data:`EXIT_LOCK_HELD` (issue athenaeum#309).
 
     Returns an acquired :class:`~athenaeum.runlock.RunLock` on success (the
     caller must ``release()`` it, ideally in a ``finally``), or the
     :data:`EXIT_LOCK_HELD` exit code after printing the holder to stderr.
-    The ``--wait`` flag overrides the resolved default timeout.
+    The ``--wait`` flag overrides the resolved default timeout. *default_wait*
+    is what a command waits when neither ``--wait``, ``ATHENAEUM_LOCK_TIMEOUT``
+    nor ``librarian.lock_timeout`` says (0 = fail fast; athenaeum#3362).
     """
     from athenaeum.config import (
         resolve_lock_break_stale_after,
@@ -206,7 +221,7 @@ def _acquire_or_exit(
 
     wait = getattr(args, "wait", None)
     if wait is None:
-        wait = resolve_lock_timeout(config)
+        wait = resolve_lock_timeout(config, default=default_wait)
     lock = RunLock(
         knowledge_root,
         wait=wait,
@@ -220,8 +235,7 @@ def _acquire_or_exit(
     try:
         lock.acquire()
     except LockHeld as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_LOCK_HELD
+        return lock_held_exit(exc)
     return lock
 
 
