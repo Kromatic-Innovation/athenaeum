@@ -2700,7 +2700,7 @@ def resolve_reindex_full_rehash_max_age_days(
     return default
 
 
-def resolve_lock_timeout(config: dict[str, Any] | None) -> float:
+def resolve_lock_timeout(config: dict[str, Any] | None, *, default: float = 0.0) -> float:
     """Resolve the default run-lock wait (seconds) from env > yaml > 0 (athenaeum#309).
 
     The single-machine run lock (:mod:`athenaeum.runlock`) fails fast by default
@@ -2713,9 +2713,13 @@ def resolve_lock_timeout(config: dict[str, Any] | None) -> float:
           lock_timeout: 300   # seconds; 0 = fail-fast (default)
 
     Precedence: ``ATHENAEUM_LOCK_TIMEOUT`` env, then ``librarian.lock_timeout``
-    yaml, then ``0`` (fail-fast). The per-command ``--wait`` flag overrides this.
+    yaml, then the command's own default (``0``, fail-fast, except for
+    ``athenaeum run``, which waits 3600 seconds; athenaeum#3362). An explicit
+    ``0`` in env or yaml is honoured as fail-fast. The per-command ``--wait``
+    flag overrides this.
     No seed in ``_DEFAULTS`` (athenaeum#231) so the code default stays reachable. ``bool``
-    and non-numeric / negative values fall through to 0.0.
+    and non-numeric values fall through to the command's default (3600 for
+    ``athenaeum run``, otherwise 0); a negative value means fail-fast (0).
     """
     # Issue athenaeum#528: malformed env now WARNs + falls back (was a silent hard-zero).
     value = _env_number("ATHENAEUM_LOCK_TIMEOUT", float)
@@ -2726,14 +2730,13 @@ def resolve_lock_timeout(config: dict[str, Any] | None) -> float:
         if isinstance(cfg, dict):
             raw = cfg.get("lock_timeout")
             if raw is None or isinstance(raw, bool):
-                return 0.0
+                return default
             try:
                 value = float(raw)
             except (TypeError, ValueError):
-                return 0.0
-            if value > 0:
-                return value
-    return 0.0
+                return default
+            return value if value > 0 else 0.0
+    return default
 
 
 def resolve_heartbeat_interval(config: dict[str, Any] | None) -> float:

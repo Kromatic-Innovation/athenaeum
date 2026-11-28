@@ -343,12 +343,10 @@ class TestRunLockHeartbeatTimerThread:
                     if holder is None:
                         continue
                     saw_a_read = True
-                    assert set(holder.keys()) == {
-                        "pid",
-                        "timestamp",
-                        "host",
-                        "heartbeat",
-                    }
+                    # ``command`` is always written (athenaeum#3362) and is the last
+                    # line without a label, so the exact check detects a torn tail.
+                    required = {"pid", "timestamp", "host", "heartbeat", "command"}
+                    assert required <= set(holder.keys()) <= required | {"label"}
                     assert holder["pid"] == str(os.getpid())
                 assert saw_a_read
             finally:

@@ -1804,7 +1804,7 @@ Run the librarian pipeline
 | `--run-type` | — | — | Declare which caller invoked this run, for spend-ledger attribution: `athenaeum spend --by-provider` groups ledger rows by this value, so an operator can tell a scheduled nightly compile's burn apart from an interactive session's. Default: ATHENAEUM_RUN_TYPE env, then 'librarian' (unchanged pre- behavior). The nightly wrapper — which lives in a different repo, not this one — is expected to set the env var rather than pass this flag, since an env var is easier for an external cron/launchd invocation to set; pass 'librarian-nightly' for that case. |
 | `--strict-budget` | off (flag absent) | — | Exit nonzero (1) when the run trips the API call budget (the DEGRADED path) instead of the default 0. Opt-in, for exit-code-based alerting; the warning summary and deferred-work manifest are written either way. Broader than a zero-progress refusal (fires on ANY deferral, not just a zero-files one) and wins if both this and --allow-degraded are set. |
 | `--verbose`, `-v` | off (flag absent) | — | Enable debug logging |
-| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 3600 (a real run waits for a live holder, before --max-runtime starts counting; --wait 0 fails fast; --dry-run takes no lock). Exit 75 when still held. |
 | `--wiki-root` | — | — | Wiki output directory (default: ~/knowledge/wiki) |
 
 ## `athenaeum schedule`
