@@ -128,7 +128,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
+from athenaeum.config import SpendLimit, resolve_cache_dir
 from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
@@ -1876,9 +1876,9 @@ def ceiling_tripped(
         resolve_spend_max_pct_per_day,
         resolve_spend_max_tokens_per_day,
         resolve_spend_max_tokens_per_run,
-        resolve_spend_max_usd_per_day,
-        resolve_spend_max_usd_per_run,
         resolve_spend_weekly_token_limit,
+        spend_usd_per_day_limit,
+        spend_usd_per_run_limit,
     )
 
     is_subscription = ledger_provider(provider) == PROVIDER_CLAUDE_CLI
@@ -1974,15 +1974,22 @@ def ceiling_tripped(
         else ")"
     )
 
-    run_cap_usd = resolve_spend_max_usd_per_run(config)
+    run_limit = spend_usd_per_run_limit(config)
+    day_limit = spend_usd_per_day_limit(config)
+    notice_default_spend_limits(run_limit, day_limit)
+    run_cap_usd = run_limit.value
     if run_cap_usd is not None:
         run_total = usage.estimated_cost_usd + outstanding_usd
         if run_total >= run_cap_usd:
             return (
                 f"per-run API dollar ceiling reached "
-                f"(${run_total:.2f}/${run_cap_usd:.2f}" + _in_flight
+                f"(${run_total:.2f}/${run_cap_usd:.2f}"
+                + _in_flight
+                + _default_limit_hint(
+                    run_limit, "max_usd_per_run", "ATHENAEUM_SPEND_MAX_USD_PER_RUN"
+                )
             )
-    day_cap_usd = resolve_spend_max_usd_per_day(config)
+    day_cap_usd = day_limit.value
     if day_cap_usd is not None:
         target = ledger_path or resolve_ledger_path(config, cache_dir=cache_dir)
         prior = spend_today(target, config=config, now=now)["api_usd"]
@@ -1990,9 +1997,70 @@ def ceiling_tripped(
         if day_total >= day_cap_usd:
             return (
                 f"per-day API dollar ceiling reached "
-                f"(${day_total:.2f}/${day_cap_usd:.2f} today" + _in_flight
+                f"(${day_total:.2f}/${day_cap_usd:.2f} today"
+                + _in_flight
+                + _default_limit_hint(
+                    day_limit, "max_usd_per_day", "ATHENAEUM_SPEND_MAX_USD_PER_DAY"
+                )
             )
     return None
+
+
+def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
+    """Suffix for a trip message when the limit that tripped was the shipped default.
+
+    Says it was a default, and names the exact key and the environment variable
+    to raise (issue athenaeum#3372). Empty for an explicitly configured limit.
+    """
+    if not limit.is_default:
+        return ""
+    return (
+        f"; this is the default limit, not one you set. Raise it with "
+        f"`spend.{key}` in athenaeum.yaml (or {env_var}), or set it to null "
+        f"(the word none in the environment variable) for no limit"
+    )
+
+
+_default_notice_emitted = False
+
+
+def default_spend_limit_notice(
+    run_limit: SpendLimit, day_limit: SpendLimit
+) -> str | None:
+    """One line naming the default dollar limits in force, or None when none is (athenaeum#3372)."""
+    parts: list[str] = []
+    if run_limit.is_default and run_limit.value is not None:
+        parts.append(f"${run_limit.value:.2f} per run (spend.max_usd_per_run)")
+    if day_limit.is_default and day_limit.value is not None:
+        parts.append(f"${day_limit.value:.2f} per day (spend.max_usd_per_day)")
+    if not parts:
+        return None
+    return (
+        "Default spending limits apply: "
+        + " and ".join(parts)
+        + ". Set the key in athenaeum.yaml to change it, or to null for no limit "
+        "(in the environment, ATHENAEUM_SPEND_MAX_USD_PER_RUN or "
+        "ATHENAEUM_SPEND_MAX_USD_PER_DAY set to the word none)."
+    )
+
+
+def notice_default_spend_limits(
+    run_limit: SpendLimit, day_limit: SpendLimit
+) -> bool:
+    """Log the default-limit notice the first time a default applies in this process.
+
+    Returns True when it logged. Once per process so a run that checks the
+    ceiling thousands of times prints it once.
+    """
+    global _default_notice_emitted
+    if _default_notice_emitted:
+        return False
+    line = default_spend_limit_notice(run_limit, day_limit)
+    if line is None:
+        return False
+    _default_notice_emitted = True
+    log.warning("%s", line)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -2382,6 +2450,10 @@ def _knob_configs(
     def _cfg(spend_overrides: dict[str, Any]) -> dict[str, Any]:
         spend_cfg = dict(base_spend)
         spend_cfg.update(spend_overrides)
+        # A replay tests ONE knob in isolation: an explicit null keeps the
+        # shipped default of the other dollar limit (athenaeum#3372) out of it.
+        for _usd_key in ("max_usd_per_run", "max_usd_per_day"):
+            spend_cfg.setdefault(_usd_key, None)
         return {**base_rest, "spend": spend_cfg}
 
     configs: dict[str, dict[str, Any]] = {}

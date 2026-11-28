@@ -56,6 +56,17 @@ from tests.test_budget_deferred import _fake_process_one_factory, _seed_knowledg
 from tests.test_librarian_run_phases import _make_ctx
 
 
+@pytest.fixture(autouse=True)
+def _no_default_usd_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests assume no dollar limit unless one sets it (athenaeum#3372).
+
+    An absent key now takes the shipped default, so "unconfigured" is spelled
+    ``none`` in the environment; a test that wants a cap sets its own value.
+    """
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "none")
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "none")
+
+
 def _finalize_ctx(tmp_path: Path, **overrides) -> RunContext:
     """A minimal, finalize-ready RunContext (mirrors
     ``test_librarian_zero_yield.py``'s ``_finalize_ctx``, duplicated rather

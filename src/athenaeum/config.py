@@ -69,7 +69,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -4620,40 +4620,174 @@ def resolve_spend_max_tokens_per_day(config: dict[str, Any] | None) -> int | Non
     )
 
 
-def resolve_spend_max_usd_per_run(config: dict[str, Any] | None) -> float | None:
-    """Resolve the per-run API DOLLAR ceiling (env > yaml > None) (athenaeum#378).
+#: Shipped per-run API dollar limit, applied when ``spend.max_usd_per_run`` is
+#: absent (issue athenaeum#3372). Enough for an ordinary nightly run on a
+#: personal corpus, low enough that a mistake is cheap.
+DEFAULT_SPEND_MAX_USD_PER_RUN = 10.0
+#: Shipped per-day API dollar limit, applied when ``spend.max_usd_per_day`` is
+#: absent AND the spend ledger is on (a per-day limit is computed from it).
+DEFAULT_SPEND_MAX_USD_PER_DAY = 20.0
 
-    A run served by the metered ``anthropic`` API path is constrained in real
-    dollars. When set and the run's estimated USD reaches it, the pass stops
-    early and loudly. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
-    ``spend.max_usd_per_run`` yaml > ``None`` (no ceiling).
+#: Where a resolved dollar limit came from, for ``doctor`` / ``status`` output.
+SPEND_SOURCE_ENV = "environment"
+SPEND_SOURCE_CONFIG = "config"
+SPEND_SOURCE_DEFAULT = "default"
+SPEND_SOURCE_NONE = "none"  # explicitly disabled, or an unusable explicit value
+SPEND_SOURCE_SKIPPED = "skipped"  # per-day default skipped: spend ledger off
+
+_SPEND_NO_LIMIT_WORD = "none"
+
+
+class SpendLimit(NamedTuple):
+    """One resolved API dollar limit: its value (``None`` = no limit) and origin."""
+
+    value: float | None
+    source: str
+
+    @property
+    def is_default(self) -> bool:
+        return self.source == SPEND_SOURCE_DEFAULT
+
+
+def _resolve_spend_usd_limit(
+    config: dict[str, Any] | None,
+    key: str,
+    env_var: str,
+    default: float,
+    *,
+    needs_ledger: bool,
+) -> SpendLimit:
+    """Resolve a dollar limit with a shipped default (issue athenaeum#3372).
+
+    Precedence: env > yaml > shipped default. The environment word ``none``
+    (case-insensitive) means "no limit" and beats yaml. An env number above
+    zero wins; an env value of zero or below, or a malformed one, is read as
+    unset (its meaning before the default existed). In yaml, an ABSENT key
+    takes the default, while an explicit ``null`` means no limit; an explicit
+    zero, negative, boolean or non-numeric value also keeps its pre-default
+    meaning (no limit). This is the one place that tells "absent" from
+    "explicit null": ``load_config`` keeps a ``null`` as ``None`` under the key.
+    ``needs_ledger`` marks the per-day limit, whose default is skipped when the
+    spend ledger is off (the per-day total cannot be computed without it); an
+    explicitly configured per-day value still applies.
     """
-    return _resolve_optional_positive_number(
+    raw_env = os.environ.get(env_var)
+    if raw_env is not None and raw_env.strip().lower() == _SPEND_NO_LIMIT_WORD:
+        return SpendLimit(None, SPEND_SOURCE_NONE)
+    value = _env_number(env_var, float)
+    if value is not None and value > 0:
+        return SpendLimit(value, SPEND_SOURCE_ENV)
+
+    cfg = config.get("spend") if isinstance(config, dict) else None
+    if isinstance(cfg, dict) and key in cfg:
+        raw = cfg[key]
+        if raw is None or isinstance(raw, bool):
+            return SpendLimit(None, SPEND_SOURCE_NONE)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return SpendLimit(None, SPEND_SOURCE_NONE)
+        if value > 0:
+            return SpendLimit(value, SPEND_SOURCE_CONFIG)
+        return SpendLimit(None, SPEND_SOURCE_NONE)
+
+    if needs_ledger and not resolve_spend_ledger_enabled(config):
+        return SpendLimit(None, SPEND_SOURCE_SKIPPED)
+    return SpendLimit(default, SPEND_SOURCE_DEFAULT)
+
+
+def spend_usd_per_run_limit(config: dict[str, Any] | None) -> SpendLimit:
+    """The per-run dollar limit in force and where it came from (athenaeum#3372)."""
+    return _resolve_spend_usd_limit(
         config,
-        "spend",
         "max_usd_per_run",
         "ATHENAEUM_SPEND_MAX_USD_PER_RUN",
-        cast=float,
+        DEFAULT_SPEND_MAX_USD_PER_RUN,
+        needs_ledger=False,
     )
 
 
+def spend_usd_per_day_limit(config: dict[str, Any] | None) -> SpendLimit:
+    """The per-day dollar limit in force and where it came from (athenaeum#3372)."""
+    return _resolve_spend_usd_limit(
+        config,
+        "max_usd_per_day",
+        "ATHENAEUM_SPEND_MAX_USD_PER_DAY",
+        DEFAULT_SPEND_MAX_USD_PER_DAY,
+        needs_ledger=True,
+    )
+
+
+_SPEND_SHIPPED_DEFAULTS = {
+    "per-run": DEFAULT_SPEND_MAX_USD_PER_RUN,
+    "per run": DEFAULT_SPEND_MAX_USD_PER_RUN,
+    "per-day": DEFAULT_SPEND_MAX_USD_PER_DAY,
+    "per day": DEFAULT_SPEND_MAX_USD_PER_DAY,
+}
+
+
+def format_spend_limit(label: str, limit: SpendLimit) -> str:
+    """One human line for a dollar limit in force, shared by ``doctor`` and ``status``.
+
+    Says whether the value is the shipped default, so the operator can tell a
+    limit they chose from one they inherited (issue athenaeum#3372).
+    """
+    if limit.source == SPEND_SOURCE_SKIPPED:
+        return f"{label}: no limit (default skipped: the spend ledger is off)"
+    if limit.value is None:
+        return f"{label}: no limit (set explicitly)"
+    origin = {
+        SPEND_SOURCE_DEFAULT: "default",
+        SPEND_SOURCE_ENV: "set in the environment",
+        SPEND_SOURCE_CONFIG: "set in athenaeum.yaml",
+    }[limit.source]
+    shipped = _SPEND_SHIPPED_DEFAULTS.get(label)
+    if limit.source != SPEND_SOURCE_DEFAULT and limit.value == shipped:
+        # The ``init`` template writes the shipped values, so a fresh config
+        # holds exactly the default: say so rather than hiding it as "custom".
+        origin = f"default value, {origin}"
+    return f"{label}: ${limit.value:.2f} ({origin})"
+
+
+def resolve_spend_max_usd_per_run(config: dict[str, Any] | None) -> float | None:
+    """Resolve the per-run API DOLLAR ceiling (env > yaml > 10.0) (athenaeum#378, athenaeum#3372).
+
+    A run served by the metered ``anthropic`` API path is constrained in real
+    dollars. When set and the run's estimated USD reaches it, the pass stops
+    early and loudly. Absent keys take the shipped default of 10 US dollars;
+    ``null`` in yaml or the word ``none`` in the environment variable means no
+    limit. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
+    ``spend.max_usd_per_run`` yaml > ``10.0``.
+    """
+    return _resolve_spend_usd_limit(
+        config,
+        "max_usd_per_run",
+        "ATHENAEUM_SPEND_MAX_USD_PER_RUN",
+        DEFAULT_SPEND_MAX_USD_PER_RUN,
+        needs_ledger=False,
+    ).value
+
+
 def resolve_spend_max_usd_per_day(config: dict[str, Any] | None) -> float | None:
-    """Resolve the per-day API DOLLAR ceiling (env > yaml > None) (athenaeum#378).
+    """Resolve the per-day API DOLLAR ceiling (env > yaml > 20.0) (athenaeum#378, athenaeum#3372).
 
     Summed across every ledger record on the metered API path since the
     start of the current ACCOUNTING day (issue athenaeum#1136 — see
     :func:`resolve_spend_accounting_timezone`; UTC by default only when the
     operator's own local timezone is UTC), plus the current run's accrued
-    USD. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env >
-    ``spend.max_usd_per_day`` yaml > ``None`` (no ceiling).
+    USD. An absent key takes the shipped default of 20 US dollars, but only
+    while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
+    environment variable means no limit. Precedence:
+    ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
+    ``20.0`` (ledger on) or ``None`` (ledger off).
     """
-    return _resolve_optional_positive_number(
+    return _resolve_spend_usd_limit(
         config,
-        "spend",
         "max_usd_per_day",
         "ATHENAEUM_SPEND_MAX_USD_PER_DAY",
-        cast=float,
-    )
+        DEFAULT_SPEND_MAX_USD_PER_DAY,
+        needs_ledger=True,
+    ).value
 
 
 def resolve_spend_weekly_token_limit(config: dict[str, Any] | None) -> int | None:
@@ -6517,6 +6651,16 @@ search_backend: vector
 # scope for athenaeum#783. Malformed entries (wrong arity, non-numeric, negative) warn
 # and are ignored, same as every other yaml knob.
 {{PRICING_YAML_BLOCK}}
+
+# API spending limits (issue athenaeum#3372). A run stops when its estimated
+# cost reaches max_usd_per_run, or when today's total reaches max_usd_per_day
+# (the per-day limit needs the spend ledger, which is on by default). These
+# are the shipped defaults; raise them if a first large import needs more.
+# Set a key to null for no limit (ATHENAEUM_SPEND_MAX_USD_PER_RUN / _PER_DAY
+# accept the word none in the environment).
+spend:
+  max_usd_per_run: 10.0
+  max_usd_per_day: 20.0
 
 # Opus-backed resolver caps (issue athenaeum#126).
 # resolve_max_per_run: cap on resolver calls per ingest. Surplus contradictions

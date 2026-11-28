@@ -6155,32 +6155,37 @@ budget). Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_RUN`` env >
 - **YAML path:** `spend.max_usd_per_day`
 - **Environment variable:** `ATHENAEUM_SPEND_MAX_USD_PER_DAY`
 - **CLI flag:** —
-- **Default:** `None`
+- **Default:** `20.0`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve the per-day API DOLLAR ceiling (env > yaml > None).
+Resolve the per-day API DOLLAR ceiling (env > yaml > 20.0).
 
 Summed across every ledger record on the metered API path since the
 start of the current ACCOUNTING day (— see
 `resolve_spend_accounting_timezone`; UTC by default only when the
 operator's own local timezone is UTC), plus the current run's accrued
-USD. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env >
-``spend.max_usd_per_day`` yaml > ``None`` (no ceiling).
+USD. An absent key takes the shipped default of 20 US dollars, but only
+while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
+environment variable means no limit. Precedence:
+``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
+``20.0`` (ledger on) or ``None`` (ledger off).
 
 ### `resolve_spend_max_usd_per_run`
 
 - **YAML path:** `spend.max_usd_per_run`
 - **Environment variable:** `ATHENAEUM_SPEND_MAX_USD_PER_RUN`
 - **CLI flag:** —
-- **Default:** `None`
+- **Default:** `10.0`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve the per-run API DOLLAR ceiling (env > yaml > None).
+Resolve the per-run API DOLLAR ceiling (env > yaml > 10.0).
 
 A run served by the metered ``anthropic`` API path is constrained in real
 dollars. When set and the run's estimated USD reaches it, the pass stops
-early and loudly. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
-``spend.max_usd_per_run`` yaml > ``None`` (no ceiling).
+early and loudly. Absent keys take the shipped default of 10 US dollars;
+``null`` in yaml or the word ``none`` in the environment variable means no
+limit. Precedence: ``ATHENAEUM_SPEND_MAX_USD_PER_RUN`` env >
+``spend.max_usd_per_run`` yaml > ``10.0``.
 
 ### `resolve_spend_warning_threshold_pct`
 

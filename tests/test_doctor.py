@@ -179,6 +179,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     assert names == {
         "package_version",
         "interpreter",
+        "spend_limits",
         "mcp",
         "hooks",
         "key_mode",

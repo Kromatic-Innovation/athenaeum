@@ -1164,6 +1164,28 @@ def check_removed_config_keys(config: dict) -> CheckResult:
     )
 
 
+def check_spend_limits(config: dict) -> CheckResult:
+    """Report the API dollar limits in force and whether each is a default (athenaeum#3372).
+
+    Always "ok": a default limit is the safe state. The detail names both limits,
+    marks a default as such, and says when the per-day default was skipped
+    because the spend ledger is off.
+    """
+    from athenaeum.config import (
+        format_spend_limit,
+        spend_usd_per_day_limit,
+        spend_usd_per_run_limit,
+    )
+
+    detail = " | ".join(
+        (
+            format_spend_limit("per-run", spend_usd_per_run_limit(config)),
+            format_spend_limit("per-day", spend_usd_per_day_limit(config)),
+        )
+    )
+    return CheckResult("spend_limits", "ok", detail)
+
+
 def check_unmarked_vault_locations(config: dict) -> CheckResult:
     """WARN for each outside-the-corpus location that holds routed fields but is unmarked.
 
@@ -1427,6 +1449,7 @@ def run_checks(
         check_page_relations(knowledge_root / "wiki"),
         check_merge_rejected_with_targets(knowledge_root / "wiki"),
         check_removed_config_keys(config),
+        check_spend_limits(config),
         check_unmarked_vault_locations(config),
         check_undeclared_vault_data(config, knowledge_root),
         check_storage_history(config, knowledge_root),

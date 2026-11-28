@@ -186,7 +186,9 @@ explicitly authorized for; untagged pages stay hidden.
 **The background compiler is bounded.** An unattended LLM batch job with no ceiling turns a
 bad day into an unbounded bill, and two overlapping runs writing the same store is a
 correctness bug. Every run takes a single-writer lock and enforces a hard per-run API
-budget. → [modules/librarian](docs/modules/librarian.md)
+budget. API spending also has default limits of $10 per run and $20 per day; raise them
+with `spend.max_usd_per_run` and `spend.max_usd_per_day` in `athenaeum.yaml`, or set a key
+to `null` for no limit. → [modules/librarian](docs/modules/librarian.md)
 
 **Page recompile restructures oversized pages automatically, on by default.** It costs
 model calls every night; the cost, bounds and off switch are in
