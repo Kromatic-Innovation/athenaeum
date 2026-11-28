@@ -815,3 +815,141 @@ def test_built_wheel_contains_viewer_static_asset() -> None:
         with zipfile.ZipFile(wheel_path) as zf:
             names = zf.namelist()
         assert "athenaeum/viewer_static/index.html" in names
+
+
+# ---------------------------------------------------------------------------
+# `viewer --json` one-shot output (issue athenaeum#3408)
+# ---------------------------------------------------------------------------
+
+
+def _json_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """A ledger (pushed, pulled, referenced) plus a small wiki, so the payload
+    carries resolved page rows, not just ledger ids."""
+    cache_dir = tmp_path / "cache"
+    knowledge = tmp_path / "knowledge"
+    wiki = knowledge / "wiki"
+    wiki.mkdir(parents=True)
+    for uid, name in (("aaaa1111", "Pushed page"), ("bbbb2222", "Pulled page")):
+        (wiki / f"{uid}-page.md").write_text(
+            f"---\nuid: {uid}\nname: {name}\ndescription: about {name}\n---\nbody\n",
+            encoding="utf-8",
+        )
+    _seed_push(cache_dir, session_id="s1", uid="aaaa1111", source=push_metrics.SOURCE_HOOK)
+    _seed_push(cache_dir, session_id="s1", uid="bbbb2222")
+    _seed_reference(
+        cache_dir, session_id="s1", pushed_ids=["aaaa1111"], referenced_ids=["aaaa1111"]
+    )
+    return knowledge, cache_dir
+
+
+def _run_json_cmd(knowledge: Path, cache_dir: Path, capsys) -> tuple[int, str, str]:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers()
+    _cmd_viewer.add_viewer_subparser(sub)
+    args = parser.parse_args(
+        [
+            "viewer",
+            "--json",
+            "--session",
+            "s1",
+            "--path",
+            str(knowledge),
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    rc = args.func(args)
+    out = capsys.readouterr()
+    return rc, out.out, out.err
+
+
+def test_viewer_json_flag_parses() -> None:
+    from athenaeum.cli import build_parser
+
+    assert build_parser().parse_args(["viewer", "--json"]).json is True
+    assert build_parser().parse_args(["viewer"]).json is False
+
+
+def test_viewer_json_equals_data_json_body_for_same_inputs(tmp_path: Path, capsys) -> None:
+    """The one-shot object equals the server's /data.json body for the same
+    --session/--path/--cache-dir. The ledger drain is read-only (tail never
+    advances a cursor), so two builds over one fixture are identical with no
+    normalisation: server_state is derived from the installed version, which
+    is stable across the two calls."""
+    knowledge, cache_dir = _json_fixture(tmp_path)
+
+    server = _cmd_viewer.make_server(session_id="s1", path=knowledge, cache_dir=cache_dir, port=0)
+    with _RunningServer(server) as running:
+        port = running.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/data.json", timeout=10) as resp:
+            served = json.loads(resp.read().decode("utf-8"))
+
+    rc, out, err = _run_json_cmd(knowledge, cache_dir, capsys)
+
+    assert rc == 0
+    assert err == ""
+    assert out.endswith("\n") and out.count("\n") == 1
+    printed = json.loads(out)
+    assert printed == served
+    assert printed["schema_version"] == _cmd_viewer.VIEWER_PAYLOAD_SCHEMA_VERSION == 1
+    assert {p["id"]: p["name"] for p in printed["pages"]} == {
+        "aaaa1111": "Pushed page",
+        "bbbb2222": "Pulled page",
+    }
+    assert printed["has_reference_determination"] is True
+
+
+def test_viewer_json_never_binds_a_port_or_builds_a_server(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    knowledge, cache_dir = _json_fixture(tmp_path)
+
+    def _boom(*a, **k):
+        raise AssertionError("--json must not construct a server")
+
+    monkeypatch.setattr(_cmd_viewer, "make_server", _boom)
+    rc, out, _err = _run_json_cmd(knowledge, cache_dir, capsys)
+    assert rc == 0
+    assert "listening" not in out
+    json.loads(out)
+
+
+def test_viewer_json_ledger_failure_exits_nonzero_with_empty_stdout(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import subprocess as subprocess_mod
+
+    knowledge, cache_dir = _json_fixture(tmp_path)
+
+    def _fake_run(argv, **kwargs):
+        return subprocess_mod.CompletedProcess(
+            argv, returncode=1, stdout='{"partial": ', stderr="ledger unreadable"
+        )
+
+    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    rc, out, err = _run_json_cmd(knowledge, cache_dir, capsys)
+    assert rc != 0
+    assert out == ""
+    assert "ledger unreadable" in err
+
+
+def test_viewer_json_cli_subprocess_end_to_end(tmp_path: Path) -> None:
+    """Through the real CLI entry point: one JSON object, exit 0."""
+    import os
+    import subprocess
+    import sys
+
+    knowledge, cache_dir = _json_fixture(tmp_path)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(_cmd_viewer.__file__).resolve().parents[1])
+    proc = subprocess.run(
+        [
+            sys.executable, "-m", "athenaeum.cli", "viewer", "--json", "--session", "s1",
+            "--path", str(knowledge), "--cache-dir", str(cache_dir),
+        ],
+        capture_output=True, text=True, env=env, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["schema_version"] == 1
