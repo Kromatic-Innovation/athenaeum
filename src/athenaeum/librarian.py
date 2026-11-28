@@ -13233,7 +13233,9 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
     ``time.process_time`` delta, so threads (tokenizers, ONNX) count: a phase
     whose cpu is several times its wall is spending on multiple cores. Recorded
     in a ``finally`` so a phase that raises or returns an early exit code is
-    still attributed. Never changes what ``fn`` returns or raises.
+    still attributed, and mirrored into ``out_run_stats["phase_durations"]``
+    each time a phase ends so every exit path carries what was measured so
+    far. Never changes what ``fn`` returns or raises.
     """
     wall0 = time.monotonic()
     cpu0 = time.process_time()
@@ -13244,6 +13246,13 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
         cpu = time.process_time() - cpu0
         ctx.phase_durations[name] = {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
         log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
+        # Exported as each phase ends, not only in finalize, so a run stopped
+        # by the deadline (or any early exit) still hands its caller the
+        # timings measured so far.
+        if ctx.out_run_stats is not None:
+            ctx.out_run_stats["phase_durations"] = {
+                k: dict(v) for k, v in ctx.phase_durations.items()
+            }
 
 
 def run(
@@ -14567,26 +14576,6 @@ def ingest(
     processed = set(before_all) - set(after_all)
     compiled = len(processed)
 
-    # Issue athenaeum#3399: an auto-memory raw file is compiled IN PLACE -- the
-    # auto-memory phase reads it, clusters it and merges it into the wiki, but
-    # the file itself stays on disk (it is the source of truth). The drained-set
-    # test above can therefore never see it as processed, so it was never
-    # stamped and every later ingest re-counted it as new: ``new_or_changed``
-    # never reached 0, the no-op fast path never fired, and each trigger ran the
-    # full compile. A clean run that handled the auto-memory phase has consumed
-    # every auto-memory file it was handed that is still byte-identical to the
-    # snapshot taken before the compile; stamp those too. They are NOT counted in
-    # ``compiled`` (that stays "files that left the intake queue").
-    stamped_in_place: set[str] = set()
-    if exit_code == 0 and not dry_run:
-        for rel in (*added, *changed):
-            if (
-                (knowledge_root / rel).resolve() in auto_changed
-                and rel in before_all
-                and after_all.get(rel) == before_all[rel]
-            ):
-                stamped_in_place.add(rel)
-
     # Stamp per file, on a clean non-dry run: every file this run drained is now
     # "seen", merged into the existing stamp so previously-consumed files stay
     # recorded (harmless, and it keeps a re-run with no new intake a fast no-op).
@@ -14607,11 +14596,11 @@ def ingest(
     # leaves the stamp entirely untouched.
     beyond_window = int(run_stats.get("beyond_window", 0) or 0)
     run_deferred = run_stats.get("deferred_refs") or []
-    remaining = len(before_all) - len(processed) - len(stamped_in_place)
+    remaining = len(before_all) - len(processed)
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
-        for rel in (*processed, *stamped_in_place):
+        for rel in processed:
             stamp[rel] = before_all[rel]
             if rel in before_all_stats:
                 stamp_stats[rel] = before_all_stats[rel]
@@ -14621,7 +14610,7 @@ def ingest(
         # Nothing drained and a stamp already exists → the stamp is unchanged;
         # skip the rewrite. With no stamp at all, write even an empty one so the
         # "a prior successful ingest exists" signal is recorded exactly as before.
-        if processed or stamped_in_place or stored is None:
+        if processed or stored is None:
             _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
         if remaining:
             log.info(

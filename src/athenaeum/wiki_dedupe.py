@@ -140,8 +140,10 @@ calls into this module only via its own deferred import (a one-way edge).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
+import os
 import sqlite3
 import struct
 import time
@@ -322,18 +324,54 @@ def _page_embed_key(text: str, embedder_id: str, chunk_chars: int) -> str:
     return h.hexdigest()
 
 
-def _open_embed_cache(cache_dir: Path) -> sqlite3.Connection | None:
+def _quarantine_embed_cache(cache_dir: Path) -> None:
+    """Move an unreadable cache file aside so the next open starts a fresh one."""
+    src = cache_dir / WIKI_EMBED_CACHE_NAME
+    try:
+        os.replace(src, src.with_name(WIKI_EMBED_CACHE_NAME + ".corrupt"))
+    except OSError:
+        with contextlib.suppress(OSError):
+            src.unlink()
+
+
+def _open_embed_cache(cache_dir: Path, *, _retry: bool = True) -> sqlite3.Connection | None:
+    conn: sqlite3.Connection | None = None
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(cache_dir / WIKI_EMBED_CACHE_NAME, timeout=30)
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS page_vec "
-            "(path TEXT PRIMARY KEY, key TEXT NOT NULL, vec BLOB NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS page_vec_v2 "
+            "(root TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, "
+            "vec BLOB NOT NULL, PRIMARY KEY (root, path))"
         )
+        conn.execute("SELECT root, path, key, vec FROM page_vec_v2 LIMIT 1").fetchall()
         return conn
-    except (sqlite3.Error, OSError) as exc:
+    except sqlite3.DatabaseError as exc:
+        if conn is not None:
+            conn.close()
+        if _is_corrupt_cache_error(exc) and _retry:
+            log.warning(
+                "wiki-dedupe embedding cache is corrupt (%s); moving it aside and "
+                "starting a fresh one",
+                exc,
+            )
+            _quarantine_embed_cache(cache_dir)
+            return _open_embed_cache(cache_dir, _retry=False)
         log.warning("wiki-dedupe embedding cache unavailable (%s); embedding all", exc)
         return None
+    except (sqlite3.Error, OSError) as exc:
+        if conn is not None:
+            conn.close()
+        log.warning("wiki-dedupe embedding cache unavailable (%s); embedding all", exc)
+        return None
+
+
+def _is_corrupt_cache_error(exc: sqlite3.Error) -> bool:
+    """A damaged file ("not a database", "malformed"), as opposed to a busy or
+    unwritable one (``OperationalError``), which must not cost the cache."""
+    return isinstance(exc, sqlite3.DatabaseError) and not isinstance(
+        exc, sqlite3.OperationalError
+    )
 
 
 def _pack_vec(vec: Sequence[float]) -> bytes:
@@ -574,14 +612,30 @@ def _resolve_wiki_embeddings(
     ident = embedder_id or _default_embedder_id(provider)
     keys = {str(am.path): _page_embed_key(am.content, ident, _CHUNK_CHARS) for am in files}
     cached: dict[str, list[float]] = {}
+    # Rows are scoped to this wiki root, so two knowledge roots sharing one
+    # cache dir neither read nor evict each other's entries.
+    scope = str(files[0].path.parent.resolve())
     if conn is not None:
         try:
-            for path, key, blob in conn.execute("SELECT path, key, vec FROM page_vec"):
+            for path, key, blob in conn.execute(
+                "SELECT path, key, vec FROM page_vec_v2 WHERE root = ?", (scope,)
+            ):
                 if keys.get(path) == key:
                     cached[path] = _unpack_vec(blob)
         except (sqlite3.Error, struct.error) as exc:
-            log.warning("wiki-dedupe embedding cache unreadable (%s); embedding all", exc)
             cached = {}
+            conn.close()
+            conn = None
+            if cache_dir is not None and (
+                isinstance(exc, struct.error) or _is_corrupt_cache_error(exc)
+            ):
+                log.warning(
+                    "wiki-dedupe embedding cache is unreadable (%s); starting a fresh one", exc
+                )
+                _quarantine_embed_cache(cache_dir)
+                conn = _open_embed_cache(cache_dir, _retry=False)
+            else:
+                log.warning("wiki-dedupe embedding cache unreadable (%s); embedding all", exc)
 
     misses = [am for am in files if str(am.path) not in cached]
     chunk_lists = [_chunk_page_text(am.content) for am in misses]
@@ -613,16 +667,22 @@ def _resolve_wiki_embeddings(
         try:
             with conn:
                 conn.executemany(
-                    "INSERT OR REPLACE INTO page_vec (path, key, vec) VALUES (?, ?, ?)",
-                    [(p, keys[p], _pack_vec(v)) for p, v in fresh.items()],
+                    "INSERT OR REPLACE INTO page_vec_v2 (root, path, key, vec) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(scope, p, keys[p], _pack_vec(v)) for p, v in fresh.items()],
                 )
-                # Evict entries for pages that no longer exist.
+                # Evict entries for pages that no longer exist, within this
+                # root's scope only.
                 stale = [
-                    (row[0],)
-                    for row in conn.execute("SELECT path FROM page_vec")
+                    (scope, row[0])
+                    for row in conn.execute(
+                        "SELECT path FROM page_vec_v2 WHERE root = ?", (scope,)
+                    )
                     if row[0] not in keys
                 ]
-                conn.executemany("DELETE FROM page_vec WHERE path = ?", stale)
+                conn.executemany(
+                    "DELETE FROM page_vec_v2 WHERE root = ? AND path = ?", stale
+                )
         except sqlite3.Error as exc:
             log.warning("wiki-dedupe embedding cache write failed (%s)", exc)
         finally:
@@ -1049,7 +1109,8 @@ def propose_wiki_page_merges(
         embedding_provider=embedding_provider,
         config=resolved_config,
         out_embeddings=pair_embeddings,
-        cache_dir=cache_dir,
+        # A dry run writes nothing, and that includes the embedding cache.
+        cache_dir=None if dry_run else cache_dir,
     )
 
     # Issue athenaeum#2132 (AC2): the denominator for ``pairs_remaining``, and

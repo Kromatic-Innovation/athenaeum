@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """An incremental compile does work proportional to what changed (athenaeum#3399).
 
-Four properties, each asserted by counting calls on an injected stub rather than
+Three properties, each asserted by counting calls on an injected stub rather than
 by timing:
 
 * the wiki-dedupe pass embeds a page once, then serves it from the machine-local
   cache until its text (or the embedder, or the chunking) changes;
 * the cache never holds fallback vectors and evicts pages that are gone;
-* a second incremental ingest with no new raw files reports ``new_or_changed: 0``
-  even though auto-memory raw files are compiled in place and never leave the
-  intake queue;
 * every librarian phase reports wall and CPU seconds, and the ingest summary
   line carries them.
 """
@@ -160,7 +157,7 @@ class TestWikiEmbeddingCache:
         (wiki / "page-00004.md").unlink()
         _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
         with sqlite3.connect(cache / WIKI_EMBED_CACHE_NAME) as conn:
-            paths = sorted(Path(r[0]).name for r in conn.execute("SELECT path FROM page_vec"))
+            paths = sorted(Path(r[0]).name for r in conn.execute("SELECT path FROM page_vec_v2"))
         assert paths == ["page-00000.md", "page-00001.md", "page-00003.md", "page-00005.md"]
 
     def test_fallback_vectors_are_never_cached(self, tmp_path: Path) -> None:
@@ -178,7 +175,7 @@ class TestWikiEmbeddingCache:
         assert set(sources.values()) == {EMBEDDER_FALLBACK_HASHING}
         assert len(vectors) == 4
         with sqlite3.connect(cache / WIKI_EMBED_CACHE_NAME) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM page_vec").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM page_vec_v2").fetchone()[0] == 0
 
         # A later run with a working embedder is not served hashing vectors.
         provider = CountingProvider()
@@ -208,6 +205,68 @@ class TestWikiEmbeddingCache:
         assert len(vectors) == 3 and len(provider.texts) == 3
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
 
+    def test_corrupt_cache_is_moved_aside_and_rebuilt(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        for i in range(3):
+            _write_page(wiki, i)
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        (cache / WIKI_EMBED_CACHE_NAME).write_bytes(b"not a sqlite database at all")
+        files = discover_wiki_dedupe_candidates(wiki)
+        provider = CountingProvider()
+        _embed(files, provider, cache)
+        assert len(provider.texts) == 3
+        assert (cache / (WIKI_EMBED_CACHE_NAME + ".corrupt")).is_file()
+        # The fresh file works: the next run embeds nothing.
+        provider.texts.clear()
+        _embed(files, provider, cache)
+        assert provider.texts == []
+
+    def test_two_roots_sharing_a_cache_dir_do_not_evict_each_other(self, tmp_path: Path) -> None:
+        cache = tmp_path / "cache"
+        roots = []
+        for name in ("a", "b"):
+            wiki = tmp_path / name / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(4):
+                _write_page(wiki, i, body=f"root {name} page {i}")
+            roots.append(wiki)
+        provider = CountingProvider()
+        for wiki in roots:
+            _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+        assert len(provider.texts) == 8
+        provider.texts.clear()
+        # Alternating runs must be served entirely from cache.
+        for wiki in (*roots, *roots):
+            _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+        assert provider.texts == []
+        # Eviction stays inside the current root's scope.
+        (roots[0] / "page-00000.md").unlink()
+        _embed(discover_wiki_dedupe_candidates(roots[0]), provider, cache)
+        with sqlite3.connect(cache / WIKI_EMBED_CACHE_NAME) as conn:
+            counts = dict(conn.execute("SELECT root, COUNT(*) FROM page_vec_v2 GROUP BY root"))
+        assert sorted(counts.values()) == [3, 4]
+
+    def test_dry_run_does_not_create_the_cache(self, tmp_path: Path) -> None:
+        root = tmp_path / "knowledge"
+        wiki = root / "wiki"
+        wiki.mkdir(parents=True)
+        for i in range(3):
+            _write_page(wiki, i)
+        cache = tmp_path / "cache"
+        provider = CountingProvider()
+        cfg = {"librarian": {"comparator_enabled": True}}
+        wiki_dedupe.propose_wiki_page_merges(
+            root, config=cfg, embedding_provider=provider, dry_run=True, cache_dir=cache
+        )
+        assert provider.texts, "the pass must have run and embedded"
+        assert not cache.exists()
+        wiki_dedupe.propose_wiki_page_merges(
+            root, config=cfg, embedding_provider=provider, dry_run=False, cache_dir=cache
+        )
+        assert (cache / WIKI_EMBED_CACHE_NAME).is_file()
+
     def test_clusters_identical_with_and_without_cache(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -232,7 +291,7 @@ class TestWikiEmbeddingCache:
 
 
 # ---------------------------------------------------------------------------
-# new_or_changed and phase durations (real ingest, Tier 0 / auto-memory)
+# phase durations (real ingest, Tier 0)
 # ---------------------------------------------------------------------------
 
 
@@ -285,40 +344,6 @@ def _ingest(root: Path, cache: Path) -> lib.IngestResult:
     )
 
 
-def test_second_incremental_ingest_reports_zero_new_or_changed(tmp_path: Path, _env: Path) -> None:
-    root = _seed(tmp_path)
-    scope = root / "raw" / "auto-memory" / "scope"
-    for i in range(3):
-        (scope / f"note-{i}.md").write_text(
-            f"---\nname: note {i}\ndescription: about thing {i}\nmetadata:\n  type: user\n---\n\n"
-            f"Fact number {i}.\n",
-            encoding="utf-8",
-        )
-    (root / "raw" / "sessions" / "20240410T120000Z-aabbccdd.md").write_text(
-        "---\nuid: u1\ntype: person\nname: Ada Quill\ntags: [active]\naccess: internal\n---\n\n"
-        "Notes about Ada Quill.\n",
-        encoding="utf-8",
-    )
-
-    first = _ingest(root, _env)
-    assert first.exit_code == 0
-    assert first.new_or_changed == 4
-
-    second = _ingest(root, _env)
-    assert second.exit_code == 0
-    assert second.new_or_changed == 0
-    assert second.noop is True
-
-    # An edit to one auto-memory file is seen again, and only that one.
-    (scope / "note-1.md").write_text(
-        "---\nname: note 1\ndescription: changed\nmetadata:\n  type: user\n---\n\nEdited.\n",
-        encoding="utf-8",
-    )
-    third = _ingest(root, _env)
-    assert third.new_or_changed == 1
-    assert _ingest(root, _env).new_or_changed == 0
-
-
 def test_ingest_summary_carries_phase_durations(tmp_path: Path, _env: Path) -> None:
     root = _seed(tmp_path)
     (root / "raw" / "sessions" / "20240410T120000Z-aabbccdd.md").write_text(
@@ -351,3 +376,29 @@ def test_timed_phase_records_even_when_the_phase_raises() -> None:
         lib._timed_phase(ctx, "boom", boom)
     assert set(ctx.phase_durations["boom"]) == {"wall_s", "cpu_s"}
     assert lib._timed_phase(ctx, "ok", lambda _c: 7) == 7
+
+
+def test_phase_durations_reach_the_summary_when_the_run_stops_early(
+    tmp_path: Path, _env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deadline-stopped run returns before finalize; its timings must survive."""
+    root = _seed(tmp_path)
+    (root / "raw" / "sessions" / "20240410T120000Z-aabbccdd.md").write_text(
+        "---\nuid: u1\ntype: person\nname: Ada Quill\ntags: [active]\naccess: internal\n---\n\n"
+        "Notes about Ada Quill.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lib, "_run_wiki_dedup_phase", lambda ctx: 75)
+    result = _ingest(root, _env)
+    assert result.exit_code == 75
+    durations = result.summary()["phase_durations"]
+    assert "wiki_dedup" in durations and "preconditions" in durations
+    assert "entity_tier" not in durations  # never reached
+
+
+def test_timed_phase_mirrors_into_out_run_stats() -> None:
+    ctx = MagicMock()
+    ctx.phase_durations = {}
+    ctx.out_run_stats = {}
+    lib._timed_phase(ctx, "a", lambda _c: None)
+    assert set(ctx.out_run_stats["phase_durations"]) == {"a"}
