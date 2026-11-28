@@ -461,9 +461,16 @@ def lease_holds_current_inode(fd: int, lockfile: Path) -> bool:
 _HOLDER_COMMAND_MAX = 120
 
 #: Every character ``str.splitlines()`` (what :func:`read_holder` uses) splits
-#: on, plus the other control characters: replaced by a space in anything
-#: recorded, so a token can never start a new ``key: value`` line.
-_LINE_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+#: on, the other control characters, and the bidi / zero-width format
+#: characters: replaced by a space in anything recorded, so a token can never
+#: start a new ``key: value`` line or visually disguise one.
+_LINE_UNSAFE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+#: The only parts of a dash-leading token that are ever recorded: a long flag
+#: name, or one single-letter short flag. Nothing else of the token is kept.
+_FLAG_NAME = re.compile(r"--[A-Za-z][A-Za-z0-9-]*|-[A-Za-z]")
 
 #: Top-level command words the recorded command may name. Registered once by
 #: the CLI entry point from its command table (:func:`register_known_commands`),
@@ -480,30 +487,47 @@ def register_known_commands(names: Iterable[str]) -> None:
 def holder_command(argv: list[str] | None = None) -> str:
     """One-line, secret-free description of the process taking a lock.
 
-    Records exactly: the program's basename; the first token that is a
-    registered athenaeum top-level command (a flag may precede it, so
-    ``athenaeum --verbose run --wait 5`` records ``run``); and the NAMES of the
-    flags given (``--flag=value`` keeps ``--flag``). Never recorded: any flag
-    value, any positional argument, any token that is not a registered command
-    word (so ``python /path/script.py /path/kb token`` records just
-    ``python``). Control and line-separator characters are replaced by a space,
-    and the whole is cut to :data:`_HOLDER_COMMAND_MAX` characters.
+    Records exactly three things: the program's basename (the last non-empty
+    path component of ``argv[0]``); the first token that is a registered
+    athenaeum top-level command (a flag may precede it, so ``athenaeum
+    --verbose run --wait 5`` records ``run``); and flag NAMES matched by
+    pattern. From a dash-leading token only the part matching
+    ``--[A-Za-z][A-Za-z0-9-]*`` (a long flag name; ``--token:abc`` gives
+    ``--token``) or exactly one letter after a single dash (``-pS3cret`` gives
+    ``-p``) is kept; a token that does not start with a valid flag name (``-5``,
+    ``-----BEGIN``, ``--``) records nothing, and a bare ``--`` stops processing
+    (everything after it is positional data). A token following a flag is
+    treated like any other token, so ``--name --secret`` records two flag
+    names. Never recorded: a flag value, a positional argument, or any word
+    that is not a registered command. Control, line-separator, bidi and
+    zero-width characters are replaced by a space, and the whole is cut to
+    :data:`_HOLDER_COMMAND_MAX` characters. Never raises: any failure, or a
+    non-string ``argv`` element (skipped), yields at worst an empty string, so
+    recording a holder can never wedge a lock acquire.
     """
-    args = list(sys.argv if argv is None else argv)
-    if not args:
+    try:
+        args = [a for a in (sys.argv if argv is None else argv) if isinstance(a, str)]
+        if not args:
+            return ""
+        program = os.path.basename(args[0].rstrip("/\\")) or args[0]
+        parts = [program]
+        command_found = False
+        for token in args[1:]:
+            if token == "--":
+                break
+            if token.startswith("-"):
+                match = _FLAG_NAME.match(token)
+                if match:
+                    parts.append(match.group(0))
+            elif not command_found and token in _known_commands:
+                command_found = True
+                parts.insert(1, token)
+        text = _LINE_UNSAFE.sub(" ", " ".join(parts))
+        if len(text) > _HOLDER_COMMAND_MAX:
+            text = text[: _HOLDER_COMMAND_MAX - 3] + "..."
+        return text
+    except Exception:  # noqa: BLE001 - diagnostics must never break a lock acquire
         return ""
-    parts = [os.path.basename(args[0]) or args[0]]
-    command_found = False
-    for token in args[1:]:
-        if token.startswith("-"):
-            parts.append(token.split("=", 1)[0])
-        elif not command_found and token in _known_commands:
-            command_found = True
-            parts.insert(1, token)
-    text = _LINE_UNSAFE.sub(" ", " ".join(parts))
-    if len(text) > _HOLDER_COMMAND_MAX:
-        text = text[: _HOLDER_COMMAND_MAX - 3] + "..."
-    return text
 
 
 def _holder_lines() -> str:
@@ -531,7 +555,7 @@ def lease_write_metadata(fd: int) -> str:
     )
     os.lseek(fd, 0, os.SEEK_SET)
     os.ftruncate(fd, 0)
-    os.write(fd, payload.encode("utf-8"))
+    os.write(fd, payload.encode("utf-8", errors="replace"))
     os.fsync(fd)
     return now_iso
 
@@ -580,7 +604,7 @@ def lease_refresh_heartbeat(fd: int, acquired_at: str) -> None:
         f"host: {socket.gethostname()}\n"
         f"heartbeat: {now_iso}\n" + _holder_lines()
     )
-    data = payload.encode("utf-8")
+    data = payload.encode("utf-8", errors="replace")
     os.lseek(fd, 0, os.SEEK_SET)
     current_size = os.fstat(fd).st_size
     if len(data) < current_size:

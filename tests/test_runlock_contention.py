@@ -60,6 +60,67 @@ class TestHolderNamed:
     def test_program_path_is_reduced_to_basename(self) -> None:
         assert holder_command(["/opt/venv/bin/athenaeum", "run"]) == "athenaeum run"
 
+    def test_trailing_separator_takes_last_nonempty_component(self) -> None:
+        assert holder_command(["/opt/tools/athenaeum/", "run"]) == "athenaeum run"
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["myapp", "-pS3cret!", "--token:abc123", "-Dkey=val"], "myapp -p --token -D"),
+            (["athenaeum", "run", "-p/secret/path"], "athenaeum run -p"),
+            (["athenaeum", "run", "-xVALUE"], "athenaeum run -x"),
+            (["athenaeum", "run", "--name", "--secret"], "athenaeum run --name --secret"),
+            (
+                ["athenaeum", "run", "--key", "-----BEGIN PRIVATE KEY-----MIIabc"],
+                "athenaeum run --key",
+            ),
+            (["athenaeum", "run", "--wait", "-5"], "athenaeum run --wait"),
+            (["athenaeum", "recall", "--", "-my secret query", "run"], "athenaeum recall"),
+            (["athenaeum", "run", "--", "--wait"], "athenaeum run"),
+            (["athenaeum", "run", "--5x", "---z", "-"], "athenaeum run"),
+        ],
+    )
+    def test_only_syntactically_valid_flag_names_are_recorded(
+        self, argv: list[str], expected: str
+    ) -> None:
+        assert holder_command(argv) == expected
+
+    def test_empty_registry_records_only_program_and_flags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(store, "_known_commands", frozenset())
+        assert holder_command(["athenaeum", "run", "--wait", "5"]) == "athenaeum --wait"
+
+    @pytest.mark.parametrize("ch", ["‮", "⁦", "​", "‏", "⁩"])
+    def test_bidi_and_zero_width_characters_are_neutralised(self, ch: str) -> None:
+        text = holder_command([f"my{ch}app", "run"])
+        assert ch not in text
+        assert text == "my app run"
+
+    def test_non_string_argv_element_is_skipped(self) -> None:
+        assert holder_command(["athenaeum", 7, None, "run"]) == "athenaeum run"  # type: ignore[list-item]
+
+    def test_holder_command_never_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(store, "_known_commands", 5)
+        assert holder_command(["athenaeum", "run"]) == ""
+
+    @pytest.mark.parametrize(
+        "argv",
+        [["pro\ud800g", "run"], ["athenaeum", 7, "run"]],
+        ids=["surrogate", "non-string-element"],
+    )
+    def test_odd_argv_never_wedges_the_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[object]
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", argv)
+        first = RunLock(tmp_path).acquire()
+        assert first.acquired
+        first.heartbeat()
+        first.release()
+        second = RunLock(tmp_path).acquire()
+        assert second.acquired
+        second.release()
+
     @pytest.mark.parametrize(
         "sep", ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
     )
