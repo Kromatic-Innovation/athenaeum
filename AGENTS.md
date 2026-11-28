@@ -134,17 +134,14 @@ sanctioned reader; `athenaeum decisions
 {list,next,count,revalidate,recompare,scrub-pii,propose-fold,provenance}`
 (source: `src/athenaeum/_cmd_merges.py`, registered under `decisions` by
 `src/athenaeum/_cmd_decisions.py`) is the sanctioned CLI surface built on it.
-The old `athenaeum merges` / `athenaeum questions` spellings were removed in
-0.24.0 (athenaeum#2457); `decisions` is the only surface.
-Full flag reference: [README.md § One unified "decisions
-needed" list](README.md#one-unified-decisions-needed-list).
+`decisions` is the only CLI surface for the queue.
+Full flag reference: [`docs/reference/cli.md` § athenaeum decisions](docs/reference/cli.md#athenaeum-decisions).
 
 **"Is the merge queue healthy?" → run `athenaeum decisions revalidate` first.**
 It re-validates every unresolved proposal against the *current* suppression
 gate, reports per-proposal `n_sources` and the suppression reason, and is
 **dry-run by default** — `--apply` archives stale proposals to
-`wiki/_pending_merges_archive.md` (moved, never deleted). Verified
-2026-08-01: it retired 5 stale over-cluster proposals (36 → 31).
+`wiki/_pending_merges_archive.md` (moved, never deleted).
 
 The MCP `list_pending_decisions` view carries **derived fields that do not
 exist in the file** — `sources_omitted` (computed in `decisions.py`) is the
