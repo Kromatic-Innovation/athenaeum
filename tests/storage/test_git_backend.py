@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
-from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.backends import git as git_backend_module
+from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.backends.git import (
     JOURNAL,
     GitBackend,
