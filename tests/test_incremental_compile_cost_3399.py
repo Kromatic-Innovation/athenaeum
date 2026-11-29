@@ -267,6 +267,54 @@ class TestWikiEmbeddingCache:
         )
         assert (cache / WIKI_EMBED_CACHE_NAME).is_file()
 
+    def test_chunking_change_re_embeds(self, tmp_path: Path, monkeypatch) -> None:
+        """A change to the chunking parameter invalidates every entry, end to end
+        (the key test above pins the hash; this pins that the resolver uses it)."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        for i in range(5):
+            _write_page(wiki, i)
+        files = discover_wiki_dedupe_candidates(wiki)
+        provider = CountingProvider()
+        cache = tmp_path / "cache"
+        _embed(files, provider, cache)
+        assert len(provider.texts) == 5
+        provider.texts.clear()
+        _embed(files, provider, cache)
+        assert provider.texts == []
+        monkeypatch.setattr(wiki_dedupe, "_CHUNK_CHARS", wiki_dedupe._CHUNK_CHARS // 2)
+        _embed(files, provider, cache)
+        assert len(provider.texts) == 5
+
+    def test_dry_run_leaves_an_existing_cache_untouched(self, tmp_path: Path) -> None:
+        """A dry run neither reads, writes nor evicts an already-populated cache,
+        even when pages were edited or removed since it was filled."""
+        root = tmp_path / "knowledge"
+        wiki = root / "wiki"
+        wiki.mkdir(parents=True)
+        for i in range(4):
+            _write_page(wiki, i)
+        cache = tmp_path / "cache"
+        provider = CountingProvider()
+        cfg = {"librarian": {"comparator_enabled": True}}
+        wiki_dedupe.propose_wiki_page_merges(
+            root, config=cfg, embedding_provider=provider, dry_run=False, cache_dir=cache
+        )
+        db = cache / WIKI_EMBED_CACHE_NAME
+        assert db.is_file()
+        before = db.read_bytes()
+
+        _write_page(wiki, 0, body="edited after the cache was filled")
+        (wiki / "page-00003.md").unlink()
+        provider.texts.clear()
+        wiki_dedupe.propose_wiki_page_merges(
+            root, config=cfg, embedding_provider=provider, dry_run=True, cache_dir=cache
+        )
+        assert provider.texts, "the dry run must have embedded, not read the cache"
+        assert db.read_bytes() == before
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM page_vec_v2").fetchone()[0] == 4
+
     def test_clusters_identical_with_and_without_cache(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
