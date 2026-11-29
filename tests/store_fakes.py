@@ -35,6 +35,7 @@ from athenaeum.storage.backend import (
     Page,
     check_data,
     check_delete_expect,
+    check_max_bytes,
     check_put_expect,
     page_names,
 )
@@ -163,12 +164,13 @@ class InMemoryStore:
 
     # -- reads ------------------------------------------------------------
 
-    def read(self, key: StoreKey | Key) -> bytes:
+    def read(self, key: StoreKey | Key, *, max_bytes: int | None = None) -> bytes:
+        limit = check_max_bytes(max_bytes)
         with self._lock:
             obj = self._objects.get(self._sk(key))
         if obj is None:
             raise _Missing(f"{self._label(key)} does not exist")
-        return obj.data
+        return obj.data if limit is None else obj.data[:limit]
 
     def read_many(self, keys: Sequence[Any]) -> dict[Any, bytes]:
         out: dict[Any, bytes] = {}

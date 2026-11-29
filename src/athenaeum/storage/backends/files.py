@@ -142,6 +142,7 @@ from athenaeum.storage.backend import (
     check_data,
     check_delete_expect,
     check_limit,
+    check_max_bytes,
     check_put_expect,
     logical_name,
     page_names,
@@ -656,11 +657,12 @@ class FilesBackend:
 
     # -- required ---------------------------------------------------------------------
 
-    def read(self, key: Key) -> bytes:
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        limit = check_max_bytes(max_bytes)
         path = self._path(key)
         try:
             with open(path, "rb") as fh:
-                return fh.read()
+                return fh.read() if limit is None else fh.read(limit)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             raise NotFoundError(f"{key} does not exist") from None
 

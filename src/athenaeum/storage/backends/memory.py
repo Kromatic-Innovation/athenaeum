@@ -34,6 +34,7 @@ from athenaeum.storage.backend import (
     Page,
     check_data,
     check_delete_expect,
+    check_max_bytes,
     check_put_expect,
     emulate_acquire_lease,
     emulate_fenced_put,
@@ -94,12 +95,13 @@ class MemoryBackend:
 
     # -- required -------------------------------------------------------
 
-    def read(self, key: Key) -> bytes:
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        limit = check_max_bytes(max_bytes)
         with self._lock:
             obj = self._objects.get((key.namespace, key.name))
             if obj is None:
                 raise NotFoundError(f"{key} does not exist")
-            return obj.data
+            return obj.data if limit is None else obj.data[:limit]
 
     def stat(self, key: Key) -> Meta | None:
         with self._lock:

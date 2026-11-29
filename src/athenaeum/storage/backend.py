@@ -65,6 +65,7 @@ __all__ = [
     "check_data",
     "check_delete_expect",
     "check_limit",
+    "check_max_bytes",
     "check_put_expect",
     "emulate_acquire_lease",
     "emulate_fenced_put",
@@ -248,7 +249,7 @@ class Backend(Protocol):
 
     capabilities: Capabilities
 
-    def read(self, key: Key) -> bytes: ...
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes: ...
 
     def stat(self, key: Key) -> Meta | None: ...
 
@@ -285,6 +286,15 @@ def check_data(data: object) -> bytes:
 def check_limit(limit: int) -> None:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError(f"limit must be a positive integer, not {limit!r}")
+
+
+def check_max_bytes(max_bytes: int | None) -> int | None:
+    """Validate a ``read(..., max_bytes=)`` bound: ``None`` (unbounded) or an int >= 0."""
+    if max_bytes is None:
+        return None
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
+        raise ValueError(f"max_bytes must be None or a non-negative integer, not {max_bytes!r}")
+    return max_bytes
 
 
 def name_sort_key(name: str) -> bytes:

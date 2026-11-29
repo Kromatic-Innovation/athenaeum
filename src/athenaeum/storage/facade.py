@@ -738,12 +738,21 @@ class StorageFacade:
 
     # -- keyed operations -------------------------------------------------------
 
-    def read(self, ref: Ref, field: str | None = None) -> bytes:
+    def read(self, ref: Ref, field: str | None = None, *, max_bytes: int | None = None) -> bytes:
+        """Read *ref*; with *max_bytes* at most that many leading bytes (athenaeum#3486).
+
+        The bound is applied by the backend, so an object that grew since a
+        ``stat`` is still never read whole. A backend is called with ``max_bytes``
+        only when a bound is given.
+        """
         plan = self._plan("read", ref, field)
         if plan is None:
             raise NotFoundError(f"{ref.name} is discarded by routing and stored nowhere")
         location, key = plan[1][0]
-        return self._locations[location].backend.read(key)
+        backend = self._locations[location].backend
+        if max_bytes is None:
+            return backend.read(key)
+        return backend.read(key, max_bytes=max_bytes)
 
     def read_many(self, refs: Sequence[Ref]) -> dict[Ref, bytes]:
         """Read every ref that exists; a missing (or discarded) one is left out.

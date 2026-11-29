@@ -39,8 +39,8 @@ class Spy:
         self.capabilities = Capabilities(**declared)
         self.calls: list[str] = []
 
-    def read(self, key: Key) -> bytes:
-        return self.inner.read(key)
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        return self.inner.read(key, max_bytes=max_bytes)
 
     def stat(self, key: Key) -> Any:
         return self.inner.stat(key)

@@ -59,8 +59,10 @@ class RequiredOnly:
         self._inner = inner
         self.capabilities = Capabilities()
 
-    def read(self, key: Key) -> bytes:
-        return self._inner.read(key)
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        if max_bytes is None:
+            return self._inner.read(key)
+        return self._inner.read(key, max_bytes=max_bytes)
 
     def stat(self, key: Key) -> Meta | None:
         return self._inner.stat(key)
@@ -187,6 +189,21 @@ class BackendConformanceTests:
             key = self.key(f"obj{i}.md")
             self.backend.put(key, data)
             assert self.backend.read(key) == data
+
+    def test_backend_bounded_read(self) -> None:
+        data = bytes(range(256)) * 4
+        key = self.key("bounded.bin")
+        self.backend.put(key, data)
+        assert self.backend.read(key, max_bytes=10) == data[:10]
+        assert self.backend.read(key, max_bytes=len(data)) == data
+        assert self.backend.read(key, max_bytes=len(data) + 100) == data
+        assert self.backend.read(key, max_bytes=0) == b""
+        assert self.backend.read(key, max_bytes=None) == data
+        assert self.backend.read(key) == data
+        with _raises(ValueError):
+            self.backend.read(key, max_bytes=-1)
+        with _raises(NotFoundError):
+            self.backend.read(self.key("missing"), max_bytes=10)
 
     def test_put_returns_the_version_stat_reports(self) -> None:
         key = self.key("a.md")
