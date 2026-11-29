@@ -182,7 +182,15 @@ class TestConfigAndModelsStayPure:
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
                 "athenaeum.storage"
             ):
-                offenders.append(node.lineno)
+                # ``athenaeum.storage.local`` is tier 0 and may be imported by
+                # a module of any tier; it is how ``models`` reads a page.
+                allowed = (
+                    module == "models"
+                    and node.module == "athenaeum.storage"
+                    and [a.name for a in node.names] == ["local"]
+                )
+                if not allowed:
+                    offenders.append(node.lineno)
             elif isinstance(node, ast.Import):
                 offenders += [
                     node.lineno for a in node.names if a.name.startswith("athenaeum.storage")
