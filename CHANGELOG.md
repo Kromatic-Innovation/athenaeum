@@ -79,6 +79,8 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   choosing a provider no longer sends unredacted text on its own. To keep the
   old behaviour, set `redact_outbound: false` explicitly. What redaction removes
   is unchanged.
+- `athenaeum init` writes `search_backend: fts5` into a new `athenaeum.yaml` when the `vector` extra (chromadb) is not installed (athenaeum#3431), so the first `session-end` on an `athenaeum[mcp]`-only install no longer logs a fallback warning. With the extra installed it still writes `vector`; an existing file is never rewritten.
+- Docs: the README Quick start now says `mcp` in `athenaeum doctor` is OK only after `claude mcp add`, and the upgrading guide documents that `athenaeum doctor` already reports undeclared vault data (FAIL for an unnamed mapping, WARN for an uncovered field) before the first scheduled run (athenaeum#3431). A test now pins that `doctor` reports it, exits non-zero and writes nothing.
 
 ### Fixed
 

@@ -456,3 +456,57 @@ def test_init_seed_commit_ignores_a_failing_global_hooks_path(
         ["git", "log", "--oneline"], cwd=target, capture_output=True, text=True, check=True
     )
     assert "Initialize knowledge directory" in log.stdout
+
+
+def _hide_chromadb(monkeypatch: pytest.MonkeyPatch, *, installed: bool) -> None:
+    import importlib.util
+
+    real = importlib.util.find_spec
+
+    def fake(name: str, *args, **kwargs):
+        if name == "chromadb":
+            return object() if installed else None
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake)
+
+
+def test_init_writes_fts5_when_vector_extra_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3431: no chromadb, so init must not write a backend that warns on first run."""
+    import yaml
+
+    from athenaeum.config import resolve_search_backend
+
+    _hide_chromadb(monkeypatch, installed=False)
+    root = init_knowledge_dir(tmp_path / "kb")
+    text = (root / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert "\nsearch_backend: fts5\n" in text
+    assert "\nsearch_backend: vector\n" not in text
+    assert resolve_search_backend(yaml.safe_load(text)) == "fts5"
+
+
+def test_init_writes_vector_when_vector_extra_is_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    from athenaeum.config import resolve_search_backend
+
+    _hide_chromadb(monkeypatch, installed=True)
+    root = init_knowledge_dir(tmp_path / "kb")
+    text = (root / "athenaeum.yaml").read_text(encoding="utf-8")
+    assert "\nsearch_backend: vector\n" in text
+    assert resolve_search_backend(yaml.safe_load(text)) == "vector"
+
+
+def test_init_never_rewrites_an_existing_search_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "kb"
+    root.mkdir()
+    (root / "athenaeum.yaml").write_text("search_backend: vector\n", encoding="utf-8")
+    _hide_chromadb(monkeypatch, installed=False)
+    init_knowledge_dir(root)
+    assert (root / "athenaeum.yaml").read_text(encoding="utf-8") == "search_backend: vector\n"
