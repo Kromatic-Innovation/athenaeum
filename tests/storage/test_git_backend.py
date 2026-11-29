@@ -13,6 +13,7 @@ import pytest
 
 from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
+from athenaeum.storage.backends import git as git_backend_module
 from athenaeum.storage.backends.git import (
     JOURNAL,
     GitBackend,
@@ -490,7 +491,65 @@ def test_integrate_refuses_when_the_branch_moved_or_base_is_not_an_ancestor(clon
         one.sync.integrate(tip, one.history.head(), tip, {})
 
 
-def test_integrate_never_merges_an_excluded_path(clones) -> None:  # type: ignore[no-untyped-def]
+def test_integrate_leaves_an_unchanged_excluded_path_alone(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(BOB, b"b")
+    two.history.snapshot("two")
+    two.sync.push()
+    one.put(HELD, b"held v1")
+    one.history.snapshot("one holds nothing back")
+    local = one.history.head()
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", local, tip)
+
+    # Naming the held path with the content the local tree already has is a no-op.
+    merged = one.sync.integrate(
+        base, local, tip, {"wiki/people/bob.md": b"b", HELD_REL: b"held v1"}, exclude={HELD_REL}
+    )
+    assert one.read(HELD) == b"held v1"
+    assert git(one.history._repo, "show", f"{merged}:{HELD_REL}") == "held v1"
+
+
+def _held_conflict(clones):  # type: ignore[no-untyped-def]
+    """Both clones know raw/notes/held.txt v1; two pushed v2; one holds a local v1b."""
+    one, two, _ = clones
+    one.put(HELD, b"v1")
+    one.history.snapshot("v1")
+    assert one.sync.push().ok
+    git(two.history._repo, "pull", "-q", "--ff-only")
+    two.put(HELD, b"v2")
+    two.history.snapshot("v2")
+    assert two.sync.push().ok
+    one.put(Key("pages", "one.md"), b"1")
+    local = one.history.snapshot("local work").rev  # type: ignore[union-attr]
+    one.put(HELD, b"v1b, held back")
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", local, tip)
+    return one, local, tip, base
+
+
+def test_integrate_refuses_changes_that_would_overwrite_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, local, tip, base = _held_conflict(clones)
+    with pytest.raises(ConflictError, match="held paths"):
+        one.sync.integrate(base, local, tip, {HELD_REL: b"v2"}, exclude={HELD_REL})
+    # Nothing moved, nothing was lost.
+    assert one.history.head() == local
+    assert one.read(HELD) == b"v1b, held back"
+
+
+def test_push_refuses_a_merge_commit_that_carries_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, local, tip, base = _held_conflict(clones)
+    # A merge that keeps v1 and so reverts the other clone's v2.
+    git(one.history._repo, "stash", "-q", "-u")
+    git(one.history._repo, "merge", "-q", "-s", "ours", "-m", "revert v2", tip)
+    result = one.sync.push(exclude={HELD_REL})
+    assert not result.ok and result.reason is PushFailureReason.OTHER
+    assert HELD_REL in result.detail
+
+
+def test_integrate_refuses_when_the_branch_moves_between_check_and_merge(
+    clones, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
     one, two, _ = clones
     two.put(BOB, b"b")
     two.history.snapshot("two")
@@ -499,15 +558,18 @@ def test_integrate_never_merges_an_excluded_path(clones) -> None:  # type: ignor
     local = one.history.snapshot("one").rev  # type: ignore[union-attr]
     tip = one.sync.fetch()
     base = git(one.history._repo, "merge-base", local, tip)
+    repo = one.history._repo
+    real = git_backend_module.is_ancestor
 
-    merged = one.sync.integrate(
-        base,
-        local,
-        tip,
-        {"wiki/people/bob.md": b"b", HELD_REL: b"must not land"},
-        exclude={HELD_REL},
-    )
-    assert HELD_REL not in git(one.history._repo, "ls-tree", "-r", "--name-only", merged)
+    def moves_the_branch(*args, **kwargs):  # type: ignore[no-untyped-def]
+        git(repo, "commit", "-q", "--allow-empty", "-m", "raced")
+        monkeypatch.setattr(git_backend_module, "is_ancestor", real)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(git_backend_module, "is_ancestor", moves_the_branch)
+    with pytest.raises(ConflictError, match="not "):
+        one.sync.integrate(base, local, tip, {"wiki/people/bob.md": b"b"})
+    assert git(repo, "log", "-1", "--format=%s") == "raced"
 
 
 def test_push_refuses_commits_that_contain_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
@@ -630,3 +692,45 @@ def test_list_at_takes_a_string_prefix_not_only_a_directory(backend: GitBackend)
         "people/ada.md",
         "people/adam.md",
     ]
+
+
+def test_restore_keeps_what_a_registered_raw_hold_keeps_out_of_commits(
+    backend: GitBackend, repo: Path
+) -> None:
+    from athenaeum.storage.backends import git as git_module
+
+    backend.put(ADA, b"v1")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    git_module.set_raw_hold(repo, lambda _repo, changed: [p for p in changed if p == HELD_REL])
+    try:
+        backend.put(ADA, b"v2")
+        backend.put(HELD, b"screened, uncommitted")
+        backend.history.snapshot("two")
+        assert HELD_REL not in git(repo, "ls-files")
+
+        backend.history.restore(first)  # no explicit exclude
+
+        assert backend.read(ADA) == b"v1"
+        assert backend.read(HELD) == b"screened, uncommitted"
+        assert not (repo / ".git" / "athenaeum" / "restore-stash").exists() or not any(
+            (repo / ".git" / "athenaeum" / "restore-stash").iterdir()
+        )
+    finally:
+        git_module.set_raw_hold(repo, None)
+
+
+def test_a_failed_restore_leaves_the_held_bytes_in_the_git_directory(
+    backend: GitBackend, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend.put(ADA, b"v1")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    backend.put(HELD, b"only copy")
+
+    def boom(*_a, **_k):  # type: ignore[no-untyped-def]
+        raise RuntimeError("crash mid-restore")
+
+    monkeypatch.setattr(git_backend_module, "restore_repo", boom)
+    with pytest.raises(RuntimeError):
+        backend.history.restore(first, exclude={HELD_REL})
+    copies = list((repo / ".git" / "athenaeum" / "restore-stash").rglob("held.txt"))
+    assert [c.read_bytes() for c in copies] == [b"only copy"]

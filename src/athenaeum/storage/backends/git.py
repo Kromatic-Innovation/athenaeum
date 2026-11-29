@@ -36,8 +36,10 @@ and :mod:`athenaeum.storage.backends.files` only; it must not import
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -531,8 +533,13 @@ def write_merge_commit(
     changes: Mapping[str, bytes | None],
     message: str,
     exclude: Collection[str] = (),
+    expected_local: str | None = None,
 ) -> str:
     """Integrate *remote_rev* into local *branch* as one two-parent merge commit.
+
+    With *expected_local* (athenaeum#3235) the merge commit's first parent is that
+    revision and the branch is moved only from it: a branch that has moved since
+    raises :class:`ConflictError` instead of being merged over.
 
     Paths named in *exclude* (athenaeum#3235, the screening hold) do not count
     as uncommitted changes: they were never staged and stay as they are.
@@ -550,6 +557,9 @@ def write_merge_commit(
     """
     local_rev = _git_out(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
     local = local_rev.decode().strip()
+    if expected_local is not None:
+        if local != expected_local:
+            raise ConflictError(f"merge refused: {branch} is at {local}, not {expected_local}")
     head = subprocess.run(
         ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
     )
@@ -826,18 +836,29 @@ class GitHistory:
         return repo_head(self._repo)
 
     def restore(self, rev: str, exclude: Collection[str] = ()) -> None:
-        """Return the tree and HEAD to *rev*; files named in *exclude* keep their bytes."""
-        kept: dict[str, tuple[bytes, int]] = {}
-        for rel in exclude:
-            path = self._repo / rel
-            if path.is_file():
-                kept[rel] = (path.read_bytes(), path.stat().st_mode & 0o7777)
+        """Return the tree and HEAD to *rev*; held files keep their bytes.
+
+        Held files are *exclude* plus whatever the registered raw hold keeps out of
+        a commit. They are copied into the git directory first and copied back
+        after the reset; the copy is removed only on success, so a crash leaves
+        them recoverable there.
+        """
+        held = sorted({*exclude, *_held_raw_paths(self._repo)})
+        stash = self._backend.stash_dir() / uuid.uuid4().hex
+        kept = []
+        for rel in held:
+            source = self._repo / rel
+            if source.is_file():
+                target = stash / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                kept.append(rel)
         restore_repo(self._repo, rev)
-        for rel, (data, mode) in kept.items():
-            path = self._repo / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            path.chmod(mode)
+        for rel in kept:
+            target = self._repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(stash / rel, target)
+        shutil.rmtree(stash, ignore_errors=True)
 
     def read_at(self, key: Key, rev: str) -> bytes | None:
         return read_file_at_revision(self._repo, rev, self._rel(key))
@@ -877,7 +898,10 @@ class GitHistory:
         return read_blob(self._repo, pin_id)
 
     def uncommitted(self, keys: Collection[Key]) -> list[Key]:
-        """The subset of *keys* with any local change.
+        """The subset of *keys* with a modified, staged or untracked change.
+
+        A key whose file is gone is not reported, deleted tracked files included
+        (the same as ``FilesystemStore.uncommitted_paths``).
 
         Raises :class:`HistoryMismatchError` when the location has no git
         directory of its own: git would otherwise answer from a repository
@@ -942,9 +966,12 @@ class GitSync:
 
         *base* is the common ancestor the caller merged against, *local* the
         branch tip it saw. *changes* maps repository paths to merged bytes
-        (``None`` deletes); a path in *exclude* is dropped from it. Refuses
-        (:class:`~athenaeum.storage.backend.ConflictError`) when the branch moved
-        since *local* was read, or *base* is not an ancestor of both tips.
+        (``None`` deletes). A path in *exclude* is never rewritten, so it must not
+        change: *changes* may name it only with the content *local* already
+        holds. Refuses (:class:`~athenaeum.storage.backend.ConflictError`) when
+        *changes* alters a held path (that would revert or overwrite it silently),
+        when the branch moved since *local* was read (checked again when the
+        branch is moved), or when *base* is not an ancestor of both tips.
         """
         branch = self._branch_name()
         tip = _git_out(
@@ -956,21 +983,35 @@ class GitSync:
             if not is_ancestor(self._repo, base, tip_rev):
                 raise ConflictError(f"integrate refused: {base} is not an ancestor of {tip_rev}")
         held = set(exclude)
-        merged = {path: data for path, data in changes.items() if path not in held}
-        return write_merge_commit(self._repo, branch, remote, merged, message, exclude=held)
+        merged: dict[str, bytes | None] = {}
+        conflicts = []
+        for path, data in changes.items():
+            if path not in held:
+                merged[path] = data
+            elif data != read_file_at_revision(self._repo, local, path):
+                conflicts.append(path)
+        if conflicts:
+            raise ConflictError(
+                "integrate refused: the incoming changes touch held paths whose "
+                "committed content differs: " + ", ".join(sorted(conflicts))
+            )
+        return write_merge_commit(
+            self._repo, branch, remote, merged, message, exclude=held, expected_local=local
+        )
 
     def push(self, exclude: Collection[str] = ()) -> PushResult:
         """Push the branch without force.
 
         Refuses (``PushFailureReason.OTHER``) when a commit not yet on the remote
-        touches a path in *exclude*: a held path must never leave the machine.
+        touches a path in *exclude* (a merge commit counts when it differs from
+        either parent there): a held path must never leave the machine.
         """
         branch = self._branch_name()
         held = sorted(set(exclude))
         if held:
             leaked = _git_z(
                 self._repo,
-                "log", "--format=", "--name-only", "-z", "--no-renames",
+                "log", "--format=", "--name-only", "-z", "--no-renames", "-m",
                 f"refs/heads/{branch}", "--not", f"--remotes={self._remote}",
                 "--", *(f":(literal){p}" for p in held),
             )
@@ -1092,6 +1133,10 @@ class GitBackend(FilesBackend):
                 if mount.accepts(name):
                     return Key(namespace, name)
         return None
+
+    def stash_dir(self) -> Path:
+        """Where :meth:`GitHistory.restore` parks held files while it resets the tree."""
+        return Path(self._journal_dir).parent / "restore-stash"
 
     def _mount_dir(self, mount: Mount) -> str:
         if mount.directory == _JOURNAL_DIRECTORY:
