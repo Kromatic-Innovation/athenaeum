@@ -23,6 +23,7 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import logging
 import os
@@ -205,6 +206,7 @@ def _build_location(
     layout: Mapping[str, NamespaceLayout],
     history: str,
     create: bool,
+    seed_message: str | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -217,7 +219,12 @@ def _build_location(
         built = cast(
             Backend,
             GitBackend.open(
-                root, layout, history="git", initialize=create, sensitive=adapter.sensitive
+                root,
+                layout,
+                history="git",
+                initialize=create,
+                seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
+                sensitive=adapter.sensitive,
             ),
         )
     else:
@@ -237,6 +244,9 @@ def open_store(
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
     caller_audience: CallerAudience | None = None,
+    seed_message: str | None = None,
+    create_surfaces: bool = True,
+    namespace_modes: Mapping[str, int] | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -255,6 +265,16 @@ def open_store(
     install's owner (``system:cli`` / ``hook`` / ``scheduled``) and the empty set for
     anyone else, who then reads only a class marked ``access: open``
     (athenaeum#3457).
+
+    With *create*, *seed_message* makes the knowledge root's repository and its first
+    commit in the one step (:meth:`GitBackend.open`); what happened is
+    ``store.init_result(DEFAULT_ADAPTER_NAME)``. *create_surfaces* ``False`` creates
+    only the knowledge root: a surface living in a directory of its own (``excluded/``)
+    is not made. *namespace_modes* (``{namespace: mode}``) sets the mode a new file gets
+    in those namespaces of the knowledge root (before the umask), e.g. ``{"pages":
+    0o666, "raw": 0o666}`` for ordinary ``0644`` files; the default is each
+    namespace's own mode (``0600``). A sensitive location stays ``0600`` whatever is
+    asked. All three default to today's behaviour.
     """
     from athenaeum.config import resolve_storage_history
 
@@ -264,9 +284,27 @@ def open_store(
     for name, adapter in available_adapters(config).items():
         if name == DEFAULT_ADAPTER_NAME:
             loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
+            if namespace_modes:
+                unknown = sorted(set(namespace_modes) - set(layout))
+                if unknown:
+                    raise ValueError(f"namespace_modes names unknown namespaces {unknown}")
+                layout = {
+                    ns: dataclasses.replace(spec, mode=namespace_modes[ns])
+                    if ns in namespace_modes
+                    else spec
+                    for ns, spec in layout.items()
+                }
         else:
             loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
-        locations[name] = _build_location(name, adapter, loc_root, layout, history, create)
+        locations[name] = _build_location(
+            name,
+            adapter,
+            loc_root,
+            layout,
+            history,
+            create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
+            seed_message,
+        )
     for location in locations.values():
         if location.root is not None:
             local.register_store_location(location.root)
@@ -1183,6 +1221,47 @@ class StorageFacade:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
+    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key] | None:
+        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded."""
+        caller = self._caller()
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            return None
+        if len(targets) != 1:
+            raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
+        location, key = targets[0]
+        self._gate(caller, op, [location])
+        backend = self._locations[location].backend
+        if not getattr(backend.capabilities, "directories", False):
+            raise CapabilityError(f"location {location!r} declares no directories")
+        return backend, key
+
+    def ensure_dir(self, ref: Ref) -> bool:
+        """Make the empty directory *ref* names; ``True`` when this call created it.
+
+        Authorized as a ``put``: a caller who may not write the location may not
+        create a directory in it. A path that is a file raises
+        :class:`~athenaeum.storage.backend.ConflictError`; a discarded ref creates nothing.
+        """
+        target = self._directory_target("put", ref)
+        if target is None:
+            return False
+        return bool(target[0].ensure_dir(target[1]))  # type: ignore[attr-defined]
+
+    def remove_empty_dir(self, ref: Ref) -> bool:
+        """Remove the directory *ref* names only when nothing is in it.
+
+        ``True`` when it was removed, ``False`` when there is no such directory.
+        A directory holding anything raises
+        :class:`~athenaeum.storage.backend.ConflictError` and is left alone: this is
+        how a rollback removes the directories it made without ever taking content.
+        Authorized as a ``delete``.
+        """
+        target = self._directory_target("delete", ref)
+        if target is None:
+            return False
+        return bool(target[0].remove_empty_dir(target[1]))  # type: ignore[attr-defined]
+
     def list(
         self, namespace: str, prefix: str = "", *, location: str | None = None
     ) -> list[Listed]:
@@ -1375,6 +1454,16 @@ class StorageFacade:
         self._invalidators.append(fn)
 
     # -- leases, transactions and the sweep ---------------------------------------------
+
+    def init_result(self, location: str) -> Any:
+        """What opening *location* with ``create`` did: an ``InitResult``, else ``None``.
+
+        ``None`` when the open found a repository already there, made none (a files
+        or memory location), or was not asked to create.
+        """
+        if location not in self._locations:
+            raise AccessDenied("init_result", location, "unknown location")
+        return getattr(self._locations[location].backend, "init_result", None)
 
     def _journal_home(self) -> _Location:
         return self._locations[DEFAULT_ADAPTER_NAME]
