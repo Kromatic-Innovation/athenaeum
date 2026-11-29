@@ -18,7 +18,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _resolve_knowledge_root,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
@@ -63,6 +68,7 @@ def _read_uids_file(path: Path) -> list[str]:
     return uids
 
 
+@exit_when_compile_disabled("audit")
 def cmd_audit(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum audit``."""
     from athenaeum.audit import AUDIT_VERSION, apply_audit_report, build_audit_report
@@ -97,7 +103,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     if not args.mechanical_dry_run:
         from athenaeum.provider import build_llm_client
 
-        client = build_llm_client(config, knob="classify")
+        client = build_llm_client(config, aspect="compile", knob="classify")
         if client is None:
             print(
                 "error: no LLM client is configured for the 'classify' knob "

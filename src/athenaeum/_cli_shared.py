@@ -21,7 +21,9 @@ unchanged.
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -184,6 +186,62 @@ def _add_lock_args(
         "certain the holder is hung or dead; never run two --force invocations "
         "concurrently.",
     )
+
+
+def disabled_noop(command: str, cache_dir: Path | None = None) -> int:
+    """Print the kill-switch no-op line for *command* and return exit code 0.
+
+    The one shape every compile-side command emits when compilation is
+    disabled (athenaeum#379): ``run`` and ``session-end`` use it up front, and
+    :func:`exit_when_compile_disabled` uses it when a model-client builder
+    refuses. The builders read the switch at its default location (env, then
+    the default cache directory), so a builder-raised refusal passes no
+    *cache_dir* here.
+    """
+    import json
+
+    from athenaeum.killswitch import current_state
+
+    state = current_state(cache_dir)
+    print(
+        json.dumps(
+            {
+                "command": command,
+                "noop": True,
+                "reason": "disabled",
+                "scope": state.scope,
+                "source": state.source,
+            }
+        )
+    )
+    sys.stdout.flush()
+    return 0
+
+
+_Command = Callable[[argparse.Namespace], int]
+
+
+def exit_when_compile_disabled(command: str) -> Callable[[_Command], _Command]:
+    """Decorate a command entry point: a disabled compile aspect exits like ``run``.
+
+    Catches :class:`athenaeum.killswitch.DisabledError` raised by a model-client
+    builder anywhere beneath the command and returns :func:`disabled_noop`'s
+    exit code, so the command spends nothing and reports why.
+    """
+
+    def decorate(fn: _Command) -> _Command:
+        @functools.wraps(fn)
+        def wrapper(args: argparse.Namespace) -> int:
+            from athenaeum.killswitch import DisabledError
+
+            try:
+                return fn(args)
+            except DisabledError:
+                return disabled_noop(command)
+
+        return wrapper
+
+    return decorate
 
 
 def lock_held_exit(exc: Exception) -> int:

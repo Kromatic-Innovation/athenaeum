@@ -51,7 +51,7 @@ def cmd_memory_class(args: argparse.Namespace) -> int:
         # ``knob="classify"`` — the residual pass is entity classification's
         # sibling, so it inherits that knob's provider/model routing instead
         # of introducing a config key nothing else uses.
-        client = build_llm_client(config, knob="classify")
+        client = build_llm_client(config, aspect="compile", knob="classify")
         if client is None:
             print(
                 "error: --classifier requested but no LLM client is "

@@ -271,26 +271,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     # resolve_cache_dir's own env/default precedence (ATHENAEUM_CACHE_DIR,
     # then ~/.cache/athenaeum) is what callers get -- same as every other
     # `getattr(args, "cache_dir", None)` call site in this codebase.
-    import json
-
-    from athenaeum.killswitch import current_state, is_disabled
+    from athenaeum._cli_shared import disabled_noop
+    from athenaeum.killswitch import is_disabled
 
     cache_dir = getattr(args, "cache_dir", None)
     if is_disabled("compile", cache_dir=cache_dir):
-        state = current_state(cache_dir)
-        print(
-            json.dumps(
-                {
-                    "command": "run",
-                    "noop": True,
-                    "reason": "disabled",
-                    "scope": state.scope,
-                    "source": state.source,
-                }
-            )
-        )
-        sys.stdout.flush()
-        return 0
+        return disabled_noop("run", cache_dir)
 
     knowledge_root = args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT
     _warn_removed_config_keys(knowledge_root)

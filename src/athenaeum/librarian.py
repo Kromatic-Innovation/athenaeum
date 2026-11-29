@@ -6626,7 +6626,7 @@ class RunContext:
                 "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, self.config
             )
             self.audit_on_touch_client = build_llm_client(
-                self.config, knob="classify", api_key=self.api_key, max_retries=3
+                self.config, aspect="compile", knob="classify", api_key=self.api_key, max_retries=3
             )
         except Exception as exc:  # noqa: BLE001 - mirrors the wiki-dedup degrade
             log.warning(
@@ -7859,7 +7859,7 @@ def _arm_run_deadline(ctx: RunContext) -> None:
             ctx,
             f"{_knob}_client",
             _client_cache.get_or_build(
-                ctx.config, knob=_knob, api_key=ctx.api_key, max_retries=3
+                ctx.config, aspect="compile", knob=_knob, api_key=ctx.api_key, max_retries=3
             ),
         )
     # Issue athenaeum#841 AC2: each knob's resolved MODEL id, threaded to the
@@ -8197,7 +8197,7 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
     ctx.knob_providers["rule_proposals"] = _provider
     ctx.knob_models["rule_proposals"] = _get_rule_proposals_model(ctx.config)
     client = build_llm_client(
-        ctx.config, knob="rule_proposals", api_key=ctx.api_key, max_retries=3
+        ctx.config, aspect="compile", knob="rule_proposals", api_key=ctx.api_key, max_retries=3
     )
 
     summary = run_rule_proposal_detection(
@@ -8413,6 +8413,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         ctx.knob_models[PAGE_RECOMPILE_KNOB] = _get_page_recompile_model(ctx.config)
         client = build_llm_client(
             ctx.config,
+            aspect="compile",
             knob=PAGE_RECOMPILE_KNOB,
             api_key=ctx.api_key,
             max_retries=3,
@@ -8864,7 +8865,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
         ctx.config
     )
     client = build_llm_client(
-        ctx.config, knob="attribution", api_key=ctx.api_key, max_retries=3
+        ctx.config, aspect="compile", knob="attribution", api_key=ctx.api_key, max_retries=3
     )
 
     try:
@@ -9414,7 +9415,11 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     )
                     ctx.knob_providers["classify"] = _provider
                     _client = build_llm_client(
-                        ctx.config, knob="classify", api_key=ctx.api_key, max_retries=3
+                        ctx.config,
+                        aspect="compile",
+                        knob="classify",
+                        api_key=ctx.api_key,
+                        max_retries=3,
                     )
                 except ProviderConfigError as exc:
                     log.warning(
