@@ -311,6 +311,7 @@ storage.backends.files 0 foundation
 storage.backends.memory 0 foundation
 storage.conformance 3 storage
 storage.loading 3 storage
+storage.local 0 foundation
 storage.routing 3 storage
 storage_migrate 6 routines
 storage_move 6 routines

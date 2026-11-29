@@ -6,7 +6,7 @@ in :mod:`athenaeum.storage.routing`; :func:`load_config`, :func:`load_entity_ind
 and :class:`PageLocator` live in :mod:`athenaeum.storage.loading`. This ``__init__``
 imports nothing at module scope: a name resolves on first access, so importing a later storage
 submodule (such as ``athenaeum.storage.local``) never pulls in
-:mod:`athenaeum.config`.
+:mod:`athenaeum.config`. ``storage.local`` itself is served the same way.
 
 The backend protocol, :class:`MemoryBackend` and :class:`FilesBackend`
 (athenaeum#3234) are served the same way, each from its own tier-0 module; the
@@ -74,6 +74,7 @@ __all__ = [
     "known_backing_stores",
     "load_config",
     "load_entity_index",
+    "local",
     "location_for_class",
     "note_discard",
     "note_vault_page",
@@ -180,6 +181,8 @@ _BACKEND_MODULES: dict[str, str] = {
 def __getattr__(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name == "local":
+        return importlib.import_module("athenaeum.storage.local")
     if name in _BACKEND_MODULES:
         return getattr(importlib.import_module(_BACKEND_MODULES[name]), name)
     if name in _LOADING_NAMES:
