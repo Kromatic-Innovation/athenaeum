@@ -237,10 +237,17 @@ class LeaseHandle:
         *,
         expect: str | None | object = ANY,
     ) -> str:
-        """``put`` that a stale fence cannot make. *backend* must hold the lease object."""
-        if backend is not self._hold.backend:
-            return backend.put(key, data, expect=expect)
-        return _b.fenced_put(backend, self._hold.lease, key, data, expect=expect, now=self.now())
+        """``put`` that a stale fence cannot make.
+
+        Atomic when *backend* is the one holding the lease object and declares
+        ``fenced_writes``; on any other backend the lease is checked first and the
+        write follows (a window the compare-and-swap *expect* still closes).
+        """
+        hold = self._hold
+        if backend is hold.backend:
+            return _b.fenced_put(backend, hold.lease, key, data, expect=expect, now=self.now())
+        _b._check_lease(hold.backend, hold.lease, self.now())
+        return backend.put(key, data, expect=expect)
 
     def release(self) -> None:
         """Let go (idempotent). The last holder in the process releases the lease itself."""

@@ -153,6 +153,21 @@ def test_a_git_location_keeps_its_lease_inside_the_git_directory(tmp_path: Path)
     assert status.stdout == ""
 
 
+def test_the_facade_and_a_runlock_share_one_record_whatever_the_history_setting(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "knowledge"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    store = open_store({"storage": {"history": "none"}}, repo, cache_dir=tmp_path / "cache")
+    with store.lease("run") as handle:
+        record = repo / ".git" / "athenaeum" / "journal" / "lease" / "run"
+        assert record.is_file()  # not a second record under .athenaeum
+        assert not (repo / ".athenaeum").exists()
+        backend = lease_mod.backend_for_root(repo)  # what a RunLock on this root uses
+        assert handle.holder.encode() in backend.read(lease_mod.lease_key("run"))
+
+
 def test_a_facade_lease_acquisition_recovers_a_crashed_transaction(tmp_path: Path) -> None:
     store = facade(tmp_path)
     home = "wiki-markdown-embedded"
@@ -250,9 +265,8 @@ def test_a_runlock_keeps_the_shared_record_when_a_transaction_journal_is_orphane
 
 def _plain_lease_elsewhere(store: Any) -> None:
     """A plain lease asked as another process would: not joined, so it meets the record."""
-    home = store._journal_home()
     lease_mod.acquire(
-        home.backend,
+        store._journal_backend(),
         "run",
         scope="another-process",
         holder="lease:other-host:1:feedface",

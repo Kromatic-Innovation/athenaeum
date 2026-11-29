@@ -286,7 +286,9 @@ class Transaction:
     Built by :meth:`athenaeum.storage.facade.StorageFacade.transaction`; usable as a
     context manager (commit on a clean exit, nothing written on an exception).
     *backends* names every location the steps may touch and *home* is the one that
-    keeps the journal and the lease. *gate* is called as ``gate(op, location)`` for
+    keeps the journal and the lease (*journal* names a separate backend for them, one
+    that outlives the location's own: the facade's is inside the git directory when
+    there is one). *gate* is called as ``gate(op, location)`` for
     every step before any backend is touched. *lease* is the lease the commit runs
     under; with none, *acquire_lease* is asked for one for the length of the commit.
     """
@@ -297,12 +299,14 @@ class Transaction:
         home: str,
         backends: Mapping[str, Backend],
         acquire_lease: Callable[[], LeaseHandle],
+        journal: Backend | None = None,
         lease: LeaseHandle | None = None,
         gate: Callable[[str, str], None] | None = None,
         on_step: StepHook | None = None,
     ) -> None:
         self._home = home
         self._backends = dict(backends)
+        self._journal = journal
         self._acquire_lease = acquire_lease
         self._lease = lease
         self._gate = gate
@@ -451,13 +455,14 @@ class Transaction:
 
     def _commit_under(self, steps: list[Step], lease: LeaseHandle) -> Result:
         home = self._backends[self._home]
+        journal = self._journal or home
         txn_id = uuid.uuid4().hex
-        lease.fenced_put(home, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
+        lease.fenced_put(journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
         if self._on_step is not None:
             self._on_step("journaled")
         outcomes = _run(steps, self._backends.get, lease, home, self._on_step)
         assert outcomes is not None
-        home.delete(_journal_key(txn_id))
+        journal.delete(_journal_key(txn_id))
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
         if skipped:
             raise TransactionConflict(skipped, applied=len(outcomes) - len(skipped))
@@ -476,8 +481,12 @@ def recover(
     *,
     now: float | None = None,
     on_step: StepHook | None = None,
+    fenced: Backend | None = None,
 ) -> RecoveryReport:
     """Replay every journal whose owner lease is not held; the caller holds *lease*.
+
+    *home* is where the journals live; writes to *fenced* (default *home*) are made
+    under the lease's fence.
 
     A journal whose owner still holds its lease (a transaction in flight) is left
     alone. A journal that touches a location *backends* cannot reach is deferred, a
@@ -502,7 +511,7 @@ def recover(
         if owner_still_holds(home, owner["lease"], owner["holder"], int(owner["fence"]), when):
             held.append(txn_id)
             continue
-        outcomes = _run(steps, backends, lease, home, on_step)
+        outcomes = _run(steps, backends, lease, fenced or home, on_step)
         if outcomes is None:
             deferred.append(txn_id)
             continue

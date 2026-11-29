@@ -183,9 +183,7 @@ def _build_location(
             ),
         )
     else:
-        # Only the default location keeps the journal (leases and transaction journals).
-        files_layout = _lease.with_journal(layout) if name == DEFAULT_ADAPTER_NAME else layout
-        built = FilesBackend(root, files_layout, sensitive=adapter.sensitive)
+        built = FilesBackend(root, layout, sensitive=adapter.sensitive)
     return _Location(name, adapter, built, os.fspath(root), layout)
 
 
@@ -600,6 +598,16 @@ class StorageFacade:
     def _journal_home(self) -> _Location:
         return self._locations[DEFAULT_ADAPTER_NAME]
 
+    def _journal_backend(self) -> Backend:
+        """Where leases and journals live: the same place a ``RunLock`` on this root uses.
+
+        Inside the git directory when the root is a repository, else under
+        ``.athenaeum/journal``, whatever the location's own backend is. A memory
+        location keeps them in itself.
+        """
+        home = self._journal_home()
+        return home.backend if home.root is None else _lease.backend_for_root(home.root)
+
     def _reachable(self, caller: RequestContext, location: str) -> Backend | None:
         """The backend of *location* when the caller may write it, else ``None``."""
         if location not in self._locations:
@@ -627,6 +635,7 @@ class StorageFacade:
         caller = self._caller()
         self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
         home = self._journal_home()
+        journal = self._journal_backend()
         scope = (
             _lease.scope_for_root(home.root)
             if home.root is not None
@@ -634,12 +643,15 @@ class StorageFacade:
         )
 
         def recover(handle: _lease.LeaseHandle) -> None:
-            _txn.recover(home.backend, lambda loc: self._reachable(caller, loc), handle)
+            _txn.recover(
+                journal,
+                lambda loc: self._reachable(caller, loc),
+                handle,
+                fenced=home.backend,
+            )
 
         extra: dict[str, Any] = {} if clock is None else {"clock": clock}
-        return _lease.acquire(
-            home.backend, name, scope=scope, ttl=ttl, recover=recover, **extra
-        )
+        return _lease.acquire(journal, name, scope=scope, ttl=ttl, recover=recover, **extra)
 
     def transaction(
         self,
@@ -662,6 +674,7 @@ class StorageFacade:
             home=DEFAULT_ADAPTER_NAME,
             backends={name: loc.backend for name, loc in self._locations.items()},
             acquire_lease=lambda: self.lease("run"),
+            journal=self._journal_backend(),
             lease=lease,
             gate=gate,
             on_step=on_step,
@@ -691,7 +704,7 @@ class StorageFacade:
                 location,
                 held,
                 referenced=referenced,
-                home=self._journal_home().backend,
+                home=self._journal_backend(),
                 grace=grace,
                 now=now,
             )
