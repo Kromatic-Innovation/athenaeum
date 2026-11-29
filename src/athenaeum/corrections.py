@@ -127,7 +127,6 @@ from pydantic import ValidationError as PydanticValidationError
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
-    load_config,
     resolve_corrections_fields,
     resolve_corrections_max_batch_bytes,
     resolve_corrections_max_records_per_batch,
@@ -160,6 +159,8 @@ from athenaeum.storage import (
     available_adapters,
     discard_rule_for_field_any_type,
     is_excluded,
+    load_config,
+    load_entity_index,
     location_for_class,
     note_discard,
     open_store,
@@ -2830,7 +2831,7 @@ def _dry_pass(
     with another pass, so two hypothetical passes over the same on-disk
     batches (e.g. :func:`run_trust_dryrun`'s baseline vs. candidate) cannot
     see each other's in-memory-only creates."""
-    index = EntityIndex(wiki_root)
+    index = load_entity_index(wiki_root)
     registry_entities = load_registry(knowledge_root)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []

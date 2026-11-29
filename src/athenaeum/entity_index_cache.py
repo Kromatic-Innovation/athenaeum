@@ -39,7 +39,7 @@ already hold full page text there. A page deleted from the wiki leaves the
 cache at the next load of this cache.
 
 Opt-in: nothing builds an ``EntityIndex`` through here unless the caller
-passes a cache dir. ``EntityIndex(wiki_root)`` is unchanged.
+passes a cache dir. ``athenaeum.storage.load_entity_index(wiki_root)`` is unchanged.
 
 **The single-uid fast path** (issue athenaeum#2179, broadened to a shared helper
 by athenaeum#2181): :func:`page_by_uid_filename`, :func:`locate_entity_page` and
@@ -73,7 +73,14 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.models import EntityIndex, PageIndexRecord, PageLocator
+from athenaeum.models import EntityIndex, PageIndexRecord
+
+# Imported from the submodule, not the ``athenaeum.storage`` package: the package
+# node reaches ``storage.routing`` -> ``pii`` -> this module, so the facade import
+# would close a cycle the import-graph baseline forbids. ``storage.loading``
+# imports only ``config`` and ``models``.
+from athenaeum.storage.loading import PageLocator
+from athenaeum.storage.loading import load_entity_index as _scan_entity_index
 
 log = logging.getLogger(__name__)
 
@@ -181,7 +188,7 @@ def load_with_stats(
     """Build an :class:`EntityIndex` for *wiki_root*, re-parsing only changed pages.
 
     *surfaces* (athenaeum#2617) are extra indexed surfaces, walked through the
-    same :class:`~athenaeum.models.PageLocator` as the full scan; their pages
+    same :class:`~athenaeum.storage.PageLocator` as the full scan; their pages
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
     """
     wiki_root = Path(wiki_root)
@@ -222,7 +229,7 @@ def load_with_stats(
     if not cache_was_valid or reparsed or removed:
         wrote = _write_cache(path, wiki_root, fresh)
 
-    index = EntityIndex.from_page_records(wiki_root, ordered, surfaces)
+    index = EntityIndex.from_page_records(wiki_root, ordered, locator)
     return index, LoadStats(
         pages=len(fresh),
         reparsed=reparsed,
@@ -296,7 +303,7 @@ def locate_entity_page(
         if fast is not None:
             return fast
         entity_index = load_entity_index(wiki_root, cache_dir, surfaces)
-    index = entity_index if entity_index is not None else EntityIndex(wiki_root, surfaces)
+    index = entity_index if entity_index is not None else _scan_entity_index(wiki_root, surfaces)
     page_path = index.get_by_uid(uid)
     if page_path is None or not page_path.exists() or not index.has_entity_format(page_path):
         return None
@@ -337,6 +344,8 @@ def entity_index_for_uid(
         if fast is not None:
             parsed = EntityIndex.read_page_record(fast)
             if parsed is not None:
-                return EntityIndex.from_page_records(wiki_root, [(fast, parsed[0])])
+                return EntityIndex.from_page_records(
+                    wiki_root, [(fast, parsed[0])], PageLocator(wiki_root)
+                )
         return load_entity_index(wiki_root, cache_dir, surfaces)
-    return EntityIndex(wiki_root, surfaces)
+    return _scan_entity_index(wiki_root, surfaces)

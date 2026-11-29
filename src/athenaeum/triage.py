@@ -249,7 +249,8 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dimensions import coordinate_value
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
+from athenaeum.storage import load_entity_index
 
 log = logging.getLogger(__name__)
 
@@ -352,7 +353,7 @@ def coordinate_request_researcher(
         return None
 
     registry = resolve_dimensions(config)
-    index = EntityIndex(wiki_root)
+    index = load_entity_index(wiki_root)
     answers: list[dict[str, Any]] = []
 
     for member in members:

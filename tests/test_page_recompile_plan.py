@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.models import EntityIndex, TokenUsage
+from athenaeum.models import TokenUsage
 from athenaeum.page_recompile import SegmentResult, segment_page
 from athenaeum.page_recompile_plan import (
     PAGE_RECOMPILE_LEDGER_FILENAME,
@@ -48,6 +48,7 @@ from athenaeum.page_recompile_plan import (
     validate_plan,
     verify_summary,
 )
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Stub client (the ACs' "stub client that counts calls").
@@ -1199,7 +1200,7 @@ class TestShortlist:
             "aliases:\n  - Beta Limited\n---\nBeta.\n",
             encoding="utf-8",
         )
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1219,7 +1220,7 @@ class TestShortlist:
         from athenaeum.page_recompile_plan import UnitLabel
 
         _write_page(wiki_root, uid="c-acme", name="Acme", body="Acme.\n")
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1348,7 +1349,7 @@ class TestPlanPageEligibility:
         page has no uid for EntityIndex to key on."""
         path = wiki_root / "weird.md"
         path.write_text("---\n- a\n- b\n---\nBody.[^src-1]\n", encoding="utf-8")
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         index._by_uid["c-weird"] = path
         client = _StubClient([])
         result = plan_page(

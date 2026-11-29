@@ -52,12 +52,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import (
-    DEFAULT_CACHE_DIR,
-    load_config,
-    resolve_cache_dir,
-    resolve_search_backend,
-)
+from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir, resolve_search_backend
+from athenaeum.storage import load_config
 
 
 def cmd_context(args: argparse.Namespace) -> int:

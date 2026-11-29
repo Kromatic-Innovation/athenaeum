@@ -47,7 +47,6 @@ from athenaeum.calibration import (
 )
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
-    load_config,
     resolve_reasoning_tier_any_screen_enabled,
     resolve_reasoning_tier_auditing_enabled,
     resolve_reasoning_tier_t2_auto_apply_enabled,
@@ -65,6 +64,7 @@ from athenaeum.reasoning_tiers import (
     get_t2_model,
     read_reasoning_tier_decisions,
 )
+from athenaeum.storage import load_config
 
 # Issue athenaeum#518: the message shown when the reasoning-tier subsystem is not
 # enabled — an explicit state so an operator never mistakes a permanent

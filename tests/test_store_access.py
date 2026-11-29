@@ -13,9 +13,9 @@ import pytest
 import yaml
 
 from athenaeum import store_access
-from athenaeum.models import PageLocator, asserter_identity_key
+from athenaeum.models import asserter_identity_key
 from athenaeum.search import _scan_indexed_records
-from athenaeum.storage import IndexedSurface, refuse_read_only_write
+from athenaeum.storage import IndexedSurface, PageLocator, refuse_read_only_write
 from athenaeum.store import ARTIFACT_REGISTRY
 from athenaeum.store_access import (
     StoreDeclaration,

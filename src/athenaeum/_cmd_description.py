@@ -52,8 +52,8 @@ def cmd_description(args: argparse.Namespace) -> int:
     client: Any = None
     config: dict[str, Any] | None = None
     if not args.mechanical:
-        from athenaeum.config import load_config
         from athenaeum.provider import build_llm_client
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
         # ``knob="classify"`` — the describer is a Haiku-class sibling of the
@@ -85,7 +85,7 @@ def cmd_description(args: argparse.Namespace) -> int:
     lock: "RunLock | int | None" = None
     if should_write:
         if config is None:
-            from athenaeum.config import load_config
+            from athenaeum.storage import load_config
 
             config = load_config(knowledge_root)
         lock = _acquire_or_exit(knowledge_root, args, config)

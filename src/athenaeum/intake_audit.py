@@ -89,7 +89,6 @@ from typing import Any
 from athenaeum.answers import parse_pending_questions, raise_pending_question
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
-    load_config,
     resolve_extra_intake_roots,
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
@@ -103,6 +102,7 @@ from athenaeum.intake import (
     auto_memory_type_from_frontmatter,
 )
 from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.storage import load_config
 
 log = logging.getLogger(__name__)
 

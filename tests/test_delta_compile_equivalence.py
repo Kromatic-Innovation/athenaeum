@@ -37,10 +37,11 @@ from pathlib import Path
 import pytest
 
 from athenaeum.clusters import DEFAULT_CLUSTER_THRESHOLD
-from athenaeum.config import load_config, resolve_extra_intake_roots
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.delta import compute_affected_clusters
 from athenaeum.librarian import _compile_auto_memory, discover_auto_memory_files
 from athenaeum.merge import read_cluster_rows, resolve_cluster_output_path
+from athenaeum.storage import load_config
 
 # ---------------------------------------------------------------------------
 # Fixture corpus: 12 files / 4 scope dirs → 5 clusters (alpha×4, beta×3,

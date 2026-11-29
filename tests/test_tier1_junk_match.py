@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from athenaeum.models import EntityIndex, RawFile
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     DEFAULT_JUNK_MATCH_STOPWORDS,
     resolve_junk_match_names,
@@ -37,7 +38,7 @@ def _index_with_names(tmp_path: Path, names: list[str]) -> EntityIndex:
     """An EntityIndex populated with exactly *names* (no filesystem pages needed)."""
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    idx = EntityIndex(wiki)
+    idx = load_entity_index(wiki)
     for i, name in enumerate(names):
         idx._by_name[name.lower()] = (f"uid-{i}", wiki / f"page-{i}.md")
     return idx

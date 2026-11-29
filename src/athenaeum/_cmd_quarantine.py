@@ -51,8 +51,8 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
     Exit codes: 0 clean; 1 missing knowledge root or at least one entry failed
     to requeue; 75 the run lock is held (--apply only).
     """
-    from athenaeum.config import load_config
     from athenaeum.quarantine import requeue_legacy_quarantine
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

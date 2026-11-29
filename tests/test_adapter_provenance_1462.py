@@ -38,7 +38,8 @@ from athenaeum.adapter_provenance import (
     resolve_source_for_page,
 )
 from athenaeum.librarian import process_one
-from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile, TokenUsage
+from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
+from athenaeum.storage import load_entity_index
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -290,7 +291,7 @@ class TestEndToEndCompile:
         usage = TokenUsage()
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

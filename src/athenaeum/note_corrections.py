@@ -139,6 +139,7 @@ from athenaeum.page_decompose import (
     parse_bullets,
     parse_definitions,
 )
+from athenaeum.storage import load_entity_index
 from athenaeum.store import append_line_durable
 
 #: Filename this pass's ledger lives under, in the wiki root (issue athenaeum#1976).
@@ -784,7 +785,7 @@ def dry_run_report(
     """
     from athenaeum.config import resolve_page_flag_bytes, resolve_page_size_threshold_chars
 
-    idx = index if index is not None else EntityIndex(wiki_root)
+    idx = index if index is not None else load_entity_index(wiki_root)
     source_path = idx.get_by_uid(envelope.source_uid)
     if source_path is None:
         raise NoteCorrectionError(f"{envelope.source_uid}: no wiki page carries this uid")
@@ -880,7 +881,7 @@ def apply_batch(
     :class:`NoteCorrectionError` on refusal — nothing is written, including
     the ledger, when it raises.
     """
-    idx = index if index is not None else EntityIndex(wiki_root)
+    idx = index if index is not None else load_entity_index(wiki_root)
     stamp = today if today is not None else date.today().isoformat()
 
     if previously_applied(wiki_root, envelope.batch_id):

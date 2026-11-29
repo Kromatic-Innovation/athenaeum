@@ -19,7 +19,7 @@ for a person: nothing is repaired, re-minted or raised here.
 * **Both uid widths.** A uid is compared as written (lowercased), so an 8-hex
   and a 16-hex uid are two different ids and each width collides with itself.
 * **Read-only.** Pages are read through the same surface walk the other lints
-  use (:class:`athenaeum.models.PageLocator`); no page, index or ledger is
+  use (:class:`athenaeum.storage.PageLocator`); no page, index or ledger is
   written.
 """
 
@@ -30,9 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import load_config
-from athenaeum.models import PageLocator, is_tombstone, parse_frontmatter
-from athenaeum.storage import resolve_locator_surfaces
+from athenaeum.models import is_tombstone, parse_frontmatter
+from athenaeum.storage import PageLocator, load_config, resolve_locator_surfaces
 
 __all__ = [
     "UnknownSurface",

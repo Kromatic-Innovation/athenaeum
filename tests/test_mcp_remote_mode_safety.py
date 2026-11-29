@@ -422,7 +422,7 @@ class TestSessionSubdirPerTransport:
 
     def test_remote_session_is_a_default_extra_intake_root(self, tmp_path: Path) -> None:
         """Documented AND wired: the chosen name is a default recall root."""
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         assert load_config(tmp_path)["recall"]["extra_intake_roots"] == [
             "raw/auto-memory",

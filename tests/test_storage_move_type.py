@@ -14,11 +14,15 @@ import yaml
 
 from athenaeum import storage_move
 from athenaeum.cli import main
-from athenaeum.config import load_config
 from athenaeum.librarian import tier0_structured_upsert
 from athenaeum.mcp_server import entity_read, recall_search
-from athenaeum.models import EntityIndex, RawFile, parse_frontmatter
-from athenaeum.storage import resolve_indexed_surfaces, resolve_locator_surfaces
+from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.storage import (
+    load_config,
+    load_entity_index,
+    resolve_indexed_surfaces,
+    resolve_locator_surfaces,
+)
 
 CONFIG: dict[str, Any] = {
     "search_backend": "fts5",
@@ -277,7 +281,7 @@ class TestAfterTheMove:
 
     def test_links_from_private_pages_still_resolve(self, moved: Path) -> None:
         cfg = _cfg(moved)
-        index = EntityIndex(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
         assert index.get_by_uid("recipe-soup") == (_recipes(moved) / "soup.md").resolve()
         hit = index.lookup("Pistachio Loaf")
         assert hit is not None and Path(hit.path) == (_recipes(moved) / "loaf.md").resolve()
@@ -299,7 +303,7 @@ class TestAfterTheMove:
         )
         cfg = _cfg(moved)
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = EntityIndex(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
         out = tier0_structured_upsert(raw, index, moved / "wiki", ["recipe", "note"], config=cfg)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter((_recipes(moved) / "loaf.md").read_text(encoding="utf-8"))

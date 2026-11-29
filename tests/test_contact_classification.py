@@ -751,7 +751,7 @@ class TestMcpAndCliSurfaces:
 
         knowledge, _ = _person_with_two_addresses(tmp_path)
         monkeypatch.setattr(
-            "athenaeum.config.load_config", lambda _root: EXCLUDED_CONFIG
+            "athenaeum.storage.loading.load_config", lambda _root: EXCLUDED_CONFIG
         )
 
         code = cmd_entity(
@@ -775,7 +775,7 @@ class TestMcpAndCliSurfaces:
 
         knowledge, _ = _person_with_two_addresses(tmp_path)
         monkeypatch.setattr(
-            "athenaeum.config.load_config", lambda _root: EXCLUDED_CONFIG
+            "athenaeum.storage.loading.load_config", lambda _root: EXCLUDED_CONFIG
         )
 
         code = cmd_entity(

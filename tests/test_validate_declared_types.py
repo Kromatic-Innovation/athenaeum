@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.models import EntityIndex, RawFile
+from athenaeum.models import RawFile
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
+from athenaeum.storage import load_entity_index
 
 META = {"uid": "thing-1", "type": "recipe", "name": "A Thing"}
 
@@ -53,5 +54,5 @@ def test_tier0_passthrough_with_declared_type_is_warning_free(tmp_path: Path) ->
     raw = RawFile(path=raw_path, source="recipes", timestamp="", uuid8="")
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        out = tier0_passthrough(raw, EntityIndex(wiki), wiki, ["recipe"])
+        out = tier0_passthrough(raw, load_entity_index(wiki), wiki, ["recipe"])
     assert out is not None and out.uid == "recipe-x"

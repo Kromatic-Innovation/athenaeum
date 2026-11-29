@@ -5,8 +5,9 @@ Contract: this module is THE resolution layer for every operator-facing
 knob in athenaeum (~50 ``resolve_*`` functions and counting) — not just
 "sidecar behavior" as an early version of this docstring undersold it.
 Every knob, without exception, resolves through the SAME precedence rule:
-**env var > ``athenaeum.yaml`` > code default.** ``load_config`` reads
-``athenaeum.yaml`` from the knowledge directory root; each ``resolve_*``
+**env var > ``athenaeum.yaml`` > code default.** ``athenaeum.storage.load_config``
+reads ``athenaeum.yaml`` from the knowledge directory root and :func:`parse_config`
+merges it over the defaults; each ``resolve_*``
 function then layers the env override and the default on top of whatever
 ``load_config`` returned (or on ``None``, for callers that skip disk
 entirely). Missing config, missing keys, and a missing file all fall back
@@ -315,7 +316,7 @@ def find_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
     """Return ``(dotted_key, reason)`` for each removed key set in *config*.
 
     Single source of truth for "which removed keys did the operator still
-    set": :func:`load_config` (log warning), ``athenaeum run`` (stderr
+    set": :func:`parse_config` (log warning), ``athenaeum run`` (stderr
     notice) and ``athenaeum doctor`` (WARN row) all read it, so the three
     surfaces cannot disagree. A key counts as set when it is present at all,
     whatever its value -- an explicit ``enabled: true`` is as stale as
@@ -341,7 +342,7 @@ def find_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
 def removed_config_keys_in_file(knowledge_root: Path | None = None) -> list[tuple[str, str]]:
     """:func:`find_removed_config_keys` over *knowledge_root*'s ``athenaeum.yaml``.
 
-    Same file resolution as :func:`load_config`; a missing or unreadable file
+    Same file resolution as ``athenaeum.storage.load_config``; a missing or unreadable file
     yields ``[]``. Logs nothing (``load_config`` already logs).
     """
     root = knowledge_root if knowledge_root is not None else Path.home() / "knowledge"
@@ -360,24 +361,24 @@ def format_removed_key_notice(key: str, reason: str) -> str:
     )
 
 
-def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
-    """Load athenaeum config from *knowledge_root*/athenaeum.yaml.
+def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
+    """Parse athenaeum config *text* into the merged config dict.
 
-    Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
-    Returns defaults merged with any values found in the file.
+    *text* is the contents of *knowledge_root*/athenaeum.yaml, or ``None`` when
+    there is no readable file. Returns defaults merged with any values found in
+    *text*; text that is not valid YAML, or not a mapping, yields the defaults.
+    Pure: reads nothing (``athenaeum.storage.load_config`` reads the file and
+    calls this). *knowledge_root* only names the file in log messages.
     """
-    if knowledge_root is None:
-        knowledge_root = Path.home() / "knowledge"
-
     config_path = knowledge_root / "athenaeum.yaml"
     config: dict[str, Any] = {}
 
-    if config_path.is_file():
+    if text is not None:
         try:
-            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            raw = yaml.safe_load(text)
             if isinstance(raw, dict):
                 config = raw
-        except (yaml.YAMLError, OSError):
+        except yaml.YAMLError:
             pass  # fall back to defaults
 
     # Merge user config over defaults (one level deep). User keys absent
@@ -424,6 +425,25 @@ def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
         )
 
     return result
+
+
+def _load_config_from_disk(knowledge_root: Path | None = None) -> dict[str, Any]:
+    """Read *knowledge_root*'s ``athenaeum.yaml`` and :func:`parse_config` it.
+
+    The in-module fallback for the resolvers below that take an optional
+    pre-loaded config: this module cannot import ``athenaeum.storage``, so it
+    keeps its own copy of the two-step read. Same result as
+    ``athenaeum.storage.load_config``.
+    """
+    root = knowledge_root if knowledge_root is not None else Path.home() / "knowledge"
+    config_path = root / "athenaeum.yaml"
+    text: str | None = None
+    if config_path.is_file():
+        try:
+            text = config_path.read_text(encoding="utf-8")
+        except OSError:
+            pass  # fall back to defaults
+    return parse_config(text, root)
 
 
 def resolve_owner(config: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -2688,7 +2708,7 @@ def resolve_reindex_full_rehash_max_age_days(
     """
     default = 7.0
     if config is None:
-        config = load_config(knowledge_root)
+        config = _load_config_from_disk(knowledge_root)
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -6352,7 +6372,7 @@ def retire_operator_dimension(
         retire_dimension_coordinate_across_wiki,
     )
 
-    cfg = load_config(knowledge_root)
+    cfg = _load_config_from_disk(knowledge_root)
     entries = list(cfg.get("dimensions") or [])
     idx = _find_dimension_entry_index(entries, dimension_name)
     if idx is None:
@@ -6397,7 +6417,7 @@ def restore_operator_dimension(knowledge_root: Path, dimension_name: str) -> dic
         restore_dimension,
     )
 
-    cfg = load_config(knowledge_root)
+    cfg = _load_config_from_disk(knowledge_root)
     entries = list(cfg.get("dimensions") or [])
     idx = _find_dimension_entry_index(entries, dimension_name)
     if idx is None:
@@ -6920,7 +6940,7 @@ def resolve_extra_intake_roots(
     are configured.
     """
     if config is None:
-        config = load_config(knowledge_root)
+        config = _load_config_from_disk(knowledge_root)
 
     recall_cfg = config.get("recall") or {}
     raw_roots = recall_cfg.get("extra_intake_roots") or []

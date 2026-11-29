@@ -9,9 +9,10 @@ import pytest
 import yaml
 
 from athenaeum.cli import main
-from athenaeum.config import load_config, resolve_owner
+from athenaeum.config import resolve_owner
 from athenaeum.models import parse_frontmatter
 from athenaeum.owner_page import set_owner
+from athenaeum.storage import load_config
 
 
 @pytest.fixture(autouse=True)

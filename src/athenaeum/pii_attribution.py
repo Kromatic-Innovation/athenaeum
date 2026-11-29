@@ -132,7 +132,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
-from athenaeum.storage import StorageConfigError, note_discard, route_for
+from athenaeum.storage import StorageConfigError, load_entity_index, note_discard, route_for
 from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:
@@ -576,7 +576,7 @@ def build_attribution_context(
     ent_idx = entity_index
     if ent_idx is None:
         if resolved_wiki_root.is_dir():
-            ent_idx = EntityIndex(resolved_wiki_root)
+            ent_idx = load_entity_index(resolved_wiki_root)
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
     owner_addrs = frozenset(config_module.owner_addresses(resolved_owner))

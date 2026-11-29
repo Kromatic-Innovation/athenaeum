@@ -138,8 +138,9 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     restore); 75 (``EXIT_LOCK_HELD``) the run lock is held — named in
     ``docs/reference/exit-codes.md`` (issue athenaeum#2609).
     """
-    from athenaeum.config import load_config, resolve_cache_dir
+    from athenaeum.config import resolve_cache_dir
     from athenaeum.drops import restore_drop
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args)
     raw_root = knowledge_root / "raw"

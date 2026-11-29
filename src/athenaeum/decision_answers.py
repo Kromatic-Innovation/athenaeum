@@ -1863,7 +1863,6 @@ def _resolve_auto_apply_effort_budget_breach(
     unreadable signal as "no breach".
     """
     from athenaeum.config import (
-        load_config,
         resolve_decisions_budget_decision_minutes_p50_max,
         resolve_decisions_budget_decision_minutes_p95_max,
         resolve_decisions_budget_item_age_p95_days_max,
@@ -1874,6 +1873,7 @@ def _resolve_auto_apply_effort_budget_breach(
     )
     from athenaeum.decision_budget import budget_report
     from athenaeum.decisions import list_pending_decisions
+    from athenaeum.storage import load_config
 
     resolved_config = config if config is not None else load_config(wiki_root.parent)
     pending_items = list_pending_decisions(
@@ -2322,12 +2322,13 @@ def _page_recompile_live_hash(wiki_root: Path, uid: str) -> tuple[str, str]:
     comparison in :func:`_apply_page_recompile_answer` is between two values
     produced the same way.
     """
-    from athenaeum.models import EntityIndex, parse_frontmatter
+    from athenaeum.models import parse_frontmatter
     from athenaeum.page_recompile_plan import page_content_hash
+    from athenaeum.storage import load_entity_index
 
     if not uid:
         return "", "the queued page-recompile item names no page uid"
-    path = EntityIndex(wiki_root).get_by_uid(uid)
+    path = load_entity_index(wiki_root).get_by_uid(uid)
     if path is None:
         return "", f"no page with uid {uid}"
     try:
@@ -2506,7 +2507,7 @@ def _apply_dimension_proposal_answer(
     # wipe every operator-declared dimension outright. load_config() re-reads
     # athenaeum.yaml fresh on every call, so each approve in a batch sees
     # every prior one's write.
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     existing_entries = list(load_config(knowledge_root).get("dimensions") or [])
     already_written = any(

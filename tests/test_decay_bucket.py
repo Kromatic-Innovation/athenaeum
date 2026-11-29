@@ -277,13 +277,13 @@ class TestCorrectionsBucketApply:
 
     def test_bucket_applied_on_correction(self, tmp_path: Path) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(bucket="daily"),
             _correction_envelope(),
@@ -297,11 +297,11 @@ class TestCorrectionsBucketApply:
 
     def test_invalid_bucket_raises_tier(self, tmp_path: Path) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         _write_wiki_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(bucket="monthly"),
             _correction_envelope(),
@@ -315,13 +315,13 @@ class TestCorrectionsBucketApply:
 
     def test_valid_until_suggestion_fills_absent_bound(self, tmp_path: Path) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
@@ -335,7 +335,7 @@ class TestCorrectionsBucketApply:
 
     def test_valid_until_suggestion_never_overrides_explicit(self, tmp_path: Path) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
@@ -348,7 +348,7 @@ class TestCorrectionsBucketApply:
                 "valid_until": "2026-01-01",
             },
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),

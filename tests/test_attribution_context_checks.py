@@ -174,7 +174,7 @@ class TestC1InlineElsewhere:
         DIFFERENT ``EntityIndex`` object costs a second one. Both halves
         matter -- without the second, this would pass even if the rebuild
         were simply disabled globally rather than cached on identity."""
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
@@ -189,7 +189,7 @@ class TestC1InlineElsewhere:
 
         monkeypatch.setattr(pii_attribution, "_build_child_c_indexes", counting_builder)
 
-        shared_index = EntityIndex(wiki_root)
+        shared_index = load_entity_index(wiki_root)
         pii_attribution.build_attribution_context(
             knowledge, EXCLUDED_CONFIG, entity_index=shared_index
         )
@@ -203,7 +203,7 @@ class TestC1InlineElsewhere:
 
         # A DIFFERENT EntityIndex object (even describing the same corpus)
         # -> cache miss, a second real build.
-        fresh_index = EntityIndex(wiki_root)
+        fresh_index = load_entity_index(wiki_root)
         pii_attribution.build_attribution_context(
             knowledge, EXCLUDED_CONFIG, entity_index=fresh_index
         )
@@ -221,12 +221,12 @@ class TestC1InlineElsewhere:
         secrets and asserts the real builder ran for BOTH: a secret
         mismatch on what would otherwise be a cache hit must rebuild,
         never silently return the first secret's (now mismatched) index."""
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-holder", name="Other Holder", body="x4@example.org\n")
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
 
         calls: list[bytes] = []
         real_builder = pii_attribution._build_child_c_indexes

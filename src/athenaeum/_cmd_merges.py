@@ -58,8 +58,9 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root, exit_when_compile_disabled
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.provenance import read_merge_provenance
+from athenaeum.storage import load_config
 
 #: Same shape as ``models._FM_RE``, re-declared rather than imported per the
 #: established convention in ``memory_class_backfill`` / ``page_description`` /

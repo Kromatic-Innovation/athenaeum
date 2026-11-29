@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import pii
-from athenaeum.models import EntityIndex, RawFile
+from athenaeum.models import RawFile
 from athenaeum.pii import (
     EXCLUDED_RECORD_BOOKKEEPING_FIELDS,
     ExcludedRecordIndex,
@@ -53,6 +53,7 @@ from athenaeum.pii import (
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
+from athenaeum.storage import load_entity_index, loading
 
 EXCLUDED_CONFIG = {
     "storage": {
@@ -435,7 +436,7 @@ class TestAssemblyFunctionIsEntityIndexFree:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("assemble_excluded_read must not build an EntityIndex")
 
-        monkeypatch.setattr(pii, "EntityIndex", _explode)
+        monkeypatch.setattr(pii, "load_entity_index", _explode)
 
         fields, redactions, classifications = assemble_excluded_read(
             page,
@@ -722,7 +723,7 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=EntityIndex(knowledge / "wiki"),
+            entity_index=load_entity_index(knowledge / "wiki"),
         )
 
         assert unprepared is not None
@@ -755,7 +756,7 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=EntityIndex(knowledge / "wiki"),
+            entity_index=load_entity_index(knowledge / "wiki"),
         )
 
         assert result is not None
@@ -782,14 +783,14 @@ class TestReadEntityPreparedIndexes:
             )
 
         entity_index_builds = 0
-        original_entity_init = EntityIndex.__init__
+        original_read = loading._read_page_records
 
-        def _counting_entity_init(self: EntityIndex, wiki_root: Path) -> None:
+        def _counting_read(locator: object) -> object:
             nonlocal entity_index_builds
             entity_index_builds += 1
-            original_entity_init(self, wiki_root)
+            return original_read(locator)
 
-        monkeypatch.setattr(EntityIndex, "__init__", _counting_entity_init)
+        monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
         iter_contact_records_calls = 0
         original_iter = pii.iter_contact_records
@@ -802,7 +803,7 @@ class TestReadEntityPreparedIndexes:
         monkeypatch.setattr(pii, "iter_contact_records", _counting_iter)
 
         excluded_index = ExcludedRecordIndex(contacts_root)
-        entity_index = EntityIndex(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki")
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # lazy — no scan until first lookup
 

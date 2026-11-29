@@ -67,13 +67,13 @@ from athenaeum.librarian import _apply_tier3_results, process_one
 from athenaeum.models import (
     ClassifiedEntity,
     EntityAction,
-    EntityIndex,
     EscalationItem,
     ProcessingResult,
     RawFile,
     TokenUsage,
     parse_frontmatter,
 )
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     DEFAULT_OVERSIZE_PAGE_ACTION,
     OVERSIZE_ESCALATION_CONFLICT_TYPES,
@@ -407,9 +407,9 @@ class TestTier3DeriveActionsPageSizeGate:
                 {oversized_body}
             """)
         )
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         raw = _make_raw("New note about Acme Corp.")
         actions = [_update_action()]
 
@@ -442,9 +442,9 @@ class TestTier3DeriveActionsPageSizeGate:
         chars) must merge exactly as it did before athenaeum#1182."""
         import json
 
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         raw = _make_raw("New note about Acme Corp.")
         actions = [_update_action()]
 
@@ -651,7 +651,7 @@ class TestTier3DeriveActionsSplitAndLogDemote:
             + oversized_sections
             + "\n"
         )
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         raw = _make_raw("New note about Acme Corp.")
         actions = [_update_action()]
         client = MagicMock()
@@ -686,7 +686,7 @@ class TestTier3DeriveActionsSplitAndLogDemote:
         (wiki_dir / "a1b2c3d4-acme-corp.md").write_text(
             "---\nuid: a1b2c3d4\ntype: company\nname: Acme Corp\n---\n\n" + oversized_body
         )
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         raw = _make_raw("New note about Acme Corp.")
         actions = [_update_action()]
         client = MagicMock()
@@ -730,7 +730,7 @@ class TestOversizeLogDemotedCounter:
     def test_apply_tier3_results_counts_only_log_demote(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         raw = _make_raw("irrelevant")
         result = ProcessingResult(raw_file=raw)
 
@@ -835,7 +835,7 @@ class TestLogDemoteRetiredNameGuard:
         config = {"librarian": {"preserved_log_dir": "logs"}}
         _perform_oversize_log_demote(target, wiki, config)
 
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         assert index.lookup("dijkstra") is None
         assert list(index.items()) == []
@@ -1515,7 +1515,7 @@ class TestDemotedNameFullPipelineReMint:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=["person", "company", "concept"],
@@ -1601,7 +1601,7 @@ class TestDemotedNameFullPipelineReMint:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=["person", "company", "concept"],

@@ -31,6 +31,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
+    load_entity_index,
     open_store,
     page_write_root_for_class,
     resolve_indexed_surfaces,
@@ -86,7 +87,7 @@ def _entity(etype: str, name: str = "Pistachio Loaf") -> WikiEntity:
 def _compile(tmp_path: Path, entity: WikiEntity, config: dict[str, Any] | None) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = EntityIndex(wiki)
+    index = load_entity_index(wiki)
     _apply_tier3_results(
         ProcessingResult(raw_file=_raw(tmp_path)),
         new_entities=[entity],
@@ -222,7 +223,7 @@ class TestStructuredUpsertStaysWhereLocated:
             path=raw_path, source="sessions", timestamp="20260201T000000Z",
             uuid8="aabbccdd", _content=content,
         )
-        index = EntityIndex(tmp_path / "wiki", [s for s in resolve_indexed_surfaces(
+        index = load_entity_index(tmp_path / "wiki", [s for s in resolve_indexed_surfaces(
             tmp_path, cfg, extra_roots=[])])
         outcome = tier0_structured_upsert(raw, index, tmp_path / "wiki", {"recipe"}, config=cfg)
         assert outcome is not None

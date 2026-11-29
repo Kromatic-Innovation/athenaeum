@@ -66,11 +66,11 @@ from athenaeum._cmd_merges import (
 from athenaeum.answers import raise_pending_question
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
-    load_config,
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
+from athenaeum.storage import load_config
 
 
 def _format_block(decision: dict) -> str:

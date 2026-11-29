@@ -72,9 +72,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import load_config
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.storage import load_config, load_entity_index
 
 # Disposition labels — one is the removal outcome, the rest are retention
 # reasons (issue's "removed / retained / genuinely-new" report contract,
@@ -188,7 +188,7 @@ def plan_reconcile(
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_root)
-    index = EntityIndex(wiki_root)
+    index = load_entity_index(wiki_root)
     kr = knowledge_root.resolve()
     # Checked ONCE, upfront — never inferred from a git command's exit code.
     # A knowledge_root with no `.git` of its own could still sit inside a

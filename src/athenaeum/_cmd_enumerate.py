@@ -180,11 +180,9 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 def cmd_enumerate(args: argparse.Namespace) -> int:
     """Print one JSON document: ``{hits, next_cursor, known_classes}``."""
-    from athenaeum.config import (
-        load_config,
-        resolve_audience,
-    )
+    from athenaeum.config import resolve_audience
     from athenaeum.enumeration import enumerate_entities
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

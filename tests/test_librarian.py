@@ -10,7 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.models import EntityIndex, RawFile, RawFileTooLargeError
+from athenaeum.models import RawFile, RawFileTooLargeError
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -530,7 +531,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -559,7 +560,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -580,7 +581,7 @@ class TestTier0Passthrough:
             encoding="utf-8",
         )
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         result = tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -597,7 +598,7 @@ class TestTier0Passthrough:
             tmp_path,
             "Met with someone about something. No frontmatter at all.\n",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
         # No wiki file written.
@@ -611,7 +612,7 @@ class TestTier0Passthrough:
             tmp_path,
             "---\nuid: deadbeef\ntype: alien\nname: E.T.\n---\n\nbody\n",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
 
@@ -620,7 +621,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         entity = tier0_passthrough(
             raw,
@@ -656,7 +657,7 @@ class TestTier0Passthrough:
             "# Sourced Sam\n"
         )
         raw = self._make_raw(tmp_path, sourced)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -696,7 +697,7 @@ class TestTier0Passthrough:
             "# Per Value Pat\n"
         )
         raw = self._make_raw(tmp_path, sourced)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -761,7 +762,7 @@ class TestTier0HandleUpsert:
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         out = tier0_handle_upsert(raw, index, wiki, ["company"])
         assert out is not None
@@ -784,7 +785,7 @@ class TestTier0HandleUpsert:
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
         assert out is not None
         _, changed = out
         assert changed is False
@@ -801,7 +802,7 @@ class TestTier0HandleUpsert:
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"], dry_run=True)
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"], dry_run=True)
         assert out is not None and out[1] is True  # reports a delta...
         assert page.read_text(encoding="utf-8") == before  # ...but writes nothing
 
@@ -816,7 +817,7 @@ class TestTier0HandleUpsert:
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
         )
-        assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"]) is None
+        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
 
     def test_prestructured_but_no_handles_falls_through(self, tmp_path: Path) -> None:
         """An ordinary note re-intake (no source handles) is left to the LLM tiers."""
@@ -828,14 +829,14 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n---\n\n# X\n\nnew note\n",
         )
-        assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"]) is None
+        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
 
     def test_unstructured_and_wrong_type_fall_through(self, tmp_path: Path) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         # No frontmatter at all.
         raw_none = self._make_raw(tmp_path, "just prose, no frontmatter\n")
         assert tier0_handle_upsert(raw_none, index, wiki, ["company"]) is None
@@ -866,7 +867,7 @@ class TestTier0HandleUpsert:
             # internal wiki uid).
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -884,7 +885,7 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\ntype: company\nname: Xco\ndomains:\n  - x.example\n---\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text()
 
@@ -898,7 +899,7 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
         assert out is not None and out[1] is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
@@ -911,7 +912,7 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path, "---\ntype: company\nname: X\n---\n\njust a note\n"
         )
-        assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"]) is None
+        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
 
     def test_uid_less_seed_naming_no_entity_declines_loudly(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -929,7 +930,7 @@ class TestTier0HandleUpsert:
             "---\ntype: company\nname: Nonesuch\ndomains:\n  - n.example\n---\n\nseed\n",
         )
         with caplog.at_level(logging.WARNING):
-            assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"]) is None
+            assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
         assert any(
             "names no existing entity" in r.getMessage() for r in caplog.records
         )
@@ -950,7 +951,9 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
         )
-        assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company", "person"]) is None
+        assert (
+            tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company", "person"]) is None
+        )
         assert "x.example" not in (wiki / "person-x.md").read_text()
 
     # --- athenaeum#845: the eligibility gate's FAILURE branches. The tests above
@@ -1004,7 +1007,7 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         _company, person = self._two_same_named(wiki)
 
-        resolved = EntityIndex(wiki).lookup("X")
+        resolved = load_entity_index(wiki).lookup("X")
         assert resolved is not None
         resolved_uid, resolved_path = resolved.uid, resolved.path
         assert (resolved_uid, resolved_path) == ("person-x", person)
@@ -1037,7 +1040,7 @@ class TestTier0HandleUpsert:
         )
         with caplog.at_level(logging.WARNING):
             out = tier0_handle_upsert(
-                raw, EntityIndex(wiki), wiki, ["company", "person"]
+                raw, load_entity_index(wiki), wiki, ["company", "person"]
             )
 
         assert out is None  # falls through to the LLM tiers
@@ -1075,7 +1078,7 @@ class TestTier0HandleUpsert:
             "---\ntype: person\nname: X\n"
             "linkedin_url: https://linkedin.com/in/x\n---\n\nseed\n",
         )
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company", "person"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company", "person"])
 
         assert out is not None
         entity, changed = out
@@ -1109,7 +1112,7 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # uid: company-x, type: company, name: X
         before = page.read_text(encoding="utf-8")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         handles = "domains:\n  - x.example\n"
         cases = {
@@ -1168,13 +1171,13 @@ class TestTier0HandleUpsert:
 
         # Everything else about this seed is eligible; only `company` being
         # absent from the allowlist stands in the way.
-        assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["person"]) is None
+        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["person"]) is None
         assert page.read_text(encoding="utf-8") == before
 
         # Control: widen the allowlist to include `company` and the SAME seed
         # now upserts — proving the decline above was the allowlist, not some
         # other unmet condition.
-        out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text(encoding="utf-8")
 
@@ -1207,7 +1210,7 @@ class TestTier0HandleUpsert:
             "---\ntype: company\nname: Y\ndomains:\n  - y.example\n---\n\nseed\n",
         )
         with caplog.at_level(logging.WARNING):
-            assert tier0_handle_upsert(raw, EntityIndex(wiki), wiki, ["company"]) is None
+            assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
 
         assert any("matched a non-entity page" in r.getMessage() for r in caplog.records)
         assert note.read_text(encoding="utf-8") == before
@@ -1284,7 +1287,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         with pytest.raises(UnplaceableSourceHandleError) as excinfo:
             process_one(
                 raw,
-                EntityIndex(wiki_root),
+                load_entity_index(wiki_root),
                 wiki_root,
                 classify_client,
                 valid_types=["company"],
@@ -1321,7 +1324,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
 
         result = process_one(
             raw,
-            EntityIndex(wiki_root),
+            load_entity_index(wiki_root),
             wiki_root,
             client=MagicMock(),  # never called — tier0_handle_upsert handles it
             valid_types=["company"],
@@ -1437,7 +1440,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            EntityIndex(wiki_root),
+            load_entity_index(wiki_root),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],
@@ -1485,7 +1488,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            EntityIndex(wiki_root),
+            load_entity_index(wiki_root),
             wiki_root,
             client,
             valid_types=["reference", "person"],
@@ -1558,7 +1561,7 @@ class TestProcessOneProseCompileScrub:
 
         result = process_one(
             raw,
-            EntityIndex(wiki_root),
+            load_entity_index(wiki_root),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],
