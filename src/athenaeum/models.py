@@ -3696,6 +3696,15 @@ class EntityIndex:
     """
 
     def __init__(self, wiki_root: Path, locator: EntityIndexLocator) -> None:
+        if not all(
+            callable(getattr(locator, name, None))
+            for name in ("iter_pages", "surface_of", "check_uid_unique")
+        ):
+            raise TypeError(
+                "EntityIndex(wiki_root, locator) takes a page locator, not "
+                f"{type(locator).__name__}; to index a wiki directory call "
+                "athenaeum.storage.load_entity_index(wiki_root, surfaces)"
+            )
         self.wiki_root = wiki_root
         self.locator = locator
         self._by_name: dict[str, IndexEntry] = {}
