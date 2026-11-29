@@ -133,6 +133,10 @@ class StatusInfo(TypedDict):
     # Issue athenaeum#3372: the API dollar limits in force, as the display lines
     # ``doctor`` also prints (each says whether it is the shipped default).
     spend_limits: list[str]
+    # Issue athenaeum#3407: the same two limits as structured fields,
+    # ``{"per_run": {...}, "per_day": {...}}``, each ``amount`` (dollars or
+    # ``None``), ``source`` and ``is_default``.
+    spend_limit_fields: dict[str, dict[str, Any]]
     # Issue athenaeum#1988: count of `email-handle-no-match` corrections
     # currently parked (`_corrections_parked.json`), and the age in days of
     # the oldest one (``None`` when the store is empty/missing).
@@ -647,6 +651,20 @@ def _spend_limit_lines(config: dict[str, Any]) -> list[str]:
     ]
 
 
+def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Structured API dollar limits for ``status --json`` (issue athenaeum#3407)."""
+    from athenaeum.config import (
+        spend_limit_fields,
+        spend_usd_per_day_limit,
+        spend_usd_per_run_limit,
+    )
+
+    return {
+        "per_run": spend_limit_fields(spend_usd_per_run_limit(config)),
+        "per_day": spend_limit_fields(spend_usd_per_day_limit(config)),
+    }
+
+
 def status(knowledge_root: Path) -> StatusInfo:
     """Gather status information about a knowledge base."""
     wiki_root = knowledge_root / "wiki"
@@ -1050,6 +1068,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         "last_commit_message": last_commit_message,
         "pending_questions": pending_questions,
         "spend_limits": _spend_limit_lines(config),
+        "spend_limit_fields": _spend_limit_fields(config),
         "corrections_parked": corrections_parked,
         "corrections_parked_oldest_days": corrections_parked_oldest_days,
         "pages_warn": pages_warn,

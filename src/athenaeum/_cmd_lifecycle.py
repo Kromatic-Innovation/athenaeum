@@ -117,7 +117,10 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Emit the whole status snapshot as JSON on stdout instead of "
         "the human-readable report (the kill-switch line is suppressed so "
-        "the output is parseable).",
+        "the output is parseable). The API dollar limits are under "
+        "spend_limit_fields.per_run and .per_day, each with amount (dollars, "
+        "null for no limit), source (environment, config, default, none or "
+        "skipped) and is_default.",
     )
     status_parser.set_defaults(func=cmd_status)
 
