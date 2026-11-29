@@ -28,11 +28,12 @@ import logging
 import os
 import re
 import sqlite3
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from athenaeum.request_context import (
     Caller,
@@ -293,6 +294,55 @@ def open_store(
     return store
 
 
+#: Every live facade, so :func:`place_file` can find the one that owns a path.
+#: Weak: a facade the caller dropped stops owning anything.
+_OPEN_FACADES: weakref.WeakSet[StorageFacade] = weakref.WeakSet()
+
+
+def _owning_facade(text: str) -> StorageFacade | None:
+    """The live facade whose location root is the longest prefix of *text*, by text alone."""
+    best: tuple[int, StorageFacade] | None = None
+    for facade in list(_OPEN_FACADES):
+        for root, _name in facade._tokens:
+            prefix = os.path.normpath(root).rstrip(os.sep) + os.sep
+            if text.startswith(prefix) and (best is None or len(prefix) > best[0]):
+                best = (len(prefix), facade)
+    return best[1] if best is not None else None
+
+
+def place_file(
+    path: str | os.PathLike[str], data: bytes, *, overwrite: bool = False
+) -> Literal["written", "skipped"]:
+    """Write *data* at the operator-named *path*; never replace a file unless asked.
+
+    The path is classified by its text against the open stores' location roots
+    (no ``stat``, no ``resolve``, no symlink following). Inside a store the owning
+    facade's ``put`` does the write: ``expect=None`` (create only if absent, a
+    conflict means ``"skipped"``), or ``ANY`` with *overwrite*. Outside every
+    store the file is probed and written through :func:`athenaeum.storage.local.export`.
+
+    Refusals propagate and are never ``"skipped"``: a path a store owns that maps
+    to no namespace (``ValueError``), a write the facade's authorizer or caller
+    check denies, and a path inside a store location that no open facade
+    describes (:class:`~athenaeum.storage.local.LocalRefusal`).
+    """
+    text = os.path.normpath(os.fspath(path))
+    owner = _owning_facade(text) if os.path.isabs(text) else None
+    if owner is not None:
+        ref = owner.ref_for_path(text)
+        try:
+            owner.put(ref, data, expect=ANY if overwrite else None)
+        except ConflictError:
+            return "skipped"
+        return "written"
+    target = Path(text)
+    local._refuse_in_store("export target", target)
+    if not overwrite and target.exists():
+        return "skipped"
+    local.export(target).write(data)
+    return "written"
+
+
 class Space:
     """The typed helper for one namespace (``pages``, ``raw``, ``queue`` ...)."""
 
@@ -538,6 +588,7 @@ class StorageFacade:
             key=lambda item: len(item[0]),
             reverse=True,
         )
+        _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------
 

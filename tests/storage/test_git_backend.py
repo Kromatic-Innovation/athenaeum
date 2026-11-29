@@ -5,6 +5,7 @@ journal mapping, and the screening hold on every whole-tree operation."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,9 +16,12 @@ from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
 from athenaeum.storage.backends import git as git_backend_module
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.backends.git import (
+    GIT_MISSING_MESSAGE,
     JOURNAL,
     GitBackend,
     HistoryMismatchError,
+    HistoryUnavailable,
+    InitResult,
     PushFailureReason,
     WorkingTreeNotCleanError,
 )
@@ -144,14 +148,180 @@ def test_open_can_create_the_repository_when_asked(tmp_path: Path) -> None:
     backend = GitBackend.open(fresh, history="git", initialize=True)
     assert (fresh / ".git").exists()
     assert backend.history.head() is None
-    assert backend.history.initialize() is False  # already there
+    assert backend.history.initialize() == InitResult(created=False)  # already there
 
 
 def test_initialize_recreates_a_repository_removed_after_open(tmp_path: Path) -> None:
     backend = GitBackend.open(init_repo(tmp_path / "kb"))
     subprocess.run(["rm", "-rf", str(tmp_path / "kb" / ".git")], check=True)
-    assert backend.history.initialize() is True
+    assert backend.history.initialize() == InitResult(created=True)
     assert (tmp_path / "kb" / ".git").exists()
+
+
+# -- seeded initialize (athenaeum#3470) ---------------------------------------------
+
+
+@pytest.fixture
+def clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A git environment of its own: empty global config, no identity, no inherited hooks."""
+    home = tmp_path / "home"
+    home.mkdir()
+    gitconfig = home / "gitconfig"
+    gitconfig.write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in (
+        "GIT_CONFIG_COUNT",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return gitconfig
+
+
+def _kb(tmp_path: Path) -> Path:
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "seed.md").write_text("seed\n")
+    return kb
+
+
+def _history(kb: Path, *, keep_repo: bool = False) -> git_backend_module.GitHistory:
+    """The history of *kb*; a backend needs a repository to open, so make one and drop it."""
+    existed = (kb / ".git").exists()
+    if not existed:
+        git(kb, "init", "-q")
+    history = GitBackend(kb, history="git").history
+    assert history is not None
+    if not existed and not keep_repo:
+        shutil.rmtree(kb / ".git")
+    return history
+
+
+def _log(kb: Path) -> list[str]:
+    return git(kb, "log", "--format=%s").splitlines()
+
+
+def test_a_bare_initialize_only_creates_the_repository(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = _kb(tmp_path)
+    assert _history(kb).initialize() == InitResult(created=True, identity_fallback=False)
+    assert (kb / ".git").exists()
+    assert git(kb, "rev-parse", "--verify", "-q", "HEAD", check=False) == ""
+
+
+def test_a_seed_message_commits_everything(tmp_path: Path, clean_git_env: Path) -> None:
+    kb = _kb(tmp_path)
+    git(kb, "config", "--global", "user.name", "T")
+    git(kb, "config", "--global", "user.email", "t@example.invalid")
+    result = _history(kb).initialize(seed_message="seed it")
+    assert result == InitResult(created=True, identity_fallback=False)
+    assert _log(kb) == ["seed it"]
+    assert git(kb, "ls-files") == "seed.md"
+
+
+def test_the_seed_commit_runs_with_hooks_off(tmp_path: Path, clean_git_env: Path) -> None:
+    hooks = tmp_path / "refusing-hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    git(tmp_path, "config", "--global", "core.hooksPath", str(hooks))
+    git(tmp_path, "config", "--global", "user.name", "T")
+    git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
+    kb = _kb(tmp_path)
+    # control: the hook really refuses a commit made with hooks on
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "f").write_text("x")
+    git(control, "init", "-q")
+    git(control, "add", ".")
+    refused = subprocess.run(
+        ["git", "commit", "-m", "c"], cwd=str(control), capture_output=True, text=True
+    )
+    assert refused.returncode != 0
+    _history(kb).initialize(seed_message="seed it")
+    assert _log(kb) == ["seed it"]
+
+
+def test_a_missing_identity_falls_back_to_a_repo_local_one(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = _kb(tmp_path)
+    result = _history(kb).initialize(seed_message="seed it")
+    assert result == InitResult(created=True, identity_fallback=True)
+    assert _log(kb) == ["seed it"]
+    assert git(kb, "config", "--local", "user.name") == "Athenaeum"
+    assert git(kb, "config", "--local", "user.email") == "athenaeum@localhost"
+
+
+def test_a_configured_identity_is_not_overridden(tmp_path: Path, clean_git_env: Path) -> None:
+    git(tmp_path, "config", "--global", "user.name", "T")
+    git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
+    kb = _kb(tmp_path)
+    _history(kb).initialize(seed_message="seed it")
+    assert git(kb, "config", "--local", "user.name", check=False) == ""
+
+
+def test_a_missing_git_raises_with_the_init_text_and_leaves_nothing(
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import init as init_module
+
+    kb = _kb(tmp_path)
+    history = _history(kb)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-bin"))
+    assert shutil.which("git") is None
+    with pytest.raises(HistoryUnavailable) as raised:
+        history.initialize(seed_message="seed it")
+    assert raised.value.reason == GIT_MISSING_MESSAGE == init_module._GIT_MISSING_MESSAGE
+    assert not (kb / ".git").exists()
+    assert (kb / "seed.md").read_text() == "seed\n"
+
+
+def test_a_failed_commit_removes_the_repository_it_created(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = _kb(tmp_path)
+    # an identity is configured, so the commit fails for another reason: signing
+    # with a program that always fails.
+    git(tmp_path, "config", "--global", "user.name", "T")
+    git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
+    git(tmp_path, "config", "--global", "commit.gpgsign", "true")
+    git(tmp_path, "config", "--global", "gpg.program", "false")
+    with pytest.raises(HistoryUnavailable) as raised:
+        _history(kb).initialize(seed_message="seed it")
+    assert "commit" in raised.value.reason
+    assert not (kb / ".git").exists()
+    assert (kb / "seed.md").read_text() == "seed\n"
+
+
+def test_an_existing_repository_is_left_untouched(tmp_path: Path, clean_git_env: Path) -> None:
+    kb = _kb(tmp_path)
+    git(kb, "init", "-q")
+    git(kb, "config", "user.name", "T")
+    git(kb, "config", "user.email", "t@example.invalid")
+    before = (kb / ".git" / "HEAD").read_text()
+    assert _history(kb).initialize(seed_message="seed it") == InitResult(created=False)
+    assert git(kb, "rev-parse", "--verify", "-q", "HEAD", check=False) == ""
+    assert (kb / ".git" / "HEAD").read_text() == before
+
+
+def test_a_failure_never_removes_a_pre_existing_repository(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = _kb(tmp_path)
+    git(kb, "init", "-q")
+    marker = kb / ".git" / "marker"
+    marker.write_text("keep")
+    _history(kb).initialize(seed_message="seed it")
+    assert marker.read_text() == "keep"
 
 
 # -- the journal lives inside the git directory -------------------------------------
