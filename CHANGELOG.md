@@ -113,7 +113,12 @@ For most users:
    first large import may need a higher limit.
 4. If a scheduler step runs `athenaeum run` with its own timeout, make that
    timeout longer than 3600 seconds, or pass `--wait` explicitly.
-5. If you run `athenaeum disable --compile` or `ATHENAEUM_DISABLED=compile`,
+5. The old read-flag names (`with_pii`, `include_excluded`, `--with-pii`,
+   `--include-excluded`, `--excluded-fields`) and the `athenaeum retire-pages`
+   alias still work in this release and print a notice. The 0.31.0 notes said
+   they would go in the next minor release; they did not, so keep renaming
+   (`include_sensitive`, `--sensitive-reads`, `athenaeum retire`).
+6. If you run `athenaeum disable --compile` or `ATHENAEUM_DISABLED=compile`,
    note that `ingest`, `drain` and the other model-calling commands now stop
    too. Code that builds a model client outside the CLI must pass `aspect`.
 
