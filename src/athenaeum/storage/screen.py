@@ -41,6 +41,7 @@ Layering: the storage seam (tier 3). It must not import an access module or
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import uuid
@@ -59,7 +60,7 @@ from athenaeum.config import (
     resolve_storage_mapping,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import local
+from athenaeum.storage import ledger_text, local
 from athenaeum.storage.backend import Key
 from athenaeum.storage.routing import (
     EXCLUDED,
@@ -91,6 +92,7 @@ __all__ = [
     "out_of_scope_sources",
     "routing_enabled",
     "rules_configured",
+    "screen_ledger",
     "vault_read_targets",
     "vault_record_key",
     "whole_page_types",
@@ -135,7 +137,20 @@ class Span:
 class Classifier(Protocol):
     """Finds the spans of a text a rule may act on. Pure: no file or network I/O."""
 
-    def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]: ...
+    def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]:
+        """The spans of *text*. A classifier that also accepts a ``frontmatter`` keyword
+        is handed the note's own metadata, as the legacy screen hands it to a recogniser."""
+        ...
+
+
+def _takes_frontmatter(classifier: Classifier) -> bool:
+    try:
+        params = inspect.signature(classifier.classify).parameters
+    except (TypeError, ValueError):
+        return False
+    return "frontmatter" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +492,10 @@ def build_job(
             job.fields.clear()
 
     if classifier is not None:
-        found = classifier.classify(body, page_type=job.page_type, source=source)
+        extra: dict[str, Any] = {}
+        if _takes_frontmatter(classifier):
+            extra["frontmatter"] = dict(meta)
+        found = classifier.classify(body, page_type=job.page_type, source=source, **extra)
         kept_end = -1
         for span in sorted(found, key=lambda s: (s.start, s.cls)):
             if span.start < kept_end:
@@ -502,6 +520,142 @@ def build_job(
             )
             job.spans.append(_SpanItem(span.cls, span.start, span.end, targets, decision.rule))
     return job if job.changed else None
+
+
+# ---------------------------------------------------------------------------
+# Ledger rows
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _LedgerSlot:
+    """One free-text string of a ledger row, and what screening it will do."""
+
+    row: dict[str, Any]
+    path: list[str | int]
+    job: ScreenJob
+
+
+def _string_leaves(value: Any, path: list[str | int]) -> list[tuple[list[str | int], str]]:
+    if isinstance(value, str):
+        return [(path, value)]
+    if isinstance(value, list):
+        return [leaf for i, item in enumerate(value) for leaf in _string_leaves(item, [*path, i])]
+    if isinstance(value, dict):
+        return [
+            leaf for k, item in value.items() for leaf in _string_leaves(item, [*path, str(k)])
+        ]
+    return []
+
+
+def _dict_keys(value: Any) -> list[str]:
+    """Every key of every dict nested in *value* (a key is text too, and is stored)."""
+    if isinstance(value, list):
+        return [k for item in value for k in _dict_keys(item)]
+    if isinstance(value, dict):
+        return [str(k) for k in value] + [k for item in value.values() for k in _dict_keys(item)]
+    return []
+
+
+def _replace_at(root: Any, path: list[str | int], new: str) -> None:
+    for step in path[:-1]:
+        root = root[step]
+    root[path[-1]] = new
+
+
+def screen_ledger(
+    text: str,
+    *,
+    name: str,
+    config: dict[str, Any] | None,
+    classifier: Classifier | None,
+    adapters: Mapping[str, StorageAdapter],
+    locations: frozenset[str],
+    authorize: Callable[[tuple[str, ...]], object],
+    store: VaultStore,
+) -> str:
+    """Screen the JSON-lines *text* appended to (or written as) ledger *name*.
+
+    The fields :func:`athenaeum.storage.ledger_text.free_text_fields` declares are
+    screened as free text: a private value is routed to its vault or replaced by the
+    discard marker. A value in any other field is **refused**
+    (:class:`ScreeningError`, naming the class and the field, never the value): the
+    ledger's writer declared no free text there. Every vault the row set will write is
+    passed to *authorize* before the first record is stored. A row that needs no
+    change is kept byte for byte; a changed one is re-serialised as
+    :class:`athenaeum.storage.local.Ledger` does. A private value in a *key* (top level or
+    nested, in a declared field or not) is refused too: a key cannot be swapped for a
+    pointer without changing the row's shape. With no *classifier* the text is
+    returned unchanged. A value split across two strings of one row is not detected.
+    """
+    if classifier is None:
+        return text
+    declared = ledger_text.free_text_fields(name)
+    every = ledger_text.ALL in declared
+    lines = text.split("\n")
+    rows: dict[int, dict[str, Any]] = {}
+    slots: list[_LedgerSlot] = []
+    for number, raw in enumerate(lines):
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError as exc:
+            raise ScreeningError(f"ledgers:{name} line {number + 1} is not JSON") from exc
+        if not isinstance(row, dict):
+            raise ScreeningError(f"ledgers:{name} line {number + 1} is not a JSON object")
+        rows[number] = row
+        # A key is stored as it is and cannot be replaced by a pointer without changing the
+        # row's shape, so a private value in any key, declared field or not, refuses.
+        for key_text in [*map(str, row), *(k for v in row.values() for k in _dict_keys(v))]:
+            found = classifier.classify(key_text, page_type=None, source=None)
+            if found:
+                classes = sorted({span.cls for span in found})
+                raise ScreeningError(
+                    f"ledgers:{name} line {number + 1}: a key holds a value of class {classes}; "
+                    "a key cannot be screened (athenaeum.storage.ledger_text)"
+                )
+        for key, value in row.items():
+            free = every or key in declared
+            for path, leaf in _string_leaves(value, [key]):
+                if not free:
+                    found = classifier.classify(leaf, page_type=None, source=None)
+                    if found:
+                        classes = sorted({span.cls for span in found})
+                        raise ScreeningError(
+                            f"ledgers:{name}: field {key!r} holds a value of class {classes} "
+                            "but is not declared free text for this ledger "
+                            "(athenaeum.storage.ledger_text)"
+                        )
+                    continue
+                # A leading newline keeps a string that starts with ``---`` from being
+                # read as frontmatter, which is never scanned.
+                job = build_job(
+                    "\n" + leaf,
+                    config=config,
+                    classifier=classifier,
+                    adapters=adapters,
+                    locations=locations,
+                    raw_ref=f"ledgers:{name}#{number}.{'.'.join(map(str, path))}",
+                )
+                if job is not None:
+                    slots.append(_LedgerSlot(row, path, job))
+    if not slots:
+        return text
+    vaults: dict[str, None] = {}
+    for slot in slots:
+        for vault in slot.job.vault_locations:
+            vaults.setdefault(vault)
+    if vaults:
+        authorize(tuple(vaults))
+    for slot in slots:
+        screened = slot.job.apply(store)
+        _replace_at(slot.row, slot.path, screened[1:])
+    changed = {id(slot.row) for slot in slots}
+    for number, row in rows.items():
+        if id(row) in changed:
+            lines[number] = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

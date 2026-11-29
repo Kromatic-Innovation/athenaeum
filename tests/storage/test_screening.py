@@ -535,7 +535,13 @@ def test_the_screen_writes_what_sensitivity_routing_has_always_written() -> None
 
 
 def test_the_vault_read_join_is_gated_and_audited_by_the_facade(tmp_path: Path) -> None:
-    store = facade(tmp_path, config(), classifier=SentinelClassifier())
+    cfg = config()
+    # An ``open`` class, so it is the vault location's own gate that refuses below
+    # (the class policy is covered in test_screening_followups).
+    cfg["sensitivity"] = {
+        "classes": {"pii": {"recognizers": [], "read_policy": {"access": "open"}}}
+    }
+    store = facade(tmp_path, cfg, classifier=SentinelClassifier())
     with acting_as(Caller.system("cli")):
         store.raw.put("sessions/note.md", NOTE.encode())
         text = store.raw.read("sessions/note.md").decode()
