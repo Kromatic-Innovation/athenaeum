@@ -346,6 +346,23 @@ class BackendConformanceTests:
         self.backend.put(self.key("a.md"), b"new", expect=listed[self.key("a.md")])
         assert self.backend.delete(self.key("b.md"), expect=listed[self.key("b.md")]) is True
 
+    def test_a_listed_version_is_refused_once_the_bytes_are_replaced(self) -> None:
+        for name, other in (("a.md", b"different length"), ("b.md", b"b.md".upper())):
+            self._seed([name])
+            listed = {m.key: m.version for m in self.backend.list(self.ns).items}[self.key(name)]
+            self.backend.put(self.key(name), other)
+            with _raises(ConflictError):
+                self.backend.put(self.key(name), b"stale", expect=listed)
+            with _raises(ConflictError):
+                self.backend.delete(self.key(name), expect=listed)
+            assert self.backend.read(self.key(name)) == other
+
+    def test_an_untouched_object_keeps_its_listed_version(self) -> None:
+        self._seed(["a.md", "d/b.md"])
+        first = {m.key: m.version for m in self.backend.list(self.ns).items}
+        again = {m.key: m.version for m in self.backend.list(self.ns).items}
+        assert first == again
+
     def test_namespaces_are_isolated(self) -> None:
         self.backend.put(self.key("same.md"), b"in-first")
         self.backend.put(self.key("same.md", self.other_ns), b"in-second")

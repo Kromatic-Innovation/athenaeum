@@ -63,24 +63,38 @@ a coarse mtime cannot make a stale compare-and-swap succeed. ``stat`` reads the
 file to compute it.
 
 *Stat*, from ``list``: ``stat:mtime_ns:size:inode:ctime_ns``. ``list`` never
-opens a file (athenaeum#3444: reading every listed file made a listing of a
-real corpus 30 to 90 times slower than a walk plus ``stat``). Without the hash,
-the in-place rewrite that keeps inode, size and mtime would pass a stale CAS, so
-the token carries ``ctime_ns`` as well. A process cannot set an inode's ctime:
-the kernel advances it on every write, and on the ``utime`` call that puts the
-mtime back. A same-triple content change therefore still changes the token,
-except on a filesystem whose timestamps are too coarse to tell two writes apart,
-which is the same limit the mtime alone had before the hash was added.
+opens a file to build it (athenaeum#3444: reading every listed file made a
+listing of a real corpus 30 to 90 times slower than a walk plus ``stat``).
+Without the hash, an in-place rewrite that keeps inode, size and mtime would
+pass a stale CAS, so the token carries ``ctime_ns`` as well: a process cannot
+set ctime, and a write advances it.
+
+That is not enough on its own. Default Linux filesystems stamp times from the
+kernel's coarse clock, which ticks every 1 to 4 ms, so two writes inside one
+tick get equal mtime and ctime: a same-size ``O_TRUNC`` rewrite, or an inode
+reused by a temp-file rename, can then reproduce the whole stat. ``list``
+therefore applies git's "racily clean" rule: a file whose mtime or ctime is
+within :data:`RACY_WINDOW_NS` of now (or in the future) is read and hashed, and
+reported with the strong token. A file older than the window cannot share a
+tick with a later write, so its stat token is exact. The window is far larger
+than any kernel tick. Residual risk: a clock that moves backwards by more than
+the window, or timestamps coarser than the window (some network and FAT-family
+mounts, 1 to 2 s).
+
+CAS-critical callers (leases, fences, anything that must not lose an update)
+take their token from ``stat()`` or ``put()``, which are always strong. A
+listed token is for "has this changed since I listed" and for CAS where a
+rare refusal is acceptable.
 
 Compare-and-swap (``put``/``delete`` with ``expect``) checks under the lock: a
 stat token compares the five-field stat and reads nothing; a strong token
 compares the stat triple first and refuses without reading on a mismatch, and
 hashes only when the triple matches. No cache is consulted. A token that is
 neither form is a conflict. A list token is stable while the object is
-untouched (it never flips to the strong form), so a ``changes`` cursor built
-from listings only reports real changes; ``chmod`` or a touch also advances
-ctime and counts as one. A list version is not equal to the ``stat`` version of
-the same object; it is a token ``put`` and ``delete`` accept.
+untouched, apart from one flip from the strong to the stat form when a racy
+file ages out of the window (a ``changes`` cursor reports it once); ``chmod`` or
+a touch also advances ctime and counts as a change. A list version is not equal to
+the ``stat`` version of the same object; it is a token ``put`` and ``delete`` accept.
 
 Permissions: the same as today's. A new file is created ``0600`` with the umask
 applied (``NamespaceLayout.mode`` says otherwise per namespace); a rewrite keeps
@@ -99,10 +113,12 @@ Layering: tier 0 foundation. Standard library and
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import random
 import re
 import stat as stat_mod
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -137,18 +153,29 @@ __all__ = [
     "KNOWLEDGE_ROOT_LAYOUT",
     "Mount",
     "NamespaceLayout",
+    "RACY_WINDOW_NS",
     "SURFACE_LAYOUT",
     "wiki_class",
 ]
 
+_LOG = logging.getLogger(__name__)
+
 #: A leftover temp file, from this backend (``.<name>.<8 chars>.tmp``) or from
 #: ``atomic_write_text`` (``<name>.<8 chars>.tmp``).
 _TEMP_RE = re.compile(r"^.+\.[a-z0-9_]{8}\.tmp$")
+#: ``list`` hashes a file whose mtime or ctime is this close to now (git's "racily
+#: clean" rule). Ten times the coarse-clock tick of a default Linux filesystem.
+RACY_WINDOW_NS = 20_000_000
 _TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 _CHUNK = 65536
 
 #: ``list`` is shadowed by the ``list`` method inside the class body.
 _Names = list[str]
+
+
+def _now_ns() -> int:
+    """The wall clock ``list`` measures racy files against (a seam for tests)."""
+    return time.time_ns()
 
 
 def _replace(src: str, dst: str) -> None:
@@ -468,7 +495,12 @@ class FilesBackend:
                 if mount.accepts(name):
                     try:
                         return Key(namespace, name)
-                    except BackendKeyError:
+                    except BackendKeyError as exc:
+                        # A name a mount accepts but a Key cannot hold (a backslash or NUL
+                        # in a file name). It is outside the object model, as it is for
+                        # ``list``; say so rather than drop it silently from a caller
+                        # (``GitHistory.changed``) that would otherwise never learn of it.
+                        _LOG.warning("key_for: %r is not addressable: %s", rel, exc)
                         return None
         return None
 
@@ -531,6 +563,17 @@ class FilesBackend:
     def _stat_version(st: os.stat_result) -> str:
         """The token ``list`` reports: stat fields only, no file is read."""
         return f"stat:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{st.st_ctime_ns}"
+
+    def _listed_version(self, path: str, st: os.stat_result, now: int) -> str | None:
+        """The token ``list`` reports: stat-only, or strong for a racily clean file.
+
+        ``None`` when the file vanished while being read.
+        """
+        newest = max(st.st_mtime_ns, st.st_ctime_ns)
+        if now - newest >= RACY_WINDOW_NS:
+            return self._stat_version(st)
+        state = self._read_state(path)
+        return None if state is None else self._version(*state)
 
     @staticmethod
     def _stat_regular(path: str) -> os.stat_result | None:
@@ -645,18 +688,18 @@ class FilesBackend:
                 paths.setdefault(name, path)
         page, nxt = page_names(list(paths), prefix, after, limit)
         items: list[Meta] = []
+        now = _now_ns()
         for name in page:
             key = Key(namespace, name)
-            st = self._stat_regular(paths[name])  # the walk already placed it; never opens it
-            if st is not None:  # removed since the walk
-                items.append(
-                    Meta(
-                        key=key,
-                        version=self._stat_version(st),
-                        size=st.st_size,
-                        modified=_utc(st.st_mtime),
-                    )
-                )
+            st = self._stat_regular(paths[name])  # the walk already placed it
+            if st is None:  # removed since the walk
+                continue
+            version = self._listed_version(paths[name], st, now)
+            if version is None:
+                continue
+            items.append(
+                Meta(key=key, version=version, size=st.st_size, modified=_utc(st.st_mtime))
+            )
         return Page(
             items=tuple(items),
             next=nxt,
@@ -711,8 +754,7 @@ class FilesBackend:
                 raise ConflictError(f"put({key}, expect=None) refused: object already exists")
             if isinstance(expect, str) and not self._matches(path, expect):
                 raise ConflictError(
-                    f"put({key}, expect={expect!r}) refused: current is "
-                    f"{self._describe(path)!r}"
+                    f"put({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
                 )
             existing_mode = self._existing_mode(path)
             tmp = self._temp_path(parent, os.path.basename(path))
@@ -769,8 +811,7 @@ class FilesBackend:
                 return False
             if isinstance(expect, str) and not self._matches(path, expect):
                 raise ConflictError(
-                    f"delete({key}, expect={expect!r}) refused: current is "
-                    f"{self._describe(path)!r}"
+                    f"delete({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
                 )
             os.unlink(path)
             _fsync_dir(parent)

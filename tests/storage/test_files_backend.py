@@ -499,6 +499,12 @@ def test_importing_the_backends_pulls_in_no_other_athenaeum_module() -> None:
 # -- listing without reading (athenaeum#3444) ---------------------------------------------
 
 
+@pytest.fixture
+def aged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every file look old, so ``list`` is out of the racily-clean window."""
+    monkeypatch.setattr(files_mod, "_now_ns", lambda: time.time_ns() + 3_600 * 10**9)
+
+
 @contextmanager
 def _no_reads() -> Iterator[None]:
     """Fail if the backend opens a file or hashes bytes inside the block."""
@@ -515,7 +521,7 @@ def _no_reads() -> Iterator[None]:
         patch_open.undo()
 
 
-def test_list_neither_opens_nor_hashes_a_file(backend: FilesBackend) -> None:
+def test_list_neither_opens_nor_hashes_a_file(backend: FilesBackend, aged: None) -> None:
     for i in range(5):
         backend.put(Key("pages", f"p{i}.md"), b"x" * (i + 1))
     with _no_reads():
@@ -525,7 +531,7 @@ def test_list_neither_opens_nor_hashes_a_file(backend: FilesBackend) -> None:
 
 
 def test_a_version_taken_from_list_satisfies_put_and_delete_expect(
-    backend: FilesBackend,
+    backend: FilesBackend, aged: None
 ) -> None:
     backend.put(PAGE, b"one")
     listed = backend.list("pages").items[0].version
@@ -537,14 +543,16 @@ def test_a_version_taken_from_list_satisfies_put_and_delete_expect(
     assert isinstance(new, str)
 
 
-def test_a_list_version_is_stable_while_nothing_changes(backend: FilesBackend) -> None:
+def test_a_list_version_is_stable_while_nothing_changes(backend: FilesBackend, aged: None) -> None:
     backend.put(PAGE, b"one")
     first = backend.list("pages").items[0].version
     backend.stat(PAGE)  # reading the strong version must not change the listed form
     assert backend.list("pages").items[0].version == first
 
 
-def test_a_list_version_goes_stale_when_the_object_is_replaced(backend: FilesBackend) -> None:
+def test_a_list_version_goes_stale_when_the_object_is_replaced(
+    backend: FilesBackend, aged: None
+) -> None:
     backend.put(PAGE, b"one")
     listed = backend.list("pages").items[0].version
     backend.put(PAGE, b"two")
@@ -556,7 +564,7 @@ def test_a_list_version_goes_stale_when_the_object_is_replaced(backend: FilesBac
 
 
 def test_an_in_place_edit_that_restores_the_mtime_refuses_a_list_version(
-    backend: FilesBackend, root: Path
+    backend: FilesBackend, root: Path, aged: None
 ) -> None:
     """The ABA case again, for a version that carries no content hash: the
     inode, size and mtime are all put back, but ctime cannot be."""
@@ -608,7 +616,7 @@ def test_a_malformed_version_is_a_conflict_not_a_parse_error(
 
 
 def test_listing_a_few_thousand_files_is_a_small_multiple_of_walk_and_stat(
-    root: Path,
+    root: Path, aged: None
 ) -> None:
     count = 3000
     wiki = root / "wiki"
@@ -699,3 +707,65 @@ def test_a_redirected_mount_has_no_path_under_the_root(tmp_path: Path) -> None:
     with pytest.raises(BackendKeyError, match="outside"):
         backend.rel_path(key)
     assert backend.key_for(".side/a/b.txt") is None
+
+
+# -- racily clean files (athenaeum#3444) ---------------------------------------------------
+
+
+def test_a_recently_written_file_is_listed_with_the_strong_version(backend: FilesBackend) -> None:
+    backend.put(PAGE, b"abc")
+    listed = backend.list("pages").items[0].version
+    assert not listed.startswith("stat:")
+    assert listed == backend.stat(PAGE).version  # type: ignore[union-attr]
+
+
+def test_an_old_file_is_listed_with_the_stat_version(backend: FilesBackend, aged: None) -> None:
+    backend.put(PAGE, b"abc")
+    assert backend.list("pages").items[0].version.startswith("stat:")
+
+
+def test_a_racy_listed_version_refuses_a_same_stat_rewrite(
+    backend: FilesBackend, root: Path
+) -> None:
+    """The coarse-clock case: a same-size rewrite in the same tick leaves the whole
+    stat equal. Model it by serving the old stat for the rewritten file. A stat-only
+    token would pass; the strong token a racy file is listed with must not."""
+    backend.put(PAGE, b"AAAA")
+    path = root / "wiki" / "people" / "ada.md"
+    old = path.stat()
+    listed = backend.list("pages").items[0].version
+    path.write_bytes(b"BBBB")
+    real = FilesBackend._stat_regular
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            FilesBackend,
+            "_stat_regular",
+            staticmethod(lambda p: old if p == str(path) else real(p)),
+        )
+        with pytest.raises(ConflictError):
+            backend.put(PAGE, b"stale", expect=listed)
+        with pytest.raises(ConflictError):
+            backend.delete(PAGE, expect=listed)
+    assert path.read_bytes() == b"BBBB"
+
+
+def test_the_racy_window_is_measured_from_the_newer_of_mtime_and_ctime(
+    backend: FilesBackend, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend.put(PAGE, b"abc")
+    path = root / "wiki" / "people" / "ada.md"
+    st = path.stat()
+    # mtime is old, ctime (just now) is not: still racy.
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns - 10**11))
+    assert not backend.list("pages").items[0].version.startswith("stat:")
+    # A clock far behind the file (a timestamp in the future) is racy too.
+    monkeypatch.setattr(files_mod, "_now_ns", lambda: 0)
+    assert not backend.list("pages").items[0].version.startswith("stat:")
+
+
+def test_key_for_logs_a_path_a_mount_accepts_but_a_key_cannot_hold(
+    backend: FilesBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING", logger=files_mod.__name__):
+        assert backend.key_for("raw/back\\slash.txt") is None
+    assert "not addressable" in caplog.text
