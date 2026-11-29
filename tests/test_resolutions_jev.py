@@ -124,3 +124,62 @@ def test_jev_action_winner_mapping(tmp_path: Path, action: str, expected_winner:
     assert proposal.action == action
     assert proposal.recommended_winner == expected_winner
     assert proposal.jev_routed is True
+
+
+# ---------------------------------------------------------------------------
+# Outbound redaction is on by default (issue athenaeum#3375)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingJev:
+    """Records the exact ``instructions`` / ``state`` a Jev call would send."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def decide(self, *, question_id, kind, instructions, state, criteria=None):
+        self.sent.extend([instructions, state])
+        return DecisionResult(choice="keep_a", probability=0.9)
+
+
+_EMAIL = "alice.private@example.com"
+
+
+def _pii_members(tmp_path: Path) -> list[AutoMemoryFile]:
+    a = _write_am(tmp_path / "a", "a.md", f"Reach Alice at {_EMAIL}.", source="user")
+    b = _write_am(tmp_path / "b", "b.md", "Alice prefers phone calls.", source="user")
+    return [a, b]
+
+
+def test_propose_resolution_redacts_outbound_by_default(tmp_path: Path) -> None:
+    # No ``decision_redact_outbound`` argument at all: the default must redact.
+    members = _pii_members(tmp_path)
+    fake = _RecordingJev()
+    propose_resolution(_detected(members), members, client=None, decision_backend=fake)
+    assert fake.sent, "the Jev backend was never called"
+    assert all(_EMAIL not in text for text in fake.sent)
+
+
+def test_propose_resolution_explicit_opt_out_sends_raw_text(tmp_path: Path) -> None:
+    members = _pii_members(tmp_path)
+    fake = _RecordingJev()
+    propose_resolution(
+        _detected(members),
+        members,
+        client=None,
+        decision_backend=fake,
+        decision_redact_outbound=False,
+    )
+    assert any(_EMAIL in text for text in fake.sent)
+
+
+def test_reresolve_open_questions_signature_defaults_to_redact() -> None:
+    # The tiers entry point forwards ``decision_redact_outbound`` to
+    # propose_resolution; its own default must not undo the redaction.
+    import inspect
+
+    from athenaeum import tiers
+
+    for fn in (tiers.reresolve_open_questions, tiers._reresolve_open_questions_impl):
+        default = inspect.signature(fn).parameters["decision_redact_outbound"].default
+        assert default is True, fn.__name__
