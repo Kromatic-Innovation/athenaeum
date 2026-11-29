@@ -124,6 +124,24 @@ class TestBuildAndApply:
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 1
 
+    def test_a_page_symlinked_into_a_sibling_directory_migrates(self, wiki: Path) -> None:
+        """A nested page that links into a sibling directory is read and written
+        through the wiki's own view, not a view rooted at the page's parent,
+        which would refuse the link target (athenaeum#3474 review)."""
+        target = _page(wiki, "orgs/x.md", "uid: '2'\ntype: concept\nname: X")
+        link = wiki / "people" / "ada.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(Path("..") / "orgs" / "x.md")
+
+        report = build_migrate_report(wiki)
+        assert {o.path for o in report.migrations} == {target, link}
+        assert apply_migrations(report) >= 1
+
+        meta, _body = parse_frontmatter(target.read_text(encoding="utf-8"))
+        assert meta["schema_version"] == 1
+        meta, _body = parse_frontmatter(link.read_text(encoding="utf-8"))
+        assert meta["schema_version"] == 1
+
     def test_apply_touches_only_the_frontmatter_block(self, wiki: Path) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A", body="Untouched body.\n")
         report = build_migrate_report(wiki)
