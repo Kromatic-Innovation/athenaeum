@@ -152,21 +152,113 @@ def test_next_accounting_day_runs_normally(
     model: MagicMock,
     lock_acquires: list[int],
     capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Yesterday's spend is over the limit; today's is not. The notice marker
-    # from yesterday must not make today's tick skip, either.
-    _spend(cache, 25.0, when=datetime.now(timezone.utc) - timedelta(days=2))
-    (cache / "spend-limit-notice.json").write_text(
-        json.dumps({"at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()})
+    from athenaeum.librarian import _load_timestamp_stamp, _write_timestamp_stamp
+
+    # Yesterday: the limit was hit and the notice marker written for that day.
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    _spend(cache, 25.0, when=yesterday)
+    marker = cache / "spend-limit-notice.json"
+    _write_timestamp_stamp(
+        marker, yesterday.replace(hour=0, minute=0, second=0, microsecond=0)
     )
+    # Readable, so it is stale on purpose rather than ignored as malformed.
+    assert _load_timestamp_stamp(marker) is not None
 
+    # Today: yesterday's spend no longer counts, so the tick runs normally.
     rc, summary = _tick(knowledge, cache, capsys)
-
     assert rc == 0
-    assert lock_acquires == [1]
+    assert lock_acquires == [1]  # positive control: the run really started
     assert summary["trigger"] != "per-day-spend-limit"
     assert summary["noop"] is False
     assert summary["compiled"] == 1
+
+    # Later the same day the limit is hit again: the stale marker does not
+    # suppress the first warning of the new accounting day.
+    _spend(cache, 25.0)
+    (knowledge / "raw" / "sessions" / "20240411T120000Z-bbccddee.md").write_text(
+        "---\nuid: p-0002\ntype: person\nname: Bob\ntags: [active]\naccess: internal\n"
+        "---\n\nNotes about Bob.\n"
+    )
+    (cache / "reasoning-trigger-stamp.json").unlink()  # the backstop fires again
+    lock_acquires.clear()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        rc, summary = _tick(knowledge, cache, capsys)
+    assert rc == 0
+    assert lock_acquires == []
+    assert summary["trigger"] == "per-day-spend-limit"
+    warned = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and "spending limit" in r.getMessage()
+    ]
+    assert len(warned) == 1
+
+
+def test_dry_run_skips_the_check(
+    knowledge: Path,
+    cache: Path,
+    model: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _spend(cache, 25.0)
+    rc = main(
+        [
+            "ingest",
+            "--if-triggered",
+            "--dry-run",
+            "--path",
+            str(knowledge),
+            "--cache-dir",
+            str(cache),
+        ]
+    )
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary.get("trigger") != "per-day-spend-limit"
+    assert "spend_limit" not in summary
+    assert rc in (0, 3)
+
+
+def test_check_failure_fails_open_to_the_run_path(
+    knowledge: Path,
+    cache: Path,
+    model: MagicMock,
+    lock_acquires: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import athenaeum._cmd_index as cmd_index
+
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("ledger exploded")
+
+    monkeypatch.setattr(cmd_index, "_per_day_limit_reached", _boom)
+    rc, summary = _tick(knowledge, cache, capsys)
+    assert rc == 0
+    assert lock_acquires == [1]
+    assert summary["compiled"] == 1
+
+
+def test_marker_failure_fails_open_to_the_run_path(
+    knowledge: Path,
+    cache: Path,
+    model: MagicMock,
+    lock_acquires: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import athenaeum._cmd_index as cmd_index
+
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("marker unreadable")
+
+    _spend(cache, 25.0)
+    monkeypatch.setattr(cmd_index, "_log_spend_limit_once", _boom)
+    rc, _summary = _tick(knowledge, cache, capsys)
+    assert lock_acquires == [1]
+    assert rc == 3  # the old path: refused at the first file
 
 
 def test_limit_with_room_left_still_runs(

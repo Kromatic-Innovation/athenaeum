@@ -824,7 +824,20 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # today's spend already meets a per-day limit -- the run would take the
         # lock, run every phase, defer every file and exit 3, on every tick
         # until the accounting day rolls. Report it as its own outcome instead.
-        spend_limit = _per_day_limit_reached(knowledge_root, cfg) if decision.fired else None
+        # A dry run never hit the ceiling, so it skips the check. The check is
+        # an optimisation over the old path: any failure in it (provider,
+        # ledger, accounting day, notice marker) fails open to that path.
+        spend_limit: str | None = None
+        if decision.fired and not args.dry_run:
+            try:
+                spend_limit = _per_day_limit_reached(knowledge_root, cfg)
+                if spend_limit is not None:
+                    _log_spend_limit_once(spend_limit, cfg, args.cache_dir)
+            except Exception as exc:  # noqa: BLE001 — fail open to the run path
+                logging.getLogger(__name__).debug(
+                    "per-day spend-limit check failed, running as before: %s", exc
+                )
+                spend_limit = None
         if spend_limit is not None:
             trigger_reason = SPEND_LIMIT_TRIGGER_REASON
         if not decision.fired or spend_limit is not None:
@@ -859,7 +872,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 )
             if spend_limit is not None:
                 noop_summary["spend_limit"] = spend_limit
-                _log_spend_limit_once(spend_limit, cfg, args.cache_dir)
             if args.session is not None:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
