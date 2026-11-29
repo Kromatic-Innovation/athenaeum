@@ -42,7 +42,21 @@ if TYPE_CHECKING:
 
 import yaml
 
+from athenaeum.storage import local as _local
+
 log = logging.getLogger(__name__)
+
+
+def _read_text(path: Path) -> str:
+    """Read *path* as UTF-8 text through ``storage.local``.
+
+    Same result and errors as ``Path.read_text(encoding="utf-8")``: ``OSError``
+    for an unreadable file, ``UnicodeDecodeError`` for bad bytes, and universal
+    newlines (``\r\n`` and ``\r`` become ``\n``).
+    """
+    data = _local.export(path).read().decode("utf-8")
+    return data.replace("\r\n", "\n").replace("\r", "\n")
+
 
 # --- UID generation ---
 
@@ -1410,7 +1424,7 @@ def is_page_authorized_at(
     if base is not None and not path.is_absolute():
         path = Path(base).expanduser() / path
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
     except (OSError, UnicodeDecodeError):
         return False  # fail closed — unreadable page is never authorized
     meta, _ = parse_frontmatter(text)
@@ -1662,18 +1676,13 @@ class RawFile:
     @property
     def content(self) -> str:
         if self._content is None:
-            if self.max_content_bytes is not None:
-                try:
-                    size = self.path.stat().st_size
-                except OSError:
-                    size = None
-                # A stat() failure (e.g. the file vanished between discovery
-                # and read) falls through to the read below, which raises its
-                # own OSError — fail-open on the BOUND check specifically,
-                # never silent about a missing/unreadable file.
-                if size is not None and size > self.max_content_bytes:
-                    raise RawFileTooLargeError(self.ref, size, self.max_content_bytes)
-            self._content = self.path.read_text(encoding="utf-8")
+            data = _local.export(self.path).read()
+            # The size is the byte length read, which is what ``stat`` reported
+            # (storage.local has no stat); an unreadable or vanished file
+            # raises its own OSError from the read above.
+            if self.max_content_bytes is not None and len(data) > self.max_content_bytes:
+                raise RawFileTooLargeError(self.ref, len(data), self.max_content_bytes)
+            self._content = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         return self._content
 
     @property
@@ -1775,7 +1784,7 @@ class AutoMemoryFile:
     @property
     def content(self) -> str:
         if self._content is None:
-            self._content = self.path.read_text(encoding="utf-8")
+            self._content = _read_text(self.path)
         return self._content
 
     @property
@@ -3521,9 +3530,10 @@ def load_schema_list(schema_path: Path, filename: str) -> list[str]:
     data row. Header and separator rows are skipped.
     """
     fpath = schema_path / filename
-    if not fpath.exists():
+    try:
+        text = _read_text(fpath)
+    except FileNotFoundError:
         return []
-    text = fpath.read_text(encoding="utf-8")
     lines = text.splitlines()
     values: list[str] = []
     # Collect separator row indices so we can skip headers
@@ -3758,7 +3768,7 @@ class EntityIndex:
         caller that got this wrong first).
         """
         try:
-            text = fpath.read_text(encoding="utf-8")
+            text = _read_text(fpath)
         except (OSError, UnicodeDecodeError):
             return None
         if keys is None:
