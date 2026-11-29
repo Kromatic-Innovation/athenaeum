@@ -20,6 +20,7 @@ from athenaeum import raw_screening, sensitivity
 from athenaeum.config import StorageConfigError, load_config, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
 from athenaeum.storage import open_store
+from tests.conftest import copy_git_tree, disable_git_background_work
 
 ROUTED = "zz-routed-3178@example.invalid"
 DISCARDED = "zz-discarded-3178-token"
@@ -107,6 +108,7 @@ def _git(repo: Path, *args: str) -> str:
 
 def _kb(tmp_path: Path, cfg: dict | None) -> Path:
     kb = init_knowledge_dir(tmp_path / "kb")
+    disable_git_background_work(kb)
     path = kb / "athenaeum.yaml"
     merged = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     for key, value in (cfg or {}).items():
@@ -467,7 +469,7 @@ def test_no_rule_every_commit_is_byte_identical_to_a_plain_add_all(tmp_path: Pat
     (kb_a / "wiki" / "note.md").write_text("plain\n", encoding="utf-8")
     kb_b = tmp_path / "b" / "kb"
     kb_b.parent.mkdir()
-    shutil.copytree(kb_a, kb_b)
+    copy_git_tree(kb_a, kb_b)
     open_store({}, kb_a).snapshot("snap")
     _git(kb_b, "add", "-A")
     _git(kb_b, "commit", "-qm", "snap")
