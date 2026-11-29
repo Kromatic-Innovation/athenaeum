@@ -20,6 +20,7 @@ from athenaeum.storage.backends.git import (
     PushFailureReason,
 )
 from athenaeum.storage.conformance import BackendConformanceTests, RequiredOnly
+from tests.storage.test_backend_conformance import FILES_VOCAB
 
 ADA = Key("pages", "people/ada.md")
 BOB = Key("pages", "people/bob.md")
@@ -57,7 +58,9 @@ def backend(repo: Path) -> GitBackend:
 # -- the conformance suite ----------------------------------------------------------
 
 
-class TestGitBackendConformance(BackendConformanceTests):
+class _GitBase(BackendConformanceTests):
+    vocab = FILES_VOCAB
+
     def make_backend(self):  # type: ignore[no-untyped-def]
         self._tmp = tempfile.TemporaryDirectory()
         return GitBackend.open(init_repo(Path(self._tmp.name) / "kb"))
@@ -66,9 +69,33 @@ class TestGitBackendConformance(BackendConformanceTests):
         self._tmp.cleanup()
 
 
-class TestGitBackendConformanceEmulated(TestGitBackendConformance):
+class _Emulated:
     def make_backend(self):  # type: ignore[no-untyped-def]
-        return RequiredOnly(super().make_backend())
+        return RequiredOnly(super().make_backend())  # type: ignore[misc]
+
+
+class TestGitPagesRaw(_GitBase):
+    namespaces = ("pages", "raw")
+
+
+class TestGitPagesRawEmulated(_Emulated, TestGitPagesRaw):
+    pass
+
+
+class TestGitQueueLedgers(_GitBase):
+    namespaces = ("queue", "ledgers")
+
+
+class TestGitQueueLedgersEmulated(_Emulated, TestGitQueueLedgers):
+    pass
+
+
+class TestGitStateConfig(_GitBase):
+    namespaces = ("state", "config")
+
+
+class TestGitQuarantineJournal(_GitBase):
+    namespaces = ("quarantine", "journal")
 
 
 def test_it_declares_history_and_whether_it_can_sync(tmp_path: Path) -> None:
@@ -230,7 +257,7 @@ def test_commit_can_record_an_unchanged_key_when_allowed(backend: GitBackend) ->
 def test_read_at_list_at_and_changed(backend: GitBackend) -> None:
     backend.put(ADA, b"v1")
     backend.put(Key("pages", "top.md"), b"t")
-    backend.put(Key("queue", "_pending.md"), b"q")
+    backend.put(Key("queue", "_deferred_work.md"), b"q")
     first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
     backend.put(ADA, b"v2")
     backend.delete(Key("pages", "top.md"))
@@ -248,7 +275,7 @@ def test_read_at_list_at_and_changed(backend: GitBackend) -> None:
         Key("pages", "top.md"),
     ]
     assert backend.history.list_at("pages", "people/", second) == [ADA, BOB]
-    assert backend.history.list_at("queue", "", second) == [Key("queue", "_pending.md")]
+    assert backend.history.list_at("queue", "", second) == [Key("queue", "_deferred_work.md")]
 
     assert backend.history.changed(first, second) == [
         ADA,
@@ -329,11 +356,32 @@ def test_uncommitted_reports_modified_staged_and_untracked(backend: GitBackend, 
     assert backend.history.uncommitted([Key("pages", "people/missing.md")]) == []
 
 
-def test_uncommitted_fails_closed_when_git_cannot_answer(backend: GitBackend, repo: Path) -> None:
+def test_uncommitted_fails_closed_without_a_repository_of_its_own(
+    backend: GitBackend, repo: Path
+) -> None:
     backend.put(ADA, b"a")
     backend.history.snapshot("seed")
     subprocess.run(["rm", "-rf", str(repo / ".git")], check=True)
-    assert backend.history.uncommitted([ADA]) == [ADA]
+    with pytest.raises(HistoryMismatchError, match="no repository of its own"):
+        backend.history.uncommitted([ADA])
+
+
+def test_uncommitted_never_asks_a_parent_repository(tmp_path: Path) -> None:
+    parent = init_repo(tmp_path / "parent")
+    (parent / "seed.txt").write_text("x")
+    git(parent, "add", "-A")
+    git(parent, "commit", "-q", "-m", "seed")
+    nested = parent / "kb"
+    nested.mkdir()
+    backend = GitBackend.open(init_repo(nested))
+    backend.put(ADA, b"a")
+    backend.history.snapshot("seed")
+    assert backend.history.uncommitted([ADA]) == []
+    subprocess.run(["rm", "-rf", str(nested / ".git")], check=True)
+    # The parent repository would call the (now untracked) page dirty or clean;
+    # either answer would come from the wrong repository.
+    with pytest.raises(HistoryMismatchError):
+        backend.history.uncommitted([ADA])
 
 
 def test_deletion_messages_name_the_commits_that_deleted_a_key(backend: GitBackend) -> None:
@@ -532,3 +580,20 @@ def test_the_file_operations_are_the_files_backends(repo: Path) -> None:
     ]
     with pytest.raises(BackendKeyError):
         plain.list(JOURNAL)  # only the git backend has the journal namespace
+
+
+def test_keys_and_repository_paths_round_trip_through_every_mount(backend: GitBackend) -> None:
+    keys = [
+        ADA,
+        Key("queue", "_deferred_work.md"),
+        Key("ledgers", "_verdicts/a.jsonl"),
+        Key("config", "wiki/_schema/person.yaml"),
+        Key("config", "athenaeum.yaml"),
+        Key("raw", "notes/x.txt"),
+    ]
+    for key in keys:
+        assert backend.key_for(backend.history._rel(key)) == key
+    assert backend.history._rel(Key("config", "wiki/_schema/person.yaml")) == (
+        "wiki/_schema/person.yaml"
+    )
+    assert backend.key_for("stray.txt") is None

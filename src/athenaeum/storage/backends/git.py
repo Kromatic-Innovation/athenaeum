@@ -54,6 +54,7 @@ from athenaeum.storage.backends.files import (
     DEFAULT_HAND_EDITED,
     KNOWLEDGE_ROOT_LAYOUT,
     FilesBackend,
+    Mount,
     NamespaceLayout,
 )
 
@@ -735,6 +736,10 @@ def list_files_at_revision(repo: Path, rev: str, prefix: str = "") -> list[str]:
 #: the git directory, so no commit ever stages it.
 JOURNAL = "journal"
 
+#: Stands in for the journal's directory in its layout; :meth:`GitBackend._mount_dir`
+#: maps it to a directory inside the git directory.
+_JOURNAL_DIRECTORY = ".git/athenaeum/journal"
+
 _HISTORY_VALUES = ("git", "none")
 
 
@@ -826,14 +831,13 @@ class GitHistory:
     def list_at(self, namespace: str, prefix: str, rev: str) -> list[Key]:
         """Keys of *namespace* under *prefix* at *rev*, sorted by name."""
         layout = self._backend.layout_for(namespace)
-        base = layout.directory
-        names = list_files_at_revision(self._repo, rev, "/".join(p for p in (base, prefix) if p))
-        keys = []
-        for rel in names:
-            name = rel[len(base) + 1 :] if base else rel
-            if layout.accepts(name) and name.startswith(prefix):
-                keys.append(Key(namespace, name))
-        return keys
+        found: set[Key] = set()
+        for mount in layout.all_mounts:
+            for rel in list_files_at_revision(self._repo, rev, mount.directory):
+                key = self._backend.key_for(rel)
+                if key is not None and key.namespace == namespace and key.name.startswith(prefix):
+                    found.add(key)
+        return sorted(found, key=lambda key: key.name.encode())
 
     def changed(self, rev_a: str, rev_b: str, exclude: Collection[str] = ()) -> list[Key]:
         """Keys that differ between two revisions; a path no namespace owns is left out."""
@@ -859,7 +863,14 @@ class GitHistory:
         return read_blob(self._repo, pin_id)
 
     def uncommitted(self, keys: Collection[Key]) -> list[Key]:
-        """The subset of *keys* with any local change; every key when git cannot answer."""
+        """The subset of *keys* with any local change.
+
+        Raises :class:`HistoryMismatchError` when the location has no git
+        directory of its own: git would otherwise answer from a repository
+        that merely contains it. Every key is reported when git itself fails.
+        """
+        if not _has_repository(self._backend.root):
+            raise HistoryMismatchError(f"{self._repo} has no repository of its own")
         wanted = {self._rel(key): key for key in keys}
         existing = [rel for rel in wanted if (self._repo / rel).exists()]
         if not existing:
@@ -1001,8 +1012,7 @@ class GitBackend(FilesBackend):
                 "create it with GitBackend.open(..., initialize=True)"
             )
         super().__init__(root_text, layout, sensitive=sensitive, hand_edited=hand_edited)
-        self._journal_layout = NamespaceLayout("")
-        self._layout[JOURNAL] = self._journal_layout
+        self._layout[JOURNAL] = NamespaceLayout(_JOURNAL_DIRECTORY)
         self._journal_dir = str(git_dir(Path(root_text)) / "athenaeum" / JOURNAL)
         self.history = GitHistory(self)
         self.sync = GitSync(self, branch=branch, remote=remote)
@@ -1046,30 +1056,33 @@ class GitBackend(FilesBackend):
         """The repository-relative path of *key*. A journal key has none: it is never committed."""
         if key.namespace == JOURNAL:
             raise BackendKeyError(f"{key} is in the journal namespace, which git never holds")
-        layout = self._layout_for(key.namespace)
-        if not layout.accepts(key.name):
-            raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
-        return f"{layout.directory}/{key.name}" if layout.directory else key.name
+        for mount in self.layout_for(key.namespace).all_mounts:
+            if mount.accepts(key.name):
+                relative = key.name[len(mount.strip) :]
+                return f"{mount.directory}/{relative}" if mount.directory else relative
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
 
     def key_for(self, rel: str) -> Key | None:
         """The key that owns repository-relative path *rel*, or ``None``."""
         for namespace, layout in self._layout.items():
             if namespace == JOURNAL:
                 continue
-            if not layout.directory:
-                name = rel
-            elif rel.startswith(layout.directory + "/"):
-                name = rel[len(layout.directory) + 1 :]
-            else:
-                continue
-            if layout.accepts(name):
-                return Key(namespace, name)
+            for mount in layout.all_mounts:
+                if not mount.directory:
+                    inner = rel
+                elif rel.startswith(mount.directory + "/"):
+                    inner = rel[len(mount.directory) + 1 :]
+                else:
+                    continue
+                name = mount.strip + inner
+                if mount.accepts(name):
+                    return Key(namespace, name)
         return None
 
-    def _base(self, layout: NamespaceLayout) -> str:
-        if layout is self._journal_layout:
+    def _mount_dir(self, mount: Mount) -> str:
+        if mount.directory == _JOURNAL_DIRECTORY:
             return self._journal_dir
-        return super()._base(layout)
+        return super()._mount_dir(mount)
 
     def _inside(self, path: str) -> bool:
         journal = os.path.realpath(self._journal_dir)
