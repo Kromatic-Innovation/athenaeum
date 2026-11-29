@@ -10671,7 +10671,8 @@ def resolve_serve_sensitive_reads(
     def _deprecated(old: str, new: str) -> None:
         print(
             f"athenaeum serve: {old} is deprecated: use {new} instead. The old "
-            "name still works and is removed in the next minor release.",
+            "name still works and will be removed in a future minor release; "
+            "see athenaeum#3378.",
             file=sys.stderr,
         )
 

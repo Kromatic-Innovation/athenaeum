@@ -126,7 +126,8 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         dest="include_excluded",
         action="store_true",
         help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and is removed in the next minor release.",
+        "prints a notice, and "
+        "will be removed in a future minor release.",
     )
     entity_parser.add_argument(
         "--usage-class",
@@ -330,7 +331,8 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         dest="with_pii",
         action="store_true",
         help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and is removed in the next minor release.",
+        "prints a notice, and "
+        "will be removed in a future minor release.",
     )
     recall_parser.add_argument(
         "--include-sensitive",

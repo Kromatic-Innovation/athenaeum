@@ -60,9 +60,9 @@ def _add_one(subparsers: argparse._SubParsersAction, name: str) -> None:
         # Alias help is short and leads with the deprecation; the full
         # description lives on `athenaeum retire`.
         help_text = (
-            "Deprecated alias of `athenaeum retire`, removed in the next "
-            "release (issue athenaeum#3151). Takes the same flags; see "
-            "`athenaeum retire` for what it does."
+            "Deprecated alias of `athenaeum retire`, will be removed in a "
+            "future minor release. Takes the "
+            "same flags; see `athenaeum retire` for what it does."
         )
     else:
         help_text = (
@@ -202,7 +202,8 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if getattr(args, "command", None) == _DEPRECATED_ALIAS:
         print(
             "note: `retire-pages` is a deprecated alias of `athenaeum retire` "
-            "and is removed in the next release.",
+            "and "
+            "will be removed in a future minor release (athenaeum#3378).",
             file=sys.stderr,
         )
 
