@@ -46,6 +46,18 @@ location refuses for good (a namespace it no longer maps), is moved to
 :func:`sweep`. One that fails for a transient reason (``OSError``, any other backend
 error) stays in place and is deferred to the next acquisition.
 
+**``LeaseLostError`` mid-commit means "outcome unknown", never "rolled back".** The
+journal is written before the first step, so a holder whose ``txn`` hold is taken over after
+that raises :class:`LeaseLostError` from :meth:`Transaction.commit`, writes nothing more, and
+leaves its journal in place: the next ``txn`` holder rolls it *forward* (steps already applied
+count as done, steps whose object changed since are skipped). A caller that sees the error
+must re-read to learn what was applied and must not assume the transaction did not happen. A
+loss detected before the journal exists (the lease is already stale at the start) writes
+nothing and nothing is replayed. Losing the hold only at the very end, when every step has
+run, is not an error: the commit has succeeded, the final journal delete is skipped, and
+recovery counts the whole journal as already applied. For the same reason a failed journal
+delete after a successful commit is logged, not raised.
+
 **Fencing.** Every put of every step, on every location, goes through
 :meth:`LeaseHandle.fenced_put` (atomic where the backend holds the lease object and
 declares ``fenced_writes``, check-then-write elsewhere), and every delete is preceded by
@@ -101,6 +113,8 @@ from athenaeum.storage.backend import (
 from athenaeum.storage.lease import (
     JOURNAL,
     LeaseHandle,
+    discard_migration_staging,
+    legacy_journal_backend,
     owner_still_holds,
 )
 
@@ -531,7 +545,11 @@ class Transaction:
         Raises :class:`TransactionConflict` before writing anything when a page's
         expected version is already stale, and after the last step when a step lost a
         race (the others stay applied; the vault versions a lost page write created
-        are for :func:`sweep`).
+        are for :func:`sweep`). Raises :class:`LeaseLostError` when the ``txn`` hold was
+        taken over: the outcome is then unknown, not rolled back (see the module
+        docstring), and the next holder's recovery rolls the journal forward. Once every
+        step has run the commit has succeeded: a journal that then cannot be deleted is
+        left for recovery and never raised.
         """
         if self._done:
             raise RuntimeError("transaction already committed")
@@ -572,18 +590,49 @@ class Transaction:
         home = self._backends[self._home]
         journal = self._journal or home
         txn_id = uuid.uuid4().hex
-        lease.fenced_put(journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
+        journal_version = lease.fenced_put(
+            journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None
+        )
         if self._on_step is not None:
             self._on_step("journaled")
         outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, self._on_step)
         assert outcomes is not None
         if self._applied is not None:
             self._applied(steps, outcomes)
-        journal.delete(_journal_key(txn_id))
+        _drop_journal(journal, lease, txn_id, journal_version)
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
         if skipped:
             raise TransactionConflict(skipped, applied=len(outcomes) - len(skipped))
         return Result(outcomes)
+
+
+def _drop_journal(journal: Backend, lease: LeaseHandle, txn_id: str, version: str) -> None:
+    """Delete the journal of a commit whose every step ran, never raising for it.
+
+    The commit has succeeded by now: a journal that cannot be dropped (the hold ran out,
+    the object changed or is gone, the backend failed) is logged and left for recovery,
+    which counts every one of its steps as already applied and then deletes it. The
+    delete is a compare-and-swap on the version this commit wrote, so it cannot remove a
+    journal rewritten by an erase (:func:`scrub_journals`) or already replayed by a
+    successor.
+    """
+    key = _journal_key(txn_id)
+    try:
+        lease.verify()
+        journal.delete(key, expect=version)
+    except LeaseLostError:
+        log.warning("transaction %s: hold lost before its journal was dropped", txn_id)
+    except NotFoundError:
+        log.debug("transaction %s: journal already gone (replayed by a successor)", txn_id)
+    except ConflictError:
+        # Rewritten (an erase) or replaced: not the journal this commit wrote, so not ours to drop.
+        log.debug("transaction %s: journal changed since it was written; left alone", txn_id)
+    except (_b.BackendError, OSError) as exc:
+        log.warning(
+            "transaction %s committed but its journal was left for recovery: %s",
+            txn_id,
+            type(exc).__name__,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -947,51 +996,60 @@ def scrub_journals(
     so no replay can write the erased data back. The remaining steps still replay. A
     journal that cannot be parsed is deleted when its raw bytes contain any of *markers*.
     Returns the ids touched. The caller holds *lease* (``txn``) and the write barrier;
-    every write is fenced by it.
+    every write is fenced by it. While a move of the journal out of the pre-``git init``
+    location is unfinished that location is scrubbed too, and migration staging copies are
+    deleted.
     """
     if lease.name != TXN_LEASE:
         raise ValueError(f"scrubbing runs only under the {TXN_LEASE} lease, not {lease.name!r}")
     touched: list[str] = []
-    for prefix in (JOURNAL_PREFIX, QUARANTINE_PREFIX):
-        quarantined = prefix == QUARANTINE_PREFIX
-        for meta in _b.list_all(home, JOURNAL, prefix):
-            txn_id = meta.key.name[len(prefix) :]
-            for _ in range(3):
-                found = home.stat(meta.key)
-                if found is None:
-                    break
-                try:
-                    raw = home.read(meta.key)
-                except NotFoundError:
-                    break
-                note: dict[str, Any] | None = None
-                body: bytes | None = raw
-                if quarantined:
+    stores = [home]
+    unfinished = legacy_journal_backend(home)  # a move out of the pre-git location not done
+    if unfinished is not None:
+        stores.append(unfinished)
+    for store in stores:
+        for prefix in (JOURNAL_PREFIX, QUARANTINE_PREFIX):
+            quarantined = prefix == QUARANTINE_PREFIX
+            for meta in _b.list_all(store, JOURNAL, prefix):
+                txn_id = meta.key.name[len(prefix) :]
+                for _ in range(3):
+                    found = store.stat(meta.key)
+                    if found is None:
+                        break
                     try:
-                        note = json.loads(raw)
-                        body = base64.b64decode(note["journal"])
-                    except (ValueError, KeyError, TypeError):
-                        note, body = None, raw  # an unparsable note: judge its raw bytes
-                assert body is not None
-                verdict, new_body = _scrub_body(body, match, markers)
-                if verdict == "keep":
-                    break
-                lease.verify()
-                try:
+                        raw = store.read(meta.key)
+                    except NotFoundError:
+                        break
+                    note: dict[str, Any] | None = None
+                    body: bytes | None = raw
+                    if quarantined:
+                        try:
+                            note = json.loads(raw)
+                            body = base64.b64decode(note["journal"])
+                        except (ValueError, KeyError, TypeError):
+                            note, body = None, raw  # an unparsable note: judge its raw bytes
+                    assert body is not None
+                    verdict, new_body = _scrub_body(body, match, markers)
+                    if verdict == "keep":
+                        break
+                    lease.verify()
+                    try:
+                        if verdict == "delete":
+                            store.delete(meta.key, expect=found.version)
+                        else:
+                            assert new_body is not None
+                            if note is not None:
+                                note["journal"] = base64.b64encode(new_body).decode("ascii")
+                                new_body = json.dumps(note, sort_keys=True).encode("utf-8")
+                            lease.fenced_put(store, meta.key, new_body, expect=found.version)
+                    except ConflictError:
+                        continue  # changed under us: read it again
                     if verdict == "delete":
-                        home.delete(meta.key, expect=found.version)
-                    else:
-                        assert new_body is not None
-                        if note is not None:
-                            note["journal"] = base64.b64encode(new_body).decode("ascii")
-                            new_body = json.dumps(note, sort_keys=True).encode("utf-8")
-                        lease.fenced_put(home, meta.key, new_body, expect=found.version)
-                except ConflictError:
-                    continue  # changed under us: read it again
-                if verdict == "delete":
-                    _clear_deferral(home, lease, txn_id)
-                touched.append(txn_id)
-                break
+                        _clear_deferral(store, lease, txn_id)
+                    touched.append(txn_id)
+                    break
+
+    discard_migration_staging(home)
     return tuple(touched)
 
 
