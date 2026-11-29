@@ -1151,6 +1151,7 @@ def test_default_config_check_reads_live_config_with_incoming_code(
         "ATHENAEUM_GUARD_STAMP_CMD": "true",
         "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
         "HOME": str(home),
+        "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
     }
     r = _run([], env)
     if aborts:
