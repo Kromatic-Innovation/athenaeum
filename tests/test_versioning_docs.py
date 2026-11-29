@@ -35,7 +35,8 @@ def test_unreleased_headings_follow_stated_order() -> None:
 
 def test_no_docs_notes_under_fixed() -> None:
     fixed = re.search(r"(?ms)^### Fixed\n(.*?)(?=^### |\Z)", _unreleased())
-    assert fixed
+    if not fixed:  # a release cut leaves [Unreleased] empty
+        return
     assert not [ln for ln in fixed.group(1).splitlines() if ln.startswith("- Docs:")]
 
 

@@ -64,6 +64,64 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-11-28
+
+**Summary.** 0.32.0 has two themes. The first is that athenaeum no longer
+guesses which fields are private: only fields a `storage.routes` rule names are
+kept off the page, and the two older field tables are removed. The second is
+safer unattended runs: API spending now has default dollar limits, the nightly
+`athenaeum run` waits for a busy run lock instead of exiting, and a refused lock
+names its holder. It is a MINOR release because it removes configuration keys
+and built-in defaults, adds a flag and a status field, and carries two breaking
+changes. `athenaeum.__all__` is unchanged.
+
+For most users:
+
+- Breaking changes: two entries are marked `**BREAKING:**`, and each has a step
+  below. (1) The built-in private-field lists (`emails`, `phones`,
+  `former_emails`, `alt_emails` for the `pii` class, and every field for any
+  other class mapped outside the corpus) are gone; an install that relied on
+  them has undeclared vault data, and `athenaeum run` and the contact writers
+  refuse to start until a `storage.routes` rule names the fields. (2)
+  `storage.excluded_fields` and `storage.excluded_read_mapping` are removed and
+  refused at first use.
+- Behaviour changes: API spending is limited to 10 US dollars per run and 20
+  US dollars per day unless you set `spend.max_usd_per_run` or
+  `spend.max_usd_per_day`. A real `athenaeum run` waits up to 3600 seconds for a
+  live holder of the run lock (`--wait 0` restores fail-fast). `athenaeum
+  disable --compile` now also stops `ingest`, `drain` and the other model-calling
+  commands, and the two model-client builders take a required `aspect`
+  argument. The corrections ledger names records by ordinal, so a script reading
+  the old keys needs the new ones.
+- Security-relevant: a correction value rejected for an unlisted field is no
+  longer written in plain text to the committed corrections ledger or the handoff
+  note (see `### Security`).
+
+**Upgrading from 0.31.0**
+
+1. `pip install -U athenaeum` (or `uv tool upgrade athenaeum`), then
+   `athenaeum doctor`.
+2. If `athenaeum.yaml` maps any class to a location outside the corpus (for
+   example `pii: excluded`), run `athenaeum storage status --suggest-routes` and
+   copy the printed `storage.routes` entries into `athenaeum.yaml`. They
+   reproduce the previous behaviour exactly. Then delete `storage.excluded_fields`
+   and `storage.excluded_read_mapping` if you set them. An install with no
+   location outside the corpus in use needs neither step.
+3. If a run may spend more than 10 dollars, or a day more than 20, set
+   `spend.max_usd_per_run` or `spend.max_usd_per_day` in `athenaeum.yaml`. Set a
+   key to `null` (or the environment variable to `none`) to turn a limit off. A
+   first large import may need a higher limit.
+4. If a scheduler step runs `athenaeum run` with its own timeout, make that
+   timeout longer than 3600 seconds, or pass `--wait` explicitly.
+5. The old read-flag names (`with_pii`, `include_excluded`, `--with-pii`,
+   `--include-excluded`, `--excluded-fields`) and the `athenaeum retire-pages`
+   alias still work in this release and print a notice. The 0.31.0 notes said
+   they would go in the next minor release; they did not, so keep renaming
+   (`include_sensitive`, `--sensitive-reads`, `athenaeum retire`).
+6. If you run `athenaeum disable --compile` or `ATHENAEUM_DISABLED=compile`,
+   note that `ingest`, `drain` and the other model-calling commands now stop
+   too. Code that builds a model client outside the CLI must pass `aspect`.
+
 ### Removed
 
 - **BREAKING:** athenaeum no longer assumes which fields are private (athenaeum#3170). A class mapped to a location outside the corpus used to get a field list nobody wrote: `emails`, `phones`, `former_emails` and `alt_emails` for the `pii` class, and every field on the record for any other class. Both defaults are gone: only fields a `storage.routes` rule names are kept off the page. An installation whose `storage.mapping` sends a class to such a location with no rule naming it now has undeclared vault data. `athenaeum run`, correction processing, the contact writers (`repair` of contact records and bounce marks, `attribution place`), `correct-notes`, `ingest-answers`, and `storage migrate-pii --apply` / `storage move-type --apply` refuse to start and write nothing. A read that asks for sensitive values raises `UndeclaredVaultDataError` instead of reporting the fields as absent. Ordinary recall, `athenaeum doctor` and `athenaeum storage status` keep running and report the condition. No record is moved, rewritten or deleted, and athenaeum never edits `athenaeum.yaml`. The inline-contact lint now warns about a frontmatter field only when a rule routes it off the page and the page still carries a value. **Upgrade step:** run `athenaeum storage status --suggest-routes` and add the printed `storage.routes` entries to `athenaeum.yaml`; they reproduce the previous behaviour exactly. For the usual `pii: excluded` mapping that is `- page_type: person`, `fields: [emails, phones, former_emails, alt_emails]`, `to: [excluded]`. Delete a field from the printed rule to keep it on the page from now on (values already stored stay in the location and the status command lists them), or move it to its own rule with `to: []` to stop storing it. The same command lists each location, field name and record count no rule covers, with no values. An installation with no location outside the corpus in use is unaffected.
@@ -1272,7 +1330,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.28.0...v0.29.0
