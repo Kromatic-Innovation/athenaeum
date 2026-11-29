@@ -1448,6 +1448,36 @@ def check_quarantined_journals(knowledge_root: Path) -> CheckResult:
     )
 
 
+def check_deferred_journals(
+    knowledge_root: Path, *, now: float | None = None, threshold: float | None = None
+) -> CheckResult:
+    """WARN with the id, age and deferral count of transaction journals stuck pending.
+
+    A commit deletes its journal within moments. One still pending after the threshold
+    (an hour by default) belongs to an owner that is gone and keeps failing to replay
+    (a permission error, a full disk), or touches a location no caller that took the
+    ``txn`` lease could reach. A permission error is set aside after a few attempts
+    (see ``quarantined_journals``). Read-only (athenaeum#3453).
+    """
+    from athenaeum.storage import deferred_journals
+    from athenaeum.storage.txn import DEFERRED_REPORT_SECONDS
+
+    limit = DEFERRED_REPORT_SECONDS if threshold is None else threshold
+    stuck = deferred_journals(knowledge_root, now=now, threshold=limit)
+    if not stuck:
+        return CheckResult("deferred_journals", "ok", "no transaction journal stuck pending")
+    listing = ", ".join(
+        f"{txn_id} ({age / 3600:.1f}h, {count} deferral(s))" for txn_id, age, count in stuck
+    )
+    return CheckResult(
+        "deferred_journals",
+        "warn",
+        f"{len(stuck)} transaction journal(s) pending for over {limit / 3600:g}h: {listing}",
+        fix="read each journal:txn/<id> object, find why its steps fail (permissions, disk, a "
+        "location nobody can reach), fix that, and let the next lease acquisition replay it",
+    )
+
+
 def run_checks(
     knowledge_root: Path,
     *,
@@ -1496,6 +1526,7 @@ def run_checks(
         check_multi_target_divergence(config, knowledge_root),
         check_raw_values_in_history(config, knowledge_root),
         check_quarantined_journals(knowledge_root),
+        check_deferred_journals(knowledge_root),
     ]
 
 

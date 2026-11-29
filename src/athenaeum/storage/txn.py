@@ -46,8 +46,28 @@ location refuses for good (a namespace it no longer maps), is moved to
 :func:`sweep`. One that fails for a transient reason (``OSError``, any other backend
 error) stays in place and is deferred to the next acquisition.
 
+**Fencing.** Every put of every step, on every location, goes through
+:meth:`LeaseHandle.fenced_put` (atomic where the backend holds the lease object and
+declares ``fenced_writes``, check-then-write elsewhere), and every delete is preceded by
+:meth:`LeaseHandle.verify`: a holder taken over mid-commit writes nothing more, whichever
+location the next step is on (athenaeum#3453).
+
+**Deferred journals.** A journal that fails with a permanent permission error (EACCES,
+EPERM, EROFS) is counted in a side record ``journal:deferred/<id>`` (never the journal
+itself, never any page bytes); after :data:`MAX_DEFERRALS` it is quarantined. Any other
+deferral is recorded too, so ``athenaeum doctor`` can report a journal stuck longer than a
+threshold. A journal a *restricted caller* cannot reach is not counted: a privileged
+caller replays it.
+
+**Erase.** :func:`scrub_journals` removes the erased uid's steps from every pending and
+quarantined journal: the journal is rewritten without them, or deleted when nothing else
+remains, so recovery can never write the value back. The rest of a rewritten journal
+still replays. An undecodable journal naming the uid is deleted outright.
+
 :func:`sweep` deletes vault versions no page references, once they are older than a
-grace period, under the ``txn`` lease.
+grace period. It scans references and candidates *without* holding ``txn``, then
+re-checks only the candidates under ``txn`` and the write barrier, in bounded batches
+(athenaeum#3453).
 
 Layering: the storage seam (tier 3).
 """
@@ -55,13 +75,16 @@ Layering: the storage seam (tier 3).
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import logging
 import os
 import threading
+import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,6 +94,7 @@ from athenaeum.storage.backend import (
     Backend,
     ConflictError,
     Key,
+    LeaseHeldError,
     LeaseLostError,
     NotFoundError,
 )
@@ -81,7 +105,11 @@ from athenaeum.storage.lease import (
 )
 
 __all__ = [
+    "BARRIER_WAIT_SECONDS",
+    "DEFERRED_PREFIX",
+    "DEFERRED_REPORT_SECONDS",
     "GRACE_SECONDS",
+    "MAX_DEFERRALS",
     "TXN_LEASE",
     "JOURNAL_PREFIX",
     "QUARANTINE_PREFIX",
@@ -92,12 +120,16 @@ __all__ = [
     "Step",
     "Transaction",
     "TransactionConflict",
+    "WriteBarrierTimeout",
     "content_hash",
+    "deferred_journals",
     "pending_targets",
     "quarantined_journals",
     "recover",
+    "scrub_journals",
     "sweep",
     "vault_name",
+    "write_barrier",
 ]
 
 log = logging.getLogger(__name__)
@@ -110,6 +142,18 @@ TXN_LEASE = "txn"
 QUARANTINE_PREFIX = "quarantine/"
 #: A vault version no page references is deleted once it is this old (seconds).
 GRACE_SECONDS = 3600.0
+#: The side record counting how often a journal was deferred: ``journal:deferred/<id>``.
+DEFERRED_PREFIX = "deferred/"
+#: A journal failing with a permanent permission error this many times is quarantined.
+MAX_DEFERRALS = 5
+#: ``athenaeum doctor`` reports a journal still pending after this long (seconds).
+DEFERRED_REPORT_SECONDS = 3600.0
+#: The in-process write barrier waits this long (seconds), like the cross-process ``txn`` wait.
+BARRIER_WAIT_SECONDS = 30.0
+#: A sweep deletes at most this many versions per ``txn`` hold, then lets writers in.
+SWEEP_BATCH = 64
+#: A sweep pauses this long between batches: longer than a waiting writer's backoff cap.
+SWEEP_PAUSE_SECONDS = 1.1
 
 APPLIED = "applied"
 ALREADY = "already"
@@ -133,6 +177,31 @@ def _reset_barrier_after_fork() -> None:
 
 
 os.register_at_fork(after_in_child=_reset_barrier_after_fork)
+
+
+class WriteBarrierTimeout(LeaseHeldError):
+    """The in-process write barrier stayed busy for the whole wait; nothing was written."""
+
+    def __init__(self, waited: float) -> None:
+        super().__init__(Key(JOURNAL, "write-barrier"), "another thread of this process", 0.0)
+        self.args = (f"the in-process write barrier stayed busy for {waited:.0f}s",)
+
+
+@contextmanager
+def write_barrier(timeout: float | None = None) -> Iterator[None]:
+    """Hold the process's write barrier, waiting at most *timeout* seconds
+    (default :data:`BARRIER_WAIT_SECONDS`); :class:`WriteBarrierTimeout` after that.
+
+    Lock order everywhere: the ``txn`` lease first, then this barrier.
+    """
+    wait = BARRIER_WAIT_SECONDS if timeout is None else timeout
+    barrier = _WRITE_BARRIER
+    if not barrier.acquire(timeout=wait):
+        raise WriteBarrierTimeout(wait)
+    try:
+        yield
+    finally:
+        barrier.release()
 
 
 class TransactionConflict(ConflictError):
@@ -243,13 +312,18 @@ def _journal_key(txn_id: str) -> Key:
 # ---------------------------------------------------------------------------
 
 
-def _apply(step: Step, backend: Backend, lease: LeaseHandle | None, home: Backend | None) -> str:
-    """Apply one step by compare-and-swap; never overwrite what changed since."""
+def _apply(step: Step, backend: Backend, lease: LeaseHandle | None) -> str:
+    """Apply one step by compare-and-swap; never overwrite what changed since.
+
+    Under a lease every step is fenced, on whichever location it touches: a put goes
+    through :meth:`LeaseHandle.fenced_put`, a delete is preceded by
+    :meth:`LeaseHandle.verify`.
+    """
     key = step.key
     if step.kind == "put":
         assert step.data is not None
         try:
-            if lease is not None and backend is home:
+            if lease is not None:
                 lease.fenced_put(backend, key, step.data, expect=step.expect)
             else:
                 backend.put(key, step.data, expect=step.expect)
@@ -261,6 +335,8 @@ def _apply(step: Step, backend: Backend, lease: LeaseHandle | None, home: Backen
                 return ALREADY if backend.read(key) == step.data else SKIPPED
             except NotFoundError:
                 return SKIPPED
+    if lease is not None:
+        lease.verify()  # outside the try: a lost lease is not "changed since"
     try:
         assert step.expect is not None
         return APPLIED if backend.delete(key, expect=step.expect) else ALREADY
@@ -277,7 +353,6 @@ def _run(
     steps: list[Step],
     backends: Resolver,
     lease: LeaseHandle | None,
-    home: Backend | None,
     hook: StepHook | None,
 ) -> tuple[str, ...] | None:
     """Apply *steps* in order. ``None`` when a step's location cannot be reached."""
@@ -287,7 +362,7 @@ def _run(
     outcomes: list[str] = []
     for index, (step, backend) in enumerate(zip(steps, targets, strict=True)):
         assert backend is not None
-        outcomes.append(_apply(step, backend, lease, home))
+        outcomes.append(_apply(step, backend, lease))
         if hook is not None:
             hook(f"step:{index}")
     return tuple(outcomes)
@@ -439,7 +514,7 @@ class Transaction:
         lease = self._lease or self._acquire_lease()  # a fresh one replays orphaned journals
         owned = self._lease is None
         try:
-            with _WRITE_BARRIER:
+            with write_barrier():
                 self._precheck(steps)
                 return self._commit_under(steps, lease)
         finally:
@@ -467,7 +542,7 @@ class Transaction:
         lease.fenced_put(journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
         if self._on_step is not None:
             self._on_step("journaled")
-        outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, home, self._on_step)
+        outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, self._on_step)
         assert outcomes is not None
         journal.delete(_journal_key(txn_id))
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
@@ -488,12 +563,10 @@ def recover(
     *,
     now: float | None = None,
     on_step: StepHook | None = None,
-    fenced: Backend | None = None,
 ) -> RecoveryReport:
     """Replay every journal whose owner lease is not held; the caller holds *lease*.
 
-    *home* is where the journals live; writes to *fenced* (default *home*) are made
-    under the lease's fence.
+    *home* is where the journals live. Every replayed step is fenced by *lease*.
 
     A journal whose owner still holds its lease (a transaction in flight) is left
     alone. A journal that touches a location *backends* cannot reach is deferred, a
@@ -502,8 +575,8 @@ def recover(
     """
     if lease.name != TXN_LEASE:
         raise ValueError(f"recovery runs only under the {TXN_LEASE} lease, not {lease.name!r}")
-    with _WRITE_BARRIER:
-        return _recover_locked(home, backends, lease, now, on_step, fenced)
+    with write_barrier():
+        return _recover_locked(home, backends, lease, now, on_step)
 
 
 def _recover_locked(
@@ -512,7 +585,6 @@ def _recover_locked(
     lease: LeaseHandle,
     now: float | None,
     on_step: StepHook | None,
-    fenced: Backend | None,
 ) -> RecoveryReport:
     when = lease.now() if now is None else now
     replayed: list[str] = []
@@ -535,7 +607,7 @@ def _recover_locked(
             held.append(txn_id)
             continue
         try:
-            outcomes = _run(steps, backends, lease, fenced or home, on_step)
+            outcomes = _run(steps, backends, lease, on_step)
         except LeaseLostError:
             raise
         except _b.BackendKeyError as exc:
@@ -545,17 +617,90 @@ def _recover_locked(
             quarantined.append(txn_id)
             continue
         except (_b.BackendError, OSError) as exc:
-            # ENOSPC, EACCES, EIO, a flaky backend: transient. Leave the journal where
-            # it is and try again at the next acquisition.
+            # ENOSPC, EACCES, EIO, a flaky backend: left in place, tried again at the next
+            # acquisition. A permanent permission error is counted and, after
+            # MAX_DEFERRALS, quarantined (the doctor lists both).
+            count = _note_deferral(home, lease, txn_id, exc, when)
+            if _permanent(exc) and count >= MAX_DEFERRALS:
+                _quarantine(
+                    home,
+                    meta.key,
+                    raw,
+                    f"deferred {count} times on a permanent error: {_errno_name(exc)}",
+                )
+                quarantined.append(txn_id)
+                continue
             log.warning("transaction journal %s deferred: %s", txn_id, type(exc).__name__)
             deferred.append(txn_id)
             continue
         if outcomes is None:
-            deferred.append(txn_id)
+            deferred.append(txn_id)  # a caller that cannot reach it: a privileged one replays it
             continue
         home.delete(meta.key)
+        _clear_deferral(home, txn_id)
         replayed.append(txn_id)
     return RecoveryReport(tuple(replayed), tuple(held), tuple(deferred), tuple(quarantined))
+
+
+_PERMANENT_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+
+
+def _permanent(exc: BaseException) -> bool:
+    """Whether *exc* is a permission error that waiting will not fix."""
+    return isinstance(exc, PermissionError) or (
+        isinstance(exc, OSError) and exc.errno in _PERMANENT_ERRNOS
+    )
+
+
+def _errno_name(exc: BaseException) -> str:
+    code = getattr(exc, "errno", None)
+    return (
+        errno.errorcode.get(code, type(exc).__name__)
+        if isinstance(code, int)
+        else type(exc).__name__
+    )
+
+
+def _deferred_key(txn_id: str) -> Key:
+    return Key(JOURNAL, f"{DEFERRED_PREFIX}{txn_id}")
+
+
+def _note_deferral(
+    home: Backend, lease: LeaseHandle, txn_id: str, exc: BaseException, when: float
+) -> int:
+    """Count one more deferral of *txn_id* in ``journal:deferred/<id>``; return the count.
+
+    The record holds only counts, times and an error name. A failure to write it is
+    logged and the count comes back as 1: it never wedges the lease.
+    """
+    key = _deferred_key(txn_id)
+    try:
+        previous = json.loads(home.read(key))
+        count, first = int(previous["count"]) + 1, float(previous["first"])
+    except (NotFoundError, ValueError, KeyError, TypeError):
+        count, first = 1, when
+    except (_b.BackendError, OSError):
+        count, first = 1, when
+    note = json.dumps(
+        {"count": count, "first": first, "last": when, "error": _errno_name(exc)}, sort_keys=True
+    ).encode("utf-8")
+    try:
+        lease.fenced_put(home, key, note, expect=ANY)
+    except LeaseLostError:
+        raise
+    except (_b.BackendError, OSError) as write_exc:
+        log.warning(
+            "transaction journal %s: deferral not recorded: %s", txn_id, type(write_exc).__name__
+        )
+        return 1
+    return count
+
+
+def _clear_deferral(home: Backend, txn_id: str) -> None:
+    try:
+        home.delete(_deferred_key(txn_id))
+    except (_b.BackendError, OSError):
+        pass
 
 
 def _quarantine(home: Backend, key: Key, raw: bytes, reason: str) -> None:
@@ -571,6 +716,8 @@ def _quarantine(home: Backend, key: Key, raw: bytes, reason: str) -> None:
     except (_b.BackendError, OSError) as exc:
         # Leave it where it is; the next acquisition tries again. Never wedge the lease.
         log.warning("transaction journal %s could not be set aside: %s", txn_id, type(exc).__name__)
+        return
+    _clear_deferral(home, txn_id)
 
 
 def _quarantined_journal(raw: bytes) -> bytes | None:
@@ -615,6 +762,150 @@ def quarantined_journals(root: Any) -> tuple[str, ...]:
     return tuple(m.key.name[len(QUARANTINE_PREFIX) :] for m in listed)
 
 
+def deferred_journals(
+    root: Any,
+    *,
+    now: float | None = None,
+    threshold: float = DEFERRED_REPORT_SECONDS,
+) -> tuple[tuple[str, float, int], ...]:
+    """``(id, age_seconds, deferrals)`` of every ``txn/`` journal still pending after
+    *threshold* seconds, oldest first (empty when none).
+
+    A commit deletes its journal within moments, so one this old is stuck: its owner is
+    gone and a replay keeps failing, or no caller that can reach every location it
+    touches has acquired ``txn``. The age counts from the first recorded deferral, else
+    from the journal's last change. Read only.
+    """
+    from athenaeum.storage.lease import backend_for_root
+
+    when = time.time() if now is None else now
+    try:
+        home = backend_for_root(root)
+        listed = _b.list_all(home, JOURNAL, JOURNAL_PREFIX)
+    except (_b.BackendError, OSError):
+        return ()
+    found: list[tuple[str, float, int]] = []
+    for meta in listed:
+        txn_id = meta.key.name[len(JOURNAL_PREFIX) :]
+        started = meta.modified.timestamp() if meta.modified is not None else None
+        count = 0
+        try:
+            record = json.loads(home.read(_deferred_key(txn_id)))
+            count = int(record["count"])
+            started = (
+                min(float(record["first"]), started)
+                if started is not None
+                else float(record["first"])
+            )
+        except (NotFoundError, ValueError, KeyError, TypeError, _b.BackendError, OSError):
+            pass
+        if started is None:
+            continue
+        age = when - started
+        if age > threshold:
+            found.append((txn_id, age, count))
+    return tuple(sorted(found, key=lambda item: -item[1]))
+
+
+# ---------------------------------------------------------------------------
+# Erase: scrubbing journals
+# ---------------------------------------------------------------------------
+
+
+def _scrub_body(
+    body: bytes, match: Callable[[Step], bool], markers: Collection[bytes]
+) -> tuple[str, bytes | None]:
+    """``("keep", None)``, ``("delete", None)`` or ``("rewrite", new_body)`` for a journal body."""
+    try:
+        doc = json.loads(body)
+        entries = list(doc["steps"])
+        _decode(body)  # a journal we can replay is a journal we can filter
+    except (ValueError, KeyError, TypeError):
+        # Cannot be parsed, so cannot be filtered: delete it when it names what is erased.
+        return ("delete", None) if any(m in body for m in markers) else ("keep", None)
+    kept = [
+        e
+        for e in entries
+        if not match(
+            Step(
+                kind=str(e["kind"]),
+                location=str(e["location"]),
+                key=Key(str(e["namespace"]), str(e["name"])),
+                expect=None,
+                phase=int(e["phase"]),
+            )
+        )
+    ]
+    if len(kept) == len(entries):
+        return "keep", None
+    if not kept:
+        return "delete", None
+    doc["steps"] = kept
+    return "rewrite", json.dumps(doc, sort_keys=True).encode("utf-8")
+
+
+def scrub_journals(
+    home: Backend,
+    lease: LeaseHandle,
+    *,
+    match: Callable[[Step], bool],
+    markers: Collection[bytes] = (),
+) -> tuple[str, ...]:
+    """Remove every step *match*es from every pending and quarantined journal.
+
+    Each journal is rewritten without those steps (id, owner and the other steps
+    unchanged; a quarantine note keeps its reason) or deleted when nothing else is left,
+    so no replay can write the erased data back. The remaining steps still replay. A
+    journal that cannot be parsed is deleted when its raw bytes contain any of *markers*.
+    Returns the ids touched. The caller holds *lease* (``txn``) and the write barrier;
+    every write is fenced by it.
+    """
+    if lease.name != TXN_LEASE:
+        raise ValueError(f"scrubbing runs only under the {TXN_LEASE} lease, not {lease.name!r}")
+    touched: list[str] = []
+    for prefix in (JOURNAL_PREFIX, QUARANTINE_PREFIX):
+        quarantined = prefix == QUARANTINE_PREFIX
+        for meta in _b.list_all(home, JOURNAL, prefix):
+            txn_id = meta.key.name[len(prefix) :]
+            for _ in range(3):
+                found = home.stat(meta.key)
+                if found is None:
+                    break
+                try:
+                    raw = home.read(meta.key)
+                except NotFoundError:
+                    break
+                note: dict[str, Any] | None = None
+                body: bytes | None = raw
+                if quarantined:
+                    try:
+                        note = json.loads(raw)
+                        body = base64.b64decode(note["journal"])
+                    except (ValueError, KeyError, TypeError):
+                        note, body = None, raw  # an unparsable note: judge its raw bytes
+                assert body is not None
+                verdict, new_body = _scrub_body(body, match, markers)
+                if verdict == "keep":
+                    break
+                lease.verify()
+                try:
+                    if verdict == "delete":
+                        home.delete(meta.key, expect=found.version)
+                    else:
+                        assert new_body is not None
+                        if note is not None:
+                            note["journal"] = base64.b64encode(new_body).decode("ascii")
+                            new_body = json.dumps(note, sort_keys=True).encode("utf-8")
+                        lease.fenced_put(home, meta.key, new_body, expect=found.version)
+                except ConflictError:
+                    continue  # changed under us: read it again
+                if verdict == "delete":
+                    _clear_deferral(home, txn_id)
+                touched.append(txn_id)
+                break
+    return tuple(touched)
+
+
 # ---------------------------------------------------------------------------
 # Sweep
 # ---------------------------------------------------------------------------
@@ -622,6 +913,11 @@ def quarantined_journals(root: Any) -> tuple[str, ...]:
 
 class SweepRefused(RuntimeError):
     """The sweep could not read every page that may reference a version; nothing was deleted."""
+
+
+def _is_vault_record(backend: Backend, name: str, skip: tuple[Backend, str, str]) -> bool:
+    vault, _namespace, prefix = skip
+    return backend is vault and name.startswith(prefix)
 
 
 def _references(
@@ -634,12 +930,11 @@ def _references(
     Raises :class:`SweepRefused` when any page, or any listing, cannot be read: a
     reference we could not see must never be mistaken for no reference.
     """
-    vault, namespace, prefix = skip
     found: set[str] = set()
     for location, backend in page_sources.items():
         try:
             for meta in _b.list_all(backend, "pages", ""):
-                if backend is vault and meta.key.name.startswith(prefix):
+                if _is_vault_record(backend, meta.key.name, skip):
                     continue  # a vault record, not a page
                 try:
                     body = backend.read(meta.key)
@@ -653,10 +948,37 @@ def _references(
     return found
 
 
+def _changed_references(
+    page_sources: Mapping[str, Backend],
+    cursors: dict[str, str],
+    extract: Callable[[bytes], Iterable[str]],
+    skip: tuple[Backend, str, str],
+) -> set[str]:
+    """Hashes referenced by pages created or changed since *cursors*; advances them."""
+    found: set[str] = set()
+    for location, backend in page_sources.items():
+        try:
+            result = _b.changes(backend, "pages", cursors[location])
+            cursors[location] = result.cursor
+            for change in result.changes:
+                if change.kind != "put" or _is_vault_record(backend, change.key.name, skip):
+                    continue
+                try:
+                    body = backend.read(change.key)
+                except NotFoundError:
+                    continue
+                found.update(extract(body))
+        except Exception as exc:
+            raise SweepRefused(
+                f"cannot re-read the pages of {location!r} ({type(exc).__name__}); nothing deleted"
+            ) from exc
+    return found
+
+
 def sweep(
     vault: Backend,
     location: str,
-    lease: LeaseHandle,
+    lease: LeaseHandle | Callable[[], LeaseHandle],
     *,
     page_sources: Mapping[str, Backend],
     extract: Callable[[bytes], Iterable[str]],
@@ -665,48 +987,129 @@ def sweep(
     prefix: str = "records/",
     grace: float = GRACE_SECONDS,
     now: float | None = None,
+    batch: int = SWEEP_BATCH,
+    pause: float = SWEEP_PAUSE_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Delete vault versions under *prefix* that no page references and that are older
     than *grace* seconds; return the names removed.
 
-    The sweep reads the references itself: it scans the ``pages`` of every location in
-    *page_sources* and asks *extract* (page bytes in, content hashes out) what each
-    references; a page it cannot read makes it refuse (:class:`SweepRefused`) and
-    delete nothing. A version a pending journal (*home*) will still write or delete is
-    kept too, and so is one whose age is unknown.
+    The scan (every page of *page_sources* through *extract*, then the candidate list)
+    runs **without** the ``txn`` lease and without the write barrier, so commits go on
+    meanwhile. A page it cannot read makes it refuse (:class:`SweepRefused`).
 
-    Runs only under the ``txn`` lease, renewed first (a lost lease raises
-    :class:`LeaseLostError`). Every commit and recovery runs under that lease too (other
-    processes wait for it) and takes the process's write barrier, which the sweep holds
-    throughout, so nothing re-references a version between the scan and its delete.
+    The deletes run in batches of *batch*, each under the ``txn`` lease and the write
+    barrier. Before the first delete of a batch the sweep re-reads the pending journals'
+    targets and every page created or changed since the scan started (a change cursor
+    taken before the scan), and drops any candidate those reference. It calls
+    :meth:`LeaseHandle.verify` before every delete: a lost lease raises
+    :class:`LeaseLostError` and nothing more is deleted. Between batches it lets go and
+    waits *pause* seconds, so a writer that backs off for up to a second gets in.
+
+    *lease* is a callable returning a fresh ``txn`` lease, taken and released per batch
+    (the facade's way), or a handle the caller already holds: then the whole sweep,
+    scan included, runs inside the caller's hold, and only the barrier is released
+    between batches.
     """
-    if lease.name != TXN_LEASE:
-        raise ValueError(f"sweep needs the {TXN_LEASE} lease, not {lease.name!r}")
-    with _WRITE_BARRIER:
-        lease.renew()
-        when = lease.now() if now is None else now
-        # Journals first: a commit that journals after this point needs the txn lease,
-        # which we hold; one journaled before it is read here and again before deleting.
-        pending = _pending_names(home, location)
-        hashes = _references(page_sources, extract, (vault, namespace, prefix))
-        pending |= _pending_names(home, location)
-        removed: list[str] = []
-        for meta in _b.list_all(vault, namespace, prefix):
-            name = meta.key.name
-            if name in pending or name.rsplit("/", 1)[-1] in hashes:
-                continue
-            current = vault.stat(meta.key)
-            if current is None or current.modified is None:
-                continue
-            if when - current.modified.timestamp() < grace:
-                continue
-            lease.verify()  # still the holder, right now: else nothing more is deleted
-            try:
-                if vault.delete(meta.key, expect=current.version):
-                    removed.append(name)
-            except ConflictError:
-                continue
-        return removed
+    fresh: Callable[[], LeaseHandle] | None = None
+    if isinstance(lease, LeaseHandle):
+        if lease.name != TXN_LEASE:
+            raise ValueError(f"sweep needs the {TXN_LEASE} lease, not {lease.name!r}")
+    else:
+        fresh = lease
+    skip = (vault, namespace, prefix)
+    cursors: dict[str, str] = {}
+    try:
+        for name, backend in page_sources.items():
+            cursors[name] = _b.changes(backend, "pages").cursor
+    except Exception as exc:
+        raise SweepRefused(f"cannot snapshot the pages ({type(exc).__name__})") from exc
+    hashes = _references(page_sources, extract, skip)
+    when = now if now is not None else time.time()
+    candidates: list[str] = []
+    for meta in _b.list_all(vault, namespace, prefix):
+        name = meta.key.name
+        if name.rsplit("/", 1)[-1] in hashes:
+            continue
+        current = vault.stat(meta.key)
+        if current is None or current.modified is None:
+            continue  # age unknown: kept
+        if when - current.modified.timestamp() < grace:
+            continue
+        candidates.append(name)
+    removed: list[str] = []
+    size = max(batch, 1)
+    for start in range(0, len(candidates), size):
+        if start:
+            sleep(pause)
+        held = fresh() if fresh is not None else lease
+        assert isinstance(held, LeaseHandle)
+        try:
+            if held.name != TXN_LEASE:
+                raise ValueError(f"sweep needs the {TXN_LEASE} lease, not {held.name!r}")
+            with write_barrier():
+                held.renew()  # still the holder, right now: else nothing is deleted
+                removed.extend(
+                    _delete_batch(
+                        vault,
+                        location,
+                        held,
+                        candidates[start : start + size],
+                        hashes,
+                        cursors,
+                        page_sources,
+                        extract,
+                        home,
+                        namespace,
+                        skip,
+                        when,
+                        grace,
+                    )
+                )
+        finally:
+            if fresh is not None:
+                held.release()
+    return removed
+
+
+def _delete_batch(
+    vault: Backend,
+    location: str,
+    lease: LeaseHandle,
+    names: list[str],
+    hashes: set[str],
+    cursors: dict[str, str],
+    page_sources: Mapping[str, Backend],
+    extract: Callable[[bytes], Iterable[str]],
+    home: Backend | None,
+    namespace: str,
+    skip: tuple[Backend, str, str],
+    when: float,
+    grace: float,
+) -> list[str]:
+    """Re-check *names* against what changed since the scan, then delete the survivors.
+
+    Runs under ``txn`` and the write barrier, so nothing commits meanwhile.
+    """
+    pending = _pending_names(home, location)
+    hashes |= _changed_references(page_sources, cursors, extract, skip)
+    removed: list[str] = []
+    for name in names:
+        if name in pending or name.rsplit("/", 1)[-1] in hashes:
+            continue
+        key = Key(namespace, name)
+        current = vault.stat(key)
+        if current is None or current.modified is None:
+            continue
+        if when - current.modified.timestamp() < grace:
+            continue
+        lease.verify()  # still the holder, right now: else nothing more is deleted
+        try:
+            if vault.delete(key, expect=current.version):
+                removed.append(name)
+        except ConflictError:
+            continue
+    return removed
 
 
 def _pending_names(home: Backend | None, location: str) -> set[str]:
