@@ -3731,7 +3731,7 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 values exist, never as silence.
             with_pii: Deprecated name for ``include_sensitive``; behaves the
                 same, the result carries a deprecation notice, and it is
-                removed in the next minor release. Do not pass both with
+                will be removed in a future minor release (athenaeum#3378). Do not pass both with
                 different values.
             history: Opt into a HISTORY query (issue athenaeum#904) — set this when
                 you are explicitly asking about the past ("what did the

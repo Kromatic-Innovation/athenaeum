@@ -6845,7 +6845,8 @@ def reconcile_sensitive_flag(
         passed.append((old_name, bool(old_value)))
         notices.append(
             f"`{old_name}` is deprecated: use `{new_name}` instead. The old "
-            "name still works and is removed in the next minor release."
+            "name still works and will be removed in a future minor release; "
+            "see athenaeum#3378."
         )
     values = {value for _, value in passed}
     if len(values) > 1:

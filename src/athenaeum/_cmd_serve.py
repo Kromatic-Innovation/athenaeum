@@ -116,8 +116,8 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         choices=["off", "on"],
         help="Deprecated name for --sensitive-reads (and "
         "ATHENAEUM_SERVE_EXCLUDED_FIELDS for ATHENAEUM_SERVE_SENSITIVE_READS): "
-        "behaves the same, prints a notice, and is removed in the next minor "
-        "release. The yaml key serve.excluded_fields is refused; use "
+        "behaves the same, prints a notice, and will be removed in a "
+        "future minor release. The yaml key serve.excluded_fields is refused; use "
         "serve.sensitive_reads.",
     )
     serve_parser.add_argument(
