@@ -64,7 +64,10 @@ __all__ = [
     "GitCapabilities",
     "GitHistory",
     "GitSync",
+    "GIT_MISSING_MESSAGE",
     "HistoryMismatchError",
+    "HistoryUnavailable",
+    "InitResult",
     "JOURNAL",
     "PushFailureReason",
     "PushResult",
@@ -770,6 +773,57 @@ class HistoryMismatchError(BackendError):
     """The declared ``storage.history`` does not match the repository on disk."""
 
 
+#: The one-line message when no ``git`` binary is on PATH (athenaeum#2778). The same
+#: text ``athenaeum init`` prints; ``tests/storage/test_git_backend.py`` pins the two
+#: together so they cannot drift.
+GIT_MISSING_MESSAGE = (
+    "athenaeum init: git is not installed or not on PATH. "
+    "Install it (e.g. `apt-get install git`, `brew install git`) and retry."
+)
+
+#: The repo-local identity set when git has none configured anywhere.
+_FALLBACK_IDENTITY = ("Athenaeum", "athenaeum@localhost")
+
+
+class HistoryUnavailable(BackendError):
+    """A repository could not be created; nothing this call made was left behind.
+
+    :attr:`reason` is the text to show the operator: :data:`GIT_MISSING_MESSAGE`
+    when ``git`` is absent, otherwise what git reported.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class InitResult:
+    """What :meth:`GitHistory.initialize` did.
+
+    ``created`` is ``False`` when a repository already existed (nothing was
+    touched). ``identity_fallback`` is ``True`` when git had no identity and a
+    repo-local one (``Athenaeum <athenaeum@localhost>``) was set so the seed
+    commit could land; the caller decides whether to tell the operator.
+    """
+
+    created: bool
+    identity_fallback: bool = False
+
+
+def _is_identity_error(exc: subprocess.CalledProcessError) -> bool:
+    stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
+    stderr = stderr or ""
+    return "user.name" in stderr or "user.email" in stderr or exc.returncode == 128
+
+
+def _failure_reason(exc: subprocess.CalledProcessError) -> str:
+    stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
+    detail = (stderr or "").strip()
+    verb = exc.cmd[3] if len(exc.cmd) > 3 else "command"
+    return f"git {verb} failed" + (f": {detail}" if detail else "")
+
+
 @dataclass(frozen=True)
 class RestorePoint:
     """A commit made by :meth:`GitHistory.snapshot`: where a restore returns to."""
@@ -811,12 +865,48 @@ class GitHistory:
 
     # -- required by the protocol ---------------------------------------------
 
-    def initialize(self) -> bool:
-        """Create the repository when it is missing; ``True`` when one was made."""
+    def initialize(self, *, seed_message: str | None = None) -> InitResult:
+        """Create the repository when it is missing.
+
+        Without *seed_message* this is ``git init`` alone. With one it also stages
+        everything and makes a first commit, with hooks off for these calls so a
+        global ``core.hooksPath`` guard cannot abort the seed of a repository
+        just created (athenaeum#2901). When git has no identity a repo-local one
+        is set and the commit retried (:attr:`InitResult.identity_fallback`).
+
+        A repository that already exists is left alone (``created=False``). On
+        any failure the ``.git`` this call made is removed and
+        :class:`HistoryUnavailable` is raised; nothing else is touched.
+        """
+        repo = self._repo
         if _has_repository(self._backend.root):
-            return False
-        subprocess.run(["git", "init", "-q"], cwd=str(self._repo), check=True, capture_output=True)
-        return True
+            return InitResult(created=False)
+        git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+
+        def run(*argv: str) -> None:
+            subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+
+        fallback = False
+        try:
+            run("init", "-q")
+            if seed_message is not None:
+                run("add", ".")
+                try:
+                    run("commit", "-q", "-m", seed_message)
+                except subprocess.CalledProcessError as exc:
+                    if not _is_identity_error(exc):
+                        raise
+                    for key, value in zip(("user.name", "user.email"), _FALLBACK_IDENTITY):
+                        run("config", "--local", key, value)
+                    fallback = True
+                    run("commit", "-q", "-m", seed_message)
+        except FileNotFoundError as exc:
+            shutil.rmtree(repo / ".git", ignore_errors=True)
+            raise HistoryUnavailable(GIT_MISSING_MESSAGE) from exc
+        except subprocess.CalledProcessError as exc:
+            shutil.rmtree(repo / ".git", ignore_errors=True)
+            raise HistoryUnavailable(_failure_reason(exc)) from exc
+        return InitResult(created=True, identity_fallback=fallback)
 
     def snapshot(self, label: str, exclude: Collection[str] = ()) -> RestorePoint | None:
         """Commit every change except *exclude*; ``None`` when there is nothing to commit."""
