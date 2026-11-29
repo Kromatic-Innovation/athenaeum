@@ -47,6 +47,7 @@ from athenaeum.storage.authz import (
     DefaultAuthorizer,
     NoStamper,
     SourceStamper,
+    VaultReadCheck,
 )
 from athenaeum.storage.backend import ANY, Backend, Capabilities, Key, Meta, NotFoundError
 from athenaeum.storage.backends.files import (
@@ -148,6 +149,8 @@ class _Location:
     backend: Backend
     root: str | None
     layout: Mapping[str, NamespaceLayout] | None
+    #: The declared history of the location: ``git`` or ``none``.
+    history: str = "git"
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -166,9 +169,10 @@ def _build_location(
     history: str,
     create: bool,
 ) -> _Location:
-    kind = _backend_kind(adapter, adapter.history or history, root, create)
+    declared = adapter.history or history
+    kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
-        return _Location(name, adapter, MemoryBackend(), None, None)
+        return _Location(name, adapter, MemoryBackend(), None, None, declared)
     if create:
         root.mkdir(parents=True, exist_ok=True)
     built: Backend
@@ -181,7 +185,7 @@ def _build_location(
         )
     else:
         built = FilesBackend(root, layout, sensitive=adapter.sensitive)
-    return _Location(name, adapter, built, os.fspath(root), layout)
+    return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
 def open_store(
@@ -193,7 +197,7 @@ def open_store(
     stamper: SourceStamper | None = None,
     require_caller: bool | None = None,
     cache_dir: Path | str | None = None,
-    vault_read_allowed: Callable[[str], bool] | None = None,
+    vault_read_allowed: VaultReadCheck | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -202,7 +206,8 @@ def open_store(
     (:func:`athenaeum.storage.local.register_store_location`), which then refuses
     a machine-local kind inside it. *authorizer* defaults to
     :class:`~athenaeum.storage.authz.DefaultAuthorizer` over today's checks
-    (*vault_read_allowed* is its per-vault read predicate).
+    (*vault_read_allowed* is its per-caller vault read predicate,
+    ``(caller, location) -> bool``).
     """
     from athenaeum.config import resolve_storage_history
 
@@ -445,6 +450,44 @@ class StorageFacade:
                     raise AccessDenied(op, name, decision.reason)
         return allowed
 
+    def _in_git_tree(self, loc: _Location) -> bool:
+        """Whether *loc*'s root sits in a git working tree: the legacy ``_surface_repo`` rule.
+
+        Walks up from the root (or its nearest existing ancestor) to the first
+        ``.git``. A repository that is a strict ancestor of the knowledge root
+        while the knowledge root is not itself one is ignored, so an unrelated
+        repository higher up is never taken for this store's. A memory location
+        has no root and is never versioned.
+        """
+        if loc.root is None:
+            return False
+        probe = Path(loc.root)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        found = next((c for c in (probe, *probe.parents) if (c / ".git").exists()), None)
+        if found is None:
+            return False
+        return found == self._knowledge_root or found not in self._knowledge_root.parents
+
+    def _require_destructive_ok(self, location: str, op: str) -> None:
+        """Refuse *op* on a location that is neither versioned nor purgeable.
+
+        The legacy store's check (``FilesystemStore._require_destructive_ok``, design
+        note §4.4 R1) on the facade's own view of the location -- the legacy store
+        cannot open a memory-backed one: a delete or move there would be
+        unrecoverable. A declared ``history: none`` is accepted, as there.
+        """
+        loc = self._locations[location]
+        if loc.history == "none" or loc.adapter.purgeable or self._in_git_tree(loc):
+            return
+        from athenaeum.store import StoreCapabilityError
+
+        raise StoreCapabilityError(
+            f"{op} refused on surface {location!r}: it is neither versioned "
+            "(recoverable from git) nor purgeable (erasure is its point), so "
+            "the change would be unrecoverable (design note §4.4 R1)"
+        )
+
     def _resolve(self, ref: Ref, field: str | None) -> list[tuple[str, Key]] | Discard:
         return resolve(ref, field, config=self._config)
 
@@ -531,6 +574,8 @@ class StorageFacade:
         plan = self._plan("delete", ref, field)
         if plan is None:
             return False
+        for location, _ in plan[1]:
+            self._require_destructive_ok(location, "delete")
         deleted = False
         for location, key in plan[1]:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
@@ -568,6 +613,7 @@ class StorageFacade:
             raise ValueError("move needs one location for both references")
         location = a[0][0]
         self._gate(caller, "move", [location])
+        self._require_destructive_ok(location, "move")
         _backend.move(self._locations[location].backend, a[0][1], b[0][1])
 
     def erase(self, ref: Ref) -> int:

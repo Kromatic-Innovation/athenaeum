@@ -16,13 +16,15 @@ search path import no access code themselves.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from athenaeum.access import can
 from athenaeum.audit_log import record_sensitive_read
+from athenaeum.request_context import RequestContext
 
-__all__ = ["VaultReadGate"]
+__all__ = ["VaultReadGate", "caller_vault_read_check"]
 
 
 class VaultReadGate:
@@ -77,3 +79,37 @@ class VaultReadGate:
         if not allowed:
             self.denied = True
         return allowed
+
+
+def caller_vault_read_check(
+    *,
+    enforce: bool,
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    audit_log_path: Path | None,
+    tool_name: str = "storage",
+) -> Callable[[RequestContext, str], bool]:
+    """The per-caller vault predicate the storage facade's default authorizer takes.
+
+    Each answer is made for the principal of the caller it is handed, through a
+    fresh :class:`VaultReadGate` (so today's semantics: no principal holds
+    nothing, an unnameable vault is refused, the decision is audited before it is
+    returned) and nothing is cached between calls: one facade serves many
+    requests and a grant one request held never answers another (athenaeum#3449).
+    ``enforce=False`` -- a process that is not a resource server -- allows every
+    vault read, as :mod:`athenaeum.mcp_server` builds no gate there.
+    """
+
+    def check(caller: RequestContext, vault: str) -> bool:
+        if not enforce:
+            return True
+        principal = caller.principal if isinstance(caller.principal, tuple) else None
+        return VaultReadGate(
+            principal,
+            tool_name=tool_name,
+            config=config,
+            knowledge_root=knowledge_root,
+            audit_log_path=audit_log_path,
+        )(vault)
+
+    return check

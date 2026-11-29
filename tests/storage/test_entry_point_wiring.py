@@ -104,3 +104,24 @@ def test_the_serve_command_loop_runs_as_the_non_owner_serve_caller(
     assert seen[0].system_name == "serve"
     assert "serve" in SYSTEM_CALLERS
     assert DefaultAuthorizer is not None
+
+
+@pytest.mark.parametrize("argv", [["serve"], ["--verbose", "serve"], ["serve", "--help-ignored"]])
+def test_serve_detection_comes_from_the_parsed_command_not_token_position(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    seen: list[Any] = []
+
+    def func(args: argparse.Namespace) -> int:
+        seen.append(current_caller())
+        return 0
+
+    class Parser:
+        def parse_args(self, argv: list[str]) -> argparse.Namespace:
+            return argparse.Namespace(command="serve", func=func)
+
+    monkeypatch.setattr(cli, "_build_lazy_parser", lambda command: Parser())
+    monkeypatch.setattr(cli, "build_parser", lambda: Parser())
+    monkeypatch.setattr(cli, "_peek_subcommand", lambda a: None)  # peek finds nothing
+    assert cli.main(argv) == 0
+    assert seen[0].system_name == "serve"
