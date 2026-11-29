@@ -72,7 +72,9 @@ VERIFY_PROBLEM_EXIT = 3
 KEY_UNAVAILABLE_EXIT = 4
 
 #: Exit code for `attest-readout` when ANY incident exists — a non-`flag-off`
-#: provenance miss, a hook-error class, or a non-zero `session-close` deficit
+#: provenance miss (a `witness-unavailable` miss counts only while
+#: `promptwitness` imports, issue athenaeum#3306), a hook-error class, or a
+#: non-zero `session-close` deficit
 #: (issue athenaeum#2160, operator ruling 10: a miss is an incident, not a
 #: rate). Distinct from `2` (usage), `3` (a ledger seal problem) and `4` (no
 #: key), so a nightly wrapper can tell "provenance needs a human" from the
