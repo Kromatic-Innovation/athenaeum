@@ -128,6 +128,15 @@ def ledger_key(name: str) -> Any:
     return Key("ledgers", name)
 
 
+def test_a_binary_proof_in_the_ledgers_namespace_is_stored_as_given(
+    tmp_path: Path, owner: Any
+) -> None:
+    store = facade(tmp_path, config(), classifier=SentinelClassifier())
+    proof = b"\x00\xff\xfe OpenTimestamps \x80"
+    store.ledgers.put("_witness_anchors/proofs/abc.ots", proof)
+    assert store.ledgers.read("_witness_anchors/proofs/abc.ots") == proof
+
+
 def test_ledgers_are_untouched_with_no_classifier(tmp_path: Path, owner: Any) -> None:
     store = facade(tmp_path)
     raw = line(stage=PRIVATE)

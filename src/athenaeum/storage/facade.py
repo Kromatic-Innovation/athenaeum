@@ -802,9 +802,14 @@ class StorageFacade:
         """Screen the rows written to a ledger (a no-op for any other namespace).
 
         The fields the ledger declares as free text are screened; a private value in any
-        other field refuses the write (:func:`athenaeum.storage.screen.screen_ledger`).
+        other field refuses the write (:func:`athenaeum.storage.screen.screen_ledger`). Only
+        ``.jsonl`` objects are rows; any other ledger object is stored as given.
         """
         if namespace != "ledgers" or self._classifier is None:
+            return data
+        if not name.endswith(".jsonl"):
+            # Rows are JSON lines; the namespace also holds binary proofs (``.ots``,
+            # ``.tsr`` under ``_witness_anchors/``) that carry no text to screen.
             return data
         try:
             text = data.decode("utf-8")
