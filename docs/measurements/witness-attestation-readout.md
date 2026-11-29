@@ -70,6 +70,7 @@ worth keeping: a reason that stopped occurring is a finding.
 | `transcript-promptsource` | `<n>` |
 | `sidechain` | `<n>` |
 | `flag-off` (not an incident) | `<n>` |
+| `witness-unavailable` (not an incident) | `<n>` |
 
 ## Witness index
 

@@ -84,6 +84,7 @@ EVERY_REASON: tuple[str, ...] = (
     "sidechain",
     "flag-off",
     "witness-strength-mismatch:os-keystore",
+    "witness-unavailable",
 )
 
 
@@ -342,7 +343,7 @@ class TestEveryMissReason:
             world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
 
-        assert summary.user_stated_total == 12
+        assert summary.user_stated_total == 13
         assert summary.witnessed_total == 2
         assert summary.witnessed_by_tag == {"slash-args": 1, "typed": 1}
         # `witness-strength-mismatch` is a MISS_REASONS value but NOT a miss
@@ -350,15 +351,17 @@ class TestEveryMissReason:
         assert summary.miss_counts == {
             bucket: 1 for bucket in MISS_REASONS if bucket != INCIDENT_STRENGTH_MISMATCH
         }
-        assert sum(summary.miss_counts.values()) == 11
+        assert sum(summary.miss_counts.values()) == 12
 
-        # Ten provenance-miss incidents: every reason except `flag-off`
+        # Ten provenance-miss incidents: every reason except `flag-off` and
+        # `witness-unavailable` (neither is an incident, issue athenaeum#3306)
         # (not an incident) and `witness-strength-mismatch` (its own class).
         provenance = [i for i in summary.incidents if i.incident_class == INCIDENT_PROVENANCE_MISS]
         assert len(provenance) == 10
         assert {i.reason for i in provenance} == set(EVERY_REASON) - {
             "flag-off",
             "witness-strength-mismatch:os-keystore",
+            "witness-unavailable",
         }
         assert "flag-off" not in {i.reason for i in summary.incidents}
 
@@ -377,7 +380,7 @@ class TestEveryMissReason:
         payload = summary.to_dict()
         text = render_text(summary)
 
-        assert payload["user_stated_total"] == 12
+        assert payload["user_stated_total"] == 13
         assert payload["witnessed_total"] == 2
         assert payload["witnessed_by_tag"] == {"slash-args": 1, "typed": 1}
         assert payload["miss_counts"] == {
@@ -391,12 +394,12 @@ class TestEveryMissReason:
         }
         assert payload["ok"] is False
 
-        assert "user-stated:      12" in text
+        assert "user-stated:      13" in text
         assert "witnessed:        2" in text
-        assert "misses:           11" in text
+        assert "misses:           12" in text
         assert "incidents: 11" in text
         for reason in EVERY_REASON:
-            if reason == "flag-off":
+            if reason in ("flag-off", "witness-unavailable"):
                 continue
             assert f"reason={reason}" in text
         # And every MISS bucket's own count line is present in the
@@ -417,13 +420,13 @@ class TestEveryMissReason:
         rc = main(["receipts", "attest-readout", "--path", str(world["knowledge"]), "--json"])
         assert rc == INCIDENT_EXIT
         payload = json.loads(capsys.readouterr().out)
-        assert payload["user_stated_total"] == 12
+        assert payload["user_stated_total"] == 13
         assert len(payload["incidents"]) == 11
 
         rc = main(["receipts", "attest-readout", "--path", str(world["knowledge"])])
         assert rc == INCIDENT_EXIT
         text = capsys.readouterr().out
-        assert "user-stated:      12" in text
+        assert "user-stated:      13" in text
         assert "incidents: 11" in text
 
 
@@ -603,7 +606,7 @@ class TestNoPlaintext:
         # Positive control: the fixture really does carry 64-hex digests, so
         # a clean assert below is evidence of filtering, not of empty input.
         assert _HEX64.search(_digest(3))
-        assert summary.user_stated_total == 12
+        assert summary.user_stated_total == 13
         assert not _HEX64.search(text), _HEX64.search(text)
         assert not _HEX64.search(payload), _HEX64.search(payload)
 
@@ -1244,3 +1247,78 @@ def _append_anchor(ledger_dir: Path, *, ledger_id: str, seq: int) -> None:
             },
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# promptwitness absent (issue athenaeum#3306): the readout command reports
+# "not installed" and exits 0 instead of raising.
+# ---------------------------------------------------------------------------
+
+
+class TestPromptwitnessAbsent:
+    def test_readout_command_exits_zero_with_not_installed_message(
+        self, tmp_path: Path
+    ) -> None:
+        from tests.test_witness_attestation import run_without_promptwitness
+
+        knowledge = tmp_path / "knowledge"
+        (knowledge / "wiki").mkdir(parents=True)
+        result = run_without_promptwitness(
+            f"""
+import contextlib, io, json
+from athenaeum.cli import main
+
+text_out = io.StringIO()
+with contextlib.redirect_stdout(text_out):
+    text_rc = main(["receipts", "attest-readout", "--path", {str(knowledge)!r}])
+json_out = io.StringIO()
+with contextlib.redirect_stdout(json_out):
+    json_rc = main(["receipts", "attest-readout", "--path", {str(knowledge)!r}, "--json"])
+from athenaeum import witness_readout
+
+try:
+    witness_readout.NEVER_WITNESSED_KINDS
+    kinds_error = None
+except ImportError as exc:
+    kinds_error = type(exc).__name__
+
+print(json.dumps({{
+    "text_rc": text_rc,
+    "text": text_out.getvalue(),
+    "json_rc": json_rc,
+    "payload": json.loads(json_out.getvalue()),
+    "kinds_error": kinds_error,
+}}))
+""",
+            tmp_path,
+        )
+        assert result["text_rc"] == 0
+        assert result["json_rc"] == 0
+        assert "promptwitness) is not installed" in result["text"]
+        assert result["payload"]["witness_available"] is False
+        assert result["payload"]["ok"] is True
+        assert result["payload"]["witness_lines_total"] == 0
+        # The lazily-computed constant still needs the package; it fails as an
+        # ImportError on access, never at module import.
+        assert result["kinds_error"] == "ImportError"
+
+    def test_witness_unavailable_receipt_is_not_an_incident(
+        self, world: dict[str, Path]
+    ) -> None:
+        _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
+        summary = build_readout(
+            world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
+        )
+        assert summary.miss_counts == {"witness-unavailable": 1}
+        assert summary.incidents == ()
+        assert summary.ok
+        assert summary.witness_available is True
+        assert summary.to_dict()["witness_available"] is True
+        assert "not installed" not in render_text(summary)
+
+    def test_never_witnessed_kinds_still_importable(self) -> None:
+        kinds = witness_readout.NEVER_WITNESSED_KINDS
+        assert isinstance(kinds, frozenset)
+        assert {"launch-argument", "subagent"} <= kinds
+        with pytest.raises(AttributeError):
+            getattr(witness_readout, "no_such_attribute")

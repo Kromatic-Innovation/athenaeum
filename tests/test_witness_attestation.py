@@ -27,7 +27,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from athenaeum.witness_attestation import MISS_REASONS, AttestationIndex, attest
+from athenaeum.witness_attestation import (
+    MISS_REASONS,
+    AttestationIndex,
+    AttestationOutcome,
+    attest,
+)
 from promptwitness import canon, ledger
 from promptwitness.harness import claude_code
 from promptwitness.signing import derive_key_id
@@ -583,6 +588,7 @@ class TestForgeryPins:
             "sidechain",
             "flag-off",
             "witness-strength-mismatch:os-keystore",
+            "witness-unavailable",
         ):
             prefix = reason.split(":", 1)[0]
             assert prefix in MISS_REASONS
@@ -1330,3 +1336,140 @@ class TestWitnessPaste:
 
     def test_no_miss_reason_was_added_for_paste(self) -> None:
         assert not [r for r in MISS_REASONS if "paste" in r]
+
+
+# ---------------------------------------------------------------------------
+# promptwitness absent (issue athenaeum#3306): core modules load, nothing is
+# ever witnessed, one warning per process.
+# ---------------------------------------------------------------------------
+
+#: Prepended to every absence script: a meta-path finder that refuses every
+#: ``promptwitness`` import. Run in a fresh interpreter, so no module is
+#: already cached and every module-scope import really re-executes.
+PROMPTWITNESS_BLOCKER = """
+import importlib.abc, sys
+
+class _Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "promptwitness" or name.startswith("promptwitness."):
+            raise ImportError("promptwitness hidden by test: " + name)
+        return None
+
+sys.meta_path.insert(0, _Block())
+"""
+
+
+def run_without_promptwitness(script: str, tmp_path: Path) -> dict[str, Any]:
+    """Run *script* in a fresh interpreter with ``promptwitness`` hidden and
+    return the JSON object it prints as its last stdout line. ``src/`` of
+    THIS checkout is put first on the path so the code under test is what
+    is imported, never an installed copy."""
+    import os
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(src), env.get("PYTHONPATH", "")])
+    env["PROMPTWITNESS_DIR"] = str(tmp_path / "witness")
+    env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
+    proc = subprocess.run(
+        [sys.executable, "-c", PROMPTWITNESS_BLOCKER + script],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result: dict[str, Any] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return result
+
+
+class TestPromptwitnessAbsent:
+    def test_core_modules_import_and_no_claim_is_witnessed(self, tmp_path: Path) -> None:
+        result = run_without_promptwitness(
+            """
+import json, logging
+
+records = []
+
+class _Capture(logging.Handler):
+    def emit(self, record):
+        records.append(record)
+
+logging.getLogger("athenaeum.witness_attestation").addHandler(_Capture())
+
+import athenaeum.corrections
+import athenaeum.transcript_receipts
+from athenaeum.witness_attestation import (
+    AttestationIndex, attest, promptwitness_available, resolve_default_witness_dir,
+)
+
+outcomes = []
+for _ in range(2):
+    index = AttestationIndex.load(resolve_default_witness_dir(), config=None)
+    for _ in range(3):
+        outcomes.append(attest(
+            index,
+            prompt_id="p1",
+            origin_session_id="s1",
+            claim="the winning claim",
+            utterance_digest="0" * 64,
+            matched_record_text="the winning claim",
+            transcript_origin_kind="human",
+            transcript_prompt_source="typed",
+            transcript_is_sidechain=False,
+        ))
+
+print(json.dumps({
+    "promptwitness_loaded": any(
+        m == "promptwitness" or m.startswith("promptwitness.") for m in sys.modules
+    ),
+    "available": promptwitness_available(),
+    "index_available": index.available,
+    "ledger_present": index.ledger_present,
+    "chain_ok": index.chain_ok,
+    "chain_intact_0": index.chain_intact_through(0),
+    "lookup": index.lookup("p1", "s1", "sha256:" + "0" * 64) is None,
+    "hits": [o.hit for o in outcomes],
+    "reasons": sorted({o.miss_reason for o in outcomes}),
+    "tags": sorted({str(o.witness_tag) for o in outcomes}),
+    "warnings": [r.getMessage() for r in records if r.levelno == logging.WARNING],
+}))
+""",
+            tmp_path,
+        )
+        assert result["promptwitness_loaded"] is False
+        assert result["available"] is False
+        assert result["index_available"] is False
+        assert result["ledger_present"] is False
+        assert result["chain_ok"] is False
+        assert result["chain_intact_0"] is False
+        assert result["lookup"] is True
+        assert result["hits"] == [False] * 6
+        assert result["reasons"] == ["witness-unavailable"]
+        assert result["tags"] == ["None"]
+        # One warning per process: two loads + six attests + one extra probe.
+        assert len(result["warnings"]) == 1
+        assert "promptwitness is not installed" in result["warnings"][0]
+
+    def test_unavailable_index_answers_unwitnessed_in_process(self) -> None:
+        index = AttestationIndex.unavailable()
+        outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
+        assert outcome == AttestationOutcome(hit=False, miss_reason="witness-unavailable")
+        assert index.chain_intact_through(0) is False
+        assert index.is_anchored("pw-x", 0) is False
+        assert index.anchor_source("pw-x", 0) is None
+        assert index.anchored_through() == {}
+        assert "witness-unavailable" in MISS_REASONS
+
+    def test_unavailable_attest_logs_no_per_claim_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        index = AttestationIndex.unavailable()
+        with caplog.at_level(logging.WARNING, logger="athenaeum.witness_attestation"):
+            for _ in range(3):
+                attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]
+        assert not [r for r in caplog.records if r.name == "athenaeum.witness_attestation"]

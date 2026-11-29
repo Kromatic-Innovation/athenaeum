@@ -807,11 +807,14 @@ transcript record's `origin.kind` (human when present), `promptSource`
 (`typed`/`queued`), and `isSidechain` not true. A hit upgrades the
 receipt's `channel` to `"witnessed"` and stamps `witness_tag`/`witness_ref`/
 `witness_strength`/`witness_anchored`; a miss leaves the channel
-`"user-stated"` and stamps one of eleven `witness_miss` reasons
+`"user-stated"` and stamps one of twelve `witness_miss` reasons
 (`ledger-absent`, `no-entry`, `kind-not-human:<kind>`,
 `channel-not-interactive:<ch>`, `digest-mismatch`, `session-mismatch`,
 `chain-broken`, `transcript-origin-not-human`,
-`transcript-promptsource:<value>`, `sidechain`, `flag-off`).
+`transcript-promptsource:<value>`, `sidechain`, `flag-off`,
+`witness-unavailable`). `witness-unavailable` means the `promptwitness`
+package could not be imported (athenaeum#3306); like `flag-off`, no check
+ran, so it is not a provenance incident.
 
 **Misses are incidents, not a tolerated rate (operator ruling 10).** Every
 miss other than `flag-off` is logged at WARNING naming the reason and the
