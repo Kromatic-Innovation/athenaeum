@@ -407,7 +407,11 @@ def test_attachment_case(
         "that varies run to run around the floor, so a strict marker reds "
         "the job on a lucky run rather than on a fix. Do not delete this "
         "marker on the strength of a single at-or-above-floor run; see the "
-        "module docstring for the reading that has to justify removal."
+        "module docstring for the reading that has to justify removal. "
+        "Exit condition: remove this marker (so the floor is a plain "
+        "assertion) once the attachment layer scores at or above "
+        "ATTACHMENT_FLOOR on three consecutive dispatches of the eval "
+        "workflow."
     ),
 )
 def test_attachment_aggregate_floor(eval_session: Any, _live_ready: None) -> None:
