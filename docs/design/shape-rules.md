@@ -242,7 +242,7 @@ or a raw source tree has grown can select a rule the way `source`,
 
 Instead, two independent, DEFAULT-NONE thresholds under
 `librarian.raw_retention` (see
-[`configuration.md`](../reference/configuration.md#raw-intake-retention-limits-librarianraw_retention-athenaeum1269)
+[`configuration.md`](../reference/configuration.md#resolve_raw_retention_max_file_bytes)
 for the full env/yaml/default table) arm a detection sweep that runs as its
 own deterministic, LLM-free phase inside `athenaeum run`
 (`librarian._run_raw_retention_phase`, right after the unrecognised-raw-
@@ -806,7 +806,7 @@ make zero LLM calls and run before the entity tiers.
 
 Per-run volume is bounded exactly like the field-correction phase, under its
 own `librarian.shape_rules.*` config namespace — see
-[`configuration.md`](../reference/configuration.md#shape-rule-engine-librarianshape_rules-athenaeum901)
+[`configuration.md`](../reference/configuration.md#resolve_shape_rules_max_records_per_run)
 for the full knob table (`max_records_per_run`, `runtime_share`).
 
 ---
