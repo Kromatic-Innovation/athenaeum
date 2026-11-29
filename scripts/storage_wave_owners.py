@@ -18,7 +18,9 @@ Two files are generated, both committed:
     test file. The owner is
     the lane of the module the test is named after (``test_config_x.py`` ->
     ``config``), else the lane whose modules the test imports most (ties go to
-    the lane name that sorts first), else ``unassigned``.
+    the lane name that sorts first), else ``unassigned``. The one exception is a lane's own
+    ``tests/storage_wave/test_<lane>_acceptance.py`` (lane id, hyphens as underscores),
+    which is owned by that lane (athenaeum#3242).
 
 Usage::
 
@@ -134,17 +136,33 @@ def imported_modules(tree: ast.AST, known: set[str]) -> list[str]:
     return found
 
 
+def is_acceptance_file(path: Path) -> bool:
+    """``tests/storage_wave/test_<lane>_acceptance.py``: a lane's own acceptance test."""
+    return path.parent == WAVE_DIR and path.name.endswith("_acceptance.py")
+
+
 def test_files() -> list[Path]:
     result = []
     for path in sorted(TESTS.rglob("test_*.py")):
         rel = path.relative_to(TESTS)
-        if rel.parts[0] in _SKIPPED_TEST_DIRS:
+        if rel.parts[0] in _SKIPPED_TEST_DIRS and not is_acceptance_file(path):
             continue
         result.append(path)
     return result
 
 
+def acceptance_lane(path: Path, module_lanes: dict[str, str]) -> str | None:
+    """The lane of an acceptance file: its lane id with ``-`` written as ``_`` (athenaeum#3242)."""
+    stem = path.stem.removeprefix("test_").removesuffix("_acceptance")
+    for lane in set(module_lanes.values()):
+        if lane.replace("-", "_") == stem:
+            return lane
+    return None
+
+
 def owner_of(path: Path, module_lanes: dict[str, str], known: set[str]) -> str:
+    if is_acceptance_file(path):
+        return acceptance_lane(path, module_lanes) or UNASSIGNED
     stem = path.stem.removeprefix("test_")
     named = [
         m for m in module_lanes if stem == m.lstrip("_") or stem.startswith(m.lstrip("_") + "_")

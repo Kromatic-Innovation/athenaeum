@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The pipeline phases, one entry-point call each (athenaeum#3242).
+
+Each phase seeds its own state and calls the real entry point with every root
+under one *knowledge root token*, so one phase failing hides no other. Roots
+are passed as paths because that is what the entry points take today; the
+phases report what they touched through :class:`tests.storage_wave.support.Guard`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from tests.storage_wave.support import Guard, run_entry
+
+RAW = "raw"
+WIKI = "wiki"
+
+
+def _import_pipeline() -> None:
+    """Import everything the phases call, so the guard sees no import-time reads."""
+    import athenaeum.corrections
+    import athenaeum.librarian
+    import athenaeum.mcp_server
+    import athenaeum.pending_merges
+    import athenaeum.retire
+    import athenaeum.storage  # noqa: F401
+
+
+def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """``remember`` plus a raw file dropped by something else, adopted through the facade."""
+    _import_pipeline()
+    from athenaeum.mcp_server import remember_write
+    from athenaeum.request_context import acting_as
+    from athenaeum.storage import open_facade
+
+    def go() -> None:
+        with acting_as(_caller()):
+            remember_write(
+                root / RAW,
+                "Riley prefers terse status updates.",
+                "e2e-session",
+                wiki_root=root / WIKI,
+                config=config,
+                knowledge_root=root,
+            )
+            store = open_facade(config, root, create=True)
+            store.raw.put(
+                "dropped/20261101T120000Z-aabbccdd.md", b"---\nsource: drop\n---\nDropped fact.\n"
+            )
+            store.raw.adopt()
+
+    with guard.active():
+        return run_entry(go)
+
+
+def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """One librarian pass over the store (athenaeum#3219: refuses a store with no ``.git``)."""
+    _import_pipeline()
+    from athenaeum import librarian
+    from athenaeum.request_context import acting_as
+
+    def go() -> None:
+        with acting_as(_caller()):
+            librarian.run(
+                raw_root=root / RAW,
+                wiki_root=root / WIKI,
+                knowledge_root=root,
+                dry_run=False,
+                retire=False,
+                push_after_run=False,
+                pull_before_run=False,
+                live_session_guard=False,
+            )
+
+    with guard.active():
+        return run_entry(go)
+
+
+def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """Propose a merge, then resolve it."""
+    _import_pipeline()
+    from athenaeum.pending_merges import resolve_merge, write_pending_merge
+    from athenaeum.request_context import acting_as
+
+    def go() -> None:
+        merges = root / WIKI / "_pending_merges.md"
+        with acting_as(_caller()):
+            write_pending_merge(
+                merges,
+                merge_target_name="riley",
+                sources=["riley-a.md", "riley-b.md"],
+                rationale="same person",
+                draft_merged_body="Riley.",
+                confidence=0.9,
+            )
+            resolve_merge(merges, "unused", "reject", wiki_root=root / WIKI)
+
+    with guard.active():
+        return run_entry(go)
+
+
+def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """Apply a corrections batch dropped in the raw tree."""
+    _import_pipeline()
+    from athenaeum.corrections import run_correction_phase
+    from athenaeum.request_context import acting_as
+    from athenaeum.storage import load_entity_index
+
+    def go() -> None:
+        with acting_as(_caller()):
+            run_correction_phase(
+                raw_root=root / RAW,
+                wiki_root=root / WIKI,
+                knowledge_root=root,
+                index=load_entity_index(root / WIKI),
+                config=config,
+                escalate_one=lambda *_: False,
+            )
+
+    with guard.active():
+        return run_entry(go)
+
+
+def retire(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """Retire raw that has been compiled."""
+    _import_pipeline()
+    from athenaeum.request_context import acting_as
+    from athenaeum.retire import run_retire_pass
+
+    def go() -> None:
+        with acting_as(_caller()):
+            run_retire_pass([], root, config=config)
+
+    with guard.active():
+        return run_entry(go)
+
+
+def recall(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
+    """Recall over the compiled wiki."""
+    _import_pipeline()
+    from athenaeum.mcp_server import recall_search
+    from athenaeum.request_context import acting_as
+
+    def go() -> None:
+        with acting_as(_caller()):
+            recall_search(root / WIKI, "Riley", config=config, cache_dir=root.parent / "cache")
+
+    with guard.active():
+        return run_entry(go)
+
+
+def _caller() -> Any:
+    from tests.storage_wave.support import test_caller
+
+    return test_caller()
+
+
+PHASES = {
+    "intake": intake,
+    "compile": compile_,
+    "merge": merge,
+    "corrections": corrections,
+    "retire": retire,
+    "recall": recall,
+}
