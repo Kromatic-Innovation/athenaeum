@@ -54,9 +54,16 @@ class TestDiscoverWikiPages:
     def test_pins_the_result_set_on_a_mixed_tree(self, wiki: Path) -> None:
         """Pin ``discover_wiki_pages`` on a tree with every awkward shape (athenaeum#3474).
 
-        Today it is a plain ``rglob("*.md")`` minus files whose own NAME starts
-        with ``_``: ``.md`` files inside ``_``-prefixed and ``.``-prefixed
-        directories are included.
+        Since the reroute through ``storage.wiki_view`` a page is a ``.md`` file
+        with no ``_``- or ``.``-prefixed path segment. Before it, this was a
+        plain ``rglob("*.md")`` minus files whose own NAME starts with ``_``,
+        and these three files WERE returned and are now dropped:
+        ``.obsidian/x.md`` (editor config), ``_archive/x.md`` and
+        ``_schema/types.md`` (the ``_schema/`` directory holds the operator's
+        schema fragments, ``_*`` directories are engine state such as ledgers,
+        rejected pages and evidence, none of which is an entity page).
+        Everything else is unchanged: ``a.md``, nested pages, and the
+        exclusion of ``_index.md`` / ``people/_note.md`` and non-``.md`` files.
         """
         for rel in (
             "a.md",
@@ -76,13 +83,22 @@ class TestDiscoverWikiPages:
 
         found = [p.relative_to(wiki).as_posix() for p in discover_wiki_pages(wiki)]
         assert found == [
-            ".obsidian/x.md",
-            "_archive/x.md",
-            "_schema/types.md",
             "a.md",
             "people/ada.md",
             "people/deep/grace.md",
         ]
+
+
+    def test_apply_leaves_engine_directories_alone(self, wiki: Path) -> None:
+        """Pages under ``_``/``.`` directories are not scanned or rewritten (athenaeum#3474)."""
+        _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
+        hidden = _page(wiki, "_archive/old.md", "uid: '2'\ntype: concept\nname: Old")
+        before = hidden.read_bytes()
+
+        report = build_migrate_report(wiki)
+        assert report.scanned == 1
+        assert apply_migrations(report) == 1
+        assert hidden.read_bytes() == before
 
 
 # --- build_migrate_report / apply_migrations ---------------------------------

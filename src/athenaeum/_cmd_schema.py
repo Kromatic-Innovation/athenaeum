@@ -18,13 +18,10 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-
-if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -33,11 +30,12 @@ def cmd_schema(args: argparse.Namespace) -> int:
         print("usage: athenaeum schema migrate [...]", file=sys.stderr)
         return 2
 
+    from athenaeum import storage
     from athenaeum.schema_migrate import apply_migrations, build_migrate_report
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not storage.wiki_view(wiki_root).exists():
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 
@@ -50,7 +48,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
     # Writing path only (issue athenaeum#2453): acquire the single-machine
     # run lock before any write, same helper every other writing _cmd_*
     # module uses. A dry-run never reaches this branch.
-    lock: "RunLock | int | None" = None
+    lock: Any = None  # a ``RunLock`` once acquired
     if should_write:
         from athenaeum.storage import load_config
 

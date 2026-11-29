@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum import schema_migrations
+from athenaeum import schema_migrations, storage
 from athenaeum.models import parse_frontmatter
 
 log = logging.getLogger(__name__)
@@ -120,21 +120,30 @@ class MigrateReport:
 
 
 def discover_wiki_pages(wiki_root: Path) -> list[Path]:
-    """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded.
+    """Every page under *wiki_root*, sorted; ``[]`` when *wiki_root* is missing.
 
-    Matches ``memory_class_backfill.discover_wiki_pages`` /
-    ``audit.discover_wiki_pages`` — each domain sweep module re-declares its
-    own copy rather than sharing one (see either module's docstring for
-    that convention).
+    A page is what :func:`athenaeum.storage.wiki_view` calls one: a ``.md`` file
+    with no ``_``- or ``.``-prefixed path segment. Engine files (``_index.md``)
+    and everything under ``_schema/``, ``_archive/``, ``.obsidian/`` and the
+    like are not pages and are not scanned (athenaeum#3474; before that this was
+    a bare ``rglob("*.md")`` that only skipped ``_``-prefixed file names).
+
+    ``memory_class_backfill.discover_wiki_pages`` / ``audit.discover_wiki_pages``
+    are separate copies by convention (see either module's docstring) and keep
+    their own rule.
     """
     return sorted(
-        p for p in wiki_root.rglob("*.md") if p.is_file() and not p.name.startswith("_")
+        wiki_root / item.key.name for item in storage.wiki_view(wiki_root).pages.list()
     )
 
 
 def _read(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8")
+        data = storage.wiki_view(path.parent).pages.read(path.name)
+        if data is None:
+            return None
+        # ``Path.read_text`` semantics: UTF-8, universal newlines.
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
         log.warning("schema migrate: unreadable page %s: %s", path, exc)
         return None
@@ -237,7 +246,6 @@ def apply_migrations(report: MigrateReport, knowledge_root: Path | None = None) 
     audit) is skipped, never re-stamped or double-inserted, mirroring
     ``audit.apply_audit_report``'s same re-check-before-write discipline.
     """
-    from athenaeum.atomic_io import atomic_write_text
     from athenaeum.storage import require_writable_paths
 
     # Issue athenaeum#2621: refuse whole, before the first write, when any page
@@ -264,7 +272,9 @@ def apply_migrations(report: MigrateReport, knowledge_root: Path | None = None) 
         updated = insert_schema_fields(text, outcome.to_version, outcome.fields)
         if updated is None or updated == text:
             continue
-        atomic_write_text(outcome.path, updated)
+        storage.wiki_view(outcome.path.parent).pages.put(
+            outcome.path.name, updated.encode("utf-8")
+        )
         changed += 1
     return changed
 

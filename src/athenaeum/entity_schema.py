@@ -31,9 +31,11 @@ tool wiring is the CALLER's job.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.models import (
     is_page_authorized,
     load_schema_list,
@@ -135,29 +137,36 @@ def resolve_entity_classes(
     counts: dict[str, int] = {}
     fields: dict[str, set[str]] = {}
 
-    if wiki_root.is_dir():
-        for fpath in sorted(wiki_root.glob("*.md")):
-            if fpath.name.startswith("_"):
+    view = storage.wiki_view(wiki_root)
+    # Top-level pages only (the shallow scan, athenaeum#1194); ``list`` is
+    # recursive, so nested pages are filtered out by name.
+    for item in view.pages.list():
+        name = item.key.name
+        if "/" in name:
+            continue
+        try:
+            data = view.pages.read(name)
+            if data is None:
                 continue
-            try:
-                text = fpath.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            meta, _ = parse_frontmatter(text)
-            if not meta:
-                continue
-            if not is_page_authorized(meta, caller_audience):
-                continue
-            if not include_split and is_hidden_split_child(meta):
-                continue
-            cls = resolve_page_type(meta)
-            if not cls:
-                continue
-            counts[cls] = counts.get(cls, 0) + 1
-            keys = {
-                str(k) for k in meta.keys() if str(k) not in _EXCLUDED_SURFACE_FIELD_NAMES
-            }
-            fields.setdefault(cls, set()).update(keys)
+            # ``Path.read_text`` semantics: UTF-8, universal newlines.
+            text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, UnicodeDecodeError):
+            continue
+        meta, _ = parse_frontmatter(text)
+        if not meta:
+            continue
+        if not is_page_authorized(meta, caller_audience):
+            continue
+        if not include_split and is_hidden_split_child(meta):
+            continue
+        cls = resolve_page_type(meta)
+        if not cls:
+            continue
+        counts[cls] = counts.get(cls, 0) + 1
+        keys = {
+            str(k) for k in meta.keys() if str(k) not in _EXCLUDED_SURFACE_FIELD_NAMES
+        }
+        fields.setdefault(cls, set()).update(keys)
 
     names = sorted(declared | set(counts))
     return tuple(
@@ -216,7 +225,7 @@ def resolve_entity_classes_cached(
     or corpus edit takes effect on the NEXT server start.
     """
     key = (
-        str(wiki_root.resolve() if wiki_root.is_absolute() else wiki_root),
+        os.path.normpath(wiki_root) if wiki_root.is_absolute() else str(wiki_root),
         frozenset(caller_audience) if caller_audience is not None else None,
         include_split,
     )
