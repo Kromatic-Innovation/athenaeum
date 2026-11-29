@@ -39,6 +39,7 @@ import base64
 import hashlib
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -62,6 +63,9 @@ from athenaeum.storage.lease import (
 __all__ = [
     "GRACE_SECONDS",
     "JOURNAL_PREFIX",
+    "QUARANTINE_PREFIX",
+    "Resolver",
+    "SweepRefused",
     "RecoveryReport",
     "Result",
     "Step",
@@ -78,6 +82,8 @@ log = logging.getLogger(__name__)
 
 #: A transaction ``<id>`` is the object ``journal:txn/<id>``.
 JOURNAL_PREFIX = "txn/"
+#: A journal that cannot be replayed is moved to ``journal:quarantine/<id>``.
+QUARANTINE_PREFIX = "quarantine/"
 #: A vault version no page references is deleted once it is this old (seconds).
 GRACE_SECONDS = 3600.0
 
@@ -91,6 +97,10 @@ _VAULT_PUT, _PAGE_PUT, _PAGE_DELETE, _VAULT_DELETE = 0, 1, 2, 3
 #: ``on_step(label)``: ``"journaled"`` once the journal exists, then ``"step:<i>"``
 #: after step ``i`` was applied. A test raises from it to stand in for a crash.
 StepHook = Callable[[str], None]
+
+#: Held by every commit, recovery and sweep in this process: a sweep never overlaps a writer
+#: (across processes the ``run`` lease does the same).
+_WRITE_BARRIER = threading.RLock()
 
 
 class TransactionConflict(ConflictError):
@@ -145,7 +155,7 @@ class RecoveryReport:
     replayed: tuple[str, ...] = ()
     held: tuple[str, ...] = ()  # owner still holds its lease
     deferred: tuple[str, ...] = ()  # a location this caller cannot reach
-    corrupt: tuple[str, ...] = ()
+    quarantined: tuple[str, ...] = ()  # unreadable or unapplyable: set aside, with the reason
 
 
 # ---------------------------------------------------------------------------
@@ -229,21 +239,26 @@ def _apply(step: Step, backend: Backend, lease: LeaseHandle | None, home: Backen
         return ALREADY if backend.stat(key) is None else SKIPPED
 
 
+#: ``resolve(location, op)``: the backend a step of kind *op* (``"put"`` or ``"delete"``)
+#: may use, or ``None`` when this caller cannot reach it for that operation.
+Resolver = Callable[[str, str], "Backend | None"]
+
+
 def _run(
     steps: list[Step],
-    backends: Callable[[str], Backend | None],
+    backends: Resolver,
     lease: LeaseHandle | None,
     home: Backend | None,
     hook: StepHook | None,
 ) -> tuple[str, ...] | None:
     """Apply *steps* in order. ``None`` when a step's location cannot be reached."""
-    targets = [backends(s.location) for s in steps]
+    targets = [backends(s.location, s.kind) for s in steps]
     if any(t is None for t in targets):
         return None
     outcomes: list[str] = []
     for index, (step, backend) in enumerate(zip(steps, targets, strict=True)):
         assert backend is not None
-        if step.after is not None and outcomes[step.after] == SKIPPED:
+        if step.after is not None and outcomes[step.after] != APPLIED:
             outcomes.append(SKIPPED)
         else:
             outcomes.append(_apply(step, backend, lease, home))
@@ -421,6 +436,8 @@ class Transaction:
         """
         if self._done:
             raise RuntimeError("transaction already committed")
+        if self._lease is not None and self._lease.name != "run":
+            raise ValueError(f"a transaction commits under the run lease, not {self._lease.name!r}")
         self._done = True
         steps = _ordered(self._pending.steps)
         if not steps:
@@ -431,8 +448,9 @@ class Transaction:
         lease = self._lease or self._acquire_lease()  # a fresh one replays orphaned journals
         owned = self._lease is None
         try:
-            self._precheck(steps)
-            return self._commit_under(steps, lease)
+            with _WRITE_BARRIER:
+                self._precheck(steps)
+                return self._commit_under(steps, lease)
         finally:
             if owned:
                 lease.release()
@@ -460,7 +478,7 @@ class Transaction:
         lease.fenced_put(journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
         if self._on_step is not None:
             self._on_step("journaled")
-        outcomes = _run(steps, self._backends.get, lease, home, self._on_step)
+        outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, home, self._on_step)
         assert outcomes is not None
         journal.delete(_journal_key(txn_id))
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
@@ -476,7 +494,7 @@ class Transaction:
 
 def recover(
     home: Backend,
-    backends: Callable[[str], Backend | None],
+    backends: Resolver,
     lease: LeaseHandle,
     *,
     now: float | None = None,
@@ -493,31 +511,65 @@ def recover(
     journal that cannot be read is reported and left. Each replayed journal is
     deleted once every step has been applied or skipped.
     """
+    with _WRITE_BARRIER:
+        return _recover_locked(home, backends, lease, now, on_step, fenced)
+
+
+def _recover_locked(
+    home: Backend,
+    backends: Resolver,
+    lease: LeaseHandle,
+    now: float | None,
+    on_step: StepHook | None,
+    fenced: Backend | None,
+) -> RecoveryReport:
     when = lease.now() if now is None else now
     replayed: list[str] = []
     held: list[str] = []
     deferred: list[str] = []
-    corrupt: list[str] = []
+    quarantined: list[str] = []
     for meta in _b.list_all(home, JOURNAL, JOURNAL_PREFIX):
         txn_id = meta.key.name[len(JOURNAL_PREFIX) :]
         try:
-            owner, steps = _decode(home.read(meta.key))
+            raw = home.read(meta.key)
         except NotFoundError:
             continue
+        try:
+            owner, steps = _decode(raw)
         except (ValueError, KeyError, TypeError) as exc:
-            log.warning("transaction journal %s is unreadable: %s", txn_id, type(exc).__name__)
-            corrupt.append(txn_id)
+            _quarantine(home, meta.key, raw, f"unreadable: {type(exc).__name__}")
+            quarantined.append(txn_id)
             continue
         if owner_still_holds(home, owner["lease"], owner["holder"], int(owner["fence"]), when):
             held.append(txn_id)
             continue
-        outcomes = _run(steps, backends, lease, fenced or home, on_step)
+        try:
+            outcomes = _run(steps, backends, lease, fenced or home, on_step)
+        except LeaseLostError:
+            raise
+        except (_b.BackendError, OSError) as exc:
+            # A well-formed journal whose step cannot be applied here (a namespace the
+            # location no longer maps, a refused write): set it aside, never wedge the lease.
+            _quarantine(home, meta.key, raw, f"cannot be applied: {type(exc).__name__}: {exc}")
+            quarantined.append(txn_id)
+            continue
         if outcomes is None:
             deferred.append(txn_id)
             continue
         home.delete(meta.key)
         replayed.append(txn_id)
-    return RecoveryReport(tuple(replayed), tuple(held), tuple(deferred), tuple(corrupt))
+    return RecoveryReport(tuple(replayed), tuple(held), tuple(deferred), tuple(quarantined))
+
+
+def _quarantine(home: Backend, key: Key, raw: bytes, reason: str) -> None:
+    """Move a journal aside (``journal:quarantine/<id>``, with the reason) and log it."""
+    txn_id = key.name[len(JOURNAL_PREFIX) :]
+    log.warning("transaction journal %s set aside: %s", txn_id, reason)
+    note = json.dumps(
+        {"reason": reason, "journal": base64.b64encode(raw).decode("ascii")}, sort_keys=True
+    ).encode("utf-8")
+    home.put(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"), note, expect=ANY)
+    home.delete(key)
 
 
 def pending_targets(home: Backend) -> set[tuple[str, Key]]:
@@ -537,12 +589,46 @@ def pending_targets(home: Backend) -> set[tuple[str, Key]]:
 # ---------------------------------------------------------------------------
 
 
+class SweepRefused(RuntimeError):
+    """The sweep could not read every page that may reference a version; nothing was deleted."""
+
+
+def _references(
+    page_sources: Mapping[str, Backend],
+    extract: Callable[[bytes], Iterable[str]],
+    skip: tuple[Backend, str, str],
+) -> set[str]:
+    """Every content hash a page of *page_sources* references, read now.
+
+    Raises :class:`SweepRefused` when any page, or any listing, cannot be read: a
+    reference we could not see must never be mistaken for no reference.
+    """
+    vault, namespace, prefix = skip
+    found: set[str] = set()
+    for location, backend in page_sources.items():
+        try:
+            for meta in _b.list_all(backend, "pages", ""):
+                if backend is vault and meta.key.name.startswith(prefix):
+                    continue  # a vault record, not a page
+                try:
+                    body = backend.read(meta.key)
+                except NotFoundError:
+                    continue  # deleted since the listing: it references nothing now
+                found.update(extract(body))
+        except Exception as exc:
+            raise SweepRefused(
+                f"cannot read the pages of {location!r} ({type(exc).__name__}); nothing deleted"
+            ) from exc
+    return found
+
+
 def sweep(
     vault: Backend,
     location: str,
     lease: LeaseHandle,
     *,
-    referenced: Collection[str],
+    page_sources: Mapping[str, Backend],
+    extract: Callable[[bytes], Iterable[str]],
     home: Backend | None = None,
     namespace: str = "pages",
     prefix: str = "records/",
@@ -552,32 +638,39 @@ def sweep(
     """Delete vault versions under *prefix* that no page references and that are older
     than *grace* seconds; return the names removed.
 
-    Runs only under the ``run`` lease, which is renewed first (a lease that was lost
-    raises :class:`LeaseLostError` and nothing is deleted). *referenced* is every
-    vault name a page stores; a name a pending journal will still write or delete is
-    kept too (*home* is where those journals live). A version whose age is unknown is
-    never deleted.
+    The sweep reads the references itself: it scans the ``pages`` of every location in
+    *page_sources* and asks *extract* (page bytes in, content hashes out) what each
+    references; a page it cannot read makes it refuse (:class:`SweepRefused`) and
+    delete nothing. A version a pending journal (*home*) will still write or delete is
+    kept too, and so is one whose age is unknown.
+
+    Runs only under the ``run`` lease, renewed first (a lost lease raises
+    :class:`LeaseLostError`). Every transaction commit and recovery also needs that
+    lease and takes the process's write barrier, which the sweep holds throughout, so
+    nothing re-references a version between the scan and its delete.
     """
     if lease.name != "run":
         raise ValueError(f"sweep needs the run lease, not {lease.name!r}")
-    lease.renew()
-    when = lease.now() if now is None else now
-    protected = set(referenced)
-    if home is not None:
-        protected.update(key.name for loc, key in pending_targets(home) if loc == location)
-    removed: list[str] = []
-    for meta in _b.list_all(vault, namespace, prefix):
-        name = meta.key.name
-        if name in protected:
-            continue
-        current = vault.stat(meta.key)
-        if current is None or current.modified is None:
-            continue
-        if when - current.modified.timestamp() < grace:
-            continue
-        try:
-            if vault.delete(meta.key, expect=current.version):
-                removed.append(name)
-        except ConflictError:
-            continue
-    return removed
+    with _WRITE_BARRIER:
+        lease.renew()
+        when = lease.now() if now is None else now
+        hashes = _references(page_sources, extract, (vault, namespace, prefix))
+        pending: set[str] = set()
+        if home is not None:
+            pending = {key.name for loc, key in pending_targets(home) if loc == location}
+        removed: list[str] = []
+        for meta in _b.list_all(vault, namespace, prefix):
+            name = meta.key.name
+            if name in pending or name.rsplit("/", 1)[-1] in hashes:
+                continue
+            current = vault.stat(meta.key)
+            if current is None or current.modified is None:
+                continue
+            if when - current.modified.timestamp() < grace:
+                continue
+            try:
+                if vault.delete(meta.key, expect=current.version):
+                    removed.append(name)
+            except ConflictError:
+                continue
+        return removed

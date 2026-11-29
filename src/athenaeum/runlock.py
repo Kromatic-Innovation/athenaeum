@@ -691,7 +691,11 @@ class RunLock:
         if kind is None or kind == "runlock":
             return False
         backend = _lease_mod.backend_for_root(self.knowledge_root)
-        self._joined = _lease_mod.acquire(backend, "run", scope=scope, kind="runlock")
+        try:
+            self._joined = _lease_mod.acquire(backend, "run", scope=scope, kind="runlock")
+        except RecordHeldError:
+            # Another RunLock already joined this lease: two RunLocks exclude each other.
+            raise LockHeld(self.lockfile, read_holder(self.lockfile)) from None
         self._acquired = True
         return True
 

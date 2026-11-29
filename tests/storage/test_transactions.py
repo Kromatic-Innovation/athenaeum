@@ -16,6 +16,7 @@ from athenaeum.storage.backend import (
     Key,
     LeaseLostError,
     Meta,
+    list_all,
 )
 from athenaeum.storage.backends.memory import MemoryBackend
 from tests.storage.txn_support import (  # noqa: F401
@@ -30,11 +31,14 @@ from tests.storage.txn_support import (  # noqa: F401
     assert_complete,
     assert_consistent,
     crash_at,
+    extract_hash,
     make_env,
     ref_body,
     referenced,
     seed,
+    settle,
     stage,
+    sweep_orphans,
     vault_key,
 )
 
@@ -166,7 +170,7 @@ def test_a_crash_at_any_step_is_completed_by_the_next_lease_acquisition(
         lease_mod._TABLE.clear()
         env.clock.t += 120
     fresh = env.take()  # recovery runs on acquisition
-    assert_complete(env)
+    settle(env)
     assert fresh.fence > handle.fence
     fresh.release()
 
@@ -188,7 +192,7 @@ def test_a_crash_during_recovery_is_finished_by_the_next_recovery(
     assert lease_mod.peek(env.scope, "run") is None  # the failed acquisition let go
     assert len(env.journals()) == 1
     env.take().release()
-    assert_complete(env)
+    settle(env)
 
 
 def test_recovery_skips_a_step_whose_object_changed_after_journaling(env: Env) -> None:
@@ -261,7 +265,7 @@ def test_a_journal_that_touches_an_unreachable_location_is_deferred_not_dropped(
         t.commit()
     handle.release()
     other = lease_mod.acquire(env.home, "other", scope=env.scope, clock=env.clock)
-    home_only = txn.recover(env.home, lambda loc: env.home if loc == HOME else None, other)
+    home_only = txn.recover(env.home, lambda loc, op: env.home if loc == HOME else None, other)
     assert len(home_only.deferred) == 1
     assert len(env.journals()) == 1  # kept for a caller that can reach the vault
     assert "b.md" not in env.pages()  # and nothing was half-applied
@@ -308,10 +312,11 @@ def test_two_interleaved_writers_never_mix_their_vault_values(env: Env) -> None:
         env.vault,
         VAULT,
         handle,
-        referenced={n for n in env.vault_names() if n != orphan},
+        page_sources={HOME: env.home, VAULT: env.vault},
+        extract=extract_hash,
         now=time.time() + txn.GRACE_SECONDS + 10,
     )
-    assert removed == [orphan]
+    assert orphan in removed  # (as is the superseded original a0: unreferenced too)
     assert txn.vault_name("note", "a", b"value-from-A") in env.vault_names()
     handle.release()
 
@@ -436,25 +441,126 @@ def test_on_a_cas_only_backend_a_paused_holder_never_overwrites_a_newer_version(
 # -- sweep -------------------------------------------------------------------------
 
 
-def test_the_sweep_deletes_only_unreferenced_versions_past_the_grace_period(env: Env) -> None:
-    keep = b"kept"
-    orphan = b"orphan"
-    for data in (keep, orphan):
-        env.vault.put(vault_key("note", "s", data), data, expect=None)
-    handle = env.take()
-    kept_name = txn.vault_name("note", "s", keep)
-    inside = txn.sweep(env.vault, VAULT, handle, referenced={kept_name}, now=time.time() + 5)
-    assert inside == []  # younger than the grace period
-    past = txn.sweep(
+def _sweep(env: Env, handle: lease_mod.LeaseHandle, *, now: float, **kw: object) -> list[str]:
+    return txn.sweep(
         env.vault,
         VAULT,
         handle,
-        referenced={kept_name},
-        now=time.time() + txn.GRACE_SECONDS + 10,
+        page_sources=kw.pop("page_sources", {HOME: env.home, VAULT: env.vault}),  # type: ignore[arg-type]
+        extract=extract_hash,
+        now=now,
+        **kw,  # type: ignore[arg-type]
     )
+
+
+def test_the_sweep_deletes_only_unreferenced_versions_past_the_grace_period(env: Env) -> None:
+    keep, orphan = b"kept", b"orphan"
+    for data in (keep, orphan):
+        env.vault.put(vault_key("note", "s", data), data, expect=None)
+    env.home.put(Key("pages", "s.md"), ref_body(txn.content_hash(keep)), expect=None)
+    handle = env.take()
+    kept_name = txn.vault_name("note", "s", keep)
+    assert _sweep(env, handle, now=time.time() + 5) == []  # younger than the grace period
+    past = _sweep(env, handle, now=time.time() + txn.GRACE_SECONDS + 10)
     assert past == [txn.vault_name("note", "s", orphan)]
     assert env.vault_names() == {kept_name}
     handle.release()
+
+
+def test_the_sweep_keeps_an_old_version_a_page_references_again(env: Env) -> None:
+    """A re-reference of an existing version never touches its mtime, so the grace period
+    cannot protect it: the pages the sweep reads itself do."""
+    data = b"entity-v1"
+    t = env.transaction(None)
+    h = t.put_vault(VAULT, "person", "u1", data)
+    t.commit()
+    far = time.time() + 2 * txn.GRACE_SECONDS  # the version is now far older than the grace
+    t2 = env.transaction(None)
+    t2.put_vault(VAULT, "person", "u1", data)  # same bytes: already there, mtime untouched
+    t2.put(HOME, Key("pages", "p.md"), ref_body(h), expect=None)
+    t2.commit()
+    handle = env.take()
+    assert _sweep(env, handle, now=far) == []
+    assert txn.vault_name("person", "u1", data) in env.vault_names()
+    handle.release()
+
+
+def test_the_sweep_refuses_and_deletes_nothing_when_a_page_cannot_be_read(env: Env) -> None:
+    env.vault.put(vault_key("note", "s", b"o"), b"o", expect=None)
+
+    class Unreadable(MemoryBackend):
+        def list(self, namespace: str, prefix: str = "", **kw: object):  # type: ignore[no-untyped-def]
+            raise PermissionError("no read grant")
+
+    handle = env.take()
+    with pytest.raises(txn.SweepRefused):
+        _sweep(
+            env,
+            handle,
+            now=time.time() + txn.GRACE_SECONDS + 10,
+            page_sources={HOME: Unreadable(), VAULT: env.vault},
+        )
+    assert len(env.vault_names()) == 1
+    handle.release()
+
+
+def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_reference(
+    env: Env,
+) -> None:
+    import threading
+
+    data = b"entity-v1"
+    t = env.transaction(None)
+    h = t.put_vault(VAULT, "person", "u1", data)
+    t.commit()
+    handle = env.take()
+    finished = threading.Event()
+
+    def writer() -> None:
+        # Re-files the entity against the same (old) version, in another thread of
+        # this process, while the sweep is scanning.
+        t2 = env.transaction(handle)
+        t2.put_vault(VAULT, "person", "u1", data)
+        t2.put(HOME, Key("pages", "p.md"), ref_body(h), expect=None)
+        t2.commit()
+        finished.set()
+
+    thread = threading.Thread(target=writer)
+
+    def extract_then_race(body: bytes) -> list[str]:
+        return extract_hash(body)
+
+    started: list[bool] = []
+    original = txn._references
+
+    def spying(*a: object, **kw: object) -> set[str]:
+        found = original(*a, **kw)  # type: ignore[arg-type]
+        thread.start()  # the scan is done, the sweep has not deleted yet
+        started.append(True)
+        assert not finished.wait(0.3), "the commit ran in the middle of the sweep"
+        return found
+
+    txn._references = spying  # type: ignore[assignment]
+    try:
+        removed = _sweep(env, handle, now=time.time() + 2 * txn.GRACE_SECONDS)
+    finally:
+        txn._references = original  # type: ignore[assignment]
+    thread.join(timeout=10)
+    assert finished.is_set() and started
+    assert removed == [txn.vault_name("person", "u1", data)]  # swept before the commit ran
+    assert_consistent(env)  # and the commit re-created it: p.md does not dangle
+    assert txn.vault_name("person", "u1", data) in env.vault_names()
+    handle.release()
+
+
+def test_a_transaction_commits_only_under_the_run_lease(env: Env) -> None:
+    other = env.take("other")
+    t = env.transaction(other)
+    t.put(HOME, Key("pages", "x.md"), b"x", expect=None)
+    with pytest.raises(ValueError):
+        t.commit()
+    assert env.pages() == {}
+    other.release()
 
 
 def test_the_sweep_keeps_a_version_a_pending_journal_will_still_use(env: Env) -> None:
@@ -464,14 +570,7 @@ def test_the_sweep_keeps_a_version_a_pending_journal_will_still_use(env: Env) ->
     stage(t, versions)
     with pytest.raises(SimulatedCrash):
         t.commit()
-    removed = txn.sweep(
-        env.vault,
-        VAULT,
-        handle,
-        referenced=set(),
-        home=env.home,
-        now=time.time() + txn.GRACE_SECONDS + 10,
-    )
+    removed = _sweep(env, handle, home=env.home, now=time.time() + txn.GRACE_SECONDS + 10)
     new_a = txn.vault_name("note", "a", b"secret-a1")
     assert new_a not in removed
     assert new_a in env.vault_names()
@@ -482,11 +581,111 @@ def test_the_sweep_runs_only_under_the_run_lease_and_only_while_it_is_held(env: 
     env.vault.put(vault_key("note", "s", b"o"), b"o", expect=None)
     other = env.take("other")
     with pytest.raises(ValueError):
-        txn.sweep(env.vault, VAULT, other, referenced=set(), now=time.time() + 1e6)
+        _sweep(env, other, now=time.time() + 1e6)
     other.release()
     stale = env.take("run", holder="proc-A", scope="A")
     env.clock.t += 120
     env.take("run", holder="proc-B", scope="B")
     with pytest.raises(LeaseLostError):
-        txn.sweep(env.vault, VAULT, stale, referenced=set(), now=time.time() + 1e6)
+        _sweep(env, stale, now=time.time() + 1e6)
     assert len(env.vault_names()) == 1  # nothing deleted
+
+
+# -- recovery never deletes a vault version it did not itself free ------------------------
+
+
+def test_a_deferred_journal_replayed_later_does_not_delete_a_version_a_newer_page_uses(
+    env: Env,
+) -> None:
+    d = b"body"
+    t = env.transaction(None)
+    h = t.put_vault(VAULT, "person", "u2", d)
+    t.put(HOME, Key("pages", "a.md"), ref_body(h), expect=None)
+    t.commit()
+    v2 = vault_key("person", "u2", d)
+    a_version = env.home.stat(Key("pages", "a.md")).version  # type: ignore[union-attr]
+    owner = env.take(holder="lease:otherhost:1:x", scope="A")
+    t1 = env.transaction(owner, crash_at("step:0"))  # the page delete went through
+    t1.delete(HOME, Key("pages", "a.md"), expect=a_version, vault_versions=[(VAULT, v2)])
+    with pytest.raises(SimulatedCrash):
+        t1.commit()
+    env.clock.t += 1000
+    lease_mod._TABLE.clear()
+    # A restricted caller cannot reach the vault: the journal is deferred.
+    restricted = lease_mod.acquire(
+        env.home,
+        "run",
+        scope=env.scope,
+        clock=env.clock,
+        holder="lease:h:2:y",
+        renew=False,
+        recover=lambda h: txn.recover(
+            env.home, lambda loc, op: env.home if loc == HOME else None, h
+        ),
+    )
+    t2 = env.transaction(restricted)  # the entity is re-filed, referencing the same version
+    t2.put(HOME, Key("pages", "b.md"), ref_body(h), expect=None)
+    t2.commit()
+    restricted.release()
+    env.clock.t += 1000
+    env.take().release()  # a privileged caller replays the old journal
+    assert env.vault.stat(v2) is not None  # not deleted: b.md references it
+    assert_consistent(env)
+    assert env.journals() == []
+
+
+# -- a journal that cannot be applied is set aside -------------------------------------------
+
+
+class _Refusing(MemoryBackend):
+    def put(self, key: Key, data: bytes, *, expect: object = ANY) -> str:
+        raise PermissionError("not writable")
+
+
+@pytest.mark.parametrize("error", ["permission", "bad-namespace"])
+def test_an_unappliable_journal_is_quarantined_and_never_wedges_the_lease(
+    env: Env, error: str
+) -> None:
+    import base64
+    import json
+
+    doc = {
+        "id": "p",
+        "owner": {"lease": "run", "holder": "lease:h:1:t", "fence": 1},
+        "steps": [
+            {
+                "kind": "put",
+                "location": VAULT,
+                "namespace": "pages" if error == "permission" else "gone",
+                "name": "a.md",
+                "expect": None,
+                "data": base64.b64encode(b"x").decode(),
+                "phase": 1,
+                "after": None,
+            }
+        ],
+    }
+    env.home.put(Key("journal", "txn/p"), json.dumps(doc).encode(), expect=None)
+    backends = dict(env.backends)
+    if error == "permission":
+        backends[VAULT] = _Refusing()
+    elif env.kind == "memory":
+        pytest.skip("the memory backend accepts any namespace")
+
+    def acquire() -> lease_mod.LeaseHandle:
+        return lease_mod.acquire(
+            env.home,
+            "run",
+            scope=env.scope,
+            clock=env.clock,
+            renew=False,
+            recover=lambda h: txn.recover(env.home, lambda loc, op: backends.get(loc), h),
+        )
+
+    for _ in range(2):  # the lease is acquired both times
+        acquire().release()
+    assert env.journals() == []
+    quarantined = [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)]
+    assert quarantined == ["quarantine/p"]
+    note = json.loads(env.home.read(Key("journal", "quarantine/p")))
+    assert note["reason"].startswith("cannot be applied")

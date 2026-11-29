@@ -42,7 +42,7 @@ import socket
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,7 @@ from athenaeum.storage.backend import (
     Key,
     Lease,
     LeaseHeldError,
+    LeaseLostError,
 )
 from athenaeum.storage.backends.files import FilesBackend, NamespaceLayout
 
@@ -174,6 +175,8 @@ class _Hold:
     clock: Callable[[], float]
     guard: Any
     depth: int = 1
+    joiners: dict[str, int] = field(default_factory=dict)
+    stop: threading.Event = field(default_factory=threading.Event)
 
 
 _TABLE: dict[tuple[str, str], _Hold] = {}
@@ -190,9 +193,10 @@ def peek(scope: str, name: str) -> str | None:
 class LeaseHandle:
     """One acquisition of a lease: a context manager that gives it back."""
 
-    def __init__(self, hold: _Hold) -> None:
+    def __init__(self, hold: _Hold, joined_as: str | None = None) -> None:
         self._hold = hold
         self._released = False
+        self._joined_as = joined_as
 
     @property
     def name(self) -> str:
@@ -257,8 +261,11 @@ class LeaseHandle:
         hold = self._hold
         with _TABLE_LOCK:
             hold.depth -= 1
+            if self._joined_as is not None:
+                hold.joiners[self._joined_as] = hold.joiners.get(self._joined_as, 1) - 1
             if hold.depth > 0:
                 return
+            hold.stop.set()
             if _TABLE.get((hold.scope, hold.name)) is hold:
                 del _TABLE[(hold.scope, hold.name)]
         try:
@@ -306,6 +313,7 @@ def acquire(
     clock: Callable[[], float] = now_epoch,
     recover: Callable[[LeaseHandle], None] | None = None,
     holder: str | None = None,
+    renew: bool = True,
 ) -> LeaseHandle:
     """Take, or join, the lease *name* of the location *scope*.
 
@@ -315,8 +323,11 @@ def acquire(
     ``__exit__`` for a kernel lock the caller already holds; it is released with the
     lease. *force* lets a guarded caller take a record from any holder. *holder*
     overrides the process's holder name (a test standing in for another process).
-    Raises
-    :class:`LeaseHeldError` while another holder keeps the record.
+    While held the record is renewed from a daemon thread every third of the TTL
+    (*renew*), so exclusion lasts as long as the holder lives and ends only some TTL
+    after it dies. Of the plain holds, one ``"runlock"`` (and one ``"sync"``) may join,
+    so two distinct ``RunLock`` objects still exclude each other inside a lease.
+    Raises :class:`LeaseHeldError` while another holder keeps the record.
     """
     table_key = (scope, name)
     with _TABLE_LOCK:
@@ -330,11 +341,19 @@ def acquire(
                     )
                 # A forced break of another object's hold in this process: that hold is
                 # superseded (its later release finds the record taken and does nothing).
+                existing.stop.set()
                 del _TABLE[table_key]
                 superseding = True
             else:
+                if kind != "lease" and existing.joiners.get(kind, 0) > 0:
+                    raise LeaseHeldError(
+                        existing.lease.key, existing.lease.holder, existing.lease.expires
+                    )
                 existing.depth += 1
-                return LeaseHandle(existing)
+                joined_as = None if kind == "lease" else kind
+                if joined_as is not None:
+                    existing.joiners[joined_as] = existing.joiners.get(joined_as, 0) + 1
+                return LeaseHandle(existing, joined_as)
         key = lease_key(name)
         holder = holder or _holder_id(GUARDED_PREFIX if guard is not None else "lease")
         when = clock()
@@ -353,6 +372,10 @@ def acquire(
         hold = _Hold(scope, name, kind, backend, lease, ttl, clock, guard)
         _TABLE[table_key] = hold
     handle = LeaseHandle(hold)
+    if renew:
+        threading.Thread(
+            target=_renew_loop, args=(hold,), name=f"athenaeum-lease-{name}", daemon=True
+        ).start()
     if recover is not None:
         try:
             recover(handle)
@@ -360,6 +383,22 @@ def acquire(
             _release_keeping_guard(handle)
             raise
     return handle
+
+
+def _renew_loop(hold: _Hold) -> None:
+    """Keep the record alive while the hold lasts; stop when it ends or is lost."""
+    interval = max(hold.ttl / 3.0, 0.05)
+    while not hold.stop.wait(interval):
+        try:
+            with _TABLE_LOCK:
+                if hold.stop.is_set():
+                    return
+                hold.lease = _b.renew_lease(hold.backend, hold.lease, hold.ttl, now=hold.clock())
+        except LeaseLostError:
+            log.warning("lease %s: lost while held; no longer renewing", hold.name)
+            return
+        except Exception as exc:  # noqa: BLE001 - try again next interval
+            log.warning("lease %s: could not renew: %s", hold.name, type(exc).__name__)
 
 
 def _release_keeping_guard(handle: LeaseHandle) -> None:

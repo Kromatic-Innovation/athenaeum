@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -608,12 +608,12 @@ class StorageFacade:
         home = self._journal_home()
         return home.backend if home.root is None else _lease.backend_for_root(home.root)
 
-    def _reachable(self, caller: RequestContext, location: str) -> Backend | None:
-        """The backend of *location* when the caller may write it, else ``None``."""
+    def _reachable(self, caller: RequestContext, location: str, op: str) -> Backend | None:
+        """The backend of *location* when the caller may do *op* there, else ``None``."""
         if location not in self._locations:
             return None
         try:
-            self._gate(caller, "put", [location])
+            self._gate(caller, op, [location])
         except AccessDenied:
             return None
         return self._locations[location].backend
@@ -645,7 +645,7 @@ class StorageFacade:
         def recover(handle: _lease.LeaseHandle) -> None:
             _txn.recover(
                 journal,
-                lambda loc: self._reachable(caller, loc),
+                lambda loc, op: self._reachable(caller, loc, op),
                 handle,
                 fenced=home.backend,
             )
@@ -683,7 +683,7 @@ class StorageFacade:
     def sweep_vault(
         self,
         location: str,
-        referenced: Collection[str],
+        extract: Callable[[bytes], Iterable[str]],
         *,
         lease: _lease.LeaseHandle | None = None,
         grace: float = _txn.GRACE_SECONDS,
@@ -691,11 +691,21 @@ class StorageFacade:
     ) -> _Names:
         """Delete vault versions of *location* no page references, past the grace period.
 
-        Needs the ``run`` lease (taken here when *lease* is not given). *referenced*
-        is every vault name a page stores.
+        The sweep scans the pages of every location itself; *extract* maps a page's
+        bytes to the content hashes it references. It needs permission to list and
+        read every location holding pages (a refusal raises ``AccessDenied`` before
+        anything is deleted), and the ``run`` lease (taken here when *lease* is not
+        given).
         """
         caller = self._caller()
+        sources = [
+            name
+            for name, loc in self._locations.items()
+            if loc.layout is None or "pages" in loc.layout
+        ]
         self._gate(caller, "delete", [location])
+        self._gate(caller, "list", sources)
+        self._gate(caller, "read", sources)
         own = lease is None
         held = lease if lease is not None else self.lease("run")
         try:
@@ -703,7 +713,8 @@ class StorageFacade:
                 self._locations[location].backend,
                 location,
                 held,
-                referenced=referenced,
+                page_sources={name: self._locations[name].backend for name in sources},
+                extract=extract,
                 home=self._journal_backend(),
                 grace=grace,
                 now=now,

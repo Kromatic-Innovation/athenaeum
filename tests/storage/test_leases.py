@@ -402,3 +402,142 @@ def test_a_facade_sync_lease_is_refused_while_another_process_holds_the_repo_lea
         assert acquire_repo_lease(repo)[0] == LEASE_HELD
     with store.lease("sync"):
         pass
+
+
+# -- renewal: the lease is held for as long as its holder lives ---------------------------------
+
+
+def test_a_held_lease_is_renewed_past_its_ttl_and_lost_only_after_the_holder_stops(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    store = facade(tmp_path)
+    handle = store.lease("run", ttl=0.6)
+
+    def elsewhere() -> lease_mod.LeaseHandle:
+        return lease_mod.acquire(
+            store._journal_backend(),
+            "run",
+            scope="another-process",
+            holder="lease:other-host:1:feedface",
+            renew=False,
+        )
+
+    time.sleep(1.5)  # more than two TTLs
+    with pytest.raises(LeaseHeldError):
+        elsewhere()  # still held: the holder renewed it
+    handle._hold.stop.set()  # the holder dies: nothing renews it any more
+    time.sleep(0.9)
+    assert elsewhere().fence > handle.fence  # lost only now, some TTL after
+
+
+_JOIN_PROBE = textwrap.dedent(
+    """
+    import sys
+    from athenaeum.runlock import LockHeld, RunLock
+    try:
+        RunLock(sys.argv[1]).acquire()
+        print("ACQUIRED")
+    except LockHeld:
+        print("LOCKHELD")
+    """
+)
+
+
+def _other_process_runlock(root: Path) -> str:
+    done = subprocess.run(
+        [sys.executable, "-c", _JOIN_PROBE, str(root)], capture_output=True, text=True, timeout=60
+    )
+    return done.stdout.strip() or done.stderr[-200:]
+
+
+def test_a_runlock_joined_inside_a_lease_keeps_excluding_other_processes_past_the_ttl(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    handle = store.lease("run", ttl=0.6)
+    lock = RunLock(root)
+    lock.acquire()
+    try:
+        assert _other_process_runlock(root) == "LOCKHELD"
+        time.sleep(1.5)
+        assert _other_process_runlock(root) == "LOCKHELD"
+        assert lock.acquired
+    finally:
+        lock.release()
+        handle.release()
+    assert _other_process_runlock(root) == "ACQUIRED"
+
+
+def test_the_outer_runlock_released_first_leaves_the_inner_lease_holding_everything(
+    tmp_path: Path,
+) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    outer = RunLock(root)
+    outer.acquire()
+    inner = store.lease("run")
+    outer.release()  # out of order: the inner lease still holds
+    with pytest.raises(LockHeld):
+        RunLock(root).acquire()
+    assert _other_process_runlock(root) == "LOCKHELD"
+    inner.release()
+    with RunLock(root):
+        pass
+
+
+# -- two distinct RunLocks exclude each other, in every nesting ----------------------------------
+
+
+def test_two_runlocks_inside_a_run_lease_exclude_each_other(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with store.lease("run"):
+        first = RunLock(root)
+        first.acquire()
+        with pytest.raises(LockHeld):
+            RunLock(root).acquire()
+        first.release()
+        with RunLock(root):  # the join slot is free again
+            pass
+
+
+def test_two_runlocks_with_a_lease_nested_in_the_first_exclude_each_other(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with RunLock(root):
+        with store.lease("run"):
+            with pytest.raises(LockHeld):
+                RunLock(root).acquire()
+
+
+def test_a_second_runlock_is_refused_after_the_outer_lease_is_released_first(
+    tmp_path: Path,
+) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    outer = store.lease("run")
+    first = RunLock(root)
+    first.acquire()
+    outer.release()
+    with pytest.raises(LockHeld):
+        RunLock(root).acquire()
+    first.release()
+
+
+# -- recovery permission follows the replayed operation ---------------------------------------
+
+
+def test_recovery_asks_the_authorizer_about_the_operation_it_replays(tmp_path: Path) -> None:
+    from tests.storage.facade_support import VAULT_CONFIG
+
+    authz = RecordingAuthorizer(deny={("put", "vault")})
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=authz)
+    caller = store._caller()
+    assert store._reachable(caller, "vault", "put") is None
+    assert store._reachable(caller, "vault", "delete") is not None
+    assert ("delete", "vault") in [(op, loc) for _, op, loc in authz.asked]

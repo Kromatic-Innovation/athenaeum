@@ -51,7 +51,7 @@ class Env:
     def backends(self) -> dict[str, Backend]:
         return {HOME: self.home, VAULT: self.vault}
 
-    def resolve(self, location: str) -> Backend | None:
+    def resolve(self, location: str, op: str = "put") -> Backend | None:
         return self.backends.get(location)
 
     def take(
@@ -76,6 +76,7 @@ class Env:
             clock=self.clock,
             recover=recover,
             holder=holder,
+            renew=False,
         )
 
     def transaction(
@@ -179,3 +180,36 @@ def assert_complete(env: Env) -> None:
     assert txn.vault_name("note", "c", C_VAULT) not in env.vault_names()
     assert env.journals() == []
     assert_consistent(env)
+
+
+def extract_hash(body: bytes) -> list[str]:
+    """What a test page references: the hash after ``ref:`` on its first line."""
+    return [referenced(body)] if body.startswith(b"ref:") else []
+
+
+def sweep_orphans(env: Env) -> list[str]:
+    """Sweep the vault under the run lease, far past the grace period."""
+    import time
+
+    handle = env.take()
+    try:
+        return txn.sweep(
+            env.vault,
+            VAULT,
+            handle,
+            page_sources={HOME: env.home, VAULT: env.vault},
+            extract=extract_hash,
+            home=env.home,
+            now=time.time() + txn.GRACE_SECONDS + 10,
+        )
+    finally:
+        handle.release()
+
+
+def settle(env: Env) -> None:
+    """After recovery the only thing that may be left is an orphaned vault version of the
+    deleted page (recovery never deletes a vault version on a parent it did not itself
+    delete); the sweep removes it, and then the outcome is complete."""
+    assert_consistent(env)
+    sweep_orphans(env)
+    assert_complete(env)
