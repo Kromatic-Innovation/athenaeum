@@ -1143,25 +1143,57 @@ def check_merge_rejected_with_targets(wiki_root: Path) -> CheckResult:
 
 
 def check_removed_config_keys(config: dict) -> CheckResult:
-    """WARN when ``athenaeum.yaml`` still sets a key a release removed.
+    """Report removed and unknown keys in ``athenaeum.yaml``.
 
-    Never "fail": the key is ignored, so nothing is broken, but the operator
-    may believe a switch still does something (issue athenaeum#2686). Same
-    source of truth as the ``load_config`` log warning and the ``athenaeum
-    run`` stderr notice: :func:`athenaeum.config.find_removed_config_keys`.
+    FAIL when a removed key that makes a stage refuse or skip is still set
+    (``librarian.corrections.sensitive_fields``, ``storage.excluded_*``,
+    ``serve.excluded_fields``): the operator must hear it here, not from the
+    first scheduled run (athenaeum#3460). WARN for removed keys that are only
+    ignored (issue athenaeum#2686: the operator may believe a switch still does
+    something) and for unknown top-level sections (a typo'd section reads as
+    "this setting does nothing"). Same source of truth as the ``load_config``
+    log warning, the ``athenaeum run`` stderr notice and
+    ``python -m athenaeum.deploy_check --config-check``:
+    :func:`athenaeum.config.find_removed_config_keys` and friends.
     """
-    from athenaeum.config import find_removed_config_keys, format_removed_key_notice
+    from athenaeum.config import (
+        find_refusing_removed_config_keys,
+        find_removed_config_keys,
+        find_unknown_config_keys,
+        format_removed_key_notice,
+    )
 
     found = find_removed_config_keys(config)
-    if not found:
-        return CheckResult("removed_config_keys", "ok", "no removed config keys set")
-    detail = " | ".join(format_removed_key_notice(k, r) for k, r in found)
-    return CheckResult(
-        "removed_config_keys",
-        "warn",
-        detail,
-        fix="delete the listed key(s) from athenaeum.yaml",
-    )
+    unknown = find_unknown_config_keys(config)
+    if not found and not unknown:
+        return CheckResult("removed_config_keys", "ok", "no removed or unknown config keys set")
+    refusing = dict(find_refusing_removed_config_keys(config))
+    parts: list[str] = []
+    for key, reason in found:
+        notice = format_removed_key_notice(key, reason)
+        if key in refusing:
+            notice += f" While set, {refusing[key]}."
+        parts.append(notice)
+    if unknown:
+        parts.append(
+            "unknown top-level config key(s) "
+            + ", ".join(f"`{k}`" for k in unknown)
+            + ": no section by that name is read, so these settings do nothing "
+            "(typo?)"
+        )
+    detail = " | ".join(parts)
+    status: Status = "fail" if refusing else "warn"
+    fixes: list[str] = []
+    if found:
+        fixes.append("delete the listed key(s) from athenaeum.yaml")
+    if "librarian.corrections.sensitive_fields" in refusing:
+        fixes.append(
+            "`athenaeum corrections-trust-dryrun` prints the replacement "
+            "`storage.routes` block for sensitive_fields"
+        )
+    if unknown:
+        fixes.append("fix or delete the unknown key(s)")
+    return CheckResult("removed_config_keys", status, detail, fix="; ".join(fixes))
 
 
 def check_spend_limits(config: dict) -> CheckResult:
