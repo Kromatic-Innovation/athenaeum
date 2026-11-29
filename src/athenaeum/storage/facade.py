@@ -47,6 +47,7 @@ from athenaeum.storage.authz import (
     DefaultAuthorizer,
     NoStamper,
     SourceStamper,
+    VaultReadCheck,
 )
 from athenaeum.storage.backend import ANY, Backend, Capabilities, Key, Meta, NotFoundError
 from athenaeum.storage.backends.files import (
@@ -148,6 +149,9 @@ class _Location:
     backend: Backend
     root: str | None
     layout: Mapping[str, NamespaceLayout] | None
+    #: The declared history (``git`` or ``none``) and whether the backend is a git one.
+    history: str = "git"
+    versioned: bool = False
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -166,9 +170,10 @@ def _build_location(
     history: str,
     create: bool,
 ) -> _Location:
-    kind = _backend_kind(adapter, adapter.history or history, root, create)
+    declared = adapter.history or history
+    kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
-        return _Location(name, adapter, MemoryBackend(), None, None)
+        return _Location(name, adapter, MemoryBackend(), None, None, declared, False)
     if create:
         root.mkdir(parents=True, exist_ok=True)
     built: Backend
@@ -181,7 +186,7 @@ def _build_location(
         )
     else:
         built = FilesBackend(root, layout, sensitive=adapter.sensitive)
-    return _Location(name, adapter, built, os.fspath(root), layout)
+    return _Location(name, adapter, built, os.fspath(root), layout, declared, kind == "git")
 
 
 def open_store(
@@ -193,7 +198,7 @@ def open_store(
     stamper: SourceStamper | None = None,
     require_caller: bool | None = None,
     cache_dir: Path | str | None = None,
-    vault_read_allowed: Callable[[str], bool] | None = None,
+    vault_read_allowed: VaultReadCheck | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -202,7 +207,8 @@ def open_store(
     (:func:`athenaeum.storage.local.register_store_location`), which then refuses
     a machine-local kind inside it. *authorizer* defaults to
     :class:`~athenaeum.storage.authz.DefaultAuthorizer` over today's checks
-    (*vault_read_allowed* is its per-vault read predicate).
+    (*vault_read_allowed* is its per-caller vault read predicate,
+    ``(caller, location) -> bool``).
     """
     from athenaeum.config import resolve_storage_history
 
@@ -445,6 +451,25 @@ class StorageFacade:
                     raise AccessDenied(op, name, decision.reason)
         return allowed
 
+    def _require_destructive_ok(self, location: str, op: str) -> None:
+        """Refuse *op* on a location that is neither versioned nor purgeable.
+
+        The legacy store's check (``FilesystemStore._require_destructive_ok``, design
+        note §4.4 R1) on the facade's own view of the location -- the legacy store
+        cannot open a memory-backed one: a delete or move there would be
+        unrecoverable. A declared ``history: none`` is accepted, as there.
+        """
+        loc = self._locations[location]
+        if loc.history == "none" or loc.versioned or loc.adapter.purgeable:
+            return
+        from athenaeum.store import StoreCapabilityError
+
+        raise StoreCapabilityError(
+            f"{op} refused on surface {location!r}: it is neither versioned "
+            "(recoverable from git) nor purgeable (erasure is its point), so "
+            "the change would be unrecoverable (design note §4.4 R1)"
+        )
+
     def _resolve(self, ref: Ref, field: str | None) -> list[tuple[str, Key]] | Discard:
         return resolve(ref, field, config=self._config)
 
@@ -531,6 +556,8 @@ class StorageFacade:
         plan = self._plan("delete", ref, field)
         if plan is None:
             return False
+        for location, _ in plan[1]:
+            self._require_destructive_ok(location, "delete")
         deleted = False
         for location, key in plan[1]:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
@@ -568,6 +595,7 @@ class StorageFacade:
             raise ValueError("move needs one location for both references")
         location = a[0][0]
         self._gate(caller, "move", [location])
+        self._require_destructive_ok(location, "move")
         _backend.move(self._locations[location].backend, a[0][1], b[0][1])
 
     def erase(self, ref: Ref) -> int:

@@ -13,11 +13,24 @@ today (removed by athenaeum#3225):
 * a location whose store declaration does not grant compile refuses every write
   (:func:`athenaeum.storage.routing.declared_compile_refusal`, the same check the
   legacy store's write gate makes);
-* a sensitive location refuses a read unless the per-vault read predicate the
-  entry point supplies (an ``athenaeum.vault_read_gate.VaultReadGate`` for a
-  served request) says yes. With no predicate -- a local command line -- a read
-  is allowed, exactly as :func:`athenaeum.storage.routing.surface_read_permitted`
-  allows it;
+* a read of a gated location -- a sensitive one, or any location outside the
+  corpus, exactly the set :func:`athenaeum.storage.routing.surface_read_permitted`
+  gates today -- is decided by WHO is asking (athenaeum#3449):
+
+  ======================  =====================================================
+  caller                  vault read
+  ======================  =====================================================
+  ``system:cli``/``hook`` allowed: the install's owner, as today's command line
+  ``system:scheduled``    allowed: the system itself, as today's ungated jobs
+  ``system:unattributed`` refused: an anonymous caller holds no read grant
+  ``system:serve``        refused: a server outside any request is not the owner
+  any other caller        asked of the per-caller predicate the entry point
+                          supplies (``vault_read_gate.caller_vault_read_check``
+                          for a served request); refused when none was supplied
+  ======================  =====================================================
+
+  The predicate receives the *caller*, so one facade serves many requests and no
+  request's answers (or per-vault cache) reach another;
 * a system caller must have a known name.
 
 Layering: the storage seam (tier 3). It must not import an access module.
@@ -39,6 +52,7 @@ from athenaeum.storage.routing import (
 
 __all__ = [
     "AccessDenied",
+    "VaultReadCheck",
     "Authorizer",
     "DefaultAuthorizer",
     "Decision",
@@ -49,6 +63,12 @@ __all__ = [
     "SourceStamper",
     "WRITE_OPERATIONS",
 ]
+
+#: Decides whether *caller* may read the vault *location*: ``(caller, location) -> bool``.
+VaultReadCheck = Callable[[RequestContext, str], bool]
+
+#: System callers that are the install itself and read vaults as the command line does.
+_OWNER_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled"})
 
 #: Operations that return data from a location.
 READ_OPERATIONS: frozenset[str] = frozenset(
@@ -124,7 +144,7 @@ class DefaultAuthorizer:
         config: dict[str, Any] | None,
         knowledge_root: Path,
         *,
-        vault_read_allowed: Callable[[str], bool] | None = None,
+        vault_read_allowed: VaultReadCheck | None = None,
     ) -> None:
         self._config = config
         self._knowledge_root = knowledge_root
@@ -147,7 +167,19 @@ class DefaultAuthorizer:
             if reason:
                 return Decision.deny(reason)
             return Decision.allow()
-        if adapter.sensitive and self._vault_read_allowed is not None:
-            if not self._vault_read_allowed(location):
-                return Decision.deny("the caller holds no read grant on this vault")
+        # Gate every location outside the corpus, not only a sensitive one: an
+        # excluded-but-not-sensitive archive stays gated as surface_read_permitted
+        # gates it today (athenaeum#3161 keeps that behaviour for such a location).
+        if (adapter.sensitive or not adapter.corpus_policy.in_corpus) and not self._may_read_vault(
+            caller, location
+        ):
+            return Decision.deny("the caller holds no read grant on this vault")
         return Decision.allow()
+
+    def _may_read_vault(self, caller: RequestContext, location: str) -> bool:
+        name = caller.system_name
+        if name is not None:
+            return name in _OWNER_CALLERS
+        if self._vault_read_allowed is None:
+            return False
+        return bool(self._vault_read_allowed(caller, location))

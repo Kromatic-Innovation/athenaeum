@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, Ref
-from tests.storage.facade_support import _store_locations, facade  # noqa: F401
+from tests.storage.facade_support import _store_locations, as_owner, facade  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("as_owner")
 
 
 @pytest.fixture

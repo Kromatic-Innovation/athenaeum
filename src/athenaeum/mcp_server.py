@@ -4665,8 +4665,13 @@ def create_server(
         """The identity key of the request being served, or ``None``.
 
         Resolved once per tool call (by the middleware below) and reused, so the
-        identity provider is asked once however many readers want it.
+        identity provider is asked once however many readers want it. A provider
+        that raised for this request raises here, for the readers that need a
+        principal (athenaeum#3449).
         """
+        deferred = _PRINCIPAL_ERROR.get()
+        if deferred is not None:
+            raise deferred
         ambient = _current_caller()
         if ambient is not None and ambient.transport == "mcp":
             principal = ambient.principal
@@ -4676,16 +4681,36 @@ def create_server(
     # Issue athenaeum#3237: every tool call runs as the principal of that request,
     # so the storage facade knows who is asking. Set per tool call, here,
     # not around the server loop.
+    import contextvars as _contextvars
+
     from fastmcp.server.middleware import Middleware as _FastMCPMiddleware
 
     from athenaeum.request_context import RequestContext as _RequestContext
     from athenaeum.request_context import acting_as as _acting_as
     from athenaeum.request_context import current_caller as _current_caller
 
+    # Athenaeum#3449: a provider that raises must fail only the calls that need
+    # a principal, not every tool. The middleware catches the failure, runs the
+    # call as an anonymous request (which holds no vault read) and re-raises the
+    # same error from `_current_principal` for the readers that ask.
+    _PRINCIPAL_ERROR: "_contextvars.ContextVar[Exception | None]" = _contextvars.ContextVar(
+        "athenaeum_principal_error", default=None
+    )
+
     class _ActingAsRequestPrincipal(_FastMCPMiddleware):
         async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-            with _acting_as(_RequestContext(principal=_resolve_principal(), transport="mcp")):
-                return await call_next(context)
+            principal: tuple[str, ...] | None = None
+            failure: Exception | None = None
+            try:
+                principal = _resolve_principal()
+            except Exception as exc:  # noqa: BLE001 - deferred to the readers that need it
+                failure = exc
+            token = _PRINCIPAL_ERROR.set(failure)
+            try:
+                with _acting_as(_RequestContext(principal=principal, transport="mcp")):
+                    return await call_next(context)
+            finally:
+                _PRINCIPAL_ERROR.reset(token)
 
     mcp.add_middleware(_ActingAsRequestPrincipal())
 
