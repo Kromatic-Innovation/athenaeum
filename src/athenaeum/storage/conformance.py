@@ -127,8 +127,24 @@ class BackendConformanceTests:
         self.ns = self.namespaces[0]
         self.other_ns = self.namespaces[1]
 
+    #: Per namespace, a ``(prefix, suffix)`` that turns a plain test name into a
+    #: name the namespace accepts. A backend that takes any name needs none.
+    vocab: dict[str, tuple[str, str]] = {}
+
     def key(self, name: str, namespace: str | None = None) -> Key:
-        return Key(namespace or self.ns, name)
+        ns = namespace or self.ns
+        prefix, suffix = self.vocab.get(ns, ("", ""))
+        return Key(ns, f"{prefix}{name}{suffix}")
+
+    def plain(self, name: str, namespace: str | None = None) -> str:
+        """The plain test name behind a listed *name* (the inverse of :meth:`key`)."""
+        prefix, suffix = self.vocab.get(namespace or self.ns, ("", ""))
+        assert name.startswith(prefix) and name.endswith(suffix), name
+        return name[len(prefix) : len(name) - len(suffix)]
+
+    def prefix(self, text: str, namespace: str | None = None) -> str:
+        """A listing prefix for the plain prefix *text*."""
+        return self.vocab.get(namespace or self.ns, ("", ""))[0] + text
 
     # -- keys ----------------------------------------------------------------
 
@@ -267,20 +283,24 @@ class BackendConformanceTests:
     def test_list_orders_by_utf8_bytes_across_directories(self) -> None:
         names = ["ab", "a/b", "a.b", "a-b", "z", "é", "c/a/c", "B"]
         self._seed(names)
-        listed = [m.key.name for m in self.backend.list(self.ns).items]
+        listed = [self.plain(m.key.name) for m in self.backend.list(self.ns).items]
         assert listed == sorted(names, key=lambda n: n.encode("utf-8"))
         assert listed[:4] == ["B", "a-b", "a.b", "a/b"]
 
     def test_list_prefix_is_a_string_prefix(self) -> None:
         self._seed(["ab", "a/b", "a.b", "a-b", "z"])
-        assert [m.key.name for m in self.backend.list(self.ns, "a").items] == [
+        assert [
+            self.plain(m.key.name) for m in self.backend.list(self.ns, self.prefix("a")).items
+        ] == [
             "a-b",
             "a.b",
             "a/b",
             "ab",
         ]
-        assert [m.key.name for m in self.backend.list(self.ns, "a/").items] == ["a/b"]
-        assert self.backend.list(self.ns, "nothing").items == ()
+        assert [
+            self.plain(m.key.name) for m in self.backend.list(self.ns, self.prefix("a/")).items
+        ] == ["a/b"]
+        assert self.backend.list(self.ns, self.prefix("nothing")).items == ()
 
     def test_list_paginates_with_after_and_limit(self) -> None:
         names = [f"n{i:02d}" for i in range(10)]
@@ -291,15 +311,15 @@ class BackendConformanceTests:
         while True:
             page = self.backend.list(self.ns, after=after, limit=3)
             assert len(page.items) <= 3
-            seen += [m.key.name for m in page.items]
+            seen += [self.plain(m.key.name) for m in page.items]
             pages += 1
             if page.next is None:
                 break
             after = page.next
         assert seen == names
         assert pages == 4
-        tail = self.backend.list(self.ns, after="n07", limit=100)
-        assert [m.key.name for m in tail.items] == ["n08", "n09"]
+        tail = self.backend.list(self.ns, after=self.key("n07").name, limit=100)
+        assert [self.plain(m.key.name) for m in tail.items] == ["n08", "n09"]
         assert tail.next is None
 
     def test_list_a_full_last_page_has_no_next(self) -> None:
@@ -323,7 +343,9 @@ class BackendConformanceTests:
         self.backend.put(self.key("only-first.md"), b"x")
         assert self.backend.read(self.key("same.md")) == b"in-first"
         assert self.backend.read(self.key("same.md", self.other_ns)) == b"in-second"
-        assert [m.key.name for m in self.backend.list(self.other_ns).items] == ["same.md"]
+        assert [
+            self.plain(m.key.name, self.other_ns) for m in self.backend.list(self.other_ns).items
+        ] == ["same.md"]
         assert self.backend.stat(self.key("only-first.md", self.other_ns)) is None
         self.backend.delete(self.key("same.md"))
         assert self.backend.read(self.key("same.md", self.other_ns)) == b"in-second"
@@ -540,7 +562,7 @@ class BackendConformanceTests:
     def test_changes_reports_puts_and_deletes_since_a_cursor(self) -> None:
         self._seed(["keep.md", "edit.md", "gone.md"])
         baseline = b.changes(self.backend, self.ns)
-        assert [(c.kind, c.key.name) for c in baseline.changes] == [
+        assert [(c.kind, self.plain(c.key.name)) for c in baseline.changes] == [
             ("put", "edit.md"),
             ("put", "gone.md"),
             ("put", "keep.md"),
@@ -549,12 +571,12 @@ class BackendConformanceTests:
         self.backend.put(self.key("new.md"), b"new")
         self.backend.delete(self.key("gone.md"))
         later = b.changes(self.backend, self.ns, baseline.cursor)
-        assert [(c.kind, c.key.name) for c in later.changes] == [
+        assert [(c.kind, self.plain(c.key.name)) for c in later.changes] == [
             ("put", "edit.md"),
             ("delete", "gone.md"),
             ("put", "new.md"),
         ]
-        versions = {c.key.name: c.version for c in later.changes}
+        versions = {self.plain(c.key.name): c.version for c in later.changes}
         assert versions["edit.md"] == self.backend.stat(self.key("edit.md")).version  # type: ignore[union-attr]
         assert versions["gone.md"] is None
         quiet = b.changes(self.backend, self.ns, later.cursor)
@@ -569,13 +591,13 @@ class BackendConformanceTests:
     def test_changes_honors_prefix_and_namespace(self) -> None:
         self._seed(["a/1", "b/1"])
         self._seed(["a/9"], self.other_ns)
-        baseline = b.changes(self.backend, self.ns, prefix="a/")
-        assert [c.key.name for c in baseline.changes] == ["a/1"]
+        baseline = b.changes(self.backend, self.ns, prefix=self.prefix("a/"))
+        assert [self.plain(c.key.name) for c in baseline.changes] == ["a/1"]
         self.backend.put(self.key("a/2"), b"x")
         self.backend.put(self.key("b/2"), b"x")
         self.backend.put(self.key("a/8", self.other_ns), b"x")
-        later = b.changes(self.backend, self.ns, baseline.cursor, prefix="a/")
-        assert [c.key.name for c in later.changes] == ["a/2"]
+        later = b.changes(self.backend, self.ns, baseline.cursor, prefix=self.prefix("a/"))
+        assert [self.plain(c.key.name) for c in later.changes] == ["a/2"]
 
     def test_changes_rejects_a_foreign_cursor(self) -> None:
         with _raises(b.InvalidCursorError):

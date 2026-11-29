@@ -326,3 +326,15 @@ def test_helpers_reject_nonsense_arguments() -> None:
         b.append(backend, k("a"), "text")  # type: ignore[arg-type]
     with pytest.raises(NotFoundError):
         b.move(RequiredOnly(backend), k("missing"), k("dst"))
+
+
+def test_lease_expiry_reads_the_shared_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from athenaeum import clock
+
+    assert abs(clock.now_epoch() - __import__("time").time()) < 5
+    monkeypatch.setattr(b, "now_epoch", lambda: 1000.0)
+    backend = RequiredOnly(MemoryBackend())
+    lease = b.acquire_lease(backend, k("lease"), "me", 30)
+    assert lease.expires == 1030.0
+    assert b.renew_lease(backend, lease, 10).expires == 1010.0
+    b.fenced_put(backend, lease, k("guarded"), b"x")

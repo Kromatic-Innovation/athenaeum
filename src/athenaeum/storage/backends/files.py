@@ -4,25 +4,43 @@
 One :class:`FilesBackend` is one *location*: a root directory on disk. A
 :class:`NamespaceLayout` map says where each namespace lives under the root and
 which names belong to it. :data:`KNOWLEDGE_ROOT_LAYOUT` reproduces, byte for
-byte, the directories today's code writes under a knowledge directory:
+byte, the paths today's code writes under a knowledge directory. Every file the
+current code writes there belongs to exactly one namespace:
 
-===========  ==========================  =====================================
-namespace    directory under the root    names it holds
-===========  ==========================  =====================================
-pages        ``wiki``                    any name with no ``_``-prefixed segment
-queue        ``wiki``                    ``_*.md`` sidecars (the pending queues)
-ledgers      ``wiki``                    ``_*.jsonl``
-state        ``wiki``                    ``_*.json``
-quarantine   ``wiki/_quarantine``        everything under it
-raw          ``raw``                     everything under it
-config       the root itself             ``athenaeum.yaml``
-===========  ==========================  =====================================
+===========  =====================================================================
+namespace    what it holds (path under the knowledge root)
+===========  =====================================================================
+pages        ``wiki/**/*.md`` with no ``_``- or ``.``-prefixed segment
+queue        ``wiki/_pending_questions[_archive].md``, ``wiki/_pending_merges[_archive].md``,
+             ``wiki/_deferred_work.md`` and any other ``wiki/_*.md`` not listed below
+ledgers      ``wiki/_*.jsonl`` (append-only records), everything under
+             ``wiki/_verdicts/``, ``wiki/_transcript_receipts/`` and
+             ``wiki/_witness_anchors/`` (including the ``.ots``/``.tsr`` proof files, which
+             are immutable evidence kept beside the anchors they prove), and
+             ``_store_reviews/`` and ``_store_decisions/`` at the root
+state        engine-written derived files: ``wiki/_*.json``, ``wiki/_index.md``,
+             ``wiki/_retired_names.yaml``, ``wiki/_fold_evidence/``, and at the root
+             ``registry.json`` and ``compiled-exempt.json``
+config       operator-owned policy: ``athenaeum.yaml``, ``authority-manifest.yaml``,
+             ``writer-registry.yaml``, ``rules/``, ``templates/``, ``wiki/_schema/``
+             (shape rules, entity templates, type guidance), ``wiki/_store/``
+             (store declarations and review criteria) and ``wiki/_pii-allowlist.yml``;
+             names are root-relative, so these read ``wiki/_schema/...``
+quarantine   ``wiki/_quarantine/**`` (names relative to that directory) and the
+             rejected-page directories ``wiki/_type_rejected/``,
+             ``wiki/_field_constraint_rejected/`` and ``wiki/_store_link_rejected/``
+             (names relative to ``wiki``, so they read ``_type_rejected/...``)
+raw          ``raw/**``
+===========  =====================================================================
 
-Several namespaces share ``wiki``, so each one filters by name: ``list`` never
-returns another namespace's objects and ``put`` refuses a name that belongs
-elsewhere. :data:`SURFACE_LAYOUT` is the layout of a location that is one
-surface root (a configured surface, or ``excluded``): ``pages`` is every file
-under it.
+Machine-local data (the cache directory, the spend ledger, the erasure key) and
+the operator-named preserved-log directory are not in this layout. A file under
+``wiki/`` that no rule claims (for example ``wiki/_notes.txt``) is not
+addressable; nothing in the current code writes one.
+
+A namespace's rule is applied to the *logical* name, with a trailing emulated
+append segment (``/<12 digits>``) removed, so emulated appends work wherever the
+object they belong to is accepted.
 
 Durability: a write goes to a temp file in the target's directory, is
 ``fsync``-ed, renamed over the target, and the directory is ``fsync``-ed. A
@@ -32,13 +50,15 @@ target's parent directory, so two writers (threads or processes) cannot both
 pass the version check; no lock file appears on disk. A writer that bypasses
 this backend (a plain ``write_text``) is not serialized.
 
-Version token: ``mtime_ns:size:inode``, plus a content hash for namespaces
-declared hand-edited (a person can save a file without changing its size or
-inode, and a restored backup can repeat an mtime).
+Version token: ``mtime_ns:size:inode:<content hash>``. The hash is in every
+namespace's version, so an inode reused with the same size and a coarse mtime
+cannot make a stale compare-and-swap succeed. The cost is that ``stat``, ``list``
+and a CAS read each file they describe.
 
-Permissions: a sensitive location writes files ``0600`` and directories
-``0700``; otherwise a new file is ``0644`` and a rewrite keeps the existing
-file's mode.
+Permissions: the same as today's. A new file is created ``0600`` with the umask
+applied (``NamespaceLayout.mode`` says otherwise per namespace); a rewrite keeps
+the existing file's mode; a sensitive location always writes ``0600`` files and
+``0700`` directories. Native ``append`` creates files with the same mode.
 
 Symlinks: a symlink to a file is listed only when its target resolves inside
 the location; any other symlink is left out of the listing and reported in
@@ -53,9 +73,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import re
 import stat as stat_mod
-import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -79,6 +99,7 @@ from athenaeum.storage.backend import (
     check_delete_expect,
     check_limit,
     check_put_expect,
+    logical_name,
     page_names,
 )
 
@@ -86,11 +107,16 @@ __all__ = [
     "DEFAULT_HAND_EDITED",
     "FilesBackend",
     "KNOWLEDGE_ROOT_LAYOUT",
+    "Mount",
     "NamespaceLayout",
     "SURFACE_LAYOUT",
+    "wiki_class",
 ]
 
-_TEMP_RE = re.compile(r"^\..+\.[a-z0-9_]{8}\.tmp$")
+#: A leftover temp file, from this backend (``.<name>.<8 chars>.tmp``) or from
+#: ``atomic_write_text`` (``<name>.<8 chars>.tmp``).
+_TEMP_RE = re.compile(r"^.+\.[a-z0-9_]{8}\.tmp$")
+_TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 _CHUNK = 65536
 
 #: ``list`` is shadowed by the ``list`` method inside the class body.
@@ -109,8 +135,64 @@ def _lock_fd(fd: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Layout
+# Which namespace owns a name under wiki/
 # ---------------------------------------------------------------------------
+
+_CONFIG_DIRS = frozenset({"_schema", "_store"})
+_CONFIG_FILES = frozenset({"_pii-allowlist.yml", "_pii-allowlist.yaml"})
+_LEDGER_DIRS = frozenset({"_verdicts", "_transcript_receipts", "_witness_anchors"})
+_ROOT_LEDGER_DIRS = frozenset({"_store_reviews", "_store_decisions"})
+_ROOT_STATE_FILES = frozenset({"registry.json", "compiled-exempt.json"})
+_STATE_DIRS = frozenset({"_fold_evidence"})
+_STATE_FILES = frozenset({"_index.md", "_retired_names.yaml"})
+_REJECTED_DIRS = frozenset({"_type_rejected", "_field_constraint_rejected", "_store_link_rejected"})
+_QUEUE_FILES = frozenset(
+    {
+        "_pending_questions.md",
+        "_pending_questions_archive.md",
+        "_pending_merges.md",
+        "_pending_merges_archive.md",
+        "_deferred_work.md",
+    }
+)
+
+
+def wiki_class(name: str) -> str | None:
+    """The namespace that owns a ``wiki/``-relative *name*, or ``None``.
+
+    The single classifier behind the ``pages``, ``queue``, ``ledgers``,
+    ``state``, ``config`` (``wiki/`` part) and ``quarantine`` (rejected pages)
+    rules, so a name has exactly one owner by construction. Explicit names and
+    directories come first; the extension decides only for an engine file no
+    rule names.
+    """
+    segments = name.split("/")
+    first = segments[0]
+    if not first.startswith("_"):
+        if any(s.startswith(("_", ".")) for s in segments) or not name.endswith(".md"):
+            return None
+        return "pages"
+    if first in _ROOT_LEDGER_DIRS:
+        return None  # a knowledge-root directory, never under wiki/
+    if first == "_quarantine" or first in _REJECTED_DIRS:
+        return "quarantine"
+    if first in _CONFIG_DIRS or name in _CONFIG_FILES:
+        return "config"
+    if first in _LEDGER_DIRS:
+        return "ledgers"
+    if first in _STATE_DIRS or name in _STATE_FILES:
+        return "state"
+    if name in _QUEUE_FILES:
+        return "queue"
+    if name.endswith(".jsonl"):
+        return "ledgers"
+    if name.endswith(".json"):
+        return "state"
+    if name.endswith(".md"):
+        return "queue"
+    if name.endswith((".yml", ".yaml")):
+        return "config"
+    return None
 
 
 def _accepts_all(name: str) -> bool:
@@ -121,75 +203,143 @@ def _descend_all(directory: str) -> bool:
     return True
 
 
-def _is_page(name: str) -> bool:
-    # The one segment rule of the wiki scan (models.underscore_segment_excluded).
-    return not any(segment.startswith("_") for segment in name.split("/"))
-
-
-def _descend_page_dir(directory: str) -> bool:
-    return not any(segment.startswith("_") for segment in directory.split("/"))
-
-
-def _in_quarantine(name: str) -> bool:
-    return name.split("/", 1)[0] == "_quarantine"
-
-
-def _underscored_with(suffix: str) -> Callable[[str], bool]:
+def _logical(rule: Callable[[str], bool]) -> Callable[[str], bool]:
     def accepts(name: str) -> bool:
-        return (
-            name.split("/", 1)[0].startswith("_")
-            and not _in_quarantine(name)
-            and name.endswith(suffix)
-        )
+        return rule(logical_name(name))
 
     return accepts
 
 
-def _descend_system_dir(directory: str) -> bool:
-    top = directory.split("/", 1)[0]
-    return top.startswith("_") and top != "_quarantine"
+def _wiki(owner: str) -> Callable[[str], bool]:
+    return _logical(lambda name: wiki_class(name) == owner)
 
 
-def _is_config(name: str) -> bool:
-    return name == "athenaeum.yaml"
+def _quarantine_primary(name: str) -> bool:
+    return logical_name(name).split("/", 1)[0] not in _REJECTED_DIRS
 
 
-def _descend_none(directory: str) -> bool:
-    return False
+def _descend_non_hidden(directory: str) -> bool:
+    return not any(s.startswith(("_", ".")) for s in directory.split("/"))
+
+
+def _descend_underscored(directory: str) -> bool:
+    return directory.split("/", 1)[0].startswith("_")
+
+
+def _config_root(name: str) -> bool:
+    logical = logical_name(name)
+    return logical in _ROOT_CONFIG_FILES or (
+        "/" in logical and logical.split("/", 1)[0] in _ROOT_CONFIG_DIRS
+    )
+
+
+def _config_wiki(name: str) -> bool:
+    logical = logical_name(name)
+    return logical.startswith("wiki/") and wiki_class(logical[len("wiki/") :]) == "config"
+
+
+def _root_named(*names: str) -> Callable[[str], bool]:
+    wanted = frozenset(names)
+    return _logical(lambda name: name in wanted)
+
+
+def _root_dirs(*dirs: str) -> Callable[[str], bool]:
+    wanted = frozenset(dirs)
+    return _logical(lambda name: name.split("/", 1)[0] in wanted and "/" in name)
+
+
+_ROOT_CONFIG_FILES = frozenset(
+    {"athenaeum.yaml", "authority-manifest.yaml", "writer-registry.yaml"}
+)
+_ROOT_CONFIG_DIRS = frozenset({"rules", "templates"})
+
+
+@dataclass(frozen=True)
+class Mount:
+    """One directory a namespace's names live in.
+
+    ``directory`` is relative to the location root. ``accepts(name)`` takes the
+    full namespace name; ``strip`` is the leading part of a name that is not
+    part of the path under ``directory`` (``wiki/`` for a config name that
+    reads ``wiki/_schema/x``). ``descends(dir)`` takes a mount-relative
+    directory and only prunes a listing's walk: names are filtered by
+    ``accepts`` either way.
+    """
+
+    directory: str
+    accepts: Callable[[str], bool] = _accepts_all
+    descends: Callable[[str], bool] = _descend_all
+    strip: str = ""
 
 
 @dataclass(frozen=True)
 class NamespaceLayout:
     """Where one namespace lives and which names belong to it.
 
-    ``directory`` is relative to the location root (``""`` is the root).
-    ``accepts(name)`` says whether a namespace-relative name belongs here;
-    ``descends(dir)`` says whether a listing needs to walk into a
-    namespace-relative directory at all (a pure optimization: names are
-    filtered by ``accepts`` either way).
+    The primary mount is ``directory`` / ``accepts`` / ``descends``; ``mounts``
+    adds more directories the namespace spans. ``mode`` is the permission of a
+    file this namespace creates (before the umask), ``0o600`` as today.
     """
 
     directory: str
     accepts: Callable[[str], bool] = _accepts_all
     descends: Callable[[str], bool] = _descend_all
+    mode: int = 0o600
+    mounts: tuple[Mount, ...] = ()
+
+    @property
+    def all_mounts(self) -> tuple[Mount, ...]:
+        return (Mount(self.directory, self.accepts, self.descends), *self.mounts)
+
+
+def _rejected_page(name: str) -> bool:
+    return logical_name(name).split("/", 1)[0] in _REJECTED_DIRS
+
+
+def _descend_rejected(directory: str) -> bool:
+    return directory.split("/", 1)[0] in _REJECTED_DIRS
 
 
 #: Today's layout under a knowledge directory (see the module docstring).
 KNOWLEDGE_ROOT_LAYOUT: Mapping[str, NamespaceLayout] = {
-    "pages": NamespaceLayout("wiki", _is_page, _descend_page_dir),
-    "queue": NamespaceLayout("wiki", _underscored_with(".md"), _descend_system_dir),
-    "ledgers": NamespaceLayout("wiki", _underscored_with(".jsonl"), _descend_system_dir),
-    "state": NamespaceLayout("wiki", _underscored_with(".json"), _descend_system_dir),
-    "quarantine": NamespaceLayout("wiki/_quarantine"),
+    "pages": NamespaceLayout("wiki", _wiki("pages"), _descend_non_hidden),
+    "queue": NamespaceLayout("wiki", _wiki("queue"), _descend_underscored),
+    "ledgers": NamespaceLayout(
+        "wiki",
+        _wiki("ledgers"),
+        _descend_underscored,
+        mounts=(Mount("", _root_dirs(*_ROOT_LEDGER_DIRS)),),
+    ),
+    "state": NamespaceLayout(
+        "wiki",
+        _wiki("state"),
+        _descend_underscored,
+        mounts=(
+            Mount(
+                "",
+                _root_named(*_ROOT_STATE_FILES),
+                lambda d: d in _ROOT_STATE_FILES,
+            ),
+        ),
+    ),
+    "config": NamespaceLayout(
+        "",
+        _config_root,
+        lambda d: d.split("/", 1)[0] in _ROOT_CONFIG_DIRS or d in _ROOT_CONFIG_FILES,
+        mounts=(Mount("wiki", _config_wiki, _descend_underscored, strip="wiki/"),),
+    ),
+    "quarantine": NamespaceLayout(
+        "wiki/_quarantine",
+        _quarantine_primary,
+        mounts=(Mount("wiki", _rejected_page, _descend_rejected),),
+    ),
     "raw": NamespaceLayout("raw"),
-    "config": NamespaceLayout("", _is_config, _descend_none),
 }
 
 #: The layout of a location that is a single surface root.
 SURFACE_LAYOUT: Mapping[str, NamespaceLayout] = {"pages": NamespaceLayout("")}
 
-#: Namespaces whose files a person edits by hand, so their version includes a
-#: content hash.
+#: Accepted and ignored: every namespace's version carries a content hash now.
 DEFAULT_HAND_EDITED: frozenset[str] = frozenset({"pages", "queue", "config"})
 
 
@@ -216,7 +366,7 @@ class FilesBackend:
         self._root = os.fspath(root)
         self._layout = dict(layout)
         self._sensitive = sensitive
-        self._hand_edited = frozenset(hand_edited)
+        del hand_edited  # versions hash every namespace's content
         self.capabilities = Capabilities(read_many=True, read_stream=True, append=True, move=True)
 
     # -- addressing -------------------------------------------------------
@@ -233,11 +383,9 @@ class FilesBackend:
                 f"unknown namespace {namespace!r}; this location has {sorted(self._layout)}"
             ) from None
 
-    def _base(self, layout: NamespaceLayout) -> str:
+    def _mount_dir(self, mount: Mount) -> str:
         return (
-            os.path.join(self._root, *layout.directory.split("/"))
-            if layout.directory
-            else self._root
+            os.path.join(self._root, *mount.directory.split("/")) if mount.directory else self._root
         )
 
     def _inside(self, path: str) -> bool:
@@ -245,37 +393,41 @@ class FilesBackend:
         real = os.path.realpath(path)
         return real == root or real.startswith(root + os.sep)
 
-    def _path(self, key: Key) -> str:
+    def _locate(self, key: Key) -> tuple[NamespaceLayout, str]:
         layout = self._layout_for(key.namespace)
-        if not layout.accepts(key.name):
-            raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
-        path = os.path.join(self._base(layout), *key.name.split("/"))
-        if not self._inside(path):
-            raise BackendKeyError(f"{key} resolves outside the location")
-        return path
+        for mount in layout.all_mounts:
+            if mount.accepts(key.name):
+                relative = key.name[len(mount.strip) :]
+                path = os.path.join(self._mount_dir(mount), *relative.split("/"))
+                if not self._inside(path):
+                    raise BackendKeyError(f"{key} resolves outside the location")
+                return layout, path
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    def _path(self, key: Key) -> str:
+        return self._locate(key)[1]
 
     # -- version ------------------------------------------------------------
 
-    def _version(self, namespace: str, st: os.stat_result, data: bytes | None, path: str) -> str:
-        version = f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
-        if namespace in self._hand_edited:
-            if data is None:
-                try:
-                    with open(path, "rb") as fh:
-                        data = fh.read()
-                except OSError:
-                    data = b""
-            version += ":" + hashlib.sha256(data).hexdigest()[:32]
-        return version
+    @staticmethod
+    def _version(st: os.stat_result, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()[:32]
+        return f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{digest}"
 
-    def _current_version(self, namespace: str, path: str) -> str | None:
+    def _read_state(self, path: str) -> tuple[os.stat_result, bytes] | None:
+        """``(stat, bytes)`` of a regular file, ``None`` when there is none."""
         try:
-            st = os.stat(path)
-        except (FileNotFoundError, NotADirectoryError):
+            with open(path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    return None
+                return st, fh.read()
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return None
-        if not stat_mod.S_ISREG(st.st_mode):
-            return None
-        return self._version(namespace, st, None, path)
+
+    def _current_version(self, path: str) -> str | None:
+        state = self._read_state(path)
+        return None if state is None else self._version(*state)
 
     # -- directory helpers ------------------------------------------------------
 
@@ -315,16 +467,13 @@ class FilesBackend:
             raise NotFoundError(f"{key} does not exist") from None
 
     def stat(self, key: Key) -> Meta | None:
-        path = self._path(key)
-        try:
-            st = os.stat(path)
-        except (FileNotFoundError, NotADirectoryError):
+        state = self._read_state(self._path(key))
+        if state is None:
             return None
-        if not stat_mod.S_ISREG(st.st_mode):
-            return None
+        st, data = state
         return Meta(
             key=key,
-            version=self._version(key.namespace, st, None, path),
+            version=self._version(st, data),
             size=st.st_size,
             modified=_utc(st.st_mtime),
         )
@@ -334,9 +483,10 @@ class FilesBackend:
     ) -> Page:
         check_limit(limit)
         layout = self._layout_for(namespace)
-        base = self._base(layout)
-        skipped: list[str] = []
-        names = [name for name, _ in self._walk(layout, base, prefix, skipped)]
+        skipped: _Names = []
+        names: _Names = []
+        for mount in layout.all_mounts:
+            names.extend(name for name, _ in self._walk(mount, prefix, skipped))
         page, nxt = page_names(names, prefix, after, limit)
         items: list[Meta] = []
         for name in page:
@@ -349,10 +499,16 @@ class FilesBackend:
             skipped=tuple(s for s in sorted(skipped) if s.startswith(prefix)),
         )
 
-    def _walk(
-        self, layout: NamespaceLayout, base: str, prefix: str, skipped: _Names
-    ) -> Iterator[tuple[str, str]]:
-        stack = [prefix.rpartition("/")[0]]
+    def _walk(self, mount: Mount, prefix: str, skipped: _Names) -> Iterator[tuple[str, str]]:
+        strip = mount.strip
+        if prefix.startswith(strip):
+            relative_prefix = prefix[len(strip) :]
+        elif strip.startswith(prefix):
+            relative_prefix = ""
+        else:
+            return
+        base = self._mount_dir(mount)
+        stack = [relative_prefix.rpartition("/")[0]]
         while stack:
             rel_dir = stack.pop()
             directory = os.path.join(base, *rel_dir.split("/")) if rel_dir else base
@@ -361,11 +517,12 @@ class FilesBackend:
             except (FileNotFoundError, NotADirectoryError):
                 continue
             for entry in entries:
-                name = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                relative = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                name = strip + relative
                 if entry.name == ".git" or _TEMP_RE.match(entry.name):
                     continue
                 if entry.is_symlink():
-                    if not layout.accepts(name):
+                    if not mount.accepts(name):
                         continue
                     if not self._inside(entry.path):
                         skipped.append(name)
@@ -374,37 +531,43 @@ class FilesBackend:
                     else:
                         skipped.append(name)
                 elif entry.is_dir(follow_symlinks=False):
-                    if layout.descends(name):
-                        stack.append(name)
-                elif entry.is_file(follow_symlinks=False) and layout.accepts(name):
+                    if mount.descends(relative):
+                        stack.append(relative)
+                elif entry.is_file(follow_symlinks=False) and mount.accepts(name):
                     yield name, entry.path
 
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
         check_put_expect(expect)
         payload = check_data(data)
-        path = self._path(key)
+        layout, path = self._locate(key)
         parent = os.path.dirname(path)
         self._makedirs(parent)
         with self._locked(parent):
-            current = self._current_version(key.namespace, path)
+            current = self._current_version(path)
             if expect is None and current is not None:
                 raise ConflictError(f"put({key}, expect=None) refused: object already exists")
             if isinstance(expect, str) and current != expect:
                 raise ConflictError(
                     f"put({key}, expect={expect!r}) refused: current is {current!r}"
                 )
-            mode = self._file_mode(path)
-            fd, tmp = tempfile.mkstemp(
-                prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=parent
+            existing_mode = self._existing_mode(path)
+            tmp = self._temp_path(parent, os.path.basename(path))
+            fd = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600 if self._sensitive else layout.mode,
             )
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(payload)
                     fh.flush()
                     os.fsync(fh.fileno())
-                    os.fchmod(fh.fileno(), mode)
+                    if self._sensitive:
+                        os.fchmod(fh.fileno(), 0o600)
+                    elif existing_mode is not None:
+                        os.fchmod(fh.fileno(), existing_mode)
                     st = os.fstat(fh.fileno())
-                version = self._version(key.namespace, st, payload, path)
+                version = self._version(st, payload)
                 _replace(tmp, path)
             except BaseException:
                 try:
@@ -415,13 +578,17 @@ class FilesBackend:
             _fsync_dir(parent)
             return version
 
-    def _file_mode(self, path: str) -> int:
-        if self._sensitive:
-            return 0o600
+    @staticmethod
+    def _temp_path(parent: str, basename: str) -> str:
+        suffix = "".join(random.choices(_TEMP_CHARS, k=8))
+        return os.path.join(parent, f".{basename}.{suffix}.tmp")
+
+    @staticmethod
+    def _existing_mode(path: str) -> int | None:
         try:
             return stat_mod.S_IMODE(os.stat(path).st_mode)
         except FileNotFoundError:
-            return 0o644
+            return None
 
     def delete(self, key: Key, *, expect: str | object = ANY) -> bool:
         check_delete_expect(expect)
@@ -432,7 +599,7 @@ class FilesBackend:
                 raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
             return False
         with self._locked(parent):
-            current = self._current_version(key.namespace, path)
+            current = self._current_version(path)
             if current is None:
                 if isinstance(expect, str):
                     raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
@@ -475,12 +642,14 @@ class FilesBackend:
 
     def append(self, key: Key, data: bytes) -> None:
         payload = check_data(data)
-        path = self._path(key)
+        layout, path = self._locate(key)
         parent = os.path.dirname(path)
         self._makedirs(parent)
         existed = os.path.exists(path)
         fd = os.open(
-            path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600 if self._sensitive else 0o644
+            path,
+            os.O_APPEND | os.O_CREAT | os.O_WRONLY,
+            0o600 if self._sensitive else layout.mode,
         )
         try:
             view = memoryview(payload)
@@ -500,7 +669,7 @@ class FilesBackend:
         src_parent = os.path.dirname(src_path)
         self._makedirs(dst_parent)
         with self._locked_pair(src_parent, dst_parent):
-            if self._current_version(dst.namespace, dst_path) is not None:
+            if self._current_version(dst_path) is not None:
                 raise ConflictError(f"move destination {dst} already exists")
             if not os.path.isfile(src_path):
                 raise NotFoundError(f"move source {src} does not exist")

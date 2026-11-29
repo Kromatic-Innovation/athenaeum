@@ -48,3 +48,10 @@ def now_iso(when: datetime | None = None) -> str:
     else:
         dt = dt.astimezone(timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def now_epoch() -> float:
+    """The current time as seconds since the Unix epoch (UTC), with sub-second
+    precision: the clock for expiries that :func:`now_iso`'s second precision
+    cannot express (athenaeum#3234)."""
+    return datetime.now(timezone.utc).timestamp()

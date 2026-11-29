@@ -31,7 +31,21 @@ class TestMemoryBackendEmulated(TestMemoryBackend):
         return RequiredOnly(super().make_backend())
 
 
-class TestFilesBackend(BackendConformanceTests):
+#: Names each files-backend namespace accepts, as ``(prefix, suffix)``.
+FILES_VOCAB = {
+    "pages": ("", ".md"),
+    "queue": ("_q/", ".md"),
+    "ledgers": ("_verdicts/", ""),
+    "state": ("_fold_evidence/", ""),
+    "config": ("wiki/_schema/", ""),
+    "quarantine": ("", ""),
+    "raw": ("", ""),
+}
+
+
+class _FilesBase(BackendConformanceTests):
+    vocab = FILES_VOCAB
+
     def make_backend(self) -> Backend:
         self._tmp = tempfile.TemporaryDirectory()
         return FilesBackend(Path(self._tmp.name) / "knowledge", KNOWLEDGE_ROOT_LAYOUT)
@@ -40,9 +54,49 @@ class TestFilesBackend(BackendConformanceTests):
         self._tmp.cleanup()
 
 
-class TestFilesBackendEmulated(TestFilesBackend):
+class _EmulatedMixin:
     def make_backend(self) -> Backend:
-        return RequiredOnly(super().make_backend())
+        return RequiredOnly(super().make_backend())  # type: ignore[misc]
+
+
+class TestFilesPagesRaw(_FilesBase):
+    namespaces = ("pages", "raw")
+
+
+class TestFilesPagesRawEmulated(_EmulatedMixin, TestFilesPagesRaw):
+    pass
+
+
+class TestFilesQueueLedgers(_FilesBase):
+    namespaces = ("queue", "ledgers")
+
+
+class TestFilesQueueLedgersEmulated(_EmulatedMixin, TestFilesQueueLedgers):
+    pass
+
+
+class TestFilesStateConfig(_FilesBase):
+    namespaces = ("state", "config")
+
+
+class TestFilesStateConfigEmulated(_EmulatedMixin, TestFilesStateConfig):
+    pass
+
+
+class TestFilesQuarantineState(_FilesBase):
+    namespaces = ("quarantine", "state")
+
+
+class TestFilesQuarantineStateEmulated(_EmulatedMixin, TestFilesQuarantineState):
+    pass
+
+
+class TestFilesRawLedgers(_FilesBase):
+    namespaces = ("raw", "ledgers")
+
+
+class TestFilesRawLedgersEmulated(_EmulatedMixin, TestFilesRawLedgers):
+    pass
 
 
 class TestDualFake(BackendConformanceTests):

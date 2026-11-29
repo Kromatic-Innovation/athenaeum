@@ -11,6 +11,7 @@ may move a file: the layout changes only with athenaeum#3227.
 from __future__ import annotations
 
 import json
+import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -267,3 +268,226 @@ def test_an_unknown_namespace_is_refused(backend: FilesBackend) -> None:
         backend.put(Key("nonesuch", "x"), b"x")
     with pytest.raises(BackendKeyError):
         backend.list("nonesuch")
+
+
+# -- the whole inventory -------------------------------------------------------------------
+#
+# Every file the current code writes under a knowledge root, from the constants
+# that name it, each pinned to one namespace, one key and one path.
+
+
+def _inventory() -> list[tuple[str, str, str]]:
+    """``(namespace, key name, path under the knowledge root)`` for each file."""
+    from athenaeum import (
+        calibration,
+        compiled_exempt,
+        corrections,
+        decisions,
+        drops,
+        erasure,
+        field_constraints,
+        librarian,
+        page_recompile_apply,
+        pii,
+        raise_ledger,
+        receipt_sealers,
+        relevance_policy,
+        store_access,
+        store_decisions,
+        store_links,
+        store_reviews,
+        subject_population,
+        tiers,
+        transcript_receipts,
+        verdict_effects,
+        verdicts,
+        wiki_write_guard,
+        witness_anchor,
+    )
+    from athenaeum import stuck_ledger as stuck
+
+    wiki = "wiki"
+    rows: list[tuple[str, str, str]] = []
+
+    def add(namespace: str, name: str, path: str) -> None:
+        rows.append((namespace, name, path))
+
+    def under_wiki(namespace: str, name: str) -> None:
+        add(namespace, name, f"{wiki}/{name}")
+
+    under_wiki("pages", "people/ada.md")
+    under_wiki("pages", "concepts/deep/nest.md")
+    for name in (
+        "_pending_questions.md",
+        "_pending_questions_archive.md",
+        "_pending_merges.md",
+        "_pending_merges_archive.md",
+        librarian.DEFERRED_MANIFEST_NAME,
+    ):
+        under_wiki("queue", name)
+    for name in (
+        "_index.md",
+        tiers._RETIRED_NAMES_FILENAME,
+        stuck.STUCK_MANIFEST_NAME,
+        stuck.NEVER_INGEST_HOLDOUT_MANIFEST_NAME,
+        verdicts.EPOCH_REGISTRY_FILENAME,
+        corrections.PARKED_CORRECTIONS_FILENAME,
+        subject_population.SUBJECT_REGISTRY_FILENAME,
+        librarian.QUARANTINE_CANDIDATE_MANIFEST_NAME,
+        page_recompile_apply.JOURNAL_FILENAME,
+        f"{verdict_effects.FOLD_EVIDENCE_DIRNAME}/pair-key.md",
+    ):
+        under_wiki("state", name)
+    ledger_files = [
+        QUARANTINE_LEDGER_FILENAME,
+        "_merge_provenance.jsonl",
+        "_pending_retractions.jsonl",
+        calibration.CALIBRATION_LEDGER_FILENAME,
+        "_reasoning_tier_decisions.jsonl",
+        "_axiom_governance.jsonl",
+        "_corrections_applied.jsonl",
+        "_note_corrections_applied.jsonl",
+        "_shape_rules_applied.jsonl",
+        "_shape_rule_dispositions.jsonl",
+        "_rule_proposals.jsonl",
+        erasure.REDACTION_LEDGER_FILENAME,
+        raise_ledger.RAISE_LEDGER_FILENAME,
+        drops.DROP_LEDGER_FILENAME,
+        decisions.MIGRATED_QUEUE_FILENAME,
+        "_page_recompiles.jsonl",
+        "_store_link_rejected.jsonl",
+        "_verdicts_history.jsonl",
+        "_attribution_log.jsonl",
+        "_auto_apply_proposals.jsonl",
+    ]
+    for name in ledger_files:
+        under_wiki("ledgers", name)
+    seals = receipt_sealers.SEALS_DIRNAME
+    receipts = transcript_receipts.RECEIPTS_DIRNAME
+    anchors = witness_anchor.WITNESS_ANCHORS_DIRNAME
+    for name in (
+        f"{verdicts.LEDGER_DIRNAME}/2026-11.jsonl",
+        f"{receipts}/2026-11.jsonl",
+        f"{receipts}/{seals}/2026-11.jsonl",
+        f"{receipts}/{seals}/{receipt_sealers.ANCHORS_DIRNAME}/2026-11.jsonl",
+        f"{anchors}/2026-11.jsonl",
+        f"{anchors}/{witness_anchor.WITNESS_ANCHOR_PROOFS_DIRNAME}/abc123.ots",
+    ):
+        under_wiki("ledgers", name)
+    add("ledgers", f"{store_reviews.REVIEW_STATE_DIRNAME}/s1.jsonl", "_store_reviews/s1.jsonl")
+    add("ledgers", f"{store_decisions.QUEUE_DIRNAME}/s1.jsonl", "_store_decisions/s1.jsonl")
+    add("state", "registry.json", "registry.json")
+    add("state", compiled_exempt.COMPILED_EXEMPT_FILENAME, compiled_exempt.COMPILED_EXEMPT_FILENAME)
+    for name in (
+        "athenaeum.yaml",
+        "authority-manifest.yaml",
+        "writer-registry.yaml",
+        "rules/shape.yaml",
+        "templates/_entity-template.md",
+    ):
+        add("config", name, name)
+    for name in (
+        "_schema/_entity-template.md",
+        "_schema/_entity-template-person.md",
+        "_schema/_type-guidance-person.md",
+        f"_schema/{field_constraints.FIELD_CONSTRAINTS_FILENAME}",
+        f"_schema/{relevance_policy.POLICY_FILENAME}",
+        store_access.DECLARATION_RELPATH,
+        "_store/reviews/audit.md",
+        pii.PII_ALLOWLIST_FILENAME,
+    ):
+        add("config", f"wiki/{name}", f"{wiki}/{name}")
+    add("quarantine", "src/f.md", f"{wiki}/{QUARANTINE_DIR_NAME}/src/f.md")
+    for dirname in (
+        wiki_write_guard.TYPE_REJECTED_DIR_NAME,
+        field_constraints.FIELD_CONSTRAINT_REJECTED_DIR_NAME,
+        store_links.STORE_LINK_REJECTED_DIR_NAME,
+    ):
+        add("quarantine", f"{dirname}/rejected.md", f"{wiki}/{dirname}/rejected.md")
+    for name in (
+        "auto-memory/scope/f.md",
+        f"{STORE_RAW_DIRNAME}/s1/note.md",
+        "_resolved_contradictions.jsonl",
+        "_librarian-clusters-1.jsonl",
+        "plain.md",
+    ):
+        add("raw", name, f"raw/{name}")
+    return rows
+
+
+def test_every_inventoried_file_has_exactly_one_namespace_key_and_path(
+    backend: FilesBackend, root: Path
+) -> None:
+    rows = _inventory()
+    assert len({r[2] for r in rows}) == len(rows), "inventory lists a path twice"
+    for _, _, rel in rows:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(rel.encode())
+
+    expected: dict[str, dict[str, str]] = {}
+    for namespace, name, rel in rows:
+        expected.setdefault(namespace, {})[name] = rel
+    listed_total = 0
+    for namespace in KNOWLEDGE_ROOT_LAYOUT:
+        listed = {m.key.name for m in backend.list(namespace, limit=10_000).items}
+        listed_total += len(listed)
+        assert listed == set(expected.get(namespace, {})), namespace
+        for name, rel in expected.get(namespace, {}).items():
+            assert backend.read(Key(namespace, name)) == rel.encode(), (namespace, name)
+
+    # Every file on disk is listed by exactly one namespace.
+    on_disk = [p for p in root.rglob("*") if p.is_file()]
+    assert listed_total == len(on_disk) == len(rows)
+
+
+def test_a_put_through_each_inventoried_key_lands_at_the_inventoried_path(
+    backend: FilesBackend, root: Path
+) -> None:
+    for namespace, name, rel in _inventory():
+        backend.put(Key(namespace, name), b"x")
+        assert (root / rel).read_bytes() == b"x", (namespace, name)
+    assert backend.stat(Key("pages", "people/ada.md")) is not None
+
+
+def test_emulated_append_works_in_every_namespace(root: Path) -> None:
+    from athenaeum.storage.backend import append, read_appended
+    from athenaeum.storage.conformance import RequiredOnly
+
+    emulated = RequiredOnly(FilesBackend(root, KNOWLEDGE_ROOT_LAYOUT))
+    for namespace, name, _ in _inventory():
+        append(emulated, Key(namespace, name), b"a\n")
+        append(emulated, Key(namespace, name), b"b\n")
+        assert read_appended(emulated, Key(namespace, name)) == b"a\nb\n", (namespace, name)
+        names = [m.key.name for m in emulated.list(namespace, limit=10_000).items]
+        assert name + "/000000000001" in names
+
+
+def test_every_underscore_file_name_in_the_source_is_addressable() -> None:
+    """A name literal under ``src`` that looks like a wiki sidecar classifies."""
+    import ast
+
+    from athenaeum.storage.backends.files import wiki_class
+
+    src = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
+    pattern = re.compile(r"^_[A-Za-z0-9_.-]+\.(jsonl|json|md|yaml|yml)$")
+    unclaimed: set[str] = set()
+    for path in src.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if pattern.match(node.value) and wiki_class(node.value) is None:
+                    unclaimed.add(node.value)
+    assert unclaimed == set()
+
+
+def test_rejected_pages_keep_the_names_the_primary_quarantine_has(
+    backend: FilesBackend, root: Path
+) -> None:
+    backend.put(Key("quarantine", "src/f.md"), b"moved")
+    backend.put(Key("quarantine", "_type_rejected/a.md"), b"rejected")
+    assert (root / "wiki/_quarantine/src/f.md").read_bytes() == b"moved"
+    assert (root / "wiki/_type_rejected/a.md").read_bytes() == b"rejected"
+    assert [m.key.name for m in backend.list("quarantine").items] == [
+        "_type_rejected/a.md",
+        "src/f.md",
+    ]

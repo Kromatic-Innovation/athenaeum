@@ -13,6 +13,8 @@ import sys
 import textwrap
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -21,8 +23,8 @@ from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
-    SURFACE_LAYOUT,
     FilesBackend,
+    NamespaceLayout,
 )
 
 REPO_SRC = Path(files_mod.__file__).resolve().parents[3]
@@ -246,37 +248,42 @@ def test_no_lock_file_is_left_in_the_tree(backend: FilesBackend, root: Path) -> 
 # -- versions ----------------------------------------------------------------------------
 
 
-def test_a_version_has_mtime_size_and_inode(backend: FilesBackend, root: Path) -> None:
+def test_a_version_has_mtime_size_inode_and_a_content_hash(
+    backend: FilesBackend, root: Path
+) -> None:
     backend.put(Key("raw", "a.md"), b"abc")
     st = (root / "raw" / "a.md").stat()
     version = backend.stat(Key("raw", "a.md")).version  # type: ignore[union-attr]
-    assert version == f"{st.st_mtime_ns}:3:{st.st_ino}"
+    stamp, digest = version.rsplit(":", 1)
+    assert stamp == f"{st.st_mtime_ns}:3:{st.st_ino}"
+    assert len(digest) == 32
 
 
-def test_a_hand_edited_namespace_adds_a_content_hash(backend: FilesBackend, root: Path) -> None:
-    backend.put(Key("pages", "a.md"), b"abc")
-    backend.put(Key("raw", "a.md"), b"abc")
-    pages_version = backend.stat(Key("pages", "a.md")).version  # type: ignore[union-attr]
-    raw_version = backend.stat(Key("raw", "a.md")).version  # type: ignore[union-attr]
-    assert len(pages_version.split(":")) == 4
-    assert len(raw_version.split(":")) == 3
-
-
-def test_an_in_place_edit_that_keeps_size_mtime_and_inode_changes_a_hand_edited_version(
-    backend: FilesBackend, root: Path
+@pytest.mark.parametrize(
+    ("namespace", "name", "relative"),
+    [
+        ("pages", "a.md", "wiki/a.md"),
+        ("state", "_stuck_files.json", "wiki/_stuck_files.json"),
+        ("ledgers", "_drops.jsonl", "wiki/_drops.jsonl"),
+        ("raw", "a.md", "raw/a.md"),
+        ("quarantine", "src/a.md", "wiki/_quarantine/src/a.md"),
+    ],
+)
+def test_an_in_place_edit_that_keeps_size_mtime_and_inode_changes_every_version(
+    backend: FilesBackend, root: Path, namespace: str, name: str, relative: str
 ) -> None:
-    for ns in ("pages", "raw"):
-        backend.put(Key(ns, "a.md"), b"abc")
-    before = {ns: backend.stat(Key(ns, "a.md")).version for ns in ("pages", "raw")}  # type: ignore[union-attr]
-    for directory in ("wiki", "raw"):
-        path = root / directory / "a.md"
-        st = path.stat()
-        with open(path, "r+b") as fh:
-            fh.write(b"xyz")
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    after = {ns: backend.stat(Key(ns, "a.md")).version for ns in ("pages", "raw")}  # type: ignore[union-attr]
-    assert after["pages"] != before["pages"]
-    assert after["raw"] == before["raw"]
+    """The ABA case: a rewrite that reuses the inode, size and a coarse mtime."""
+    key = Key(namespace, name)
+    version = backend.put(key, b"abc")
+    path = root / relative
+    st = path.stat()
+    with open(path, "r+b") as fh:
+        fh.write(b"xyz")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert backend.stat(key).version != version  # type: ignore[union-attr]
+    with pytest.raises(ConflictError):
+        backend.put(key, b"stale", expect=version)
+    assert path.read_bytes() == b"xyz"
 
 
 def test_a_stale_cas_after_an_in_place_edit_is_refused(backend: FilesBackend, root: Path) -> None:
@@ -297,12 +304,58 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def test_a_new_file_in_an_ordinary_location_is_0644(backend: FilesBackend, root: Path) -> None:
-    backend.put(PAGE, b"x")
-    assert _mode(root / "wiki" / "people" / "ada.md") == 0o644
+@contextmanager
+def _umask(value: int) -> Iterator[None]:
+    old = os.umask(value)
+    try:
+        yield
+    finally:
+        os.umask(old)
 
 
-def test_a_rewrite_keeps_the_existing_mode(backend: FilesBackend, root: Path) -> None:
+@pytest.mark.parametrize(("umask", "expected"), [(0o022, 0o600), (0o077, 0o600), (0o000, 0o600)])
+def test_a_new_file_is_0600_whatever_the_umask(
+    backend: FilesBackend, root: Path, umask: int, expected: int
+) -> None:
+    with _umask(umask):
+        backend.put(PAGE, b"x")
+        backend.append(Key("ledgers", "_drops.jsonl"), b"x\n")
+    assert _mode(root / "wiki" / "people" / "ada.md") == expected
+    assert _mode(root / "wiki" / "_drops.jsonl") == expected
+
+
+@pytest.mark.parametrize(("umask", "expected"), [(0o022, 0o644), (0o077, 0o600), (0o002, 0o664)])
+def test_a_namespace_mode_is_the_creation_mode_and_the_umask_still_applies(
+    root: Path, umask: int, expected: int
+) -> None:
+    layout = {"pages": NamespaceLayout("", mode=0o666)}
+    be = FilesBackend(root, layout)
+    with _umask(umask):
+        be.put(Key("pages", "a.md"), b"x")
+        be.append(Key("pages", "log"), b"x")
+    assert _mode(root / "a.md") == expected & 0o666
+    assert _mode(root / "log") == expected & 0o666
+
+
+def test_the_default_namespace_mode_is_0600() -> None:
+    assert all(layout.mode == 0o600 for layout in KNOWLEDGE_ROOT_LAYOUT.values())
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_a_rewrite_keeps_a_pre_existing_0644_mode(
+    backend: FilesBackend, root: Path, umask: int
+) -> None:
+    path = root / "wiki" / "people" / "ada.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("legacy")
+    path.chmod(0o644)
+    with _umask(umask):
+        backend.put(PAGE, b"y")
+    assert path.read_bytes() == b"y"
+    assert _mode(path) == 0o644
+
+
+def test_a_rewrite_keeps_any_existing_mode(backend: FilesBackend, root: Path) -> None:
     backend.put(PAGE, b"x")
     path = root / "wiki" / "people" / "ada.md"
     path.chmod(0o640)
@@ -313,9 +366,10 @@ def test_a_rewrite_keeps_the_existing_mode(backend: FilesBackend, root: Path) ->
 def test_a_sensitive_location_writes_0600_files_and_0700_directories(
     root: Path,
 ) -> None:
-    be = FilesBackend(root, SURFACE_LAYOUT, sensitive=True)
-    be.put(Key("pages", "a/b/c.md"), b"x")
-    be.append(Key("pages", "a/log"), b"x\n")
+    be = FilesBackend(root, {"pages": NamespaceLayout("", mode=0o666)}, sensitive=True)
+    with _umask(0o000):
+        be.put(Key("pages", "a/b/c.md"), b"x")
+        be.append(Key("pages", "a/log"), b"x\n")
     assert _mode(root / "a" / "b" / "c.md") == 0o600
     assert _mode(root / "a" / "log") == 0o600
     assert _mode(root / "a") == 0o700
@@ -325,15 +379,11 @@ def test_a_sensitive_location_writes_0600_files_and_0700_directories(
     assert _mode(root / "a" / "b" / "c.md") == 0o600
 
 
-def test_native_append_creates_a_0644_file_and_appends_in_place(
-    backend: FilesBackend, root: Path
-) -> None:
+def test_native_append_appends_in_place(backend: FilesBackend, root: Path) -> None:
     key = Key("ledgers", "_drops.jsonl")
     backend.append(key, b"one\n")
     backend.append(key, b"two\n")
-    path = root / "wiki" / "_drops.jsonl"
-    assert path.read_bytes() == b"one\ntwo\n"
-    assert _mode(path) == 0o644
+    assert (root / "wiki" / "_drops.jsonl").read_bytes() == b"one\ntwo\n"
 
 
 # -- symlinks and listing hygiene ------------------------------------------------------------
@@ -348,12 +398,12 @@ def test_a_symlink_that_stays_inside_is_listed_and_one_that_leaves_is_skipped_an
     wiki = root / "wiki"
     (wiki / "inside-link.md").symlink_to(wiki / "real.md")
     (wiki / "outside-link.md").symlink_to(outside)
-    (wiki / "outside-dir-link").symlink_to(tmp_path, target_is_directory=True)
+    (wiki / "outside-dir-link.md").symlink_to(tmp_path, target_is_directory=True)
 
     page = backend.list("pages")
 
     assert [m.key.name for m in page.items] == ["inside-link.md", "real.md"]
-    assert page.skipped == ("outside-dir-link", "outside-link.md")
+    assert page.skipped == ("outside-dir-link.md", "outside-link.md")
     assert backend.read(Key("pages", "inside-link.md")) == b"real"
     with pytest.raises(BackendKeyError):
         backend.read(Key("pages", "outside-link.md"))
@@ -437,7 +487,7 @@ def test_importing_the_backends_pulls_in_no_other_athenaeum_module() -> None:
         "import athenaeum.storage.backends.memory, athenaeum.storage.backends.files\n"
         "import athenaeum.storage.conformance\n"
         "extra = sorted(m for m in sys.modules if m.startswith('athenaeum') and m not in {\n"
-        "    'athenaeum', 'athenaeum.storage', 'athenaeum.storage.backend',\n"
+        "    'athenaeum', 'athenaeum.clock', 'athenaeum.storage', 'athenaeum.storage.backend',\n"
         "    'athenaeum.storage.backends', 'athenaeum.storage.backends.memory',\n"
         "    'athenaeum.storage.backends.files', 'athenaeum.storage.conformance'})\n"
         "assert not extra, extra\n"

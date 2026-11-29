@@ -33,12 +33,13 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 import zlib
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
+
+from athenaeum.clock import now_epoch
 
 __all__ = [
     "ANY",
@@ -67,6 +68,7 @@ __all__ = [
     "check_put_expect",
     "fenced_put",
     "list_all",
+    "logical_name",
     "move",
     "name_sort_key",
     "page_names",
@@ -366,6 +368,19 @@ def read_lines(backend: Backend, key: Key, chunk_size: int = 65536) -> Iterator[
 SEGMENT_WIDTH = 12
 
 
+def logical_name(name: str) -> str:
+    """*name* with a trailing emulated-append segment (``/<12 digits>``) removed.
+
+    A backend that filters names by namespace applies its rule to this, so the
+    segment keys :func:`append` creates are accepted wherever the object they
+    belong to is.
+    """
+    head, sep, tail = name.rpartition("/")
+    if sep and len(tail) == SEGMENT_WIDTH and tail.isdigit():
+        return head
+    return name
+
+
 def _segment_prefix(key: Key) -> str:
     return key.name + "/"
 
@@ -511,7 +526,7 @@ def acquire_lease(
     """
     if _has(backend, "lease"):
         return backend.acquire_lease(key, holder, ttl_seconds, now=now)  # type: ignore[attr-defined]
-    when = time.time() if now is None else now
+    when = now_epoch() if now is None else now
     for _ in range(16):
         found = _read_lease(backend, key)
         if found is None:
@@ -561,7 +576,7 @@ def renew_lease(
     """
     if _has(backend, "lease"):
         return backend.renew_lease(lease, ttl_seconds, now=now)  # type: ignore[attr-defined]
-    when = time.time() if now is None else now
+    when = now_epoch() if now is None else now
     version = _check_lease(backend, lease, when)
     try:
         new_version = backend.put(
@@ -610,7 +625,7 @@ def fenced_put(
     """
     if _has(backend, "fenced_writes"):
         return backend.put_fenced(lease, key, data, expect=expect, now=now)  # type: ignore[attr-defined]
-    _check_lease(backend, lease, time.time() if now is None else now)
+    _check_lease(backend, lease, now_epoch() if now is None else now)
     return backend.put(key, data, expect=expect)
 
 
