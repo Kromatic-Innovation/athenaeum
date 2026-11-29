@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Acceptance test for lane wl1-wl3-librarian (athenaeum#3242, epic #3221).
+"""Acceptance test for lane wl1-wl3-librarian (athenaeum#3242).
 
-Red until the lane's modules reach files, git and processes only through
-``athenaeum.storage``. The lane removes the ``storage_wave`` marker from the
-tests it makes pass. Helpers: ``tests/storage_wave/support.py``.
+Part of the storage epic, athenaeum#3221. Red until the lane's modules reach
+files, git and processes only through ``athenaeum.storage``. The lane removes
+the ``storage_wave`` marker from the tests it makes pass. Helpers:
+``tests/storage_wave/support.py``.
 """
 
 from __future__ import annotations
