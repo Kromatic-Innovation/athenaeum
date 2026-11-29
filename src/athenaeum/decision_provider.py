@@ -28,7 +28,8 @@ of (or alongside) the text-provider seam.
 `ATHENAEUM_<KNOB>_DECISION_PROVIDER` (scalar `"none"`/`"jev"`, env > yaml >
 default = `"none"`) and `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND`
 (bool, same precedence, default `True` — issue athenaeum#3375: outbound
-decision text is redacted unless the deployment explicitly sets `false`). For the `resolve` knob these are
+decision text is redacted unless the deployment explicitly sets `false`).
+For the `resolve` knob these are
 `ATHENAEUM_RESOLVE_DECISION_PROVIDER` and
 `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND`. This deliberately
 mirrors `athenaeum.provider.resolve_provider`'s env > yaml > default
