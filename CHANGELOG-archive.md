@@ -8364,7 +8364,7 @@ _Supersedes six untagged, unpublished patch bumps (0.18.2–0.18.7) that never s
   prompts; retrieval-layer exclusion is the cheapest egress reduction).
   Migrating live entity pages is operator task athenaeum#437; the retraction cascade
   is athenaeum#435 — both out of scope here.
-  - New internal module [`athenaeum/pii.py`](../src/athenaeum/pii.py):
+  - New internal module [`athenaeum/pii.py`](src/athenaeum/pii.py):
     `contacts_surface_root` (thin convenience over athenaeum#429's `excluded` adapter —
     no hardcoded path), `is_pii_flagged` (the `pii: true` belt-and-suspenders
     frontmatter flag, mirroring `authority.is_pointer_stub`'s coercion
@@ -8399,7 +8399,7 @@ _Supersedes six untagged, unpublished patch bumps (0.18.2–0.18.7) that never s
     rather than only the newest write, and a correction (e.g. an address
     later reassigned to a different person) is expressed as an explicit
     supersession, never a fold-time guess.
-  - New [`tests/test_pii_off_corpus.py`](../tests/test_pii_off_corpus.py):
+  - New [`tests/test_pii_off_corpus.py`](tests/test_pii_off_corpus.py):
     a test per corpus consumer (FTS5, vector, keyword, merge) proving both
     the excluded-surface by-construction exclusion and the `pii: true`
     belt-and-suspenders exclusion; lint tests for inline emails/phones;
@@ -8411,7 +8411,7 @@ _Supersedes six untagged, unpublished patch bumps (0.18.2–0.18.7) that never s
   resolves to a *storage surface* whose backing store AND corpus policy
   (embedded / recallable / merge-eligible) are a configuration choice,
   changeable later — not a hardcoded path.
-  - New internal module [`athenaeum/storage.py`](../src/athenaeum/storage.py):
+  - New internal module [`athenaeum/storage.py`](src/athenaeum/storage.py):
     `CorpusPolicy`, `StorageAdapter`, a built-in registry, `register_adapter`
     (the in-process extension point), `resolve_adapter_for_class`, and the
     consumer/writer helpers (`is_embedded` / `is_recallable` /

@@ -954,7 +954,7 @@ partial-order authority treatment and rate limits, evidence-artifact fold
 proposals, the `compatible` TTL re-check, sibling-scope widening probes) are
 **built and tested**, behind the single master switch
 `librarian.comparator_enabled` (default `false`) — see
-[`docs/reference/configuration.md`](../reference/configuration.md#five-verdict-comparator-athenaeum715--off-by-default).
+[`docs/reference/configuration.md`](../reference/configuration.md#resolve_comparator_enabled).
 
 **Tier 3 / `tier3_merge` and this document's audit-locked frontmatter
 disagreement catalog are unaffected and still describe live behaviour.**
