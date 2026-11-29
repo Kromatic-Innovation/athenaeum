@@ -146,3 +146,11 @@ def test_check_flags_a_module_a_test_or_a_done_file_outside_the_lane() -> None:
 
 def test_check_script_exits_nonzero_for_an_unknown_lane() -> None:
     assert _check_script().main(["no-such-lane"]) == 2
+
+
+def test_check_treats_unassigned_tests_as_off_limits_to_every_lane() -> None:
+    check = _check_script()
+    rows = {"tests/test_a.py": "wx-demo", "tests/test_u.py": check.owners.UNASSIGNED}
+    assert check.unassigned_files(["tests/test_a.py", "tests/test_u.py", "x.py"], rows) == [
+        "tests/test_u.py"
+    ]

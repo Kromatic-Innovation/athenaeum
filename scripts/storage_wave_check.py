@@ -9,6 +9,10 @@ differs from ``origin/develop`` in any file other than:
 * a test file ``tests/storage_wave/owners.csv`` assigns to the lane;
 * the done file itself.
 
+Test files assigned to the ``unassigned`` pseudo-lane (they import no module a
+wave issue claims) belong to no lane: a lane that touches one fails with a
+message telling it to ask the orchestrator.
+
 "The branch" is the merge base of ``origin/develop`` and ``HEAD`` against the
 working tree, plus untracked files, so uncommitted work is checked too.
 """
@@ -56,6 +60,11 @@ def offending_files(changed: list[str], allowed: set[str]) -> list[str]:
     return sorted(set(changed) - allowed)
 
 
+def unassigned_files(changed: list[str], owner_rows: dict[str, str]) -> list[str]:
+    """Changed test files that belong to no lane."""
+    return sorted(f for f in changed if owner_rows.get(f) == owners.UNASSIGNED)
+
+
 def _git(*args: str) -> list[str]:
     out = subprocess.run(
         ["git", *args], cwd=REPO, capture_output=True, text=True, check=True
@@ -81,10 +90,17 @@ def main(argv: list[str] | None = None) -> int:
     allowed = allowed_files(
         args.lane, read_done(args.lane), owners.all_modules(), owners.read_owners()
     )
-    bad = offending_files(changed_files(), allowed)
+    changed = changed_files()
+    unassigned = unassigned_files(changed, owners.read_owners())
+    for path in unassigned:
+        print(
+            f"{path} is not assigned to any lane; ask the orchestrator before changing it",
+            file=sys.stderr,
+        )
+    bad = [p for p in offending_files(changed, allowed) if p not in unassigned]
     for path in bad:
         print(f"outside lane {args.lane}: {path}", file=sys.stderr)
-    return 1 if bad else 0
+    return 1 if bad or unassigned else 0
 
 
 if __name__ == "__main__":

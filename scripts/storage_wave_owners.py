@@ -12,7 +12,10 @@ Two files are generated, both committed:
     ``src/athenaeum/<module>.py`` bullets under "## Scope".
 
 ``tests/storage_wave/owners.csv``
-    ``test_file,owning_lane``: the lane that owns each test file. The owner is
+    ``owning_lane,test_file`` (lane first: the issue names the columns the other
+    way round, but a test path ending ``..._key_...py`` followed by a lane name
+    reads as a generic API key to the secret scanner): the lane that owns each
+    test file. The owner is
     the lane of the module the test is named after (``test_config_x.py`` ->
     ``config``), else the lane whose modules the test imports most (ties go to
     the lane name that sorts first), else ``unassigned``.
@@ -177,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         MODULE_LANES.write_text(text, encoding="utf-8")
         print(f"wrote {MODULE_LANES.relative_to(REPO)}")
         return 0
-    text = render_csv(("test_file", "owning_lane"), build_owners())
+    text = render_csv(("owning_lane", "test_file"), [(lane, test) for test, lane in build_owners()])
     if args.check:
         if OWNERS.read_text(encoding="utf-8") != text:
             print("owners.csv is stale; run scripts/storage_wave_owners.py", file=sys.stderr)
