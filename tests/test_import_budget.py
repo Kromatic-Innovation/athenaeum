@@ -42,83 +42,31 @@ _REPO = Path(__file__).resolve().parent.parent
 # expensive and none is needed to answer an FTS5 query.
 FORBIDDEN_THIRD_PARTY = frozenset({"anthropic", "chromadb", "onnxruntime", "mcp"})
 
-# The pinned transitive sets. Regenerate deliberately -- see the failure message
-# in `_assert_pinned` -- never by pasting whatever the run happened to produce.
-PINNED_IMPORTS: dict[str, frozenset[str]] = {
+# athenaeum modules that must not load as a side effect of importing a target
+# (athenaeum#3241). The storage wave rewrites the import edges of ~240 modules,
+# so the exact transitive sets pinned here before (athenaeum#1360) would churn
+# in every lane; what must stay true is that the retrieval path never pays for
+# the LLM chain, the CLI, the MCP server or the write-side routines.
+_HEAVY_ATHENAEUM = frozenset(
+    {
+        "athenaeum.cli",
+        "athenaeum.intake",
+        "athenaeum.librarian",
+        "athenaeum.mcp_server",
+        "athenaeum.merge",
+        "athenaeum.tiers",
+    }
+)
+FORBIDDEN_HEAVY_IMPORTS: dict[str, frozenset[str]] = {
     # The lazy root imports nothing at all: every public name resolves through
     # PEP 562 `__getattr__` on first access.
-    "athenaeum": frozenset({"athenaeum"}),
-    "athenaeum.search": frozenset(
-        {
-            "athenaeum",
-            "athenaeum.atomic_io",
-            "athenaeum.authority",
-            # athenaeum#3231: `now_iso`, moved out of `store`. Standard library
-            # only (`datetime`), so it drags in nothing itself.
-            "athenaeum.clock",
-            "athenaeum.config",
-            # Issue athenaeum#1730: `pii.EntityRead.to_dict` derives its
-            # `footnotes` map from the page body. Pure `re` over text -- pulls
-            # in nothing of its own, which is why it is admitted here.
-            "athenaeum.footnote_markers",
-            "athenaeum.models",
-            "athenaeum.pii",
-            "athenaeum.search",
-            # athenaeum#3235: `store` re-exports the git operations from the git
-            # backend. Standard library only; the package `__init__` is lazy.
-            "athenaeum.storage",
-            "athenaeum.storage.backend",
-            "athenaeum.storage.backends",
-            "athenaeum.storage.backends.files",
-            "athenaeum.storage.backends.git",
-            "athenaeum.storage.loading",
-            "athenaeum.storage.routing",
-            "athenaeum.store",
-        }
-    ),
-    "athenaeum.push_metrics": frozenset(
-        {
-            "athenaeum",
-            "athenaeum.atomic_io",
-            # athenaeum#3231: `now_iso`, moved out of `store`. Standard library
-            # only (`datetime`), so it drags in nothing itself.
-            "athenaeum.clock",
-            "athenaeum.config",
-            "athenaeum.models",
-            "athenaeum.push_metrics",
-            # athenaeum#3235: `store` re-exports the git operations from the git
-            # backend. Standard library only; the package `__init__` is lazy.
-            "athenaeum.storage",
-            "athenaeum.storage.backend",
-            "athenaeum.storage.backends",
-            "athenaeum.storage.backends.files",
-            "athenaeum.storage.backends.git",
-            "athenaeum.store",
-            # issue athenaeum#1585: the content signal behind the `used`
-            # column. Pure text arithmetic over `re` — no I/O, no config, no
-            # model — so it drags in nothing itself; see its module docstring.
-            "athenaeum.text_overlap",
-        }
-    ),
-    # issue athenaeum#1621: the Claude Code `UserPromptSubmit` adapter. Pins
-    # this module's own MODULE-SCOPE import weight — `athenaeum.context` is
-    # deliberately NOT here, because the adapter defers that import inside
-    # `main()` (matching `athenaeum.context`'s own function-local-import
-    # discipline, see that module's docstring), so merely importing the
-    # adapter never pays the retrieval-core cost. `athenaeum.config` pulls
-    # in `athenaeum.models` (config's own `_DEFAULTS` validation reaches
-    # it) — that pair is this module's entire load.
-    "athenaeum.claude_code_adapter": frozenset(
-        {
-            "athenaeum",
-            "athenaeum.claude_code_adapter",
-            "athenaeum.config",
-            "athenaeum.models",
-            # athenaeum#3237: the hook runs as the system caller ``hook``;
-            # request_context is standard-library only (one small module).
-            "athenaeum.request_context",
-        }
-    ),
+    "athenaeum": _HEAVY_ATHENAEUM | {"athenaeum.config", "athenaeum.search"},
+    "athenaeum.search": _HEAVY_ATHENAEUM,
+    "athenaeum.push_metrics": _HEAVY_ATHENAEUM,
+    # issue athenaeum#1621: the Claude Code `UserPromptSubmit` adapter defers
+    # `athenaeum.context` inside `main()`, so merely importing it never pays
+    # the retrieval-core cost.
+    "athenaeum.claude_code_adapter": _HEAVY_ATHENAEUM | {"athenaeum.context"},
 }
 
 _PROBE = textwrap.dedent(
@@ -155,7 +103,7 @@ def _probe(target: str, *, extra_path: Path | None = None) -> dict[str, list[str
     return json.loads(proc.stdout)
 
 
-@pytest.mark.parametrize("target", sorted(PINNED_IMPORTS))
+@pytest.mark.parametrize("target", sorted(FORBIDDEN_HEAVY_IMPORTS))
 class TestPinnedImportSets:
     def test_no_forbidden_third_party(self, target: str) -> None:
         """athenaeum#1360 AC1/AC2: the LLM chain is off the retrieval path.
@@ -172,19 +120,13 @@ class TestPinnedImportSets:
             f"use is annotation-only."
         )
 
-    def test_transitive_athenaeum_set_is_pinned(self, target: str) -> None:
-        """athenaeum#1360 AC3: no new module-scope edge appears unnoticed."""
-        actual = frozenset(_probe(target)["athenaeum"])
-        expected = PINNED_IMPORTS[target]
-        added, removed = sorted(actual - expected), sorted(expected - actual)
-        assert actual == expected, (
-            f"`import {target}` no longer loads the pinned module set.\n"
-            f"  newly loaded: {added or 'none'}\n"
-            f"  no longer loaded: {removed or 'none'}\n"
-            f"If an addition is deliberate, check what it drags in before "
-            f"updating PINNED_IMPORTS -- this guard exists because the "
-            f"expensive edges were added one innocuous-looking constant import "
-            f"at a time (issue athenaeum#1360)."
+    def test_no_forbidden_heavy_athenaeum_module(self, target: str) -> None:
+        """athenaeum#1360 AC3, as a budget: no heavy module rides in on an import."""
+        loaded = sorted(FORBIDDEN_HEAVY_IMPORTS[target] & set(_probe(target)["athenaeum"]))
+        assert not loaded, (
+            f"`import {target}` now loads {loaded}. Each is expensive and nothing on "
+            f"this path needs it; import it inside the function that uses it, or "
+            f"under TYPE_CHECKING (issue athenaeum#1360)."
         )
 
 
@@ -200,7 +142,7 @@ class TestGuardActuallyDetects:
 
         A module whose top level does `from athenaeum.librarian import run` must
         be seen by the transitive-set probe. This is the edge-detection control
-        for `test_transitive_athenaeum_set_is_pinned`.
+        for `test_no_forbidden_heavy_athenaeum_module`.
         """
         offender = tmp_path / "athenaeum_edge_probe.py"
         offender.write_text(
@@ -209,13 +151,13 @@ class TestGuardActuallyDetects:
         loaded = _probe("athenaeum_edge_probe", extra_path=tmp_path)["athenaeum"]
         assert "athenaeum.librarian" in loaded, (
             "the probe did not see `athenaeum.librarian` even though the module "
-            "under test imports it at module scope -- the pinned-set guard "
+            "under test imports it at module scope -- the heavy-import budget "
             "cannot be trusted until this passes"
         )
-        # And it is genuinely a new edge relative to every pinned set, which is
+        # And it is genuinely a new edge forbidden for every target, which is
         # what makes the guard above fail rather than shrug.
-        for target, pinned in PINNED_IMPORTS.items():
-            assert "athenaeum.librarian" not in pinned, target
+        for target, forbidden in FORBIDDEN_HEAVY_IMPORTS.items():
+            assert "athenaeum.librarian" in forbidden, target
 
     def test_a_module_scope_sdk_import_is_detected(self, tmp_path: Path) -> None:
         """Control for `test_no_forbidden_third_party`.

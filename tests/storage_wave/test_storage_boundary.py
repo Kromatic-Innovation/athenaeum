@@ -1,0 +1,643 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Storage boundary lint, report mode (athenaeum#3241, storage epic athenaeum#3221).
+
+``src/athenaeum/storage/`` is the only package that touches files, git or
+subprocesses. This module walks the AST of every other module under
+``src/athenaeum`` and reports each direct access as one failing case per
+module::
+
+    pytest -m storage_wave tests/storage_wave/test_storage_boundary.py
+
+The per-module cases carry the ``storage_wave`` marker, which ``addopts``
+deselects, so the default run stays green while the worklist is red. A wave
+lane makes its modules clean and lists them in
+``tests/storage_wave/done/<lane>.txt``; ``test_done_ratchet.py`` (not
+deselected) then keeps them clean.
+
+Rules (``Hit.rule``):
+
+R1  file call: built-in, ``io`` and ``os`` ``open``; ``os.{fdopen,write,read,
+    replace,rename,remove,unlink,makedirs,mkdir,rmdir,walk,listdir,scandir,
+    stat,lstat,chmod,fchmod,fsync,utime,link,symlink}``; ``os.path.{exists,
+    isfile,isdir,islink,getmtime,getsize,realpath}``; ``shutil.*``, ``glob.*``,
+    ``tempfile.*``, ``fcntl.*``; ``sqlite3.connect``; ``logging.FileHandler``
+    and ``logging.handlers.*FileHandler``; ``bind`` on a socket in a module
+    that imports ``socket``.
+R2  Path method: ``read_text`` ... ``chmod``, and ``replace`` with one
+    positional argument and no keyword. Receivers that are a module (an
+    ``import x`` alias, or an athenaeum module) are skipped: those are module
+    functions, covered by R1.
+R3  process: any ``subprocess.*``, ``os.system``, ``os.exec*``, ``os.spawn*``,
+    ``pty.spawn``.
+R4  a string constant ``".git"`` or ending ``/.git`` (docstrings excluded).
+R5  import of ``athenaeum.store``, ``atomic_io``, ``runlock``, ``sync_lease``,
+    ``store_conformance``, a storage submodule other than ``storage.local``, or
+    a name outside ``athenaeum.storage.__all__``.
+R6  ``getattr(x, "<name>")`` where the constant is an R1 or R2 name.
+R7  a lambda or a module-local function as the target of ``handoff(...).call``.
+R8  ``Caller.system`` or ``acting_as`` in a module that is not tier 7 or 8
+    (``tests/fixtures/tier_map.txt``).
+
+The lint is syntactic: it follows import aliases but not variables, so a Path
+held in a variable is caught by its method name, not by its type.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import sys
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SRC = REPO / "src" / "athenaeum"
+TIER_MAP = REPO / "tests" / "fixtures" / "tier_map.txt"
+
+RULES = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
+
+_OS_FILE_NAMES = frozenset(
+    "open fdopen write read replace rename remove unlink makedirs mkdir rmdir walk listdir "
+    "scandir stat lstat chmod fchmod fsync utime link symlink".split()
+)
+_OSPATH_FILE_NAMES = frozenset("exists isfile isdir islink getmtime getsize realpath".split())
+_R1_EXACT = (
+    {"open", "io.open", "sqlite3.connect", "logging.FileHandler"}
+    | {f"os.{name}" for name in _OS_FILE_NAMES}
+    | {f"os.path.{name}" for name in _OSPATH_FILE_NAMES}
+)
+_R1_PREFIXES = ("shutil.", "glob.", "tempfile.", "fcntl.")
+_R2_METHODS = frozenset(
+    "read_text read_bytes write_text write_bytes open touch mkdir unlink rmdir rename glob "
+    "rglob iterdir walk exists is_file is_dir is_symlink stat lstat resolve symlink_to "
+    "hardlink_to chmod replace".split()
+)
+_R3_PREFIXES = ("subprocess.", "os.exec", "os.spawn")
+_R3_EXACT = frozenset({"os.system", "pty.spawn"})
+_R5_BANNED = frozenset({"store", "atomic_io", "runlock", "sync_lease", "store_conformance"})
+_R6_NAMES = _OS_FILE_NAMES | _OSPATH_FILE_NAMES | _R2_METHODS
+_ALLOWED_TIERS = frozenset({7, 8})
+
+
+@dataclass(frozen=True)
+class Hit:
+    rule: str
+    line: int
+    detail: str
+
+    def __str__(self) -> str:
+        return f"{self.rule} line {self.line}: {self.detail}"
+
+
+# --------------------------------------------------------------------------
+# Shared data: the module list and the tier map
+# --------------------------------------------------------------------------
+
+
+def _load_script(name: str):
+    path = REPO / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=1)
+def modules() -> dict[str, Path]:
+    """Every module outside ``storage/``, named as in ``tier_map.txt``."""
+    return dict(_load_script("storage_wave_owners").all_modules())
+
+
+@lru_cache(maxsize=1)
+def tier_map() -> dict[str, int]:
+    tiers: dict[str, int] = {}
+    for line in TIER_MAP.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, tier, _group = line.split()
+            tiers[name] = int(tier)
+    return tiers
+
+
+@lru_cache(maxsize=1)
+def storage_all() -> frozenset[str]:
+    """``athenaeum.storage.__all__``, read from the source without importing it."""
+    tree = ast.parse((SRC / "storage" / "__init__.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+            and isinstance(node.value, (ast.List, ast.Tuple))
+        ):
+            return frozenset(
+                e.value
+                for e in node.value.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            )
+    raise AssertionError("athenaeum.storage.__all__ is not a literal list")
+
+
+# --------------------------------------------------------------------------
+# The scanner
+# --------------------------------------------------------------------------
+
+
+class _Scanner(ast.NodeVisitor):
+    def __init__(
+        self,
+        tree: ast.Module,
+        *,
+        module: str,
+        is_package: bool,
+        tier: int | None,
+        storage_names: frozenset[str],
+        known_modules: frozenset[str],
+    ) -> None:
+        self.hits: list[Hit] = []
+        self.tier = tier
+        self.storage_names = storage_names
+        self.package = f"athenaeum.{module}" if is_package else "athenaeum"
+        self.aliases: dict[str, str] = {}
+        self.module_roots: set[str] = set()
+        self.local_functions: set[str] = set()
+        self.handoff_vars: set[str] = set()
+        self.imports_socket = False
+        self.docstrings: set[int] = set()
+        self._prepare(tree, known_modules)
+
+    # -- preparation -------------------------------------------------------
+
+    def _absolute(self, node: ast.ImportFrom) -> str:
+        if node.level == 0:
+            return node.module or ""
+        parts = self.package.split(".")
+        base = parts[: len(parts) - (node.level - 1)]
+        return ".".join([*base, *([node.module] if node.module else [])])
+
+    def _prepare(self, tree: ast.Module, known_modules: frozenset[str]) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    self.docstrings.add(id(first.value))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.local_functions.add(node.name)
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    local = alias.asname or alias.name.split(".")[0]
+                    self.aliases[local] = alias.name if alias.asname else local
+                    self.module_roots.add(local)
+                    if alias.name.split(".")[0] == "socket":
+                        self.imports_socket = True
+            elif isinstance(node, ast.ImportFrom):
+                base = self._absolute(node)
+                if base.split(".")[0] == "socket":
+                    self.imports_socket = True
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    self.aliases[local] = f"{base}.{alias.name}" if base else alias.name
+                    if base == "athenaeum" and alias.name in known_modules:
+                        self.module_roots.add(local)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Call)
+                and self._is_handoff(node.value.func)
+            ):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.handoff_vars.add(target.id)
+
+    # -- helpers -----------------------------------------------------------
+
+    def _dotted(self, node: ast.AST) -> str | None:
+        parts: list[str] = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if isinstance(node, ast.Name):
+            root = self.aliases.get(node.id, node.id)
+            return ".".join([root, *reversed(parts)])
+        return None
+
+    def _is_handoff(self, func: ast.AST) -> bool:
+        dotted = self._dotted(func)
+        return bool(dotted) and dotted.startswith("athenaeum.") and dotted.endswith(".handoff")
+
+    def _add(self, rule: str, node: ast.AST, detail: str) -> None:
+        hit = Hit(rule, getattr(node, "lineno", 0), detail)
+        if hit not in self.hits:
+            self.hits.append(hit)
+
+    def _match_dotted(self, node: ast.AST, dotted: str) -> bool:
+        if (
+            dotted in _R1_EXACT
+            or dotted.startswith(_R1_PREFIXES)
+            or (dotted.startswith("logging.") and dotted.endswith("FileHandler"))
+        ):
+            self._add("R1", node, dotted)
+            return True
+        if dotted in _R3_EXACT or dotted.startswith(_R3_PREFIXES):
+            self._add("R3", node, dotted)
+            return True
+        tail = dotted.split(".")
+        if dotted.startswith("athenaeum.") and (
+            tail[-1] == "acting_as"
+            or tail[-2:] in (["Caller", "system"], ["RequestContext", "system"])
+        ):
+            if self.tier not in _ALLOWED_TIERS:
+                self._add("R8", node, dotted)
+            return True
+        return False
+
+    def _receiver_is_module(self, node: ast.AST) -> bool:
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        return isinstance(node, ast.Name) and node.id in self.module_roots
+
+    # -- visitors ----------------------------------------------------------
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        dotted = self._dotted(node)
+        if dotted and self._match_dotted(node, dotted):
+            return
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, ast.Load) and (node.id in self.aliases or node.id == "open"):
+            self._match_dotted(node, self.aliases.get(node.id, node.id))
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        value = node.value
+        if (
+            isinstance(value, str)
+            and id(node) not in self.docstrings
+            and (value == ".git" or value.endswith("/.git"))
+        ):
+            self._add("R4", node, repr(value))
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self._check_import(node, alias.name, None)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        base = self._absolute(node)
+        for alias in node.names:
+            self._check_import(node, base, alias.name)
+
+    def _check_import(self, node: ast.AST, module: str, name: str | None) -> None:
+        parts = module.split(".")
+        if parts[0] != "athenaeum":
+            return
+        label = module if name is None else f"from {module} import {name}"
+        if len(parts) > 1 and parts[1] in _R5_BANNED:
+            self._add("R5", node, label)
+        elif len(parts) == 1 and name in _R5_BANNED:
+            self._add("R5", node, label)
+        elif len(parts) > 2 and parts[1] == "storage" and parts[2] != "local":
+            self._add("R5", node, label)
+        elif parts[:2] == ["athenaeum", "storage"] and len(parts) == 2 and name is not None:
+            if name not in self.storage_names:
+                self._add("R5", node, label)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            method = func.attr
+            if method in _R2_METHODS and not self._receiver_is_module(func.value):
+                if method != "replace" or (len(node.args) == 1 and not node.keywords):
+                    self._add("R2", node, f".{method}()")
+            if method == "bind" and self.imports_socket:
+                self._add("R1", node, "socket.bind")
+            if method == "call" and self._handoff_receiver(func.value):
+                self._check_handoff_target(node)
+        elif (
+            isinstance(func, ast.Name)
+            and func.id == "getattr"
+            and "getattr" not in self.aliases
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in _R6_NAMES
+        ):
+            self._add("R6", node, f"getattr(..., {node.args[1].value!r})")
+        self.generic_visit(node)
+
+    def _handoff_receiver(self, value: ast.AST) -> bool:
+        if isinstance(value, ast.Call):
+            return self._is_handoff(value.func)
+        return isinstance(value, ast.Name) and value.id in self.handoff_vars
+
+    def _check_handoff_target(self, node: ast.Call) -> None:
+        target = node.args[0] if node.args else None
+        for keyword in node.keywords:
+            if keyword.arg == "target":
+                target = keyword.value
+        if isinstance(target, ast.Lambda):
+            self._add("R7", node, "handoff().call target is a lambda")
+        elif isinstance(target, ast.Name) and target.id in self.local_functions:
+            self._add("R7", node, f"handoff().call target {target.id} is a module-local function")
+
+
+def scan_source(
+    source: str,
+    *,
+    module: str = "synthetic",
+    is_package: bool = False,
+    tier: int | None = 6,
+    storage_names: Iterable[str] | None = None,
+    known_modules: Iterable[str] = (),
+) -> list[Hit]:
+    """Lint one source text. ``tier`` is the module's tier (R8)."""
+    tree = ast.parse(source)
+    scanner = _Scanner(
+        tree,
+        module=module,
+        is_package=is_package,
+        tier=tier,
+        storage_names=frozenset(storage_names) if storage_names is not None else storage_all(),
+        known_modules=frozenset(known_modules),
+    )
+    scanner.visit(tree)
+    return sorted(scanner.hits, key=lambda h: (h.line, h.rule, h.detail))
+
+
+@lru_cache(maxsize=1)
+def scan_tree() -> dict[str, tuple[Hit, ...]]:
+    """Every module under ``src/athenaeum`` outside ``storage/`` mapped to its hits."""
+    known = frozenset(modules())
+    result: dict[str, tuple[Hit, ...]] = {}
+    for name, path in modules().items():
+        result[name] = tuple(
+            scan_source(
+                path.read_text(encoding="utf-8"),
+                module=name,
+                is_package=path.name == "__init__.py" and path.parent != SRC,
+                tier=tier_map().get(name),
+                known_modules=known,
+            )
+        )
+    return result
+
+
+def hit_summary(hits_by_module: dict[str, tuple[Hit, ...]] | None = None) -> dict[str, object]:
+    """Totals for a report: hit count, per-rule counts, modules with hits."""
+    hits_by_module = scan_tree() if hits_by_module is None else hits_by_module
+    per_rule = Counter(h.rule for hits in hits_by_module.values() for h in hits)
+    return {
+        "total": sum(per_rule.values()),
+        "per_rule": {rule: per_rule.get(rule, 0) for rule in RULES},
+        "modules_with_hits": sum(1 for hits in hits_by_module.values() if hits),
+        "modules": len(hits_by_module),
+    }
+
+
+# --------------------------------------------------------------------------
+# The worklist: one case per module (deselected by default)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.storage_wave
+@pytest.mark.parametrize("module", sorted(modules()))
+def test_module_touches_nothing_outside_storage(module: str) -> None:
+    hits = scan_tree()[module]
+    assert not hits, f"{module}: {len(hits)} direct access site(s)\n" + "\n".join(
+        f"  {hit}" for hit in hits
+    )
+
+
+# --------------------------------------------------------------------------
+# Unit tests: each rule fires, and the look-alikes do not (default selection)
+# --------------------------------------------------------------------------
+
+_STORAGE = frozenset({"local", "PageLocator", "open_store"})
+
+
+def _rules(source: str, **kwargs) -> list[str]:
+    kwargs.setdefault("storage_names", _STORAGE)
+    return [hit.rule for hit in scan_source(source, **kwargs)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "open('f')",
+        "import io\nio.open('f')",
+        "import os\nos.open('f', 0)",
+        "import os\nos.replace('a', 'b')",
+        "import os as o\no.unlink('f')",
+        "from os import remove\nremove('f')",
+        "import os\nos.path.exists('f')",
+        "from os import path as p\np.getsize('f')",
+        "import shutil\nshutil.copy('a', 'b')",
+        "from shutil import rmtree\nrmtree('d')",
+        "import glob\nglob.glob('*')",
+        "import tempfile\ntempfile.mkdtemp()",
+        "import fcntl\nfcntl.flock(1, 2)",
+        "import sqlite3\nsqlite3.connect('db')",
+        "import logging\nlogging.FileHandler('f')",
+        "import logging.handlers\nlogging.handlers.RotatingFileHandler('f')",
+        "import socket\ns = socket.socket()\ns.bind(('', 0))",
+    ],
+)
+def test_r1_fires(source: str) -> None:
+    assert "R1" in _rules(source)
+
+
+@pytest.mark.parametrize(
+    "method",
+    sorted(_R2_METHODS - {"replace"}),
+)
+def test_r2_fires_on_each_path_method(method: str) -> None:
+    assert _rules(f"p.{method}()") == ["R2"]
+    assert _rules(f"Path('x').{method}()") == ["R2"]
+
+
+def test_r2_replace_needs_one_positional_and_no_keywords() -> None:
+    assert _rules("p.replace(target)") == ["R2"]
+    assert _rules("p.replace(a, b)") == []
+    assert _rules("s.replace('a', 'b')") == []
+    assert _rules("p.replace(target=t)") == []
+
+
+def test_r2_does_not_fire_on_dataclasses_replace_or_str_replace() -> None:
+    assert _rules("import dataclasses\ndataclasses.replace(x, a=1)") == []
+    assert _rules("from dataclasses import replace\nreplace(x, a=1)") == []
+    assert _rules("'a-b'.replace('-', '_')") == []
+    assert _rules("import dataclasses\ndataclasses.replace(x)") == []
+
+
+def test_r2_skips_module_receivers() -> None:
+    assert _rules("import ast\nast.walk(tree)") == []
+    assert _rules("import webbrowser\nwebbrowser.open(u)") == []
+    assert _rules("from athenaeum import config\nconfig.stat(x)", known_modules={"config"}) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import subprocess\nsubprocess.run(['x'])",
+        "from subprocess import Popen\nPopen(['x'])",
+        "import os\nos.system('x')",
+        "import os\nos.execvp('x', [])",
+        "import os\nos.spawnl(0, 'x')",
+        "import pty\npty.spawn('x')",
+    ],
+)
+def test_r3_fires(source: str) -> None:
+    assert "R3" in _rules(source)
+
+
+def test_r4_fires_on_git_literals_but_not_docstrings_or_lookalikes() -> None:
+    assert _rules("x = root / '.git'") == ["R4"]
+    assert _rules("x = '/a/b/.git'") == ["R4"]
+    assert _rules("x = f'{root}/.git'") == ["R4"]
+    assert _rules("x = '.gitignore'") == []
+    assert _rules("x = 'digit'") == []
+    assert _rules('"""Probes .git"""\nx = 1') == []
+    assert _rules("def f():\n    '.git'\n    return 1") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import athenaeum.store",
+        "from athenaeum.store import commit",
+        "from athenaeum import store",
+        "from athenaeum import atomic_io",
+        "from athenaeum.runlock import acquire",
+        "from athenaeum.sync_lease import Lease",
+        "from athenaeum.store_conformance import run",
+        "from . import store",
+        "from .store import commit",
+        "from athenaeum.storage.loading import load_config",
+        "from athenaeum.storage import loading",
+        "import athenaeum.storage.routing",
+        "from athenaeum.storage import not_exported",
+        "from athenaeum.storage import *",
+    ],
+)
+def test_r5_fires(source: str) -> None:
+    assert _rules(source) == ["R5"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from athenaeum.storage import local",
+        "from athenaeum.storage import PageLocator, open_store",
+        "from athenaeum.storage.local import state",
+        "import athenaeum.storage.local",
+        "import athenaeum.storage",
+        "from athenaeum import storage",
+        "import json",
+    ],
+)
+def test_r5_allows_storage_local_and_exported_names(source: str) -> None:
+    assert _rules(source) == []
+
+
+def test_r5_relative_import_from_a_package_resolves_inside_the_package() -> None:
+    assert _rules("from . import store", module="schema", is_package=True) == []
+    assert _rules("from .. import store", module="schema", is_package=True) == ["R5"]
+
+
+def test_r6_fires_on_getattr_with_constant_io_name() -> None:
+    assert _rules("import os\ngetattr(os, 'remove')") == ["R6"]
+    assert _rules("getattr(p, 'read_text')") == ["R6"]
+    assert _rules("getattr(p, 'name')") == []
+    assert _rules("getattr(p, name)") == []
+
+
+def test_r7_fires_on_lambda_and_module_local_function_targets() -> None:
+    head = "from athenaeum.storage.local import handoff\n"
+    assert _rules(head + "handoff('k').call(lambda p: p, HANDOFF_PATH)") == ["R7"]
+    assert _rules(head + "def f(p): ...\nhandoff('k').call(f, HANDOFF_PATH)") == ["R7"]
+    assert _rules(head + "def f(p): ...\nh = handoff('k')\nh.call(f, HANDOFF_PATH)") == ["R7"]
+    assert _rules(head + "handoff('k').call(target=lambda p: p)") == ["R7"]
+    assert _rules(head + "import vendor\nhandoff('k').call(vendor.run, HANDOFF_PATH)") == []
+    assert _rules(head + "from vendor import run\nhandoff('k').call(run, HANDOFF_PATH)") == []
+    assert _rules("def f(p): ...\nother.call(f)") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from athenaeum.request_context import Caller\nCaller.system('x')",
+        "from athenaeum.request_context import RequestContext as RC\nRC.system('x')",
+        "from athenaeum.request_context import acting_as\nacting_as(c)",
+        "from athenaeum import request_context\nrequest_context.acting_as(c)",
+        "from athenaeum import storage\nstorage.acting_as(c)",
+    ],
+)
+def test_r8_fires_below_tier_7(source: str) -> None:
+    assert _rules(source, tier=6) == ["R8"]
+    assert _rules(source, tier=0) == ["R8"]
+    assert _rules(source, tier=None) == ["R8"]
+
+
+@pytest.mark.parametrize("tier", [7, 8])
+def test_r8_allows_orchestration_and_surfaces(tier: int) -> None:
+    source = (
+        "from athenaeum.request_context import Caller, acting_as\nacting_as(Caller.system('x'))"
+    )
+    assert _rules(source, tier=tier) == []
+
+
+def test_r8_ignores_other_system_attributes() -> None:
+    assert _rules("import platform\nplatform.system()") == []
+    assert _rules("from athenaeum.request_context import Caller\nCaller(principal='x')") == []
+
+
+def test_a_clean_snippet_has_no_hits() -> None:
+    source = (
+        "from athenaeum.storage import local\n"
+        "import json\n"
+        "def f(store):\n"
+        "    return json.loads(store.pages.read('a'))\n"
+    )
+    assert scan_source(source, storage_names=_STORAGE) == []
+
+
+# --------------------------------------------------------------------------
+# The real tree
+# --------------------------------------------------------------------------
+
+
+def test_storage_all_is_the_lazily_served_list() -> None:
+    names = storage_all()
+    assert "local" in names and "PageLocator" in names and "load_config" in names
+    assert len(names) > 100
+
+
+def test_every_module_has_a_tier() -> None:
+    missing = sorted(set(modules()) - set(tier_map()))
+    assert not missing, f"modules without a tier_map.txt line: {missing}"
+
+
+def test_the_scan_covers_the_tree_and_skips_only_storage() -> None:
+    names = set(modules())
+    assert "config" in names and "librarian" in names and "request_context" in names
+    assert not any(n == "storage" or n.startswith("storage.") for n in names)
+    on_disk = {p for p in SRC.rglob("*.py") if p.relative_to(SRC).parts[0] != "storage"}
+    assert on_disk == set(modules().values())
+
+
+def test_the_scan_finds_hits_in_a_known_offender() -> None:
+    """Control: a tree that is never red proves nothing."""
+    assert scan_tree()["init"], "init.py touches files and git; the scan must see it"
+
+
+def test_hit_summary_adds_up() -> None:
+    summary = hit_summary()
+    assert summary["total"] == sum(summary["per_rule"].values())  # type: ignore[arg-type]
+    assert summary["modules"] == len(modules())
