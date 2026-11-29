@@ -90,7 +90,11 @@ def spy(store: StorageFacade, log: list[tuple[str, str]]) -> dict[str, list[byte
     """Record every write of every backend of *store* (and its journal) in one ordered log."""
     written: dict[str, list[bytes]] = {}
     backends = {name: loc.backend for name, loc in store._locations.items()}
-    backends["<journal>"] = store._journal_backend()
+    # ``_journal_backend()`` builds a fresh backend per call: pin one, so the spy sees
+    # every journal and lease write the facade makes.
+    journal = store._journal_backend()
+    store._journal_backend = lambda: journal  # type: ignore[method-assign]
+    backends["<journal>"] = journal
     for name, backend in backends.items():
         written[name] = []
         for method in ("put", "append", "delete", "move"):
@@ -659,3 +663,90 @@ def test_an_appended_chunk_is_screened_like_a_put(tmp_path: Path, owner: Any) ->
     everything = b"".join(b"".join(chunks) for chunks in written.values())
     assert PRIVATE.encode() not in everything and ROUTED.encode() in b"".join(written["vault"])
     assert len(stamper.seen) == 1 and PRIVATE.encode() not in stamper.seen[0][2]
+
+
+def test_the_journal_spy_sees_journal_writes(tmp_path: Path, owner: Any) -> None:
+    store = facade(tmp_path)
+    written = spy(store, [])
+    with store.transaction() as txn:
+        txn.put("wiki-markdown-embedded", Key("pages", "a.md"), b"plain\n", expect=None)
+    assert any(b"plain" in chunk or chunk for chunk in written["<journal>"])
+    assert any(b"cGxhaW4K" in chunk for chunk in written["<journal>"])  # base64 of the step
+
+
+def test_a_transaction_screens_staged_steps_before_anything_is_journalled(
+    tmp_path: Path, owner: Any
+) -> None:
+    import base64
+
+    stamper = RecordingStamper()
+    store, root, remote = git_store(tmp_path, classifier=SentinelClassifier(), stamper=stamper)
+    log: list[tuple[str, str]] = []
+    written = spy(store, log)
+    home = "wiki-markdown-embedded"
+    with store.transaction() as txn:
+        txn.put(home, Key("pages", "people/n.md"), NOTE.encode(), expect=None)
+        txn.put(home, Key("raw", "sessions/n.md"), NOTE.encode(), expect=None)
+        txn.put(home, Key("quarantine", "_rejected/q.md"), NOTE.encode(), expect=None)
+    assert written["<journal>"], "the spy must see the journal"
+    private_b64 = base64.b64encode(PRIVATE.encode())[:20]
+    for name, chunks in written.items():
+        blob = b"".join(chunks)
+        assert PRIVATE.encode() not in blob, name
+        assert private_b64 not in blob, name
+    # vault records came first, the sentinel never reached the home location
+    assert log[0] == ("vault", "put")
+    assert len(stamper.seen) == 1 and PRIVATE.encode() not in stamper.seen[0][2]
+    # a transaction's raw put is as adopted as a facade put
+    assert store.raw.unadopted() == []
+    assert [x.meta.key.name for x in store.raw.list()] == ["sessions/n.md"]
+    store.history(home).snapshot("after the transaction")
+    store.sync(home).push()
+    for repo in (root, remote):
+        assert PRIVATE.encode() not in all_git_objects(repo)
+        assert ROUTED.encode() not in all_git_objects(repo)
+    assert PRIVATE.encode() not in tree_bytes(root, tmp_path / "cache")
+
+
+def test_a_move_cannot_carry_an_unadopted_raw_file_into_pages(tmp_path: Path, owner: Any) -> None:
+    store, root, remote = git_store(tmp_path, classifier=SentinelClassifier())
+    (root / "raw").mkdir(exist_ok=True)
+    (root / "raw" / "d.md").write_text(NOTE)
+    (root / "README.txt").write_text("other\n")
+    with pytest.raises(ScreeningError):
+        store.move(store.raw.ref("d.md"), store.pages.ref("d.md"))
+    with pytest.raises(ScreeningError):
+        store.move(store.raw.ref("d.md"), store.ledgers.ref("d.jsonl"))
+    home = store.history("wiki-markdown-embedded")
+    home.snapshot("probe")
+    store.sync("wiki-markdown-embedded").push()
+    for repo in (root, remote):
+        assert PRIVATE.encode() not in all_git_objects(repo)
+    assert (root / "raw" / "d.md").exists()
+    # inside raw, an unadopted file stays unadopted under its new name
+    store.move(store.raw.ref("d.md"), store.raw.ref("e.md"))
+    assert store.raw.unadopted() == ["e.md"]
+    # an adopted one stays adopted
+    store.raw.adopt()
+    store.move(store.raw.ref("e.md"), store.raw.ref("f.md"))
+    assert store.raw.unadopted() == [] and [x.meta.key.name for x in store.raw.list()] == ["f.md"]
+
+
+@pytest.mark.parametrize("space,name", [("pages", "notes/a.md"), ("queue", "_q.md")])
+def test_a_value_split_across_appends_is_screened_whole(
+    tmp_path: Path, owner: Any, space: str, name: str
+) -> None:
+    store, root, remote = git_store(tmp_path, classifier=SentinelClassifier())
+    helper = getattr(store, space)
+    half = len(PRIVATE) // 2
+    helper.append(name, f"- start {PRIVATE[:half]}".encode())
+    helper.append(name, f"{PRIVATE[half:]} end\n".encode())
+    stored = helper.read(name).decode()
+    assert PRIVATE not in stored and "value not stored (discarded)" in stored
+    store.history("wiki-markdown-embedded").snapshot("after the appends")
+    store.sync("wiki-markdown-embedded").push()
+    for repo in (root, remote):
+        assert PRIVATE.encode() not in all_git_objects(repo)
+    # a later append does not disturb what is already screened
+    helper.append(name, b"- more\n")
+    assert helper.read(name).decode().endswith("- more\n")

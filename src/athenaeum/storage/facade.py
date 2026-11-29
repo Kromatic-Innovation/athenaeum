@@ -950,8 +950,19 @@ class StorageFacade:
         if isinstance(targets, Discard):
             note_discard(targets.rule)
             return
-        job = self._screen_job(ref, data, [loc for loc, _ in targets])
-        self._gate(caller, "append", [loc for loc, _ in targets])
+        locs = [loc for loc, _ in targets]
+        if (
+            ref.namespace in ("pages", "queue")
+            and self._classifier is not None
+            and all(self._locations[loc].adapter.corpus_policy.in_corpus for loc in locs)
+        ):
+            # A value can be split across two appends, so the whole resulting object
+            # is screened and written by compare-and-swap, never a chunk on its own.
+            self._gate(caller, "append", locs)
+            self._append_screened(caller, ref, data, targets)
+            return
+        job = self._screen_job(ref, data, locs)
+        self._gate(caller, "append", locs)
         if job is not None:
             # An appended chunk is screened like a put: records first, then the bytes.
             self._gate(caller, "put", list(job.vault_locations))
@@ -960,6 +971,20 @@ class StorageFacade:
             data = self._stamper.stamp(caller, ref, data)
         for location, key in targets:
             _backend.append(self._locations[location].backend, key, data)
+
+    def _append_screened(
+        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+    ) -> None:
+        for location, key in targets:
+            backend = self._locations[location].backend
+            meta = backend.stat(key)
+            current = b"" if meta is None else backend.read(key)
+            whole = current + data
+            job = self._screen_job(ref, whole, [location])
+            if job is not None:
+                self._gate(caller, "put", list(job.vault_locations))
+                whole = job.apply(self._store_vault_record).encode("utf-8")
+            backend.put(key, whole, expect=None if meta is None else meta.version)
 
     def delete(self, ref: Ref, *, expect: str | object = ANY, field: str | None = None) -> bool:
         plan = self._plan("delete", ref, field)
@@ -1009,7 +1034,36 @@ class StorageFacade:
         location = a[0][0]
         self._gate(caller, "move", [location])
         self._require_destructive_ok(location, "move")
-        _backend.move(self._locations[location].backend, a[0][1], b[0][1])
+        src_key, dst_key = a[0][1], b[0][1]
+        text_ns = _SCREENED_NAMESPACES - {"raw"}  # pages, queue, quarantine: one screen
+        crossing = src_key.namespace != dst_key.namespace
+        if crossing and dst_key.namespace in _SCREENED_NAMESPACES and not (
+            src_key.namespace in text_ns and dst_key.namespace in text_ns
+        ):
+            # A rename into a screened namespace from one that is not screened the same
+            # way would carry bytes past the screen: put them instead.
+            raise ScreeningError(
+                f"cannot move {src_key.namespace}:{src_key.name} to the "
+                f"{dst_key.namespace} namespace; write the content with put so it is screened"
+            )
+        backend = self._locations[location].backend
+        marked: bytes | None = None
+        if (
+            src_key.namespace == "raw"
+            and self._screening.active
+            and location == DEFAULT_ADAPTER_NAME
+        ):
+            data = backend.read(src_key)
+            if self._screening.is_unadopted(src_key.name, data):
+                if crossing:
+                    raise ScreeningError(
+                        f"raw:{src_key.name} is not screened yet; adopt it before moving it"
+                    )
+            else:
+                marked = data  # the moved file is as screened as it was
+        _backend.move(backend, src_key, dst_key)
+        if marked is not None:
+            self._mark_adopted(Ref("raw", dst_key.name, None, location), [location], marked)
 
     def erase(self, ref: Ref, *, uid: str | None = None) -> int:
         """Delete *ref* from every location that holds it, then tell every cache.
@@ -1267,7 +1321,35 @@ class StorageFacade:
             lease=lease,
             gate=gate,
             on_step=on_step,
+            screen=lambda location, key, data: self._screen_staged(caller, location, key, data),
+            applied=self._mark_applied_raw,
         )
+
+    def _screen_staged(self, caller: RequestContext, location: str, key: Key, data: bytes) -> bytes:
+        """Screen (and, for raw, stamp) a transaction ``put`` as it is staged.
+
+        Runs before the step is held, so no unscreened byte is journalled. Vault
+        records are written first, as for a put.
+        """
+        ref = Ref(key.namespace, key.name, None, location)
+        job = self._screen_job(ref, data, [location])
+        if job is not None:
+            self._gate(caller, "put", list(job.vault_locations))
+            data = job.apply(self._store_vault_record).encode("utf-8")
+        if key.namespace == "raw":
+            data = self._stamper.stamp(caller, ref, data)
+        return data
+
+    def _mark_applied_raw(self, steps: Sequence[_txn.Step], outcomes: Sequence[str]) -> None:
+        for step, outcome in zip(steps, outcomes, strict=True):
+            if (
+                step.kind == "put"
+                and step.key.namespace == "raw"
+                and step.data is not None
+                and outcome == _txn.APPLIED
+            ):
+                ref = Ref("raw", step.key.name, None, step.location)
+                self._mark_adopted(ref, [step.location], step.data)
 
     def sweep_vault(
         self,
