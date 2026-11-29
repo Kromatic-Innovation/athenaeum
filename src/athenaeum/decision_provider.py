@@ -27,7 +27,8 @@ of (or alongside) the text-provider seam.
 `{provider: "none" | "jev", redact_outbound: bool}` — mirrored by
 `ATHENAEUM_<KNOB>_DECISION_PROVIDER` (scalar `"none"`/`"jev"`, env > yaml >
 default = `"none"`) and `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND`
-(bool, same precedence, default `False`). For the `resolve` knob these are
+(bool, same precedence, default `True` — issue athenaeum#3375: outbound
+decision text is redacted unless the deployment explicitly sets `false`). For the `resolve` knob these are
 `ATHENAEUM_RESOLVE_DECISION_PROVIDER` and
 `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND`. This deliberately
 mirrors `athenaeum.provider.resolve_provider`'s env > yaml > default
@@ -159,6 +160,10 @@ VALID_DECISION_PROVIDERS: tuple[str, ...] = ("none", "jev")
 #: Default decision-provider value when neither env nor yaml set one.
 DEFAULT_DECISION_PROVIDER = "none"
 
+#: Outbound decision text is redacted unless the deployment says otherwise
+#: (issue athenaeum#3375).
+DEFAULT_REDACT_OUTBOUND = True
+
 _TRUTHY = frozenset(("true", "1", "yes"))
 
 
@@ -184,7 +189,8 @@ def resolve_decision_provider(config: dict[str, Any] | None, knob: str) -> Decis
       > ``"none"``.
     - ``redact_outbound``: ``ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND``
       env (bool) > yaml ``llm.decision_providers.<knob>.redact_outbound`` >
-      ``False``.
+      ``True`` (issue athenaeum#3375: redaction is the default; an explicit
+      ``false`` is the only way to send decision text unredacted).
 
     An unrecognized ``provider`` value raises :class:`DecisionProviderConfigError`
     naming the knob — loud, mirroring
@@ -234,7 +240,7 @@ def resolve_decision_provider(config: dict[str, Any] | None, knob: str) -> Decis
     elif yaml_redact is not None:
         redact_outbound = yaml_redact
     else:
-        redact_outbound = False
+        redact_outbound = DEFAULT_REDACT_OUTBOUND
 
     return DecisionProviderConfig(provider=provider, redact_outbound=redact_outbound)
 

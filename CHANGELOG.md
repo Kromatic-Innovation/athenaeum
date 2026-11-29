@@ -64,6 +64,34 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** decision providers now redact outbound text by default.
+  `llm.decision_providers.<knob>.redact_outbound` (env
+  `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND`) defaults to `true`, in
+  the resolver and in the re-resolve entry point that forwards it, where it was
+  `false`. A deployment that opted into an external decision provider used to
+  send decision text unredacted unless it also found and set that second key;
+  choosing a provider no longer sends unredacted text on its own. To keep the
+  old behaviour, set `redact_outbound: false` explicitly. What redaction removes
+  is unchanged.
+
+### Fixed
+
+- The environment-variable check now covers every variable name read under
+  `src/athenaeum`, whatever its prefix, not only `ATHENAEUM_*`; a name must be
+  documented or sit on a short allow-list of host- or OS-owned names with a
+  reason. `JEV_BASE_URL` (which redirects where decision text is sent) and
+  `KNOWLEDGE_REBUILD_TIMEOUT` were read but documented nowhere; both are now in
+  `docs/reference/environment.md`, with `KNOWLEDGE_ROOT`, `KNOWLEDGE_RAW_PATH` and
+  `KNOWLEDGE_WIKI_PATH`. A stale code comment that named a script outside this
+  repository is replaced by a description of the variable.
+
+### Security
+
+- Decision-provider payloads are redacted unless the deployment explicitly sets
+  `redact_outbound: false` (see the entry under `### Changed`).
+
 ## [0.32.0] - 2026-11-28
 
 **Summary.** 0.32.0 has two themes. The first is that athenaeum no longer
