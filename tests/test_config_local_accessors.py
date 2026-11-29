@@ -101,3 +101,13 @@ def test_extra_intake_roots_inside_the_store_resolve_and_missing_are_dropped(
     assert config.resolve_extra_intake_roots(tmp_path) == [
         (tmp_path / "raw" / "auto-memory").resolve()
     ]
+
+
+def test_write_default_config_still_refuses_a_missing_knowledge_root(tmp_path: Path) -> None:
+    """``write_config`` creates parents; ``write_default_config`` never did."""
+    from athenaeum.config import write_default_config
+
+    missing = tmp_path / "absent"
+    with pytest.raises(FileNotFoundError):
+        write_default_config(missing)
+    assert not missing.exists()

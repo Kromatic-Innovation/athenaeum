@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import importlib.util
 import logging
 import math
@@ -7005,6 +7006,10 @@ def write_default_config(knowledge_root: Path, *, history: str = "git") -> Path:
     An existing file is never touched.
     """
     config_path = knowledge_root / "athenaeum.yaml"
+    if not local.probe(knowledge_root).is_dir:
+        # ``write_config`` creates missing parents; this function never has
+        # (it used ``Path.write_text``), so a missing root still fails loudly.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(config_path))
     if not local.probe(config_path).exists:
         content = _DEFAULT_CONFIG_CONTENT.replace(
             "{{PRICING_YAML_BLOCK}}", _render_pricing_yaml_block()
