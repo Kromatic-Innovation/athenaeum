@@ -2029,7 +2029,7 @@ def propose_resolution(
     *,
     wiki_root: Path | None = None,
     decision_backend: "_DecisionBackend | None" = None,
-    decision_redact_outbound: bool = False,
+    decision_redact_outbound: bool = True,
 ) -> "ResolutionProposal | MergeProposal":
     """Run one resolver call against a detected contradiction.
 
@@ -2058,7 +2058,9 @@ def propose_resolution(
         decision_redact_outbound: Whether :func:`_propose_via_jev` routes
             ``instructions``/``state`` through
             :func:`athenaeum.outbound_pii.redact_outbound_text` before the
-            Jev call. Ignored when ``decision_backend`` is ``None``.
+            Jev call. Defaults to ``True`` (issue athenaeum#3375): sending
+            raw text is an explicit opt-out, never the default. Ignored when
+            ``decision_backend`` is ``None``.
 
     Returns:
         A :class:`ResolutionProposal`. On any failure path (no client,

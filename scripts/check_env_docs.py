@@ -49,12 +49,22 @@ one-line reason each — never silently excluded from a scan. A
 became read, or stopped being documented) is reported as stale rather than
 silently kept (see :func:`stale_docs_to_code_allowlist`).
 
+A third direction covers names the ``ATHENAEUM_*`` scan cannot see
+(issue athenaeum#3375): every environment variable **name** read under
+``src/athenaeum``, whatever its prefix (``JEV_BASE_URL``,
+``KNOWLEDGE_REBUILD_TIMEOUT``, ...), must be documented in
+``docs/reference/environment.md`` or ``docs/reference/configuration.md``, or
+sit in :data:`HOST_ENV_ALLOWLIST` with a reason (names the host or the
+operating system owns). The names are found by parsing the source for
+``os.environ`` / ``os.getenv`` reads, not by grepping, so a name in a comment
+does not count and a read does.
+
 Run standalone (``python scripts/check_env_docs.py``) or via
 ``tests/test_env_docs.py`` (which is how CI gates it).
 
 Exit codes:
 
-* ``0`` — both directions clean.
+* ``0`` — every direction clean.
 * ``1`` — src -> docs: a var read by ``src/`` is undocumented (athenaeum#688,
   unchanged by athenaeum#1376).
 * ``2`` — a scan side (``src/``, docs, ``scripts/``, the hooks directory, or
@@ -63,10 +73,14 @@ Exit codes:
 * ``3`` — docs -> code: a documented var is read by no scanned surface, no
   family expansion, and no allowlist entry, OR a
   :data:`DOCS_TO_CODE_ALLOWLIST` entry is stale (athenaeum#1376).
+* ``4`` — any-prefix: a name read under ``src/athenaeum`` is documented
+  nowhere and not in :data:`HOST_ENV_ALLOWLIST`, or a
+  :data:`HOST_ENV_ALLOWLIST` entry is stale (athenaeum#3375).
 """
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -74,6 +88,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 CONFIG_DOC = REPO_ROOT / "docs" / "reference" / "configuration.md"
+ENVIRONMENT_DOC = REPO_ROOT / "docs" / "reference" / "environment.md"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 HOOKS_DIR = REPO_ROOT / "examples" / "claude-code"
 
@@ -95,6 +110,26 @@ _ENV_RE = re.compile(r"ATHENAEUM_[A-Z0-9_]+")
 #: exclusion (issue athenaeum#688). Empty today: every ATHENAEUM_* read by src/ is
 #: operator-facing and documented.
 ALLOWLIST: dict[str, str] = {}
+
+#: Environment variable names read (or defaulted) under ``src/athenaeum`` that
+#: the host or the operating system owns, so athenaeum documents no meaning for
+#: them (issue athenaeum#3375). Each entry MUST carry a one-line reason — never
+#: a silent exclusion. Anything athenaeum itself defines the meaning of does
+#: not belong here; document it in ``docs/reference/environment.md``.
+HOST_ENV_ALLOWLIST: dict[str, str] = {
+    "TMPDIR": "POSIX temp-directory variable; used only as a neutral working directory",
+    "XDG_CONFIG_HOME": "XDG Base Directory spec variable owned by the OS/desktop",
+    "XDG_DATA_HOME": "XDG Base Directory spec variable owned by the OS/desktop",
+    "CLAUDE_CONFIG_DIR": "set by Claude Code to relocate its own config directory",
+    "CLAUDE_CODE_SESSION_ID": "set by Claude Code for the running session",
+    "CLAUDE_PROJECT_DIR": "set by Claude Code for hooks it launches",
+    "ANTHROPIC_MODEL": "Anthropic/Claude Code model selector, read to label the active model",
+    "CURSOR_VERSION": "set by the Cursor host; read only to detect that host",
+    "GROK_HOOK_EVENT": "set by the Grok host; read only to detect that host",
+    "HF_HUB_OFFLINE": "Hugging Face library switch; athenaeum only defaults it on",
+    "TRANSFORMERS_OFFLINE": "Hugging Face library switch; athenaeum only defaults it on",
+    "ORT_DISABLE_TELEMETRY": "ONNX Runtime switch; athenaeum only defaults it on",
+}
 
 #: Documented vars that are intentionally read by nothing this check can see,
 #: and are not covered by a family expansion — the docs->code mirror of
@@ -151,6 +186,102 @@ def scan_hooks(root: Path) -> set[str]:
     for path in sorted(root.glob("*.sh")):
         found |= _scan(path.read_text(encoding="utf-8"))
     return found
+
+
+def _is_environ(node: ast.expr) -> bool:
+    """``os.environ`` or a bare ``environ`` (``from os import environ``)."""
+    return (isinstance(node, ast.Attribute) and node.attr == "environ") or (
+        isinstance(node, ast.Name) and node.id == "environ"
+    )
+
+
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level ``NAME = "literal"`` assignments, for resolving a read whose
+    argument is a constant defined in the same module (``os.environ.get(ENV_VAR)``)."""
+    consts: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            consts[node.targets[0].id] = node.value.value
+    return consts
+
+
+def scan_env_reads(root: Path) -> set[str]:
+    """Every environment variable name read under *root*, whatever its prefix
+    (issue athenaeum#3375).
+
+    Parses each ``*.py`` and collects the first argument of ``os.environ.get``
+    / ``.pop`` / ``.setdefault`` and ``os.getenv``, ``os.environ[...]``, and
+    ``"NAME" in os.environ``, when it is a string literal or a module-level
+    string constant of the same file. A name built at run time (an f-string, a
+    loop variable) is invisible here by construction; the ``ATHENAEUM_*``
+    families those produce are covered by :func:`expand_families`.
+    """
+    found: set[str] = set()
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        consts = _module_string_constants(tree)
+
+        def _name(arg: ast.expr) -> str | None:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                return arg.value
+            if isinstance(arg, ast.Name):
+                return consts.get(arg.id)
+            return None
+
+        for node in ast.walk(tree):
+            arg: ast.expr | None = None
+            if isinstance(node, ast.Call) and node.args:
+                func = node.func
+                if isinstance(func, ast.Attribute) and (
+                    (func.attr in ("get", "pop", "setdefault") and _is_environ(func.value))
+                    or func.attr == "getenv"
+                ):
+                    arg = node.args[0]
+                elif isinstance(func, ast.Name) and func.id == "getenv":
+                    arg = node.args[0]
+            elif isinstance(node, ast.Subscript) and _is_environ(node.value):
+                arg = node.slice
+            elif (
+                isinstance(node, ast.Compare)
+                and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
+                and any(_is_environ(c) for c in node.comparators)
+            ):
+                arg = node.left
+            name = _name(arg) if arg is not None else None
+            if name:
+                found.add(name)
+    return found
+
+
+_DOC_TOKEN_RE = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
+
+
+def scan_doc_tokens(*paths: Path) -> set[str]:
+    """Every ALL-CAPS token in the given docs — a superset of the variable
+    names they document, which is the safe direction for an is-it-mentioned
+    check."""
+    found: set[str] = set()
+    for path in paths:
+        found |= set(_DOC_TOKEN_RE.findall(path.read_text(encoding="utf-8")))
+    return found
+
+
+def undocumented_env_reads(read_names: set[str], doc_tokens: set[str]) -> set[str]:
+    """Names read under ``src/athenaeum`` that no doc mentions and no
+    :data:`HOST_ENV_ALLOWLIST` entry excuses (issue athenaeum#3375)."""
+    return read_names - doc_tokens - set(HOST_ENV_ALLOWLIST)
+
+
+def stale_host_env_allowlist(read_names: set[str]) -> set[str]:
+    """:data:`HOST_ENV_ALLOWLIST` entries nothing reads any more — reported, so
+    the list cannot rot into a standing excuse."""
+    return set(HOST_ENV_ALLOWLIST) - read_names
 
 
 def derive_knobs() -> set[str]:
@@ -325,6 +456,48 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     print(f"env-docs: OK (docs->code) — {denom_reverse}")
+
+    # --- direction 3: any-prefix names read under src/athenaeum (athenaeum#3375) ---
+    read_names = scan_env_reads(SRC_DIR / "athenaeum")
+    if not read_names:
+        print(
+            f"env-docs: ERROR no environment reads found under {SRC_DIR / 'athenaeum'} — the "
+            "AST scan is broken; refusing to report a false pass.",
+            file=sys.stderr,
+        )
+        return 2
+    doc_tokens = scan_doc_tokens(ENVIRONMENT_DOC, CONFIG_DOC)
+    missing_any = undocumented_env_reads(read_names, doc_tokens)
+    stale_host = stale_host_env_allowlist(read_names)
+    denom_any = (
+        f"{len(read_names) - len(missing_any)} documented or allowlisted of "
+        f"{len(read_names)} environment variable names read under src/ "
+        f"({len(HOST_ENV_ALLOWLIST)} host-owned allowlisted)"
+    )
+    if missing_any or stale_host:
+        print(f"env-docs: FAIL (any-prefix) — {denom_any}", file=sys.stderr)
+        if missing_any:
+            print(
+                "env-docs: the following environment variables are read under "
+                "src/athenaeum but are documented in neither "
+                "docs/reference/environment.md nor docs/reference/configuration.md "
+                "(document them, or — only for names the host or OS owns — add "
+                "them to HOST_ENV_ALLOWLIST with a reason):",
+                file=sys.stderr,
+            )
+            for name in sorted(missing_any):
+                print(f"  - {name}", file=sys.stderr)
+        if stale_host:
+            print(
+                "env-docs: the following HOST_ENV_ALLOWLIST entries are read by "
+                "nothing under src/athenaeum — remove them:",
+                file=sys.stderr,
+            )
+            for name in sorted(stale_host):
+                print(f"  - {name}", file=sys.stderr)
+        return 4
+
+    print(f"env-docs: OK (any-prefix) — {denom_any}")
     return 0
 
 

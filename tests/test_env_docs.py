@@ -237,3 +237,78 @@ def test_docs_to_code_failure_uses_distinct_exit_code(
     err = capsys.readouterr().err
     assert "docs->code" in err
     assert "ATHENAEUM_GHOST_KNOB" in err
+
+
+# --- any-prefix direction (issue athenaeum#3375) -------------------------------
+
+
+def test_scan_env_reads_finds_every_read_shape(tmp_path: Path) -> None:
+    (tmp_path / "m.py").write_text(
+        "import os\n"
+        "from os import environ, getenv\n"
+        "CONST = 'FROM_CONSTANT'\n"
+        "a = os.environ.get('GET_NAME')\n"
+        "b = os.getenv('GETENV_NAME')\n"
+        "c = os.environ['SUBSCRIPT_NAME']\n"
+        "d = 'IN_NAME' in os.environ\n"
+        "e = environ.get(CONST)\n"
+        "f = getenv('BARE_GETENV')\n"
+        "os.environ.setdefault('SETDEFAULT_NAME', '1')\n"
+        "# os.environ.get('IN_A_COMMENT')\n"
+        "g = os.environ.get(f'DYN_{a}')\n",
+        encoding="utf-8",
+    )
+    assert check_env_docs.scan_env_reads(tmp_path) == {
+        "GET_NAME",
+        "GETENV_NAME",
+        "SUBSCRIPT_NAME",
+        "IN_NAME",
+        "FROM_CONSTANT",
+        "BARE_GETENV",
+        "SETDEFAULT_NAME",
+    }
+
+
+def test_current_tree_documents_every_env_read_whatever_its_prefix() -> None:
+    read = check_env_docs.scan_env_reads(check_env_docs.SRC_DIR / "athenaeum")
+    tokens = check_env_docs.scan_doc_tokens(
+        check_env_docs.ENVIRONMENT_DOC, check_env_docs.CONFIG_DOC
+    )
+    assert not check_env_docs.undocumented_env_reads(read, tokens)
+    assert not check_env_docs.stale_host_env_allowlist(read)
+    # The two variables athenaeum#3375 found undocumented stay documented.
+    assert {"JEV_BASE_URL", "KNOWLEDGE_REBUILD_TIMEOUT"} <= read
+    assert {"JEV_BASE_URL", "KNOWLEDGE_REBUILD_TIMEOUT"} <= tokens
+
+
+def test_planted_undocumented_name_fails_the_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = check_env_docs.scan_env_reads
+    monkeypatch.setattr(
+        check_env_docs, "scan_env_reads", lambda root: real(root) | {"PLANTED_UNDOCUMENTED_VAR"}
+    )
+    assert check_env_docs.main([]) == 4
+    err = capsys.readouterr().err
+    assert "PLANTED_UNDOCUMENTED_VAR" in err
+
+
+def test_host_allowlisted_name_is_not_flagged_and_stale_entry_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_env_docs, "HOST_ENV_ALLOWLIST", {"OS_OWNED_X": "owned by the OS"})
+    assert check_env_docs.undocumented_env_reads({"OS_OWNED_X"}, set()) == set()
+    assert check_env_docs.stale_host_env_allowlist({"SOMETHING_ELSE"}) == {"OS_OWNED_X"}
+
+
+def test_every_host_allowlist_entry_has_a_reason() -> None:
+    for name, reason in check_env_docs.HOST_ENV_ALLOWLIST.items():
+        assert reason.strip(), name
+
+
+def test_empty_any_prefix_scan_fails_loudly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(check_env_docs, "scan_env_reads", lambda root: set())
+    assert check_env_docs.main([]) == 2
+    assert "AST scan is broken" in capsys.readouterr().err

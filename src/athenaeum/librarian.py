@@ -475,9 +475,8 @@ EXIT_EXTERNAL_KILL = 124
 EXIT_LIBRARIAN_REFUSAL = 3
 
 # SessionEnd path outer kill timeout + inner-runtime derivation (issue
-# athenaeum#896). The SessionEnd wrapper that invokes ``athenaeum session-end``
-# (``code-workspace-config/scripts/hooks/knowledge-rebuild-index.sh`` — a
-# DIFFERENT repo, not importable/editable from here) kills the process
+# athenaeum#896). A SessionEnd wrapper that invokes ``athenaeum session-end``
+# (the deployment's own hook script, not shipped here) may kill the process
 # externally after ``KNOWLEDGE_REBUILD_TIMEOUT`` seconds
 # (``timeout --signal=TERM``). Before this issue, ``cmd_session_end`` passed
 # no ``max_runtime``, so the INNER deadline resolved to ``DEFAULT_MAX_RUNTIME``
@@ -486,11 +485,10 @@ EXIT_LIBRARIAN_REFUSAL = 3
 # never win the race: every budget-tripped SessionEnd run was externally
 # SIGTERM'd instead of exiting cleanly through ``_stop_on_deadline``.
 #
-# ``KNOWLEDGE_REBUILD_TIMEOUT`` is read by BOTH sides — the wrapper script's
-# own ``REBUILD_TIMEOUT`` (out of this repo's reach) and
-# :func:`session_end_outer_timeout` below — so the env var IS the single
-# definition the issue's acceptance criteria require: set it once and both
-# the external kill and this derivation move together.
+# ``KNOWLEDGE_REBUILD_TIMEOUT`` is read by BOTH sides — such a wrapper
+# script and :func:`session_end_outer_timeout` below — so the env var IS the
+# single definition: set it once and both the external kill and this
+# derivation move together. Documented in ``docs/reference/environment.md``.
 DEFAULT_SESSION_END_OUTER_TIMEOUT = 900  # matches the wrapper's REBUILD_TIMEOUT default
 
 # Slack subtracted from the outer timeout to get the inner deadline: time
@@ -4520,14 +4518,12 @@ def session_end_outer_timeout(config: dict[str, object] | None = None) -> int:
     """Resolve the SessionEnd wrapper's OUTER kill timeout (issue athenaeum#896).
 
     Reads ``KNOWLEDGE_REBUILD_TIMEOUT`` — the SAME env var, with the SAME
-    900s default, that the wrapper script
-    (``code-workspace-config/scripts/hooks/knowledge-rebuild-index.sh``, a
-    DIFFERENT repo, not importable from here) reads for its own
+    900s default, that a deployment's SessionEnd wrapper script (not shipped
+    in this repository) reads for its own
     ``timeout --signal=TERM "$REBUILD_TIMEOUT"`` wrap. That shared env var —
-    not a constant duplicated in both repos — is this issue's "single
-    definition both the wrapper and the derivation read": set it once and
-    both the external kill and :func:`session_end_max_runtime` below move
-    together.
+    not a constant duplicated in two places — is the "single definition both
+    the wrapper and the derivation read": set it once and both the external
+    kill and :func:`session_end_max_runtime` below move together.
 
     ``config`` is accepted for signature parity with the other
     ``librarian_*``/``session_end_*`` resolvers but is currently unused — the

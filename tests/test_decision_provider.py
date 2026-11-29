@@ -31,10 +31,39 @@ from athenaeum.decision_provider import (
 # ---------------------------------------------------------------------------
 
 
-def test_default_is_none_and_redact_off() -> None:
+def test_default_is_none_and_redact_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue athenaeum#3375: redaction is the default; opting out is explicit.
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER", raising=False)
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", raising=False)
     cfg = resolve_decision_provider(None, "resolve")
     assert cfg.provider == DEFAULT_DECISION_PROVIDER == "none"
-    assert cfg.redact_outbound is False
+    assert cfg.redact_outbound is True
+
+
+def test_jev_knob_without_redact_key_still_redacts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The footgun athenaeum#3375 closes: opting into jev in yaml without
+    # also finding and setting ``redact_outbound``.
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER", raising=False)
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", raising=False)
+    config = {"llm": {"decision_providers": {"resolve": {"provider": "jev"}}}}
+    cfg = resolve_decision_provider(config, "resolve")
+    assert cfg.provider == "jev"
+    assert cfg.redact_outbound is True
+
+
+def test_explicit_yaml_false_opts_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER", raising=False)
+    monkeypatch.delenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", raising=False)
+    config = {
+        "llm": {"decision_providers": {"resolve": {"provider": "jev", "redact_outbound": False}}}
+    }
+    assert resolve_decision_provider(config, "resolve").redact_outbound is False
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no"])
+def test_explicit_env_false_opts_out(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", value)
+    assert resolve_decision_provider(None, "resolve").redact_outbound is False
 
 
 def test_yaml_provider_and_redact(monkeypatch: pytest.MonkeyPatch) -> None:
