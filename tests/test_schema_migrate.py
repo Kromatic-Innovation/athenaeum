@@ -51,6 +51,39 @@ class TestDiscoverWikiPages:
         found = discover_wiki_pages(wiki)
         assert [p.name for p in found] == ["a.md"]
 
+    def test_pins_the_result_set_on_a_mixed_tree(self, wiki: Path) -> None:
+        """Pin ``discover_wiki_pages`` on a tree with every awkward shape (athenaeum#3474).
+
+        Today it is a plain ``rglob("*.md")`` minus files whose own NAME starts
+        with ``_``: ``.md`` files inside ``_``-prefixed and ``.``-prefixed
+        directories are included.
+        """
+        for rel in (
+            "a.md",
+            "people/ada.md",
+            "people/deep/grace.md",
+            "_index.md",
+            "people/_note.md",
+            "_archive/x.md",
+            "_schema/types.md",
+            ".obsidian/x.md",
+            "notes.txt",
+            "people/data.json",
+        ):
+            target = wiki / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("x\n", encoding="utf-8")
+
+        found = [p.relative_to(wiki).as_posix() for p in discover_wiki_pages(wiki)]
+        assert found == [
+            ".obsidian/x.md",
+            "_archive/x.md",
+            "_schema/types.md",
+            "a.md",
+            "people/ada.md",
+            "people/deep/grace.md",
+        ]
+
 
 # --- build_migrate_report / apply_migrations ---------------------------------
 
