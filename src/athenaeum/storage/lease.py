@@ -181,7 +181,6 @@ class JournalTransitionRefused(_b.BackendError):
 
 
 _ADOPT_LOCK = threading.Lock()
-_MIGRATION_LOCK_FILE = "migrate.lock"
 _STAGING_DIRECTORY = "migrating"
 
 
@@ -223,7 +222,7 @@ def _migration_lock(git: Path) -> Iterator[None]:
     with _ADOPT_LOCK:
         directory = git / "athenaeum"
         directory.mkdir(parents=True, exist_ok=True)
-        fd = os.open(directory / _MIGRATION_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(directory, os.O_RDONLY)  # flock on the directory itself: no lock file
         try:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
