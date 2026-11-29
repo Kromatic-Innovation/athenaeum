@@ -857,7 +857,7 @@ Turn athenaeum's background work off (compile, detectors, recall, notifications)
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory for the state file (default: ~/.cache/athenaeum). |
-| `--compile` | off (flag absent) | — | Granular: stop only the expensive compile/detect pass -- 'athenaeum session-end' and 'athenaeum run' both no-op -- leave recall on. |
+| `--compile` | off (flag absent) | — | Granular: stop only the expensive compile/detect pass -- every command that calls a model to compile (session-end, run, ingest, drain, dedupe wiki-pages, recompile, audit, description, decisions recompare) no-ops -- leave recall on. |
 | `--reason` | — | — | Optional note recorded in the state file and shown by 'athenaeum status'. |
 
 ## `athenaeum doctor`

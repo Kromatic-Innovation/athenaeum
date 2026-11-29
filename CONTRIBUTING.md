@@ -350,6 +350,14 @@ practical consequence for a contributor is the same either way: leave
 `version` in `pyproject.toml` alone, and write the changelog entry — the cut
 reads your entry, not your version number.
 
+**A tag with no GitHub Release.** `release.yml` creates the Release for every new
+tag. If a `v*` tag ever lacks one (the early tags predate that job), maintainers
+run `python scripts/backfill_github_releases.py`. It prints a plan by default and
+creates nothing; `--apply` creates the missing Releases from the changelog
+(`CHANGELOG.md`, then `CHANGELOG-archive.md`, then the annotated tag message),
+never marks them Latest, and skips any tag that already has one, so a rerun
+changes nothing.
+
 **What the "bump version" commits are.** Between two releases the history
 carries one automated `chore: bump version to 0.y.z for this merge` commit
 per merge to `develop`. Each is that per-merge PATCH bump and nothing else:

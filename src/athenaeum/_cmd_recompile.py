@@ -51,7 +51,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
+from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, exit_when_compile_disabled
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -247,6 +247,7 @@ def _wiki_root_or_error(args: argparse.Namespace) -> Path | None:
     return wiki_root
 
 
+@exit_when_compile_disabled("recompile")
 def _cmd_plan(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum recompile plan --uid U`` (issue athenaeum#2537 AC11).
 
@@ -266,7 +267,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     knowledge_root = args.path.expanduser().resolve()
     config = load_config(knowledge_root)
 
-    client = build_llm_client(config, knob="page_recompile")
+    client = build_llm_client(config, aspect="compile", knob="page_recompile")
     if client is None:
         print(
             "error: no LLM client is configured for the 'page_recompile' knob "
@@ -325,6 +326,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+@exit_when_compile_disabled("recompile")
 def _cmd_apply(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum recompile apply (--uid U | --plan ID)`` (issue
     athenaeum#2540 AC1).
@@ -349,7 +351,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     # A client is only ever USED when the plan carries a `merge` group
     # (AC7(d)'s verify call); a structure-only plan with no merge applies
     # fine with none configured.
-    client = build_llm_client(config, knob="verify")
+    client = build_llm_client(config, aspect="compile", knob="verify")
 
     acquired = _acquire_or_exit(knowledge_root, args, config)
     if isinstance(acquired, int):
