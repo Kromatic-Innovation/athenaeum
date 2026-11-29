@@ -194,7 +194,7 @@ def test_assemble_excluded_read_consults_route_for(monkeypatch: pytest.MonkeyPat
     # reload ``athenaeum.*`` modules, and the join's deferred import reads the
     # CURRENT ``athenaeum.storage``, so a spy on a stale module object would be
     # bypassed (an order-dependent failure under xdist).
-    storage_mod = importlib.import_module("athenaeum.storage")
+    storage_mod = importlib.import_module("athenaeum.storage.routing")
     pii_mod = importlib.import_module("athenaeum.pii")
     calls: list[tuple[str | None, str | None, str | None]] = []
     surface = pii_mod.surface_class_for_page_class("person", PII_DECLARED)

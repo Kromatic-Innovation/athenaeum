@@ -5,7 +5,8 @@ A ``FilesystemStore`` built by hand with an empty surface map knows nothing
 about the configured storage surfaces, so every capability check made against
 it answers for the default layout only. Production code must build stores via
 :func:`athenaeum.storage.open_store`; only ``store.py`` (the class itself),
-``storage.py`` (the factory) and ``off_corpus.py`` may construct one directly.
+``storage/routing.py`` (the factory) and ``off_corpus.py`` may
+construct one directly.
 
 The scanner is AST-based (a docstring or comment mentioning the name is not a
 construction) and is itself proven to detect the pattern by running it over a
@@ -15,10 +16,13 @@ fixture module that contains one.
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
-ALLOWED = frozenset({"store.py", "storage.py", "off_corpus.py"})
+STORAGE_DIR = Path(importlib.import_module("athenaeum.storage").__file__).parent
+ROUTING = STORAGE_DIR / "routing.py"
+ALLOWED = frozenset({"store.py", "off_corpus.py"})
 
 
 def filesystem_store_constructions(source: str) -> list[int]:
@@ -62,9 +66,9 @@ def test_scanner_ignores_references_that_are_not_constructions() -> None:
 def test_registry_is_the_only_other_door_and_it_lives_in_storage() -> None:
     """The registry (athenaeum#3165) adds no construction site: a registered
     factory is invoked only by ``storage.open_store``, and the sole
-    ``FilesystemStore`` construction in ``storage.py`` is the built-in factory
+    ``FilesystemStore`` construction in ``storage/routing.py`` is the built-in factory
     ``open_store`` selects."""
-    source = (SRC / "storage.py").read_text(encoding="utf-8")
+    source = ROUTING.read_text(encoding="utf-8")
     assert len(filesystem_store_constructions(source)) == 1
 
 
@@ -73,6 +77,7 @@ def test_no_production_module_constructs_a_filesystem_store_directly() -> None:
         str(path.relative_to(SRC)): hits
         for path in sorted(SRC.rglob("*.py"))
         if path.name not in ALLOWED
+        and path != ROUTING
         and (hits := filesystem_store_constructions(path.read_text(encoding="utf-8")))
     }
     assert not offenders, (
