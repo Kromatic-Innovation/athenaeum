@@ -41,12 +41,18 @@ from athenaeum.storage.registry import (
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 
 #: Rows whose home is the store but whose file stays where it is until athenaeum#3227.
+#: ``redaction-ledger`` and ``adapter-provenance-records`` joined the five original rows in
+#: athenaeum#3477: neither can be rebuilt (the redaction ledger is the only record that an
+#: erasure happened; the adapter provenance join is gone once its raw record is unlinked), so
+#: leaving them on the local face would strand them when #3227 migrates the store.
 MOVES_WITH_3227 = {
     "raise-ledger",
     "raise-acceptance-ledger",
     "decay-sweep-records-ledger",
     "drop-ledger",
     "drop-quarantine",
+    "redaction-ledger",
+    "adapter-provenance-records",
 }
 
 
@@ -133,6 +139,60 @@ def test_a_malformed_local_row_is_refused(bad: dict) -> None:
     fields.update(bad)
     with pytest.raises(ValueError):
         ArtifactDeclaration(**fields)
+
+
+@pytest.mark.parametrize("bad", [{"private": False}, {}])
+def test_a_local_row_holding_personal_data_must_be_private(bad: dict) -> None:
+    fields = dict(
+        name="bad",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="test",
+        face="local",
+        kind="audit_log",
+        anchor="cache",
+        path="remote-audit.jsonl",
+        personal_data=True,
+    )
+    fields.update(bad)
+    with pytest.raises(ValueError, match="personal data must be private"):
+        ArtifactDeclaration(**fields)
+    ArtifactDeclaration(**{**fields, "private": True})
+
+
+def test_every_pending_personal_data_row_is_private() -> None:
+    """The set comes from the ``personal_data`` field, never from a list written here."""
+    pending = [e for e in ARTIFACT_REGISTRY if e.face == "local" and e.kind_pending]
+    holding = [e for e in pending if e.personal_data]
+    assert holding, "no pending row declares personal data: the check below would be vacuous"
+    for entry in holding:
+        assert entry.private, f"{entry.name} holds personal data and is pending but not private"
+
+
+def test_the_rows_the_issue_names_as_holding_personal_data_do_so() -> None:
+    for name in (
+        "topics-trace",
+        "pii-hazard-shadow-ledger",
+        "off-corpus-fts5-index-db",
+        "off-corpus-vector-collection",
+        "body-email-index",
+    ):
+        entry = _row(name)
+        assert entry.personal_data and entry.private, name
+
+
+def test_redaction_and_adapter_provenance_ledgers_are_store_rows_that_wait_for_3227() -> None:
+    for name, target in (
+        ("redaction-ledger", "wiki/_redaction_ledger.jsonl"),
+        ("adapter-provenance-records", "wiki/_adapter_provenance_records.jsonl"),
+    ):
+        entry = _row(name)
+        assert entry.face == "store" and entry.namespace == "ledgers", name
+        assert entry.operational_scope == "store-durable", name
+        assert entry.anchor == "cache", name
+        assert entry.target == ("knowledge-root", target), name
+        assert name in MOVES_WITH_3227
 
 
 def test_target_defaults_to_the_current_location() -> None:
@@ -477,7 +537,13 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
 # Completeness: every file or directory name constant in the source
 # ---------------------------------------------------------------------------
 
-_CONSTANT = re.compile(r"(_FILENAME|_DIRNAME|_DIR_NAME|_RELPATH|_NAME|_MANIFEST)$")
+_CONSTANT = re.compile(
+    r"(_FILENAME|_DIRNAME|_DIR_NAME|_RELPATH|_NAME|_MANIFEST|_PATH|_FILE|_LEDGER)$"
+)
+#: The constant suffixes that are only a file or directory name when the value looks like
+#: one: ``DEFAULT_AVG_INPUT_TOKENS_PER_FILE`` is an int and ``REASON_PATH = "path"`` is not a
+#: path. The first four always name one.
+_ALWAYS_A_NAME = ("FILENAME", "DIRNAME", "DIR_NAME", "RELPATH")
 _FILE_SUFFIXES = (
     ".json",
     ".jsonl",
@@ -493,44 +559,94 @@ _FILE_SUFFIXES = (
     ".tsr",
     ".ots",
 )
+#: A ``.json`` / ``.jsonl`` file name written inline, as an operand of ``/`` or an argument of
+#: ``Path(...)``. A value that starts with ``/`` (a URL path such as ``/.well-known/jwks.json``)
+#: has a slash and so never matches.
+_INLINE_JSON = re.compile(r"[\w.-]+\.jsonl?")
 
-#: Names a constant gives that are not athenaeum artifacts, and why.
+#: Names a constant or literal gives that are not athenaeum artifacts, and why.
 OUT_OF_SCOPE: dict[str, str] = {
     "MEMORY.md": "Claude Code's own auto-memory index, read and linted by athenaeum; "
     "the file belongs to Claude Code, not to athenaeum's store or cache",
+    ".claude.json": "Claude Code's own user configuration, read by `athenaeum doctor`",
+    "settings.json": "Claude Code's settings, read by `athenaeum doctor`",
+    "maya_config.json": "a model directory's own config file, read by the yes/no worker",
+    "replay.jsonl": "spend backtest scratch file in a tempfile directory",
+    "coverage-audit-worksheet.json": "operator output written to the working directory",
+    "recovery-state.json": "operator-named path beside the parked-corrections manifest",
+    "score-report.json": "derived push_used_scoring report the operator names",
+    "sample-for-labelling.jsonl": "derived push_used_scoring report the operator names",
+    "stopwords.txt": "the shell hook's own stopword cache, derived from the packaged list",
+    "athenaeum-sync.lock": "lease file inside the git directory, not store content",
 }
 
 
 def _names_a_file_or_directory(constant: str, value: str) -> bool:
-    if not value or " " in value or any(ch in value for ch in "*{}<>"):
+    if not value or value.startswith("/") or " " in value or any(ch in value for ch in "*{}<>"):
         return False
-    if constant.lstrip("_").endswith(("FILENAME", "DIRNAME", "DIR_NAME", "RELPATH")):
+    if constant.lstrip("_").endswith(_ALWAYS_A_NAME):
         return True
     return value.endswith(_FILE_SUFFIXES) or value.startswith(("_", "."))
 
 
-def _scan_constants() -> dict[str, set[str]]:
-    """Every ``*_FILENAME`` / ``*_DIRNAME`` / ``*_RELPATH`` / ``*_NAME`` string constant that
-    names a file or directory (and the ``*_MANIFEST`` ones), as ``{value: {module:CONSTANT}}``."""
-    found: dict[str, set[str]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        module = path.relative_to(SRC).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+def _is_path_call(node: ast.Call) -> bool:
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == "Path") or (
+        isinstance(func, ast.Attribute) and func.attr == "Path"
+    )
+
+
+def _inline_literals(tree: ast.AST) -> list[str]:
+    """Every string literal naming a ``.json`` / ``.jsonl`` file that is an operand of a ``/``
+    BinOp or an argument of a ``Path(...)`` call."""
+    found: list[str] = []
+    for node in ast.walk(tree):
+        operands: list[ast.expr] = []
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            operands = [node.left, node.right]
+        elif isinstance(node, ast.Call) and _is_path_call(node):
+            operands = list(node.args)
+        for operand in operands:
+            if (
+                isinstance(operand, ast.Constant)
+                and isinstance(operand.value, str)
+                and _INLINE_JSON.fullmatch(operand.value)
+            ):
+                found.append(operand.value)
+    return found
+
+
+def _scan_constants(src: Path = SRC) -> dict[tuple[str, str], str]:
+    """Every file or directory name under *src*, as ``{(module, site): value}``.
+
+    A *constant* site is its name: a ``*_FILENAME`` / ``*_DIRNAME`` / ``*_DIR_NAME`` /
+    ``*_RELPATH`` / ``*_NAME`` / ``*_MANIFEST`` / ``*_PATH`` / ``*_FILE`` / ``*_LEDGER`` string
+    constant whose value names a file or directory. An *inline literal* site is the quoted
+    value, ``'"_x.jsonl"'``: a ``.json`` / ``.jsonl`` name used as an operand of ``/`` or an
+    argument of ``Path(...)``, which has no constant to own it. *module* is the path relative to
+    *src*.
+    """
+    found: dict[tuple[str, str], str] = {}
+    for path in sorted(src.rglob("*.py")):
+        module = path.relative_to(src).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1:
                 target, value = node.targets[0], node.value
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 target, value = node.target, node.value
             else:
                 continue
-            if not (
+            if (
                 isinstance(target, ast.Name)
                 and isinstance(value, ast.Constant)
                 and isinstance(value.value, str)
                 and _CONSTANT.search(target.id)
                 and _names_a_file_or_directory(target.id, value.value)
             ):
-                continue
-            found.setdefault(value.value, set()).add(f"{module}:{target.id}")
+                found[(module, target.id)] = value.value
+        for literal in _inline_literals(tree):
+            found[(module, f'"{literal}"')] = literal
     return found
 
 
@@ -538,8 +654,36 @@ def _registered_names() -> set[str]:
     return {name for entry in ARTIFACT_REGISTRY for name in entry.names}
 
 
+def _owned() -> set[str]:
+    return {owner for entry in ARTIFACT_REGISTRY for owner in entry.owners}
+
+
+def _unaccounted(
+    scan: dict[tuple[str, str], str],
+    *,
+    owned: set[str],
+    names: set[str],
+    out_of_scope: dict[str, str],
+) -> dict[str, str]:
+    """The sites of *scan* that no row accounts for, as ``{"module:site": value}``.
+
+    A constant is accounted for by ``module:CONSTANT`` being in some row's ``owners``, never
+    by its value being a name another row already has. An inline literal has no constant, so
+    its value must be a name of some row. Either is also accounted for by ``out_of_scope``.
+    """
+    missing: dict[str, str] = {}
+    for (module, site), value in scan.items():
+        if value in out_of_scope:
+            continue
+        inline = site.startswith('"')
+        if (inline and value in names) or (not inline and f"{module}:{site}" in owned):
+            continue
+        missing[f"{module}:{site}"] = value
+    return missing
+
+
 def test_the_scan_finds_the_constants_the_issue_names() -> None:
-    found = _scan_constants()
+    found = set(_scan_constants().values())
     for expected in (
         "_corrections_parked.json",
         "_transcript_receipts",
@@ -558,22 +702,112 @@ def test_the_scan_finds_the_constants_the_issue_names() -> None:
 
 
 def test_every_file_and_directory_name_constant_is_registered_or_out_of_scope() -> None:
-    registered = _registered_names()
-    unaccounted = {
-        value: sorted(where)
-        for value, where in _scan_constants().items()
-        if value not in registered and value not in OUT_OF_SCOPE
-    }
+    unaccounted = _unaccounted(
+        _scan_constants(),
+        owned=_owned(),
+        names=_registered_names(),
+        out_of_scope=OUT_OF_SCOPE,
+    )
     assert not unaccounted, (
-        "a file or directory name constant has no row in athenaeum.storage.registry: add "
-        f"one, or add the name to OUT_OF_SCOPE with the reason: {unaccounted}"
+        "a file or directory name in the source has no row in athenaeum.storage.registry: add "
+        "one (a constant goes in the row's `owners` as 'module:CONSTANT'), or add the name to "
+        f"OUT_OF_SCOPE with the reason: {unaccounted}"
     )
 
 
 def test_out_of_scope_names_are_not_registered_and_are_still_in_the_source() -> None:
     registered = _registered_names()
-    found = _scan_constants()
+    found = set(_scan_constants().values())
     for name, reason in OUT_OF_SCOPE.items():
         assert reason.strip(), name
         assert name not in registered, f"{name} has a row now; drop it from OUT_OF_SCOPE"
         assert name in found, f"{name} is no longer in the source; drop it from OUT_OF_SCOPE"
+
+
+def test_every_row_owner_names_a_constant_that_still_exists_with_a_value_in_the_rows_names() -> (
+    None
+):
+    scan = _scan_constants()
+    for entry in ARTIFACT_REGISTRY:
+        for owner in entry.owners:
+            module, _, constant = owner.partition(":")
+            assert (module, constant) in scan, (
+                f"{entry.name}: owner {owner!r} is no longer a file or directory name constant "
+                "in the source; drop it from the row"
+            )
+            assert scan[(module, constant)] in entry.names, (
+                f"{entry.name}: owner {owner!r} is {scan[(module, constant)]!r}, "
+                f"which is not one of the row's names {entry.names}"
+            )
+
+
+def test_no_constant_is_owned_by_two_rows() -> None:
+    owners = [owner for entry in ARTIFACT_REGISTRY for owner in entry.owners]
+    assert len(owners) == len(set(owners))
+
+
+# ---------------------------------------------------------------------------
+# The scan against a fake source tree: each gap it used to have, closed
+# ---------------------------------------------------------------------------
+
+
+def _fake_src(tmp_path: Path, **modules: str) -> Path:
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, text in modules.items():
+        (src / f"{name}.py").write_text(text, encoding="utf-8")
+    return src
+
+
+def _gaps(src: Path) -> dict[str, str]:
+    return _unaccounted(
+        _scan_constants(src),
+        owned=_owned(),
+        names=_registered_names(),
+        out_of_scope=OUT_OF_SCOPE,
+    )
+
+
+def test_scan_flags_a_new_suffix_constant(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake='FOO_PATH = "_foo.jsonl"\nBAR_FILE = "_bar.json"\nBAZ_LEDGER = "_baz.jsonl"\n',
+    )
+    assert _gaps(src) == {
+        "fake.py:FOO_PATH": "_foo.jsonl",
+        "fake.py:BAR_FILE": "_bar.json",
+        "fake.py:BAZ_LEDGER": "_baz.jsonl",
+    }
+
+
+def test_scan_flags_an_inline_path_literal(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake='from pathlib import Path\n\ndef f(root):\n'
+        '    return root / "_inline.jsonl", Path("_p.json")\n',
+    )
+    assert _gaps(src) == {
+        'fake.py:"_inline.jsonl"': "_inline.jsonl",
+        'fake.py:"_p.json"': "_p.json",
+    }
+
+
+def test_scan_flags_a_known_file_name_under_a_new_module_and_constant(tmp_path: Path) -> None:
+    assert "_raise_ledger.jsonl" in _registered_names()
+    src = _fake_src(tmp_path, other='X_FILENAME = "_raise_ledger.jsonl"\n')
+    assert _gaps(src) == {"other.py:X_FILENAME": "_raise_ledger.jsonl"}
+
+
+def test_scan_ignores_non_path_suffix_constants(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake='DEFAULT_AVG_INPUT_TOKENS_PER_FILE = 1200\nREASON_PATH = "path"\n'
+        'JWKS_PATH = "/.well-known/jwks.json"\n'
+        'def f(base):\n    return base / "/.well-known/jwks.json"\n',
+    )
+    assert _scan_constants(src) == {}
+
+
+def test_a_literal_naming_a_registered_file_is_accounted_for(tmp_path: Path) -> None:
+    src = _fake_src(tmp_path, fake='def f(root):\n    return root / "_raise_ledger.jsonl"\n')
+    assert _gaps(src) == {}

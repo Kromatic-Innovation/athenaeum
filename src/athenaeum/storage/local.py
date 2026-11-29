@@ -291,7 +291,16 @@ register_kind(
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
 register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
 register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
-register_kind("erasure_key", private=True, relpath="_erasure_hmac_key", apis=("secret",))
+# ``overridable`` so the ``erasure.key_source.path`` an operator names is accepted
+# (athenaeum#3477); the file is still private, and ``_locate`` still refuses a path
+# inside a registered store location.
+register_kind(
+    "erasure_key",
+    private=True,
+    relpath="_erasure_hmac_key",
+    apis=("secret",),
+    overridable=True,
+)
 register_kind("config_env", private=True, relpath="config.env", apis=("secret",))
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
@@ -329,9 +338,9 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 # - ``schedule-run.log`` and ``athenaeum-run.log``: live under the home directory
 #   (``~/.local/state``, ``~/Library/Logs``), outside the cache root. They need a
 #   home anchor, which is a new anchor type and is left to a follow-up.
-# - Store-side files (``registry.json``, ``registry-body-emails.json``,
-#   ``compiled-exempt.json``, ``athenaeum-sync.lock`` and every ``_``-prefixed
-#   ledger): they live in the store, which the facade owns.
+# - Store-side files (``registry.json``, ``compiled-exempt.json``,
+#   ``athenaeum-sync.lock`` and every ``_``-prefixed ledger): they live in the
+#   store, which the facade owns.
 # - ``disabled`` (kill switch), the ``push_used_scoring`` reports, ``_asof`` and
 #   ``1944/`` outputs: text or derived output with no JSON or ledger shape yet.
 # The per-installation screened ledger of raw intake (athenaeum#3239): one
@@ -369,6 +378,11 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("spend_limit_notice", "spend-limit-notice.json"),
     ("repair_debt_counters", "repair_debt_counters.json"),
     ("store_access_evidence", "store_access_evidence.json"),
+)
+# The body-address index (athenaeum#3477): a hash of every address in a wiki page
+# body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
+register_kind(
+    "body_email_index", private=True, relpath="registry-body-emails.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))

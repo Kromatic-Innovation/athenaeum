@@ -496,9 +496,9 @@ def cmd_registry(args: argparse.Namespace) -> int:
         BODY_EMAIL_INDEX_NAME,
         build_body_email_index,
         build_registry,
-        render_body_email_index,
         render_registry,
     )
+    from athenaeum.storage import local
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"
@@ -517,10 +517,14 @@ def cmd_registry(args: argparse.Namespace) -> int:
     atomic_write_text(out_path, text)
     # athenaeum#2714: page-body address sidecar, built in the same pass so an
     # email-shaped recall can fall back to it without scanning bodies per query.
-    atomic_write_text(
-        out_path.parent / BODY_EMAIL_INDEX_NAME,
-        render_body_email_index(build_body_email_index(wiki_root)),
-    )
+    # athenaeum#3477: it is a private cache file (the ``body_email_index`` kind), not a
+    # file beside ``registry.json``, and is rebuilt on each machine.
+    local.state("body_email_index").put(build_body_email_index(wiki_root), expect=local.ANY)
+    for stale_dir in dict.fromkeys((out_path.parent, knowledge_root)):
+        stale = stale_dir / BODY_EMAIL_INDEX_NAME
+        if stale.is_file():
+            stale.unlink()
+            print(f"Removed {stale}: the body-address index now lives in the cache")
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "

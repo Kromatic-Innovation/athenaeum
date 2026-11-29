@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import local
 
 #: List-valued source-handle keys — each holds zero or more string handles.
 LIST_HANDLE_KEYS: tuple[str, ...] = (
@@ -239,8 +240,10 @@ def render_registry(registry: dict[str, Any]) -> str:
     return json.dumps(registry, indent=2, sort_keys=False, ensure_ascii=False) + "\n"
 
 
-#: File name of the body-address sidecar, written beside ``registry.json`` by
-#: the same ``athenaeum registry`` build (athenaeum#2714).
+#: Relpath of the ``body_email_index`` kind of :mod:`athenaeum.storage.local`: the
+#: body-address sidecar ``athenaeum registry`` builds in the same pass as
+#: ``registry.json`` (athenaeum#2714). It is a private cache file, recomputed on each
+#: machine, and is never written at the knowledge root (athenaeum#3477).
 BODY_EMAIL_INDEX_NAME = "registry-body-emails.json"
 
 #: Same shape :mod:`athenaeum.identity_resolution` uses to detect an address.
@@ -297,26 +300,20 @@ def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
     }
 
 
-def render_body_email_index(index: dict[str, Any]) -> str:
-    """Compact JSON text for the sidecar (read whole on every lookup, so no indent)."""
-    return json.dumps(index, separators=(",", ":"), sort_keys=True) + "\n"
-
-
 def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
     """Sorted uids of pages whose body carried *address* at the last build.
 
     O(1) after one JSON load of the sidecar. Each hit is re-verified against
     its page (one file read per candidate, never a corpus scan), so a page
     edited since the build cannot resolve on an address it no longer carries.
-    Missing/unreadable/malformed sidecar (a corpus never rebuilt since the
-    sidecar existed) returns ``[]`` — the caller reports plain ``no-match``.
+    The sidecar is the private ``body_email_index`` cache kind. Missing/unreadable/malformed
+    sidecar (a machine that never ran ``athenaeum registry``) returns ``[]`` — the caller reports plain ``no-match``.
     """
     try:
-        raw = json.loads(
-            (knowledge_root / BODY_EMAIL_INDEX_NAME).read_text(encoding="utf-8")
-        )
+        stored = local.state("body_email_index").get()
     except (OSError, ValueError):
         return []
+    raw = stored.value if stored is not None else None
     addresses = raw.get("addresses") if isinstance(raw, dict) else None
     entries = addresses.get(body_email_key(address)) if isinstance(addresses, dict) else None
     if not isinstance(entries, list):

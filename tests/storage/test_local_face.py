@@ -1054,6 +1054,7 @@ CATALOG = {
     "spend_limit_notice": ("spend-limit-notice.json", False, "state"),
     "repair_debt_counters": ("repair_debt_counters.json", False, "state"),
     "store_access_evidence": ("store_access_evidence.json", False, "state"),
+    "body_email_index": ("registry-body-emails.json", True, "state"),
 }
 
 #: (module, constant) that names each catalog file in the writing code today.
@@ -1079,6 +1080,7 @@ SOURCE_CONSTANTS = {
     "spend_limit_notice": ("_cmd_index", "SPEND_LIMIT_NOTICE_STAMP_NAME"),
     "repair_debt_counters": ("unfold", "REPAIR_DEBT_COUNTERS_NAME"),
     "store_access_evidence": ("store_access_evidence", "STATE_NAME"),
+    "body_email_index": ("registry", "BODY_EMAIL_INDEX_NAME"),
 }
 
 #: Files that look machine-local but are deliberately not kinds, and why.
@@ -1090,7 +1092,6 @@ OUT_OF_SCOPE = {
     "schedule-run.log": "under the home directory, outside the cache root",
     "athenaeum-run.log": "under the home directory, outside the cache root",
     "registry.json": "store-side",
-    "registry-body-emails.json": "store-side",
     "compiled-exempt.json": "store-side",
     "athenaeum-sync.lock": "store-side lease",
     "recovery-state.json": "operator-named path beside the manifest",
