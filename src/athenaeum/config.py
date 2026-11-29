@@ -369,6 +369,7 @@ KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
         "erasure",
         "librarian",
         "llm",
+        "max_tokens",
         "models",
         "off_corpus",
         "owner",
