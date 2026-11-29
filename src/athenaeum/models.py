@@ -1681,7 +1681,7 @@ class RawFile:
             limit = self.max_content_bytes
             path = self.path.absolute()  # keep ``~`` literal (export expands it)
             if limit is not None:
-                # Refuse on ``stat`` before any read (athenaeum#898, #3482); an
+                # Refuse on ``stat`` before any read (athenaeum#898, athenaeum#3482); an
                 # unreadable or vanished file raises its own OSError here.
                 size = path.stat().st_size
                 if size > limit:

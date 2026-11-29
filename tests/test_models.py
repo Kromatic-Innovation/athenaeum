@@ -662,7 +662,9 @@ class TestLoadSchemaList:
         not_a_dir.write_text("x", encoding="utf-8")
         assert load_schema_list(not_a_dir, "types.md") == []
 
-    def test_read_does_not_expand_tilde(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_read_does_not_expand_tilde(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """athenaeum#3482: the read path takes a path literally, as Path.read_text did."""
         home = tmp_path / "home"
         home.mkdir()
