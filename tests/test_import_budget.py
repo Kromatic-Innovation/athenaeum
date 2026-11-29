@@ -114,6 +114,9 @@ PINNED_IMPORTS: dict[str, frozenset[str]] = {
             "athenaeum.claude_code_adapter",
             "athenaeum.config",
             "athenaeum.models",
+            # athenaeum#3237: the hook runs as the system caller ``hook``;
+            # request_context is standard-library only (one small module).
+            "athenaeum.request_context",
         }
     ),
 }

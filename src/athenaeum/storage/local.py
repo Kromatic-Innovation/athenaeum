@@ -275,6 +275,7 @@ register_kind(
     apis=("ledger",),
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
+register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
 register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
 register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
 register_kind("erasure_key", private=True, relpath="_erasure_hmac_key", apis=("secret",))
