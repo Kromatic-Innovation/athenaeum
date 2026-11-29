@@ -166,6 +166,7 @@ DEFAULT_DECISION_PROVIDER = "none"
 DEFAULT_REDACT_OUTBOUND = True
 
 _TRUTHY = frozenset(("true", "1", "yes"))
+_FALSY = frozenset(("false", "0", "no"))
 
 
 class DecisionProviderConfigError(ValueError):
@@ -237,7 +238,19 @@ def resolve_decision_provider(config: dict[str, Any] | None, knob: str) -> Decis
 
     raw_env_redact = os.environ.get(env_redact_var)
     if raw_env_redact is not None and raw_env_redact.strip():
-        redact_outbound = raw_env_redact.strip().lower() in _TRUTHY
+        token = raw_env_redact.strip().lower()
+        if token in _TRUTHY:
+            redact_outbound = True
+        elif token in _FALSY:
+            redact_outbound = False
+        else:
+            # Fail closed (athenaeum#3478): an unrecognised value must not
+            # silently turn redaction off.
+            raise DecisionProviderConfigError(
+                f"{env_redact_var}={raw_env_redact!r} is not a recognised value; "
+                "use true/1/yes to redact outbound text or false/0/no to send it "
+                "unredacted (or unset it for the default, redact)"
+            )
     elif yaml_redact is not None:
         redact_outbound = yaml_redact
     else:
@@ -307,6 +320,12 @@ class JevDecisionBackend:
             if base_url is not None
             else os.environ.get("JEV_BASE_URL", DEFAULT_JEV_BASE_URL)
         )
+        if not resolved_base_url.lower().startswith("https://"):
+            raise DecisionProviderConfigError(
+                f"Jev base URL {resolved_base_url!r} must use https; an http:// "
+                "endpoint would send the JEV_API_KEY bearer token and decision "
+                "text in the clear"
+            )
         self._base_url = resolved_base_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport

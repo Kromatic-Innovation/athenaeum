@@ -259,6 +259,74 @@ def scan_env_reads(root: Path) -> set[str]:
     return found
 
 
+def scan_dynamic_env_reads(root: Path) -> list[str]:
+    """Env reads under *root* whose name :func:`scan_env_reads` cannot see
+    (issue athenaeum#3478): an f-string or other computed name, a name passed
+    in as a parameter, an aliased ``os.environ`` (``env = os.environ``), and a
+    whole-environment copy (``dict(os.environ)``, ``os.environ.copy()``).
+    Returned as sorted ``path:line`` strings for review; ``main`` lists them
+    and does not fail on them, since the names they produce cannot be read
+    statically (the ``ATHENAEUM_*`` families are covered by
+    :func:`expand_families`).
+    """
+    out: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        consts = _module_string_constants(tree)
+        aliases = {
+            t.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and _is_environ(n.value)
+            for t in n.targets
+            if isinstance(t, ast.Name)
+        }
+
+        def _env(node: ast.expr) -> bool:
+            return _is_environ(node) or (isinstance(node, ast.Name) and node.id in aliases)
+
+        def _const(arg: ast.expr) -> bool:
+            return (isinstance(arg, ast.Constant) and isinstance(arg.value, str)) or (
+                isinstance(arg, ast.Name) and arg.id in consts
+            )
+
+        for node in ast.walk(tree):
+            arg: ast.expr | None = None
+            whole = False
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Attribute) and _env(func.value):
+                    if func.attr in ("get", "pop", "setdefault") and node.args:
+                        arg = node.args[0]
+                    elif func.attr in ("copy", "items", "keys", "values"):
+                        whole = True
+                elif (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "getenv"
+                    or isinstance(func, ast.Name)
+                    and func.id == "getenv"
+                ) and node.args:
+                    arg = node.args[0]
+                elif (
+                    isinstance(func, ast.Name)
+                    and func.id in ("dict", "list", "sorted")
+                    and node.args
+                    and _env(node.args[0])
+                ):
+                    whole = True
+            elif isinstance(node, ast.Subscript) and _env(node.value):
+                arg = node.slice
+            elif (
+                isinstance(node, ast.Compare)
+                and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
+                and any(_env(c) for c in node.comparators)
+            ):
+                arg = node.left
+            if whole or (arg is not None and not _const(arg)):
+                rel = path.relative_to(root).as_posix()
+                out.append(f"{rel}:L{node.lineno}")
+    return sorted(set(out))
+
+
 _DOC_TOKEN_RE = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
 
 
@@ -498,6 +566,18 @@ def main(argv: list[str] | None = None) -> int:
         return 4
 
     print(f"env-docs: OK (any-prefix) — {denom_any}")
+
+    # --- review list: reads whose name is not a constant (athenaeum#3478) ---
+    dynamic = scan_dynamic_env_reads(SRC_DIR / "athenaeum")
+    if dynamic:
+        print(
+            f"env-docs: REVIEW — {len(dynamic)} environment reads under src/athenaeum "
+            "have a name the scan cannot read statically (f-string, parameter, aliased "
+            "os.environ, whole-environment copy); confirm each is documented by hand "
+            "or covered by a known family:"
+        )
+        for site in dynamic:
+            print(f"  - {site}")
     return 0
 
 

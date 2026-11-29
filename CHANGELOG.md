@@ -121,6 +121,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Security
 
+- Decision-provider redaction fails closed, and `JEV_BASE_URL` must be `https` (athenaeum#3478). `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND` accepts `true`/`1`/`yes` and `false`/`0`/`no`; unset or empty falls through to the next source, and any other value (`on`, `enabled`, `y`) now raises a configuration error naming the variable instead of turning redaction off. The Jev backend refuses a non-`https` base URL, so the bearer token is never sent in the clear. `docs/reference/environment.md` now says redaction covers email addresses and phone numbers only. `scripts/check_env_docs.py` now lists env reads whose name is not a constant (f-strings, parameters, aliased `os.environ`, `dict(os.environ)`) for review; it does not fail on them.
 - Decision-provider payloads are redacted unless the deployment explicitly sets
   `redact_outbound: false` (see the entry under `### Changed`).
 - `witness_hook_errors.jsonl` is registered as a private `storage.local` kind (`0600`, directory `0700`), because a hook error record may carry prompt fragments. Today's writer still creates it with the umask; it becomes private when it migrates onto the kind (athenaeum#3445).

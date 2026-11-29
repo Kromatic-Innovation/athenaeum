@@ -555,3 +555,43 @@ def test_decide_no_answer_for_question_id_raises_value_error() -> None:
     backend = JevDecisionBackend(api_key="k", transport=_transport)
     with pytest.raises(ValueError):
         backend.decide(question_id="q", kind="noul", instructions="i", state="s")
+
+
+@pytest.mark.parametrize("value", ["true", "1", "yes", "TRUE", " Yes "])
+def test_explicit_env_true_keeps_redaction(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", value)
+    assert resolve_decision_provider(None, "resolve").redact_outbound is True
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_env_falls_through_to_default(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND", value)
+    assert resolve_decision_provider(None, "resolve").redact_outbound is True
+
+
+@pytest.mark.parametrize("value", ["on", "enabled", "y", "off", "2", "maybe"])
+def test_unrecognised_env_redact_value_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """athenaeum#3478: an unrecognised value must not silently disable redaction."""
+    var = "ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND"
+    monkeypatch.setenv(var, value)
+    with pytest.raises(DecisionProviderConfigError, match=var):
+        resolve_decision_provider(None, "resolve")
+
+
+@pytest.mark.parametrize("url", ["http://example.com/v1", "ftp://example.com", "example.com/v1"])
+def test_jev_base_url_must_be_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("JEV_BASE_URL", url)
+    with pytest.raises(DecisionProviderConfigError, match="https"):
+        JevDecisionBackend(api_key="k")
+
+
+def test_jev_base_url_argument_must_be_https() -> None:
+    with pytest.raises(DecisionProviderConfigError, match="https"):
+        JevDecisionBackend(api_key="k", base_url="http://example.com")
+
+
+def test_jev_base_url_https_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JEV_BASE_URL", "https://example.com/v1/")
+    JevDecisionBackend(api_key="k")
