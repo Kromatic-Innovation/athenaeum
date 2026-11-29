@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The in-memory backend (storage epic athenaeum#3221, athenaeum#3234).
 
-A ``dict`` behind a lock. It declares every fast path except ``lease`` and
-``fenced_writes``: ``read_many``, ``read_stream``, ``append``, ``move`` and
-``changes`` (a change log, so its cursor stays small). Versions come from a
-counter that grows on every write, so a compare-and-swap stays strict even
-after a rewrite with identical bytes.
+A ``dict`` behind a lock. It declares every fast path: ``read_many``,
+``read_stream``, ``append``, ``move``, ``lease``, ``fenced_writes`` and
+``changes`` (a change log, so its cursor stays small). ``lease`` and
+``fenced_writes`` run the shared emulation under the backend's own lock, so the
+lease check and the write are one atomic step (a stale fence is always refused).
+Versions come from a counter that grows on every write, so a compare-and-swap
+stays strict even after a rewrite with identical bytes.
 
 Layering: tier 0 foundation. Standard library and
 :mod:`athenaeum.storage.backend` only.
@@ -26,12 +28,17 @@ from athenaeum.storage.backend import (
     ConflictError,
     InvalidCursorError,
     Key,
+    Lease,
     Meta,
     NotFoundError,
     Page,
     check_data,
     check_delete_expect,
     check_put_expect,
+    emulate_acquire_lease,
+    emulate_fenced_put,
+    emulate_release_lease,
+    emulate_renew_lease,
     name_sort_key,
     page_names,
 )
@@ -59,7 +66,13 @@ class MemoryBackend:
         # (seq, namespace, name, kind) for every write, for ``changes``.
         self._log: list[tuple[int, str, str, str]] = []
         self.capabilities = Capabilities(
-            read_many=True, read_stream=True, append=True, move=True, changes=True
+            read_many=True,
+            read_stream=True,
+            append=True,
+            move=True,
+            lease=True,
+            fenced_writes=True,
+            changes=True,
         )
 
     # -- internals ------------------------------------------------------
@@ -161,6 +174,32 @@ class MemoryBackend:
             data = obj.data
             self._remove(src)
             self._store(dst, data)
+
+    def acquire_lease(
+        self, key: Key, holder: str, ttl_seconds: float, *, now: float | None = None
+    ) -> Lease:
+        with self._lock:
+            return emulate_acquire_lease(self, key, holder, ttl_seconds, now=now)
+
+    def renew_lease(self, lease: Lease, ttl_seconds: float, *, now: float | None = None) -> Lease:
+        with self._lock:
+            return emulate_renew_lease(self, lease, ttl_seconds, now=now)
+
+    def release_lease(self, lease: Lease) -> bool:
+        with self._lock:
+            return emulate_release_lease(self, lease)
+
+    def put_fenced(
+        self,
+        lease: Lease,
+        key: Key,
+        data: bytes,
+        *,
+        expect: str | None | object = ANY,
+        now: float | None = None,
+    ) -> str:
+        with self._lock:
+            return emulate_fenced_put(self, lease, key, data, expect=expect, now=now)
 
     def changes(self, namespace: str, cursor: str | None = None, *, prefix: str = "") -> ChangeSet:
         with self._lock:

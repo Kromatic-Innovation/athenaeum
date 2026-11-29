@@ -8,6 +8,14 @@ race the move-then-retire git ops. :class:`RunLock` serializes those mutating
 commands on a single machine via an advisory :func:`fcntl.flock` on
 ``<knowledge_root>/.athenaeum.lock``.
 
+**The run lease (athenaeum#3238).** The kernel ``flock`` below is still what excludes
+other runs and what the kernel drops when a holder dies. Holding it now also holds the
+shared ``run`` lease of :mod:`athenaeum.storage.lease` (a record carrying a fence), so a
+``store.lease("run")`` in the same process and a :class:`RunLock` are one hold: either
+nested inside the other is re-entrant, while two :class:`RunLock` objects still exclude
+each other. A plain ``store.lease("run")`` held by another process makes this
+lock report :class:`LockHeld`.
+
 **Scope is single-machine only.** ``flock`` is advisory and its cross-host
 behavior over network filesystems (NFS/SMB) is unreliable, so this guard makes
 no attempt at multi-machine coordination — that is explicitly out of scope.
@@ -212,6 +220,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
 
+from athenaeum.storage import lease as _lease_mod
+from athenaeum.storage.backend import LeaseHeldError as RecordHeldError
 from athenaeum.store import (
     FileLease,
     LeaseHeldError,
@@ -463,6 +473,10 @@ class RunLock:
         self._fd: int | None = None
         self._acquired = False
         self._lease: FileLease | None = None
+        # The shared ``run`` lease (athenaeum#3238): the record that carries the fence
+        # and makes a ``store.lease("run")`` in this process one hold with this lock.
+        self._record: _lease_mod.LeaseHandle | None = None
+        self._joined: _lease_mod.LeaseHandle | None = None
         self._heartbeat_write_lock = threading.Lock()
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
@@ -490,6 +504,16 @@ class RunLock:
         """
         return self._acquired
 
+    @property
+    def lost(self) -> bool:
+        """True when the shared run record was taken over while this lock was held.
+
+        The kernel lock may still be ours; the record (and so the fence and the
+        exclusion against a plain ``store.lease("run")``) is not.
+        """
+        handle = self._record or self._joined
+        return bool(handle is not None and handle.lost)
+
     def acquire(self) -> RunLock:
         """Acquire the lock, honoring *wait* / *force*. Returns ``self``.
 
@@ -513,11 +537,21 @@ class RunLock:
             self._acquired = True
             return self
 
+        if self._join_run_lease():
+            return self
+
         def _attempt(*, force: bool) -> FileLease | None:
             lease = FileLease(self.lockfile, force=force)
             try:
                 lease.__enter__()
             except LeaseHeldError:
+                return None
+            try:
+                self._record = self._take_record(lease, force=force)
+            except RecordHeldError:
+                # A plain ``store.lease("run")`` holds the record: the kernel lock is
+                # free but the run lease is not, so this is contention like any other.
+                lease.__exit__(None, None, None)
                 return None
             return lease
 
@@ -653,6 +687,55 @@ class RunLock:
 
         raise LockHeld(self.lockfile, holder)
 
+    def _scope(self) -> str:
+        return _lease_mod.scope_for_root(self.knowledge_root)
+
+    def _join_run_lease(self) -> bool:
+        """Join a ``run`` lease this process already holds through a ``store.lease``.
+
+        Two ``RunLock`` objects are not one holder and still exclude each other; only
+        a hold of another kind is joined, and it needs no second kernel lock.
+        """
+        scope = self._scope()
+        kind = _lease_mod.peek(scope, "run")
+        if kind is None or kind == "runlock":
+            return False
+        backend = _lease_mod.backend_for_root(self.knowledge_root)
+        try:
+            self._joined = _lease_mod.acquire(backend, "run", scope=scope, kind="runlock")
+        except RecordHeldError:
+            # Another RunLock already joined this lease: two RunLocks exclude each other.
+            raise LockHeld(self.lockfile, read_holder(self.lockfile)) from None
+        self._acquired = True
+        return True
+
+    def _take_record(self, guard: FileLease, *, force: bool) -> _lease_mod.LeaseHandle | None:
+        """Take the shared ``run`` record under the kernel lock *guard* already holds.
+
+        The kernel lock is the authority over a record a dead (or force-broken)
+        holder left, so a crashed run never waits for a TTL. Anything but a held
+        record (an unwritable directory, say) leaves the run guarded by the kernel
+        lock alone, as it was before the record existed. A ``RunLock`` does not replay
+        transaction journals: it has no routing or authorizer, so the next
+        ``store.lease`` acquisition (which does) completes them.
+        """
+        backend = _lease_mod.backend_for_root(self.knowledge_root)
+        try:
+            return _lease_mod.acquire(
+                backend,
+                "run",
+                scope=self._scope(),
+                kind="runlock",
+                ttl=max(_lease_mod.DEFAULT_TTL_SECONDS, 10 * self.heartbeat_interval),
+                guard=guard,
+                force=force,
+            )
+        except RecordHeldError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the kernel lock still guards the run
+            log.warning("runlock: run lease record unavailable: %s", type(exc).__name__)
+            return None
+
     def _finish_acquire(self, lease: FileLease) -> None:
         self._lease = lease
         self._fd = lease.fd
@@ -730,6 +813,12 @@ class RunLock:
                 self._lease.heartbeat()
             except OSError as exc:  # pragma: no cover - diagnostics only
                 log.warning("runlock: could not refresh heartbeat: %s", exc)
+            record = self._record
+            if record is not None:
+                try:
+                    record.renew()
+                except Exception as exc:  # noqa: BLE001 - diagnostics only
+                    log.warning("runlock: could not renew the run lease: %s", type(exc).__name__)
 
     def release(self) -> None:
         """Release the lock (idempotent). Safe to call when never acquired.
@@ -757,6 +846,15 @@ class RunLock:
         lease = self._lease
         self._lease = None
         self._fd = None
+        joined, self._joined = self._joined, None
+        if joined is not None:
+            joined.release()
+            return
+        record, self._record = self._record, None
+        if record is not None:
+            # The last holder in the process also drops the kernel lock (the guard).
+            record.release()
+            return
         if lease is None:  # no-fcntl degrade path held no lease
             return
         # Issue athenaeum#763: deliberately NO os.unlink here — FileLease.__exit__

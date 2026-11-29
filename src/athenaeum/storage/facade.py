@@ -39,7 +39,9 @@ from athenaeum.request_context import (
     current_caller,
 )
 from athenaeum.storage import backend as _backend
+from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
+from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
     AccessDenied,
     Authorizer,
@@ -49,7 +51,15 @@ from athenaeum.storage.authz import (
     SourceStamper,
     VaultReadCheck,
 )
-from athenaeum.storage.backend import ANY, Backend, Capabilities, Key, Meta, NotFoundError
+from athenaeum.storage.backend import (
+    ANY,
+    Backend,
+    Capabilities,
+    Key,
+    LeaseHeldError,
+    Meta,
+    NotFoundError,
+)
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
     SURFACE_LAYOUT,
@@ -90,6 +100,9 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
+#: The short lease a commit, a recovery and a sweep hold (``run`` stays one-run-at-a-time).
+TXN_LEASE = "txn"
+
 #: The transitional switch. ``False`` (default): a call with no ambient caller
 #: acts as ``Caller.system("unattributed")`` and logs once. ``True``: it is
 #: refused. ``open_store(require_caller=...)`` overrides it per facade.
@@ -122,6 +135,7 @@ class RecallEngine(Protocol):
 
 
 _Hits = list[Any]
+_Names = list[str]
 
 
 @dataclass(frozen=True)
@@ -635,6 +649,160 @@ class StorageFacade:
     def register_cache_invalidator(self, fn: Callable[[Ref], None]) -> None:
         """Call *fn(ref)* after every :meth:`erase`."""
         self._invalidators.append(fn)
+
+    # -- leases, transactions and the sweep ---------------------------------------------
+
+    def _journal_home(self) -> _Location:
+        return self._locations[DEFAULT_ADAPTER_NAME]
+
+    def _journal_backend(self) -> Backend:
+        """Where leases and journals live: the same place a ``RunLock`` on this root uses.
+
+        Inside the git directory when the root is a repository, else under
+        ``.athenaeum/journal``, whatever the location's own backend is. A memory
+        location keeps them in itself.
+        """
+        home = self._journal_home()
+        return home.backend if home.root is None else _lease.backend_for_root(home.root)
+
+    def _reachable(self, caller: RequestContext, location: str, op: str) -> Backend | None:
+        """The backend of *location* when the caller may do *op* there, else ``None``."""
+        if location not in self._locations:
+            return None
+        try:
+            self._gate(caller, op, [location])
+        except AccessDenied:
+            return None
+        return self._locations[location].backend
+
+    def lease(
+        self,
+        name: str,
+        *,
+        ttl: float | None = None,
+        wait: float | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> _lease.LeaseHandle:
+        """Take (or, in this process, join) the lease *name*; a context manager.
+
+        ``run`` is "one run at a time"; ``txn`` is the short lease a transaction commit,
+        a recovery and a sweep each hold for their own length. *wait* retries a lease
+        another holder has, with backoff, for that many seconds (default: 30 for
+        ``txn``, none for any other name). *ttl* defaults to 60 seconds for ``txn`` and
+        15 minutes otherwise; a held lease is renewed until released.
+
+        Taking a lease writes its object, so the authorizer is asked for a ``put`` on
+        the default location. A fresh acquisition first replays the transaction
+        journals whose owner no longer holds its lease. The lease is held by the
+        process, so a ``RunLock`` on the same root and this call are one hold.
+        """
+        caller = self._caller()
+        self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        home = self._journal_home()
+        journal = self._journal_backend()
+        scope = (
+            _lease.scope_for_root(home.root)
+            if home.root is not None
+            else f"memory:{id(home.backend)}"
+        )
+
+        def recover(handle: _lease.LeaseHandle) -> None:
+            if handle.name != TXN_LEASE:
+                # Recovery runs only under the txn lease: take it (bounded wait), which
+                # replays orphaned journals as it is acquired, and let it go again.
+                try:
+                    self.lease(TXN_LEASE).release()
+                except LeaseHeldError:
+                    pass  # someone else holds txn and will recover
+                return
+            _txn.recover(
+                journal,
+                lambda loc, op: self._reachable(caller, loc, op),
+                handle,
+                fenced=home.backend,
+            )
+
+        is_txn = name == TXN_LEASE
+        extra: dict[str, Any] = {} if clock is None else {"clock": clock}
+        return _lease.acquire(
+            journal,
+            name,
+            scope=scope,
+            ttl=ttl if ttl is not None else (60.0 if is_txn else _lease.DEFAULT_TTL_SECONDS),
+            wait=wait if wait is not None else (30.0 if is_txn else 0.0),
+            recover=recover,
+            **extra,
+        )
+
+    def transaction(
+        self,
+        lease: _lease.LeaseHandle | None = None,
+        *,
+        on_step: _txn.StepHook | None = None,
+    ) -> _txn.Transaction:
+        """Stage compare-and-swap steps across locations; ``commit`` journals and applies them.
+
+        Every step is checked with the authorizer (``put`` or ``delete`` on its
+        location) before any backend is touched. Without *lease* the commit takes
+        the short ``txn`` lease for its length (never ``run``).
+        """
+        caller = self._caller()
+
+        def gate(op: str, location: str) -> None:
+            self._gate(caller, op, [location])
+
+        return _txn.Transaction(
+            home=DEFAULT_ADAPTER_NAME,
+            backends={name: loc.backend for name, loc in self._locations.items()},
+            acquire_lease=lambda: self.lease(TXN_LEASE),
+            journal=self._journal_backend(),
+            lease=lease,
+            gate=gate,
+            on_step=on_step,
+        )
+
+    def sweep_vault(
+        self,
+        location: str,
+        extract: Callable[[bytes], Iterable[str]],
+        *,
+        lease: _lease.LeaseHandle | None = None,
+        grace: float = _txn.GRACE_SECONDS,
+        now: float | None = None,
+    ) -> _Names:
+        """Delete vault versions of *location* no page references, past the grace period.
+
+        The sweep scans the pages of every location itself; *extract* maps a page's
+        bytes to the content hashes it references. It needs permission to list and
+        read every location holding pages (a refusal raises ``AccessDenied`` before
+        anything is deleted), and the ``txn`` lease (taken here when *lease* is not
+        given).
+        """
+        caller = self._caller()
+        sources = [
+            name
+            for name, loc in self._locations.items()
+            if loc.layout is None or "pages" in loc.layout
+        ]
+        self._gate(caller, "delete", [location])
+        self._gate(caller, "list", sources)
+        self._gate(caller, "read", sources)
+        own = lease is None
+        held = lease if lease is not None else self.lease(TXN_LEASE)
+        try:
+            return _txn.sweep(
+                self._locations[location].backend,
+                location,
+                held,
+                page_sources={name: self._locations[name].backend for name in sources},
+                extract=extract,
+                home=self._journal_backend(),
+                grace=grace,
+                now=now,
+            )
+        finally:
+            if own:
+                held.release()
 
     # -- history and sync -----------------------------------------------------------
 
