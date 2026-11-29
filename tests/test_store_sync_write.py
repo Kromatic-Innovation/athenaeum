@@ -122,7 +122,7 @@ def test_failure_before_ref_move_leaves_branch_and_tree_untouched(
             raise subprocess.CalledProcessError(128, cmd, b"", b"injected failure")
         return real_run(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(git_backend.subprocess, "run", flaky)
+    monkeypatch.setattr(store.subprocess, "run", flaky)
     with pytest.raises(subprocess.CalledProcessError):
         write_merge_commit(b, "main", remote_tip, _MERGED, "merge")
     monkeypatch.undo()
@@ -286,7 +286,7 @@ def test_no_rewriting_git_command_is_ever_run(diverged, monkeypatch) -> None:
             seen.append(cmd)
         return real_run(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(git_backend.subprocess, "run", spy)
+    monkeypatch.setattr(store.subprocess, "run", spy)
     write_merge_commit(b, "main", remote_tip, _MERGED, "merge")
     push_branch(b, "main")
     verbs = {c[1] for c in seen}

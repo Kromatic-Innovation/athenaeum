@@ -20,6 +20,9 @@ ALLOWED: dict[str, tuple[int, bool]] = {
     "raise_supersede.py": (1, False),
     # Filtered: committed page blob, compared with and written over the checkout.
     "sync_integrate.py": (1, True),
+    # Raw: ``GitHistory.read_pinned`` reads a blob ``GitHistory.pin`` wrote with
+    # write_blob (never cleaned), so its stored bytes are exactly what was put in.
+    "storage/backends/git.py": (1, False),
 }
 
 
