@@ -957,18 +957,16 @@ class TestHandleDetectionIsConservative:
     def test_unreadable_page_reports_orphan_uid(
         self, corpus: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`EntityIndex` construction reads `alex.md` once already (indexing
-        it); only the SECOND read — `_finish`'s own fresh re-read — is made
-        to fail here, so this exercises `_finish`'s own except-branch rather
+        """`EntityIndex` construction reads `alex.md` through `storage.local`
+        (not `Path.read_text`), so it indexes the page normally; the one
+        `Path.read_text` of it — `_finish`'s own fresh re-read — is made to
+        fail here, so this exercises `_finish`'s own except-branch rather
         than short-circuiting earlier at `EntityIndex`'s own tolerant skip."""
         original_read_text = Path.read_text
-        seen: set[str] = set()
 
         def _explode(self: Path, *args: object, **kwargs: object) -> str:
             if self.name == "alex.md":
-                if "alex.md" in seen:
-                    raise OSError("simulated unreadable page")
-                seen.add("alex.md")
+                raise OSError("simulated unreadable page")
             return original_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", _explode)
