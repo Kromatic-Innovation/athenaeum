@@ -39,8 +39,15 @@ _SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 # moved (the package ``__init__`` holds no code; ``routing`` holds the resolver).
 _STORAGE_ROUTING = Path(importlib.import_module("athenaeum.storage").__file__).parent / "routing.py"
 
-# Modules athenaeum.store may import from, beyond the standard library.
-_ALLOWED_ATHENAEUM_IMPORTS = {"athenaeum.atomic_io", "athenaeum.clock", "athenaeum.models"}
+# Modules athenaeum.store may import from, beyond the standard library. The git
+# backend is the one storage module it re-exports from (athenaeum#3235), until
+# athenaeum#3225 removes the re-exports; it imports nothing from athenaeum.store.
+_ALLOWED_ATHENAEUM_IMPORTS = {
+    "athenaeum.atomic_io",
+    "athenaeum.clock",
+    "athenaeum.models",
+    "athenaeum.storage.backends.git",
+}
 
 # Third-party packages that would drag heavy deps into the seam.
 _FORBIDDEN_THIRD_PARTY = {"pydantic", "anthropic", "chromadb", "fastmcp", "numpy"}

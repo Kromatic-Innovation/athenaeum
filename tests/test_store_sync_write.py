@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import athenaeum.storage.backends.git as git_backend
 import athenaeum.store as store
 from athenaeum.store import (
     PushFailureReason,
@@ -138,7 +139,7 @@ def test_failure_before_ref_move_never_attaches_commit(diverged, monkeypatch) ->
     def boom(*_a, **_k):
         raise RuntimeError("crash after commit built, before branch moved")
 
-    monkeypatch.setattr(store, "_move_branch", boom)
+    monkeypatch.setattr(git_backend, "_move_branch", boom)
     with pytest.raises(RuntimeError):
         write_merge_commit(b, "main", remote_tip, _MERGED, "merge")
     monkeypatch.undo()
