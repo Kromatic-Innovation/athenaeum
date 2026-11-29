@@ -318,6 +318,7 @@ storage.lease 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
 storage.routing 3 storage
+storage.screen 3 storage
 storage.txn 3 storage
 storage_migrate 6 routines
 storage_move 6 routines

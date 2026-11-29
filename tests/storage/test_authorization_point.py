@@ -381,6 +381,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "state",
         "config",
         "quarantine",
+        "vault",
     }
     gated = {
         "read",

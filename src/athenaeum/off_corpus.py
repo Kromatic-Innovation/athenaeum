@@ -322,6 +322,8 @@ def erase_off_corpus_record(
     knowledge_root: Path,
     cache_dir: Path,
     relpath: str,
+    *,
+    store: Any = None,
 ) -> bool:
     """Single-store erasure delete (issue athenaeum#984 AC2): content + both
     index shards + pointers, in one call.
@@ -340,14 +342,22 @@ def erase_off_corpus_record(
     exist is a caller bug to surface loudly, never a silent no-op (D6).
     Returns whether *relpath* existed (``store.delete``'s own return value,
     design note §6.3 "no ``exists()``").
+
+    With *store* (a :class:`athenaeum.storage.StorageFacade`) the delete goes
+    through the facade -- the off-corpus surface is an ordinary location of it,
+    its objects the ``pages`` of that location at the same on-disk paths
+    (athenaeum#3239) -- and is authorized for the ambient caller.
     """
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
-    store = off_corpus_store(config, knowledge_root)
-    assert store is not None
-    key = StoreKey(surface=adapter.name, key=relpath)
-    deleted = store.delete(key)
+    if store is not None:
+        off_corpus_root(config, knowledge_root)  # still refuses a root inside the knowledge root
+        deleted = store.pages.delete(relpath, location=adapter.name)
+    else:
+        legacy = off_corpus_store(config, knowledge_root)
+        assert legacy is not None
+        deleted = legacy.delete(StoreKey(surface=adapter.name, key=relpath))
     build_off_corpus_index(config, knowledge_root, cache_dir, incremental=True)
     return deleted
 
@@ -358,6 +368,7 @@ def append_verdict_off_corpus(
     entry_dict: dict[str, Any],
     *,
     at: str,
+    store: Any = None,
 ) -> Path:
     """Append one verdict entry (already ``VerdictEntry.to_dict()``-shaped)
     to the off-corpus ledger shard — the SAME purgeable store as the
@@ -379,17 +390,24 @@ def append_verdict_off_corpus(
     scope (see the PR body's "left out" section).
 
     Raises :class:`OffCorpusConfigError` if off-corpus is not
-    enabled/configured.
+    enabled/configured. With *store* (a :class:`athenaeum.storage.StorageFacade`)
+    the append goes through the facade at the same path (athenaeum#3239).
     """
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
-    store = off_corpus_store(config, knowledge_root)
-    assert store is not None
     month = (at or date.today().isoformat())[:7]
-    key = StoreKey(surface=adapter.name, key=f"{LEDGER_DIRNAME}/{month}.jsonl")
     line = json.dumps(entry_dict, separators=(",", ":")) + "\n"
-    store.append(key, line.encode("utf-8"))
+    if store is not None:
+        off_corpus_root(config, knowledge_root)
+        store.pages.append(
+            f"{LEDGER_DIRNAME}/{month}.jsonl", line.encode("utf-8"), location=adapter.name
+        )
+    else:
+        legacy = off_corpus_store(config, knowledge_root)
+        assert legacy is not None
+        key = StoreKey(surface=adapter.name, key=f"{LEDGER_DIRNAME}/{month}.jsonl")
+        legacy.append(key, line.encode("utf-8"))
     root = off_corpus_root(config, knowledge_root)
     assert root is not None
     return root / LEDGER_DIRNAME / f"{month}.jsonl"

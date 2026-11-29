@@ -95,7 +95,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -438,6 +438,8 @@ class Transaction:
         lease: LeaseHandle | None = None,
         gate: Callable[[str, str], None] | None = None,
         on_step: StepHook | None = None,
+        screen: Callable[[str, Key, bytes], bytes] | None = None,
+        applied: Callable[[Sequence[Step], Sequence[str]], None] | None = None,
     ) -> None:
         if lease is not None and lease.name != TXN_LEASE:
             raise ValueError(
@@ -450,6 +452,11 @@ class Transaction:
         self._lease = lease
         self._gate = gate
         self._on_step = on_step
+        #: ``screen(location, key, data) -> data``: called on every staged page ``put``
+        #: (not a vault version) before it is held, so nothing unscreened is ever journalled.
+        self._screen = screen
+        #: ``applied(steps, outcomes)``: called once the steps have run, before the journal goes.
+        self._applied = applied
         self._pending = _Pending()
         self._done = False
         # The erase epoch at staging time: an erase since then voids this transaction.
@@ -477,6 +484,8 @@ class Transaction:
         if expect is ANY:
             raise ValueError("a transaction put needs expect=None or a version, not ANY")
         _b.check_put_expect(expect)
+        if self._screen is not None and not vault:
+            data = self._screen(location, key, _b.check_data(data))
         return self._add(
             Step(
                 "put",
@@ -586,6 +595,8 @@ class Transaction:
             self._on_step("journaled")
         outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, self._on_step)
         assert outcomes is not None
+        if self._applied is not None:
+            self._applied(steps, outcomes)
         _drop_journal(journal, lease, txn_id, journal_version)
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
         if skipped:

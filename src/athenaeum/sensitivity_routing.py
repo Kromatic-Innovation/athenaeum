@@ -200,7 +200,7 @@ import uuid
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_sensitivity_routing
@@ -666,6 +666,66 @@ def screen_intake_content(
             continue
         new_meta[key] = value
     return render_frontmatter(new_meta) + "\n" + redacted_body
+
+
+class Span(NamedTuple):
+    """One classified stretch of text; the shape :class:`athenaeum.storage.Span` has.
+
+    Defined here rather than imported: the storage seam owns the facade's own
+    ``Span``, and this module must not import it (the import graph is pinned).
+    """
+
+    cls: str
+    start: int
+    end: int
+
+
+class SensitivityClassifier:
+    """The facade's :class:`~athenaeum.storage.Classifier` over this module's recognisers.
+
+    Finds the free-text spans :func:`route_sensitive_values` would act on
+    (athenaeum#3239): pure, no file I/O. What happens to a span -- vault record,
+    pointer, discard marker -- is the storage seam's decision
+    (:mod:`athenaeum.storage.screen`). Returns ``[]`` while
+    ``sensitivity.routing.enabled`` is off. Fails closed with
+    :class:`SensitivityRoutingError` on an invalid configuration or a match it
+    cannot place in the text.
+    """
+
+    def __init__(self, config: dict[str, Any] | None) -> None:
+        self._config = config
+
+    def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]:
+        try:
+            routing_cfg = resolve_sensitivity_routing(self._config)
+        except ValueError as exc:
+            raise SensitivityRoutingError(
+                f"sensitivity.routing config is invalid: {exc}"
+            ) from exc
+        if not routing_cfg.get("enabled", False):
+            return []
+        try:
+            matches = classify(
+                text=text,
+                frontmatter={"type": page_type} if page_type else None,
+                config=self._config,
+            )
+        except SensitivityConfigError as exc:
+            raise SensitivityRoutingError(
+                f"sensitivity classification config is invalid: {exc}"
+            ) from exc
+        spans: list[Span] = []
+        for m in matches:
+            if _class_action(m.sensitivity_class, routing_cfg) != "route":
+                continue
+            if m.match.span is None:
+                raise SensitivityRoutingError(
+                    f"a sensitivity match in class {m.sensitivity_class!r} has no text span "
+                    "(frontmatter-field match); failing closed rather than leaving the "
+                    "value unredacted"
+                )
+            spans.append(Span(m.sensitivity_class, m.match.span[0], m.match.span[1]))
+        return spans
 
 
 def routed_classes_in(

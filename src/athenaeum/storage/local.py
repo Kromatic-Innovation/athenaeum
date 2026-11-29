@@ -321,6 +321,9 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 #   ledger): they live in the store, which the facade owns.
 # - ``disabled`` (kill switch), the ``push_used_scoring`` reports, ``_asof`` and
 #   ``1944/`` outputs: text or derived output with no JSON or ledger shape yet.
+# The per-installation screened ledger of raw intake (athenaeum#3239): one
+# ``<digest>.json`` per knowledge root, at the path it has always had.
+register_kind("raw_screened", private=True, relpath="raw-screened", shape="dir", apis=("area",))
 register_kind(
     "spend_ledger",
     private=False,
