@@ -54,7 +54,9 @@ def _read_text(path: Path) -> str:
     for an unreadable file, ``UnicodeDecodeError`` for bad bytes, and universal
     newlines (``\r\n`` and ``\r`` become ``\n``).
     """
-    data = _local.export(path).read().decode("utf-8")
+    # ``absolute()`` keeps a literal ``~`` path literal: ``export`` expands ``~``,
+    # ``Path.read_text`` never did.
+    data = _local.export(path.absolute()).read().decode("utf-8")
     return data.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -1676,12 +1678,20 @@ class RawFile:
     @property
     def content(self) -> str:
         if self._content is None:
-            data = _local.export(self.path).read()
-            # The size is the byte length read, which is what ``stat`` reported
-            # (storage.local has no stat); an unreadable or vanished file
-            # raises its own OSError from the read above.
-            if self.max_content_bytes is not None and len(data) > self.max_content_bytes:
-                raise RawFileTooLargeError(self.ref, len(data), self.max_content_bytes)
+            limit = self.max_content_bytes
+            path = self.path.absolute()  # keep ``~`` literal (export expands it)
+            if limit is not None:
+                # Refuse on ``stat`` before any read (athenaeum#898, #3482); an
+                # unreadable or vanished file raises its own OSError here.
+                size = path.stat().st_size
+                if size > limit:
+                    raise RawFileTooLargeError(self.ref, size, limit)
+                # A file that grew since the stat is still never read whole.
+                data = _local.export(path).read(limit + 1)
+                if len(data) > limit:
+                    raise RawFileTooLargeError(self.ref, len(data), limit)
+            else:
+                data = _local.export(path).read()
             self._content = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         return self._content
 
@@ -3532,7 +3542,7 @@ def load_schema_list(schema_path: Path, filename: str) -> list[str]:
     fpath = schema_path / filename
     try:
         text = _read_text(fpath)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return []
     lines = text.splitlines()
     values: list[str] = []

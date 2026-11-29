@@ -6,7 +6,7 @@ from __future__ import annotations
 import subprocess
 from datetime import date
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -449,6 +449,41 @@ class TestRawFileContent:
         assert excinfo.value.limit == 100
         assert excinfo.value.ref == raw.ref
         # Never read into memory — _content stays unset on the raised path.
+        assert raw._content is None
+
+    def test_oversize_file_is_refused_without_reading_it(self, tmp_path: Path) -> None:
+        """athenaeum#3482: a sparse 256 MiB file against a 1 KiB bound is refused
+        with peak allocation far below its size, and no read of more than
+        limit+1 bytes is ever requested."""
+        import tracemalloc
+
+        from athenaeum.storage import local
+
+        big = tmp_path / "huge.md"
+        with big.open("wb") as fh:
+            fh.truncate(256 * 1024 * 1024)
+        raw = RawFile(
+            path=big, source="sessions", timestamp="", uuid8="", max_content_bytes=1024
+        )
+        asked: list[int | None] = []
+        real_read = local.Export.read
+
+        def spy(self, max_bytes=None):  # type: ignore[no-untyped-def]
+            asked.append(max_bytes)
+            return real_read(self, max_bytes)
+
+        tracemalloc.start()
+        try:
+            with patch.object(local.Export, "read", spy), pytest.raises(
+                RawFileTooLargeError
+            ) as excinfo:
+                _ = raw.content
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert excinfo.value.size == 256 * 1024 * 1024
+        assert peak < 8 * 1024 * 1024
+        assert all(a is not None and a <= 1025 for a in asked)
         assert raw._content is None
 
     def test_byte_bound_within_limit_reads_normally(self, tmp_path: Path) -> None:

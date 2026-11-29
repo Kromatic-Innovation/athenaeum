@@ -656,6 +656,21 @@ class TestEntityIndex:
 
 
 class TestLoadSchemaList:
+    def test_schema_path_that_is_a_file_returns_empty(self, tmp_path: Path) -> None:
+        """athenaeum#3482: a file where the schema directory should be is [], not an error."""
+        not_a_dir = tmp_path / "schema"
+        not_a_dir.write_text("x", encoding="utf-8")
+        assert load_schema_list(not_a_dir, "types.md") == []
+
+    def test_read_does_not_expand_tilde(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """athenaeum#3482: the read path takes a path literally, as Path.read_text did."""
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "types.md").write_text("| a |\n|---|\n| person |\n", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.chdir(tmp_path)
+        assert load_schema_list(Path("~"), "types.md") == []
+
     def test_load_types(self, schema_dir: Path) -> None:
         types = load_schema_list(schema_dir, "types.md")
         assert "person" in types
