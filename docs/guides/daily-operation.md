@@ -10,7 +10,7 @@ runs, or once a wiki has been running for a while and needs upkeep.
 ## I want a just-remembered fact to be recallable right now
 
 `remember` only writes to `raw/`; `recall` only reads the compiled `wiki/`
-index; the librarian that connects them normally runs nightly. Without
+index; the librarian that connects them normally runs nightly once scheduling is installed (`athenaeum schedule install`). Without
 intervention, a memory written by one agent is invisible to every other
 agent — and to you — until the next nightly run. Two on-demand commands
 close that gap without waiting for the batch job. Both are single-flight
@@ -335,7 +335,7 @@ get plus the reason for it:
   never committed before the apply ran). Nothing is written. One item goes
   into the pending-decisions queue carrying a diff of the pre-image against
   what is on disk now, so you can see exactly what a restore would
-  discard. Answer it with `athenaeum decisions`.
+  discard. Answer it with `athenaeum decisions list` and the other `athenaeum decisions` subcommands.
 - **refused** — another page already links to one of the created
   sub-pages, so deleting it would leave a dangling link. The command
   reports how many such links there are, and where each one is, and
