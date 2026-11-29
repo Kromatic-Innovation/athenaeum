@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The facade's one authorization point (athenaeum#3237)."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import request_context
+from athenaeum.request_context import Caller, RequestContext, acting_as
+from athenaeum.storage import facade as facade_mod
+from athenaeum.storage import local
+from athenaeum.storage.authz import (
+    AccessDenied,
+    DefaultAuthorizer,
+    Decision,
+    NoStamper,
+)
+from athenaeum.storage.backend import Key
+from tests.storage.facade_support import (  # noqa: F401
+    VAULT_CONFIG,
+    RecordingAuthorizer,
+    _store_locations,
+    facade,
+)
+
+SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
+
+
+class SpyBackend:
+    """Wraps a backend and records every call."""
+
+    def __init__(self, inner: Any, calls: list[str]) -> None:
+        self._inner = inner
+        self._calls = calls
+        self.capabilities = inner.capabilities
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._inner, name)
+        if not callable(target):
+            return target
+
+        def call(*a: Any, **k: Any) -> Any:
+            self._calls.append(name)
+            return target(*a, **k)
+
+        return call
+
+
+def _spy(store: Any, calls: list[str]) -> None:
+    for loc in store._locations.values():
+        loc.backend = SpyBackend(loc.backend, calls)
+
+
+def test_a_denying_authorizer_blocks_before_any_backend_call(tmp_path: Path) -> None:
+    store = facade(tmp_path, authorizer=RecordingAuthorizer(deny_all=True))
+    calls: list[str] = []
+    _spy(store, calls)
+    ref = store.pages.ref("a.md")
+    for action in (
+        lambda: store.pages.read("a.md"),
+        lambda: store.pages.put("a.md", b"x"),
+        lambda: store.pages.delete("a.md"),
+        lambda: store.queue.answer("_pending_questions.md", b"x"),
+        lambda: store.ledgers.append("_audit.jsonl", b"x"),
+        lambda: store.erase(ref),
+    ):
+        with pytest.raises(AccessDenied):
+            action()
+    assert store.pages.list() == []  # list drops what it may not read
+    assert calls == []
+
+
+def test_every_location_of_a_call_is_checked_before_the_first_write(tmp_path: Path) -> None:
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "vault": {"backend": "memory", "surface_root": "v", "sensitive": True,
+                          "corpus_policy": {}},
+            },
+            "routes": [{"page_type": "person", "fields": ["email"], "to": ["vault"]}],
+        }
+    }
+    authz = RecordingAuthorizer(deny={("put", "vault")})
+    store = facade(tmp_path, config, authorizer=authz)
+    calls: list[str] = []
+    _spy(store, calls)
+    with pytest.raises(AccessDenied):
+        store.pages.put("p.md", b"x", page_type="person", field="email")
+    assert calls == []
+
+
+def test_no_ambient_caller_is_a_refusal_when_strict(tmp_path: Path) -> None:
+    store = facade(tmp_path, require_caller=True)
+    with acting_as(None):
+        with pytest.raises(facade_mod.NoCallerError):
+            store.pages.read("a.md")
+    with acting_as(Caller.system("cli")):
+        store.pages.put("a.md", b"x")
+
+
+def test_the_module_switch_makes_every_facade_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = facade(tmp_path)
+    monkeypatch.setattr(facade_mod, "REQUIRE_CALLER", True)
+    with acting_as(None), pytest.raises(facade_mod.NoCallerError):
+        store.pages.list()
+
+
+def test_transitional_default_acts_as_unattributed_and_logs_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(facade_mod, "_unattributed_logged", False)
+    authz = RecordingAuthorizer()
+    store = facade(tmp_path, authorizer=authz)
+    with acting_as(None), caplog.at_level("WARNING", logger=facade_mod.__name__):
+        store.pages.put("a.md", b"x")
+        store.pages.read("a.md")
+    assert {c.system_name for c, _, _ in authz.asked} == {"unattributed"}
+    assert len([r for r in caplog.records if "no ambient caller" in r.message]) == 1
+
+
+def test_an_injected_authorizer_replaces_the_default(tmp_path: Path) -> None:
+    authz = RecordingAuthorizer()
+    store = facade(tmp_path, authorizer=authz)
+    store.pages.put("a.md", b"x")
+    assert authz.asked and authz.asked[0][1:] == ("put", "wiki-markdown-embedded")
+    assert isinstance(authz.asked[0][0], RequestContext)
+
+
+def test_answering_a_decision_reaches_the_authorizer_as_its_own_operation(tmp_path: Path) -> None:
+    authz = RecordingAuthorizer()
+    store = facade(tmp_path, authorizer=authz)
+    store.queue.put("_pending_questions.md", b"q")
+    store.queue.answer("_pending_questions.md", b"a")
+    assert [op for _, op, _ in authz.asked] == ["put", "answer"]
+
+
+def test_the_default_stamper_is_a_no_op_and_an_injected_one_is_called(tmp_path: Path) -> None:
+    assert NoStamper().stamp(Caller(), object(), b"abc") == b"abc"
+    store = facade(tmp_path)
+    store.raw.put("a.md", b"abc")
+    assert store.raw.read("a.md") == b"abc"
+
+    seen: list[tuple[Any, bytes]] = []
+
+    class Stamper:
+        def stamp(self, context: Any, ref: Any, data: bytes) -> bytes:
+            seen.append((ref, data))
+            return b"stamped:" + data
+
+    stamped = facade(tmp_path / "other", stamper=Stamper())
+    stamped.raw.put("a.md", b"abc")
+    assert stamped.raw.read("a.md") == b"stamped:abc"
+    assert seen and seen[0][1] == b"abc"
+    stamped.pages.put("p.md", b"abc")
+    assert len(seen) == 1  # only raw items are stamped
+
+
+def test_audit_is_written_before_a_sensitive_read_and_its_failure_fails_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = facade(tmp_path, VAULT_CONFIG)
+    store.pages.put("s.md", b"secret", page_type="secret")
+    events: list[str] = []
+    inner = store._locations["vault"].backend
+    original_read = inner.read
+
+    def spy_read(key: Key) -> bytes:
+        events.append("read")
+        return original_read(key)
+
+    monkeypatch.setattr(inner, "read", spy_read)
+    original_ledger = local.ledger
+
+    class Ledger:
+        def __init__(self, real: Any) -> None:
+            self._real = real
+
+        def append(self, record: Any) -> None:
+            events.append("audit")
+            self._real.append(record)
+
+    monkeypatch.setattr(local, "ledger", lambda *a, **k: Ledger(original_ledger(*a, **k)))
+    assert store.pages.read("s.md", page_type="secret") == b"secret"
+    assert events == ["audit", "read"]
+    rows = original_ledger("access_audit", cache_dir=tmp_path / "cache").read()
+    assert rows[-1]["op"] == "read" and rows[-1]["location"] == "vault"
+    assert rows[-1]["outcome"] == "granted"
+    assert "secret" not in str(rows)
+
+    events.clear()
+
+    class Failing:
+        def append(self, record: Any) -> None:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(local, "ledger", lambda *a, **k: Failing())
+    with pytest.raises(OSError):
+        store.pages.read("s.md", page_type="secret")
+    assert events == []  # no backend read happened
+
+
+def test_a_denied_sensitive_read_is_audited_too(tmp_path: Path) -> None:
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
+    with pytest.raises(AccessDenied):
+        store.pages.read("s.md", page_type="secret")
+    rows = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
+    assert [r["outcome"] for r in rows] == ["denied"]
+
+
+def test_the_default_authorizer_uses_the_vault_read_predicate(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    def gate(vault: str) -> bool:
+        asked.append(vault)
+        return False
+
+    store = facade(tmp_path, VAULT_CONFIG, vault_read_allowed=gate)
+    with pytest.raises(AccessDenied):
+        store.pages.read("s.md", page_type="secret")
+    assert asked == ["vault"]
+    store.pages.put("p.md", b"x")  # the wiki location asks nothing
+
+
+def test_the_default_authorizer_refuses_a_write_to_a_read_only_location(tmp_path: Path) -> None:
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {"mount": {"backend": "memory", "surface_root": "m", "read_only": True,
+                                   "corpus_policy": {}}},
+            "mapping": {"shared": "mount"},
+        }
+    }
+    store = facade(tmp_path, config)
+    with pytest.raises(AccessDenied, match="read_only"):
+        store.pages.put("p.md", b"x", page_type="shared")
+    assert store.pages.list(location="mount") == []
+
+
+def test_the_default_authorizer_maps_system_callers_and_refuses_unknown_ones(
+    tmp_path: Path,
+) -> None:
+    authz = DefaultAuthorizer({"storage": {"history": "none"}}, tmp_path)
+    loc = "wiki-markdown-embedded"
+    for name in ("cli", "hook", "scheduled", "unattributed"):
+        assert authz.check(Caller.system(name), "read", loc).allowed
+    assert not authz.check(Caller.system("mystery"), "read", loc).allowed
+    assert not authz.check(Caller(), "frobnicate", loc).allowed
+    assert not authz.check(Caller(), "read", "nowhere").allowed
+
+
+def test_the_default_authorizer_applies_the_declared_compile_gate(tmp_path: Path) -> None:
+    from unittest import mock
+
+    config = {"storage": {"history": "none"}}
+    authz = DefaultAuthorizer(config, tmp_path)
+    with mock.patch(
+        "athenaeum.storage.authz.declared_compile_refusal", return_value="no compile"
+    ):
+        decision = authz.check(Caller(), "put", "wiki-markdown-embedded")
+        assert decision == Decision.deny("no compile")
+        assert authz.check(Caller(), "read", "wiki-markdown-embedded").allowed
+
+
+def test_history_and_sync_methods_pass_the_check(tmp_path: Path) -> None:
+    authz = RecordingAuthorizer()
+    git = {"storage": {"history": "git"}}
+    store = facade(tmp_path, git, authorizer=authz)
+    loc = "wiki-markdown-embedded"
+    store.pages.put("a.md", b"x")
+    history = store.history(loc)
+    history.commit([Key("pages", "a.md")], "m")
+    history.head()
+    assert [op for _, op, _ in authz.asked[1:]] == ["history.commit", "history.read"]
+    denied = facade(tmp_path / "d", git, authorizer=RecordingAuthorizer(deny_all=True))
+    with pytest.raises(AccessDenied):
+        denied.history(loc).head()
+    with pytest.raises(AccessDenied):
+        denied.sync(loc).push()
+    with pytest.raises(AccessDenied):
+        denied.sync(loc).fetch()
+    with pytest.raises(AccessDenied):
+        denied.history(loc).commit([], "m")
+
+
+def _imports(path: Path) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+            found.update(f"{node.module}.{a.name}" for a in node.names)
+    return found
+
+
+def test_storage_imports_request_context_and_no_access_module() -> None:
+    access_modules = {
+        "athenaeum.access",
+        "athenaeum.audit_log",
+        "athenaeum.vault_read_gate",
+        "athenaeum.store_rights",
+        "athenaeum.store_access",
+        "athenaeum.serve_auth",
+        "athenaeum.identity_provider",
+    }
+    for relative in ("storage/authz.py", "storage/facade.py", "request_context.py"):
+        imports = _imports(SRC / relative)
+        assert not {i for i in imports if any(i == m or i.startswith(m + ".") for m in access_modules)}, relative
+    assert "athenaeum.request_context" in _imports(SRC / "storage/authz.py")
+    assert "athenaeum.request_context" in _imports(SRC / "storage/facade.py")
+    stdlib_only = _imports(SRC / "request_context.py")
+    assert not {i for i in stdlib_only if i.startswith("athenaeum")}
+    assert request_context.Caller is RequestContext

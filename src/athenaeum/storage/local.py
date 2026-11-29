@@ -236,6 +236,7 @@ def kinds() -> dict[str, Kind]:
 # Kinds that resolve to today's cache paths (no file moves). Private flags follow
 # the mode the writing code gives the file today.
 register_kind("audit_log", private=True, relpath="remote-audit.jsonl", apis=("ledger",))
+register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
 register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
 register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
 register_kind("erasure_key", private=True, relpath="_erasure_hmac_key", apis=("secret",))

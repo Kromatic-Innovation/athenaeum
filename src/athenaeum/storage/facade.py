@@ -1,0 +1,749 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The storage facade: every routine's one door to stored data (athenaeum#3237).
+
+:func:`open_store` builds one backend per location (a mix of files, git and
+memory is allowed) and returns a :class:`StorageFacade`. A call runs in a fixed
+order: resolve every ``(operation, location, key)`` the call touches, ask the
+:class:`~athenaeum.storage.authz.Authorizer` about each, append the decision to
+the local ``access_audit`` ledger for a sensitive location, and only then call a
+backend. A denied call reaches no backend; a failed audit write fails the call.
+
+The caller is ambient: ``with acting_as(caller):`` sets it
+(:mod:`athenaeum.request_context`). With none set the call is refused when
+:data:`REQUIRE_CALLER` (or ``open_store(require_caller=True)``) is on. The
+transitional default acts as ``Caller.system("unattributed")`` and logs once;
+athenaeum#3225 turns that into a refusal and removes the switch.
+
+``routing.open_store`` still returns the legacy ``FilesystemStore`` for the
+callers that have not migrated; the facade reaches the same names through
+:attr:`StorageFacade.legacy` until athenaeum#3225.
+
+Layering: the storage seam (tier 3). It must not import an access module.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
+
+from athenaeum.request_context import (
+    Caller,
+    RequestContext,
+    acting_as,
+    current_caller,
+)
+from athenaeum.storage import backend as _backend
+from athenaeum.storage import local
+from athenaeum.storage.authz import (
+    AccessDenied,
+    Authorizer,
+    Decision,
+    DefaultAuthorizer,
+    NoStamper,
+    SourceStamper,
+)
+from athenaeum.storage.backend import ANY, Backend, Capabilities, Key, Meta, NotFoundError
+from athenaeum.storage.backends.files import (
+    KNOWLEDGE_ROOT_LAYOUT,
+    SURFACE_LAYOUT,
+    FilesBackend,
+    NamespaceLayout,
+)
+from athenaeum.storage.backends.git import GitBackend
+from athenaeum.storage.backends.memory import MemoryBackend
+from athenaeum.storage.routing import (
+    DEFAULT_ADAPTER_NAME,
+    Discard,
+    Ref,
+    StorageAdapter,
+    available_adapters,
+    corpus_policy_for_class,
+    location_for_class,
+    note_discard,
+    resolve,
+)
+
+__all__ = [
+    "AccessDenied",
+    "Authorizer",
+    "Caller",
+    "CapabilityError",
+    "Decision",
+    "Discard",
+    "NoCallerError",
+    "PagePolicy",
+    "RecallEngine",
+    "Ref",
+    "REQUIRE_CALLER",
+    "SourceStamper",
+    "StorageFacade",
+    "acting_as",
+    "open_store",
+]
+
+_log = logging.getLogger(__name__)
+
+#: The transitional switch. ``False`` (default): a call with no ambient caller
+#: acts as ``Caller.system("unattributed")`` and logs once. ``True``: it is
+#: refused. ``open_store(require_caller=...)`` overrides it per facade.
+#: Removed by athenaeum#3225, which makes the refusal unconditional.
+REQUIRE_CALLER = False
+
+_unattributed_logged = False
+
+
+class NoCallerError(PermissionError):
+    """A facade call was made with no ambient caller while a caller is required."""
+
+
+class CapabilityError(RuntimeError):
+    """The location's backend does not declare the capability asked for."""
+
+
+class RecallEngine(Protocol):
+    """What :meth:`StorageFacade.recall` calls. Returns hits, each with a ``surface``."""
+
+    def query(
+        self,
+        query: str,
+        *,
+        locations: tuple[str, ...],
+        index: sqlite3.Connection,
+        vectors: local.Handoff,
+        **options: Any,
+    ) -> Iterable[Any]: ...
+
+
+@dataclass(frozen=True)
+class PagePolicy:
+    """What a page type is allowed to be: the corpus policy plus sensitivity."""
+
+    embedded: bool
+    recallable: bool
+    merge_eligible: bool
+    sensitive: bool
+
+
+@dataclass(frozen=True)
+class Listed:
+    """One object of a listing, with the location it was found in."""
+
+    location: str
+    meta: Meta
+
+
+@dataclass
+class _Location:
+    name: str
+    adapter: StorageAdapter
+    backend: Backend
+    root: str | None
+    layout: Mapping[str, NamespaceLayout] | None
+
+
+def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
+    if adapter.backend is not None:
+        return adapter.backend
+    if history == "git" and ((root / ".git").exists() or create):
+        return "git"
+    return "files"
+
+
+def _build_location(
+    name: str,
+    adapter: StorageAdapter,
+    root: Path,
+    layout: Mapping[str, NamespaceLayout],
+    history: str,
+    create: bool,
+) -> _Location:
+    kind = _backend_kind(adapter, adapter.history or history, root, create)
+    if kind == "memory":
+        return _Location(name, adapter, MemoryBackend(), None, None)
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
+    built: Backend
+    if kind == "git":
+        built = GitBackend.open(
+            root, layout, history="git", initialize=create, sensitive=adapter.sensitive
+        )
+    else:
+        built = FilesBackend(root, layout, sensitive=adapter.sensitive)
+    return _Location(name, adapter, built, os.fspath(root), layout)
+
+
+def open_store(
+    config: dict[str, Any] | None,
+    knowledge_root: Path | str,
+    *,
+    create: bool = False,
+    authorizer: Authorizer | None = None,
+    stamper: SourceStamper | None = None,
+    require_caller: bool | None = None,
+    cache_dir: Path | str | None = None,
+    vault_read_allowed: Callable[[str], bool] | None = None,
+) -> StorageFacade:
+    """Build the facade: one backend per location of *config*.
+
+    The default location is the whole knowledge root; every other location is a
+    single surface root. Each location's root is registered with the local face
+    (:func:`athenaeum.storage.local.register_store_location`), which then refuses
+    a machine-local kind inside it. *authorizer* defaults to
+    :class:`~athenaeum.storage.authz.DefaultAuthorizer` over today's checks
+    (*vault_read_allowed* is its per-vault read predicate).
+    """
+    from athenaeum.config import resolve_storage_history
+
+    root = Path(knowledge_root)
+    history = resolve_storage_history(config)
+    locations: dict[str, _Location] = {}
+    for name, adapter in available_adapters(config).items():
+        if name == DEFAULT_ADAPTER_NAME:
+            loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
+        else:
+            loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
+        locations[name] = _build_location(name, adapter, loc_root, layout, history, create)
+    for location in locations.values():
+        if location.root is not None:
+            local.register_store_location(location.root)
+    if authorizer is None:
+        authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
+    return StorageFacade(
+        config=config,
+        knowledge_root=root,
+        locations=locations,
+        authorizer=authorizer,
+        stamper=stamper if stamper is not None else NoStamper(),
+        require_caller=require_caller,
+        cache_dir=cache_dir,
+    )
+
+
+class Space:
+    """The typed helper for one namespace (``pages``, ``raw``, ``queue`` ...)."""
+
+    def __init__(self, facade: StorageFacade, namespace: str) -> None:
+        self._facade = facade
+        self.namespace = namespace
+
+    def ref(
+        self,
+        name: str,
+        *,
+        page_type: str | None = None,
+        location: str | None = None,
+    ) -> Ref:
+        return Ref(self.namespace, name, page_type, location)
+
+    def read(
+        self,
+        name: str,
+        *,
+        page_type: str | None = None,
+        field: str | None = None,
+        location: str | None = None,
+    ) -> bytes:
+        return self._facade.read(self.ref(name, page_type=page_type, location=location), field)
+
+    def stat(
+        self,
+        name: str,
+        *,
+        page_type: str | None = None,
+        field: str | None = None,
+        location: str | None = None,
+    ) -> Meta | None:
+        return self._facade.stat(self.ref(name, page_type=page_type, location=location), field)
+
+    def put(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        expect: str | None | object = ANY,
+        page_type: str | None = None,
+        field: str | None = None,
+        location: str | None = None,
+    ) -> dict[str, str]:
+        return self._facade.put(
+            self.ref(name, page_type=page_type, location=location), data, expect=expect, field=field
+        )
+
+    def append(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        page_type: str | None = None,
+        location: str | None = None,
+    ) -> None:
+        self._facade.append(self.ref(name, page_type=page_type, location=location), data)
+
+    def delete(
+        self,
+        name: str,
+        *,
+        expect: str | object = ANY,
+        page_type: str | None = None,
+        field: str | None = None,
+        location: str | None = None,
+    ) -> bool:
+        return self._facade.delete(
+            self.ref(name, page_type=page_type, location=location), expect=expect, field=field
+        )
+
+    def list(self, prefix: str = "", *, location: str | None = None) -> list[Listed]:
+        return self._facade.list(self.namespace, prefix, location=location)
+
+
+class QueueSpace(Space):
+    """The queue helper: answering a decision is an operation of its own."""
+
+    def answer(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        expect: str | None | object = ANY,
+        location: str | None = None,
+    ) -> dict[str, str]:
+        return self._facade._write("answer", self.ref(name, location=location), data, expect, None)
+
+
+class StorageFacade:
+    """The one door to stored data. Build it with :func:`open_store`."""
+
+    def __init__(
+        self,
+        *,
+        config: dict[str, Any] | None,
+        knowledge_root: Path,
+        locations: Mapping[str, _Location],
+        authorizer: Authorizer,
+        stamper: SourceStamper,
+        require_caller: bool | None,
+        cache_dir: Path | str | None,
+    ) -> None:
+        self._config = config
+        self._knowledge_root = knowledge_root
+        self._locations = dict(locations)
+        self._authorizer = authorizer
+        self._stamper = stamper
+        self._require_caller = require_caller
+        self._cache_dir = cache_dir
+        self._engine: RecallEngine | None = None
+        self._invalidators: list[Callable[[Ref], None]] = []
+        self._legacy: Any = None
+        self.pages = Space(self, "pages")
+        self.raw = Space(self, "raw")
+        self.queue = QueueSpace(self, "queue")
+        self.ledgers = Space(self, "ledgers")
+        self.state = Space(self, "state")
+        self.config = Space(self, "config")
+        self.quarantine = Space(self, "quarantine")
+        # Longest root first, so a surface inside the knowledge root wins.
+        self._tokens = sorted(
+            ((loc.root, loc.name) for loc in self._locations.values() if loc.root is not None),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+
+    # -- legacy ---------------------------------------------------------------
+
+    @property
+    def legacy(self) -> Any:
+        """The legacy ``FilesystemStore`` for this configuration (until athenaeum#3225)."""
+        if self._legacy is None:
+            from athenaeum.storage.routing import open_store as legacy_open_store
+
+            self._legacy = legacy_open_store(self._config, self._knowledge_root)
+        return self._legacy
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self.legacy, name)
+
+    # -- the caller, the check, the audit -----------------------------------------
+
+    def _caller(self) -> RequestContext:
+        caller = current_caller()
+        if caller is not None:
+            return caller
+        strict = REQUIRE_CALLER if self._require_caller is None else self._require_caller
+        if strict:
+            raise NoCallerError(
+                "no caller is set; run the work inside `with acting_as(caller):` "
+                "(Caller.system(name) for a routine an entry point started)"
+            )
+        global _unattributed_logged
+        if not _unattributed_logged:
+            _unattributed_logged = True
+            _log.warning(
+                "storage call with no ambient caller; acting as system:unattributed "
+                "(a refusal once athenaeum#3225 lands)"
+            )
+        return RequestContext.system("unattributed")
+
+    def _sensitive(self, location: str) -> bool:
+        return self._locations[location].adapter.sensitive
+
+    def _audit(self, caller: RequestContext, op: str, location: str, decision: Decision) -> None:
+        # Called through the module so a test can make it fail; never a key or value.
+        local.ledger("access_audit", cache_dir=self._cache_dir).append(
+            {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "principal": caller.label(),
+                "op": op,
+                "location": location,
+                "outcome": "granted" if decision.allowed else "denied",
+            }
+        )
+
+    def _gate(
+        self,
+        caller: RequestContext,
+        op: str,
+        locations: Sequence[str],
+        *,
+        drop_denied: bool = False,
+    ) -> list[str]:
+        """Check every location, audit the sensitive ones, raise on a denial (or drop it)."""
+        for name in locations:
+            if name not in self._locations:
+                raise AccessDenied(op, name, "unknown location")
+        decisions = [(name, self._authorizer.check(caller, op, name)) for name in locations]
+        for name, decision in decisions:
+            if self._sensitive(name):
+                self._audit(caller, op, name, decision)
+        allowed = [name for name, decision in decisions if decision.allowed]
+        if not drop_denied:
+            for name, decision in decisions:
+                if not decision.allowed:
+                    raise AccessDenied(op, name, decision.reason)
+        return allowed
+
+    def _resolve(self, ref: Ref, field: str | None) -> list[tuple[str, Key]] | Discard:
+        return resolve(ref, field, config=self._config)
+
+    def _plan(
+        self, op: str, ref: Ref, field: str | None
+    ) -> tuple[RequestContext, list[tuple[str, Key]]] | None:
+        caller = self._caller()
+        targets = self._resolve(ref, field)
+        if isinstance(targets, Discard):
+            if op in ("put", "append", "answer"):
+                note_discard(targets.rule)
+            return None
+        self._gate(caller, op, [loc for loc, _ in targets])
+        return caller, targets
+
+    # -- keyed operations -------------------------------------------------------
+
+    def read(self, ref: Ref, field: str | None = None) -> bytes:
+        plan = self._plan("read", ref, field)
+        if plan is None:
+            raise NotFoundError(f"{ref.name} is discarded by routing and stored nowhere")
+        location, key = plan[1][0]
+        return self._locations[location].backend.read(key)
+
+    def stat(self, ref: Ref, field: str | None = None) -> Meta | None:
+        plan = self._plan("read", ref, field)
+        if plan is None:
+            return None
+        location, key = plan[1][0]
+        return self._locations[location].backend.stat(key)
+
+    def put(
+        self,
+        ref: Ref,
+        data: bytes,
+        *,
+        expect: str | None | object = ANY,
+        field: str | None = None,
+    ) -> dict[str, str]:
+        return self._write("put", ref, data, expect, field)
+
+    def _write(
+        self, op: str, ref: Ref, data: bytes, expect: str | None | object, field: str | None
+    ) -> dict[str, str]:
+        plan = self._plan(op, ref, field)
+        if plan is None:
+            return {}
+        caller, targets = plan
+        if ref.namespace == "raw":
+            data = self._stamper.stamp(caller, ref, data)
+        return {
+            location: self._locations[location].backend.put(key, data, expect=expect)
+            for location, key in targets
+        }
+
+    def append(self, ref: Ref, data: bytes) -> None:
+        plan = self._plan("append", ref, None)
+        if plan is None:
+            return
+        for location, key in plan[1]:
+            _backend.append(self._locations[location].backend, key, data)
+
+    def delete(
+        self, ref: Ref, *, expect: str | object = ANY, field: str | None = None
+    ) -> bool:
+        plan = self._plan("delete", ref, field)
+        if plan is None:
+            return False
+        deleted = False
+        for location, key in plan[1]:
+            deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
+        return deleted
+
+    def list(
+        self, namespace: str, prefix: str = "", *, location: str | None = None
+    ) -> list[Listed]:
+        """Objects under *prefix*, from every location the caller may read.
+
+        A location the caller may not read is left out, not refused.
+        """
+        caller = self._caller()
+        candidates = [
+            loc.name
+            for loc in self._locations.values()
+            if (location is None or loc.name == location)
+            and (loc.layout is None or namespace in loc.layout)
+            and (namespace == "pages" or loc.name == DEFAULT_ADAPTER_NAME)
+        ]
+        readable = self._gate(caller, "list", candidates, drop_denied=True)
+        out: list[Listed] = []
+        for name in readable:
+            metas = _backend.list_all(self._locations[name].backend, namespace, prefix)
+            out.extend(Listed(name, meta) for meta in metas)
+        return out
+
+    def move(self, src: Ref, dst: Ref) -> None:
+        """Rename within one location; refuses a move between locations."""
+        caller = self._caller()
+        a, b = self._resolve(src, None), self._resolve(dst, None)
+        if isinstance(a, Discard) or isinstance(b, Discard):
+            raise ValueError("a discarded reference cannot be moved")
+        if len(a) != 1 or len(b) != 1 or a[0][0] != b[0][0]:
+            raise ValueError("move needs one location for both references")
+        location = a[0][0]
+        self._gate(caller, "move", [location])
+        _backend.move(self._locations[location].backend, a[0][1], b[0][1])
+
+    def erase(self, ref: Ref) -> int:
+        """Delete *ref* from every location that holds it, then tell every cache.
+
+        Refuses a location declared non-purgeable. Returns how many objects went.
+        """
+        plan = self._plan("erase", ref, None)
+        if plan is None:
+            return 0
+        for location, _ in plan[1]:
+            if not self._locations[location].adapter.purgeable:
+                raise ValueError(f"location {location!r} is declared non-purgeable; erase refused")
+        count = sum(
+            1 for location, key in plan[1] if self._locations[location].backend.delete(key)
+        )
+        for invalidate in list(self._invalidators):
+            invalidate(ref)
+        return count
+
+    def register_cache_invalidator(self, fn: Callable[[Ref], None]) -> None:
+        """Call *fn(ref)* after every :meth:`erase`."""
+        self._invalidators.append(fn)
+
+    # -- history and sync -----------------------------------------------------------
+
+    def history(self, location: str) -> _HistoryAccess:
+        return _HistoryAccess(self, location)
+
+    def sync(self, location: str) -> _SyncAccess:
+        return _SyncAccess(self, location)
+
+    def _capability(self, location: str, attr: str) -> Any:
+        if location not in self._locations:
+            raise AccessDenied(attr, location, "unknown location")
+        inner = getattr(self._locations[location].backend, attr, None)
+        if inner is None:
+            raise CapabilityError(f"location {location!r} declares no {attr}")
+        return inner
+
+    def sync_locations(self, read_only: bool | None = None) -> tuple[str, ...]:
+        """Locations whose backend declares sync, optionally by their ``read_only`` flag."""
+        return tuple(
+            loc.name
+            for loc in self._locations.values()
+            if getattr(loc.backend.capabilities, "sync", False)
+            and (read_only is None or loc.adapter.read_only is read_only)
+        )
+
+    # -- questions about the layout ---------------------------------------------------
+
+    def locations(self) -> tuple[str, ...]:
+        return tuple(self._locations)
+
+    def capabilities(self, location: str) -> Capabilities:
+        return self._locations[location].backend.capabilities
+
+    def location_for(self, page_type: str | None) -> str:
+        return location_for_class(page_type, self._config)
+
+    def policy(self, page_type: str | None) -> PagePolicy:
+        corpus = corpus_policy_for_class(page_type, self._config)
+        return PagePolicy(
+            embedded=corpus.embedded,
+            recallable=corpus.recallable,
+            merge_eligible=corpus.merge_eligible,
+            sensitive=self._locations[self.location_for(page_type)].adapter.sensitive,
+        )
+
+    # -- path tokens ---------------------------------------------------------------
+
+    def ref_for_path(self, path: str | os.PathLike[str]) -> Ref:
+        """The :class:`Ref` of *path*, by its text alone.
+
+        Matches the path against each location's registered root (the longest
+        wins) and classifies the rest through that location's layout. Never
+        touches the filesystem: no ``stat``, no ``resolve``, no symlink
+        following. Raises ``ValueError`` for a path that is relative, outside
+        every root, a root itself, or in no namespace.
+        """
+        text = os.path.normpath(os.fspath(path))
+        if not os.path.isabs(text):
+            raise ValueError(f"{os.fspath(path)!r} is not an absolute path")
+        for root, name in self._tokens:
+            prefix = os.path.normpath(root)
+            if text.startswith(prefix.rstrip(os.sep) + os.sep):
+                relative = text[len(prefix.rstrip(os.sep)) + 1 :].replace(os.sep, "/")
+                layout = self._locations[name].layout or {}
+                found = _classify(layout, relative)
+                if found is None:
+                    raise ValueError(f"{os.fspath(path)!r} belongs to no namespace of {name!r}")
+                return Ref(found[0], found[1], None, name)
+        raise ValueError(f"{os.fspath(path)!r} is under no registered location root")
+
+    # -- recall --------------------------------------------------------------------
+
+    def register_index(self, engine: RecallEngine) -> None:
+        """Register the engine :meth:`recall` calls."""
+        self._engine = engine
+
+    def recall(self, query: str, **options: Any) -> list[Any]:
+        """Run *query* over the locations the caller may read; drop any other hit.
+
+        The engine is told which locations to search and is given the local
+        index and a handoff for the vector client, but a hit is kept only if
+        its ``surface`` names a readable location, so an engine that ignores
+        the list still cannot leak.
+        """
+        if self._engine is None:
+            raise CapabilityError("no recall engine is registered (register_index)")
+        caller = self._caller()
+        candidates = [
+            loc.name
+            for loc in self._locations.values()
+            if corpus_policy_for_class_of(loc.adapter).recallable
+        ]
+        readable = self._gate(caller, "recall", candidates, drop_denied=True)
+        if not readable:
+            return []
+        index = local.sqlite("wiki_index", cache_dir=self._cache_dir)
+        try:
+            hits = list(
+                self._engine.query(
+                    query,
+                    locations=tuple(readable),
+                    index=index,
+                    vectors=local.handoff("wiki_vectors", cache_dir=self._cache_dir),
+                    **options,
+                )
+            )
+        finally:
+            index.close()
+        kept: list[Any] = []
+        for hit in hits:
+            surface = hit.get("surface") if isinstance(hit, Mapping) else getattr(hit, "surface", None)
+            location = DEFAULT_ADAPTER_NAME if surface == "wiki" else surface
+            if location in readable:
+                kept.append(hit)
+        return kept
+
+
+def corpus_policy_for_class_of(adapter: StorageAdapter) -> Any:
+    """The corpus policy of one location (an adapter), not of a page class."""
+    return adapter.corpus_policy
+
+
+class _HistoryAccess:
+    """``history`` of one location; each method passes the authorizer first."""
+
+    _READ = frozenset({"head", "read_at", "list_at", "changed", "content_id", "read_pinned",
+                       "uncommitted", "deletion_messages"})
+    _COMMIT = frozenset({"snapshot", "commit", "restore", "pin", "initialize"})
+
+    def __init__(self, facade: StorageFacade, location: str) -> None:
+        self._facade = facade
+        self._location = location
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        op = "history.read" if name in self._READ else "history.commit" if name in self._COMMIT else None
+        if op is None:
+            raise AttributeError(f"history has no operation {name!r}")
+        caller = self._facade._caller()
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self._facade._gate(caller, op, [self._location])
+            inner = self._facade._capability(self._location, "history")
+            return getattr(inner, name)(*args, **kwargs)
+
+        return call
+
+
+class _SyncAccess:
+    """``sync`` of one location; each method passes the authorizer first."""
+
+    _FETCH = frozenset({"remote", "fetch", "rewritten_since"})
+    _PUSH = frozenset({"integrate", "push"})
+
+    def __init__(self, facade: StorageFacade, location: str) -> None:
+        self._facade = facade
+        self._location = location
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        op = "sync.fetch" if name in self._FETCH else "sync.push" if name in self._PUSH else None
+        if op is None:
+            raise AttributeError(f"sync has no operation {name!r}")
+        caller = self._facade._caller()
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self._facade._gate(caller, op, [self._location])
+            inner = self._facade._capability(self._location, "sync")
+            return getattr(inner, name)(*args, **kwargs)
+
+        return call
+
+
+def _classify(layout: Mapping[str, NamespaceLayout], relative: str) -> tuple[str, str] | None:
+    """``(namespace, name)`` that owns the location-relative path *relative*, by text."""
+    for namespace, ns_layout in layout.items():
+        for mount in ns_layout.all_mounts:
+            if not mount.directory:
+                inner = relative
+            elif relative.startswith(mount.directory + "/"):
+                inner = relative[len(mount.directory) + 1 :]
+            else:
+                continue
+            name = mount.strip + inner
+            if mount.accepts(name):
+                return namespace, name
+    return None
