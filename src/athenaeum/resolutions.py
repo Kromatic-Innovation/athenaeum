@@ -74,9 +74,9 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.atomic_io import atomic_write_text
+from athenaeum.calibration import auto_apply_threshold_ledger_override_for
 from athenaeum.config import (
     _env_number,
-    auto_apply_threshold_ledger_override_for,
     resolve_source_trust_edges,
     resolve_source_trust_enabled,
     resolve_transcript_receipts_enabled,
@@ -831,7 +831,7 @@ def resolve_auto_apply_threshold_for(
     2. Per-action explicit override (``resolve.auto_apply_threshold_per_action.<action>``).
     3. Issue athenaeum#2018 (athenaeum#719 Plan step 6): a ledger-backed override
        from an APPROVED auto-apply-threshold proposal (see
-       :func:`athenaeum.config.auto_apply_threshold_ledger_override_for`),
+       :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`),
        when *wiki_root* is given. An operator's own explicit per-action
        config (layer 2) always wins over a proposal the operator merely
        approved — this layer only fires when layer 2 named nothing for
@@ -850,7 +850,7 @@ def resolve_auto_apply_threshold_for(
     reproduces this function's exact prior behavior.
 
     *as_of* (issue athenaeum#2032): keyword-only, default ``None``, threaded
-    straight through to layer 3's :func:`athenaeum.config.
+    straight through to layer 3's :func:`athenaeum.calibration.
     auto_apply_threshold_ledger_override_for`. Pass the item's own raise
     timestamp when re-deciding something that was ALREADY pending before
     now, so a proposal approved after the item was raised cannot

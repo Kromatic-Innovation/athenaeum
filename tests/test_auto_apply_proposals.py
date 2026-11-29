@@ -30,9 +30,9 @@ from athenaeum.calibration import (
     record_audit_review,
     sample_tier_decision,
 )
-from athenaeum.config import auto_apply_threshold_ledger_override_for
 from athenaeum.resolutions import (
     DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION,
+    auto_apply_threshold_ledger_override_for,
     resolve_auto_apply_threshold_for,
 )
 
@@ -294,7 +294,7 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         ``resolve_auto_apply_threshold_for``'s code (and its own docstring)
         already implements -- the ledger (layer 3) outranks the legacy
         scalar fallback (layer 4) -- against the actual resolver output.
-        ``config.auto_apply_threshold_ledger_override_for``'s docstring
+        ``calibration.auto_apply_threshold_ledger_override_for``'s docstring
         previously mis-stated this (grouped the legacy env var in with the
         per-action override it is consulted BEFORE this layer, implying it
         too outranks the ledger; it is the opposite — see athenaeum#2032).

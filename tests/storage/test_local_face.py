@@ -1201,3 +1201,83 @@ def test_out_of_scope_entries_are_not_also_kinds_and_still_exist_in_the_source()
 def test_socket_is_exempt_not_a_kind():
     assert "socket" not in local.APIS
     assert "bridge.sock" in OUT_OF_SCOPE
+
+
+# ---------------------------------------------------------------------------
+# system lookups (athenaeum#3467): system_file_target, which, probe
+# ---------------------------------------------------------------------------
+
+
+def test_system_file_target_resolves_the_registered_localtime():
+    assert local.system_file_target("localtime") == os.path.realpath("/etc/localtime")
+
+
+def test_system_file_target_refuses_an_unregistered_name():
+    with pytest.raises(local.UnknownKindError):
+        local.system_file_target("passwd")
+
+
+def test_system_file_target_follows_the_registered_path(monkeypatch, tmp_path):
+    real = tmp_path / "zoneinfo" / "Europe" / "Paris"
+    real.parent.mkdir(parents=True)
+    real.write_text("x")
+    link = tmp_path / "localtime"
+    link.symlink_to(real)
+    monkeypatch.setattr(local, "_SYSTEM_FILES", {"localtime": str(link)})
+    assert local.system_file_target("localtime") == str(real.resolve())
+
+
+def test_which_finds_a_bare_name_on_path(monkeypatch, tmp_path):
+    exe = tmp_path / "mytool"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert local.which("mytool") == str(exe)
+    assert local.which("no-such-tool") is None
+
+
+def test_which_accepts_an_explicit_path_that_exists_even_if_not_executable(tmp_path):
+    plain = tmp_path / "claude-wrapper"
+    plain.write_text("not executable")
+    assert local.which(str(plain)) == str(plain)
+    assert local.which(str(tmp_path / "missing")) is None
+
+
+def test_probe_reports_a_directory_inside_a_store_location(tmp_path):
+    store = tmp_path / "kb"
+    (store / "raw" / "auto-memory").mkdir(parents=True)
+    local.register_store_location(store)
+    found = local.probe(store / "raw" / "auto-memory")
+    assert found == local.PathProbe(
+        exists=True,
+        is_dir=True,
+        is_symlink=False,
+        resolved=(store / "raw" / "auto-memory").resolve(),
+    )
+
+
+def test_probe_follows_symlinks_for_exists_and_is_dir_but_reports_the_link(tmp_path):
+    target = tmp_path / "real"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    found = local.probe(link)
+    assert (found.exists, found.is_dir, found.is_symlink) == (True, True, True)
+    assert found.resolved == target.resolve()
+
+
+def test_probe_of_a_missing_path_and_a_dangling_link(tmp_path):
+    missing = local.probe(tmp_path / "nope")
+    assert (missing.exists, missing.is_dir, missing.is_symlink) == (False, False, False)
+    assert missing.resolved == (tmp_path / "nope").resolve()
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "nope")
+    found = local.probe(dangling)
+    assert (found.exists, found.is_dir, found.is_symlink) == (False, False, True)
+
+
+def test_probe_of_a_file_is_not_a_dir_and_never_reads_it(tmp_path):
+    f = tmp_path / "f"
+    f.write_text("secret")
+    found = local.probe(str(f))
+    assert (found.exists, found.is_dir) == (True, False)

@@ -30,12 +30,12 @@ def cmd_schema(args: argparse.Namespace) -> int:
         print("usage: athenaeum schema migrate [...]", file=sys.stderr)
         return 2
 
-    from athenaeum import storage
+    from athenaeum.storage import local
     from athenaeum.schema_migrate import apply_migrations, build_migrate_report
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    if not storage.wiki_view(wiki_root).exists():
+    if not local.probe(wiki_root).is_dir:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 

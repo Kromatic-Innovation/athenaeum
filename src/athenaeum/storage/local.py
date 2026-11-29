@@ -38,6 +38,14 @@ The cache root is resolved here exactly as ``athenaeum.config.resolve_cache_dir`
 does: ``argument > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``, ``~``
 expanded. A parity test pins the two together.
 
+System lookups (athenaeum#3467), for callers that may import nothing above this
+module: :func:`system_file_target` resolves a *named* system file from a small
+registered table (so no caller holds the raw path), :func:`which` looks an
+executable up on ``PATH``, and :func:`probe` reports whether an operator-supplied
+path exists, is a directory or symlink, and where it resolves to. None of them
+reads file content, so :func:`probe` does not refuse a store location: an extra
+intake root normally sits inside the knowledge root.
+
 Layering: tier 0 foundation. Standard library and :mod:`athenaeum.clock` only.
 """
 
@@ -49,6 +57,7 @@ import importlib.resources
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -76,6 +85,7 @@ __all__ = [
     "Ledger",
     "Log",
     "LocalRefusal",
+    "PathProbe",
     "Secret",
     "State",
     "StateValue",
@@ -92,6 +102,7 @@ __all__ = [
     "log",
     "lock",
     "log_handler",
+    "probe",
     "read_config",
     "register_kind",
     "register_store_location",
@@ -101,7 +112,9 @@ __all__ = [
     "sqlite",
     "state",
     "store_locations",
+    "system_file_target",
     "temp",
+    "which",
     "write_config",
 ]
 
@@ -990,6 +1003,65 @@ def write_config(root: Path | str, text: str) -> None:
     path = _locate(_config_kind(), root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(path, text.encode("utf-8"), private=False)
+
+
+#: Named system files :func:`system_file_target` may resolve. Callers name the
+#: file; only this table holds the path.
+_SYSTEM_FILES: Mapping[str, str] = {"localtime": "/etc/localtime"}
+
+
+def system_file_target(name: str) -> str:
+    """The fully resolved target of the registered system file *name* (symlinks followed).
+
+    ``"localtime"`` is ``/etc/localtime``, which is normally a symlink into the zoneinfo
+    tree. The file need not exist: like :func:`os.path.realpath`, a dangling or absent
+    path resolves to the path itself. An unregistered *name* raises :class:`UnknownKindError`.
+    """
+    try:
+        path = _SYSTEM_FILES[name]
+    except KeyError:
+        raise UnknownKindError(f"no system file registered under {name!r}") from None
+    return os.path.realpath(path)
+
+
+def which(name: str) -> str | None:
+    """Where the executable *name* is, or ``None``.
+
+    A bare name is looked up on ``PATH`` (:func:`shutil.which`). A name that is itself a
+    path (relative to the working directory, or absolute) also counts when something
+    exists at it, whether or not it is executable, matching how an operator-supplied
+    ``..._BIN`` override has always been accepted.
+    """
+    found = shutil.which(name)
+    if found is not None:
+        return found
+    return name if os.path.exists(name) else None
+
+
+@dataclass(frozen=True)
+class PathProbe:
+    """What :func:`probe` found at a path. Nothing is read from it."""
+
+    exists: bool
+    is_dir: bool
+    is_symlink: bool
+    resolved: Path
+
+
+def probe(path: Path | str) -> PathProbe:
+    """Look at an operator-supplied *path* without reading or changing it.
+
+    ``exists`` and ``is_dir`` follow symlinks (a dangling link does not exist); ``is_symlink``
+    does not. ``resolved`` is the path with symlinks followed and made absolute, even when
+    it does not exist. Store locations are not refused: only metadata is looked at.
+    """
+    p = Path(path)
+    return PathProbe(
+        exists=p.exists(),
+        is_dir=p.is_dir(),
+        is_symlink=p.is_symlink(),
+        resolved=p.resolve(),
+    )
 
 
 def resource(package: str, name: str) -> bytes:
