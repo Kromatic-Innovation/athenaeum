@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.prompt_safety import defang_tag
 
 log = logging.getLogger(__name__)
@@ -45,13 +46,14 @@ def _load_schema_text(wiki_root: Path, filename: str) -> str:
     A fragment with no fence markers that is under the cap (both shipped
     defaults) renders byte-identically to before.
     """
-    path = wiki_root / "_schema" / filename
-    if not path.exists():
-        return ""
     try:
-        text = path.read_text(encoding="utf-8")
+        data = storage.wiki_view(wiki_root).schema.read(filename)
     except OSError:
         return ""
+    if data is None:
+        return ""
+    # ``Path.read_text`` semantics: UTF-8, universal newlines.
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if len(text) > _SCHEMA_FRAGMENT_MAX_CHARS:
         log.warning(
             "schema fragment %s is %d chars; truncating to %d (issue athenaeum#563)",
