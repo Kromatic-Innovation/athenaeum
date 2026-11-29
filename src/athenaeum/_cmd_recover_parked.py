@@ -67,13 +67,13 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
     Exit codes: 0 clean run; 1 bad manifest/state or missing knowledge root;
     75 the run lock is held (--apply only).
     """
-    from athenaeum.config import load_config
     from athenaeum.parked_recovery import (
         RecoveryError,
         load_manifest,
         resolve_recovered,
         restore_raw_files,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     if not (knowledge_root / "wiki").is_dir():

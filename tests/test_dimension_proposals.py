@@ -539,9 +539,9 @@ def _drafted_knowledge_root(
 
 class TestRatificationApprove:
     def test_approve_writes_dimension_into_athenaeum_yaml(self, tmp_path: Path) -> None:
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.dimensions import build_registry
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -570,8 +570,8 @@ class TestRatificationApprove:
         "max_pairs") is informational about the backfill plan, never a real
         applies_to selector key -- it must not be written into the
         registered dimension's config entry."""
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         shape = _shape(count=1000, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
@@ -589,8 +589,8 @@ class TestRatificationApprove:
         assert "max_pairs" not in dims[0]["applies_to"]
 
     def test_reapplying_an_approved_proposal_is_already_resolved(self, tmp_path: Path) -> None:
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -620,9 +620,9 @@ class TestRatificationApprove:
     ) -> None:
         """Issue athenaeum#2017 AC1: a dimension-proposal ratification is
         ingested as a claim naming the registered dimension."""
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.resolution_claims import read_resolution_claims
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -646,8 +646,8 @@ class TestRatificationApprove:
         assert matching[0]["verdict"] == "approve"
 
     def test_approve_refuses_a_kernel_name_collision(self, tmp_path: Path) -> None:
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         shape = _shape(missing=("scope",))
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
@@ -668,8 +668,8 @@ class TestRatificationApprove:
 
 class TestRatificationRename:
     def test_rename_registers_under_the_new_name(self, tmp_path: Path) -> None:
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -689,8 +689,8 @@ class TestRatificationRename:
 
 class TestRatificationReject:
     def test_reject_never_writes_athenaeum_yaml(self, tmp_path: Path) -> None:
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -708,8 +708,8 @@ class TestRatificationReject:
         """A rejected (dimension, shape) pair is never re-drafted -- the
         drafter's own idempotent resolved-id filter reads the SAME ledger
         this applier writes to."""
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         shape = _shape(count=10, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
@@ -735,8 +735,8 @@ class TestRatificationReject:
         unreachable; now approve is a real ledger outcome and a re-run of
         the drafter must not mint a second proposal for an axis that is
         already registered."""
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+        from athenaeum.storage import load_config
 
         shape = _shape(count=10, threshold=5)
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(
@@ -848,9 +848,9 @@ class TestRatifiedDimensionReusesExistingFlip:
         """AC: a ratified dimension enters at state: backfill and follows
         the EXISTING backfill -> enforced flip unmodified -- one lifecycle,
         not a second one."""
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
         from athenaeum.dimensions import LifecycleState, build_registry, maybe_flip_to_enforced
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         write_decision_answer(
@@ -875,7 +875,7 @@ class TestRatifiedDimensionReusesExistingFlip:
 class TestCLIRenameAndNameMisuse:
     def test_cli_rename_registers_the_operator_chosen_name(self, tmp_path: Path) -> None:
         from athenaeum.cli import main as cli_main
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path)
         rc = cli_main(

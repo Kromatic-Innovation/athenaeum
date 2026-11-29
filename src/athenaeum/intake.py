@@ -62,7 +62,6 @@ from athenaeum._lint import (
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
-    load_config,
     resolve_cache_dir,
     resolve_ephemeral_scopes,
     resolve_extra_intake_roots,
@@ -115,7 +114,7 @@ from athenaeum.session_recovery import (
     SessionRecoverer,
     written_at_from_frontmatter,
 )
-from athenaeum.storage import STORE_RAW_DIRNAME
+from athenaeum.storage import STORE_RAW_DIRNAME, load_config
 from athenaeum.store_access import is_store_id
 
 log = logging.getLogger(__name__)
@@ -618,7 +617,7 @@ def discover_auto_memory_files(
 
     - ``config=None`` (the default) loads ``knowledge_root``'s
       ``athenaeum.yaml`` merged with the code defaults (see
-      :func:`athenaeum.config.load_config`) -- the default
+      :func:`athenaeum.storage.load_config`) -- the default
       ``recall.extra_intake_roots`` is ``["raw/auto-memory"]``, so a caller
       who passes nothing gets the normal, populated behavior.
     - ``config={}`` (or any dict with no ``recall`` key) is taken

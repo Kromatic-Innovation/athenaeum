@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum.config import (
-    load_config,
     owner_addresses,
     resolve_audience,
     resolve_audit_on_touch_freshness_hours,
@@ -37,6 +36,7 @@ from athenaeum.config import (
     resolve_wiki_dedupe_min_body_chars,
     write_default_config,
 )
+from athenaeum.storage import load_config
 
 
 class TestResolvePageWarnBytes:

@@ -55,12 +55,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from athenaeum.config import load_config  # noqa: E402
 from athenaeum.name_structure import (  # noqa: E402
     NAME_STRUCTURE_CANDIDATE_TYPES,
     scan_qualified_name_splits,
     summarize,
 )
+from athenaeum.storage import load_config  # noqa: E402
 
 
 def _evenly_spread(items: list, count: int) -> list:

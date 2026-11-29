@@ -30,6 +30,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    load_entity_index,
     resolve_indexed_surfaces,
     store_opaque_filenames,
 )
@@ -74,7 +75,7 @@ def _entity(uid: str = UID, name: str = NAME, etype: str = "person") -> WikiEnti
 def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = EntityIndex(wiki)
+    index = load_entity_index(wiki)
     _apply_tier3_results(
         ProcessingResult(raw_file=_raw(tmp_path)),
         new_entities=entities, pending_updates=[], updated_uids=[], escalations=[],
@@ -150,7 +151,7 @@ class TestWrite:
         assert (hr / "c3d4e5f6.md").is_file()
         cfg = _cfg(True)
         surfaces = resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])
-        index = EntityIndex(tmp_path / "wiki", surfaces)
+        index = load_entity_index(tmp_path / "wiki", surfaces)
         assert index.get_by_uid(UID) == old
         assert index.get_by_uid("c3d4e5f6") == hr / "c3d4e5f6.md"
 

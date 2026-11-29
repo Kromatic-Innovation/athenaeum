@@ -64,8 +64,9 @@ import yaml
 
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import process_one
-from athenaeum.models import EntityIndex, RawFile, TokenUsage
+from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
@@ -261,7 +262,7 @@ def test_person_hint_case(
     usage = TokenUsage()
     result = process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,

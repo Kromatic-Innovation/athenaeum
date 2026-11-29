@@ -24,10 +24,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import load_config, resolve_owner
+from athenaeum.config import resolve_owner
 from athenaeum.drops import DROP_STAGE_CLASSIFY, iter_drops
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import load_config
 
 OWNER_NAME = "Riley Quill"
 FACT_TEXT = "I prefer terse bullet-point status updates over long prose."

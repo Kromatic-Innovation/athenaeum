@@ -155,7 +155,7 @@ def test_each_location_reports_its_flags(tmp_path: Path) -> None:
 
 
 def _load(kb: Path) -> dict[str, Any]:
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     return load_config(kb)
 

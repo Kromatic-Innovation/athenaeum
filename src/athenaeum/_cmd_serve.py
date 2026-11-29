@@ -389,7 +389,6 @@ def _non_loopback_bind_refusal(host: str, *, authenticated: bool = False) -> str
 def cmd_serve(args: argparse.Namespace) -> int:
     from athenaeum.audit_log import resolve_audit_log_file
     from athenaeum.config import (
-        load_config,
         resolve_audience,
         resolve_audience_choice,
         resolve_cache_dir,
@@ -419,6 +418,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         build_serve_auth,
         fetch_discovery_document,
     )
+    from athenaeum.storage import load_config
 
     # Issue athenaeum#540 (M25): the MCP server process previously configured NO logging
     # at all — every mcp_server log line was dropped. Configure the shared

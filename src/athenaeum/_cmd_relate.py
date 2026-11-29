@@ -58,8 +58,8 @@ def cmd_relate(args: argparse.Namespace) -> int:
     invariant violation) or the knowledge root has no ``wiki/``; 75 the run
     lock is held.
     """
-    from athenaeum.config import load_config
     from athenaeum.page_relations import RelationError, remove_relation, set_relation
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

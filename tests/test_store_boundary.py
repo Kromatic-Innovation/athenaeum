@@ -25,6 +25,7 @@ from athenaeum.pending_merges import (
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    load_entity_index,
     resolve_locator_surfaces,
     surface_visibility,
 )
@@ -76,7 +77,7 @@ def kroot(tmp_path: Path) -> Path:
 
 
 def _index(kroot: Path, cfg: dict[str, Any]) -> EntityIndex:
-    return EntityIndex(kroot / "wiki", resolve_locator_surfaces(kroot, cfg))
+    return load_entity_index(kroot / "wiki", resolve_locator_surfaces(kroot, cfg))
 
 
 class TestVisibilityConfig:
@@ -310,7 +311,7 @@ class TestOtherWritePaths:
         root = _seed_root(tmp_path, "k", ["Standalone fact about WidgetPlate gadget.\n"])
         raws = discover_raw_files(root / "raw")
         result = process_batch_run(
-            raws, EntityIndex(root / "wiki"), root / "wiki",
+            raws, load_entity_index(root / "wiki"), root / "wiki",
             _FakeClient(_scripted_responder, allow_sync=False), ["concept", "reference"],
             FALLBACK_TAGS, FALLBACK_ACCESS, usage=TokenUsage(), config=None, max_api_calls=100,
         )
@@ -324,7 +325,7 @@ class TestOtherWritePaths:
         bad = f"---\nuid: dddd4444\n---\n\n[[{PRIVATE_UID}]]"
         page = kroot / "recipes" / "dddd4444-stew.md"
         # index built WITHOUT the surfaces: the helper still judges correctly
-        assert admit_page_write(kroot / "wiki", page, bad, index=EntityIndex(kroot / "wiki"), config=cfg) is False
+        assert admit_page_write(kroot / "wiki", page, bad, index=load_entity_index(kroot / "wiki"), config=cfg) is False
         assert admit_page_write(kroot / "wiki", kroot / "wiki" / "x.md", bad, config=cfg) is True
 
     def test_dedupe_merge_refused_when_it_would_add_a_private_link(self, kroot, monkeypatch) -> None:

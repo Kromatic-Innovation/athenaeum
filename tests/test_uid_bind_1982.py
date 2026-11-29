@@ -53,7 +53,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.librarian import process_one, run
-from athenaeum.models import EntityIndex, RawFile, TokenUsage
+from athenaeum.models import RawFile, TokenUsage
+from athenaeum.storage import load_entity_index
 
 # Reuse the deadline suite's fixtures verbatim -- same run() harness, same
 # "mock process_one, read the git-commit subject back" idiom
@@ -106,7 +107,7 @@ class TestUidBindPicksRightPage:
         _page(wiki, "pat-001.md", uid="pat-001", name="Pat")
         target = _page(wiki, "pat-002.md", uid="pat-002", name="Pat")
         _page(wiki, "pat-003.md", uid="pat-003", name="Pat")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
@@ -173,7 +174,7 @@ class TestUidBindUnknownFallsBack:
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
@@ -221,7 +222,7 @@ class TestUidBindNameMismatch:
     ) -> None:
         wiki = tmp_path / "wiki"
         target = _page(wiki, "pat-002.md", uid="pat-002", name="Pat")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",

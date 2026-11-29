@@ -23,7 +23,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import load_config
 
 
 def cmd_convergence(args: argparse.Namespace) -> int:

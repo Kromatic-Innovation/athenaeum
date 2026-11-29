@@ -87,7 +87,8 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path) -> None:
     """The keys must survive tier0 passthrough (the reason they live on the
     entity page). Regression guard for the Tier 2/3 allowlist dropping them."""
     from athenaeum.librarian import tier0_passthrough
-    from athenaeum.models import EntityIndex, RawFile
+    from athenaeum.models import RawFile
+    from athenaeum.storage import load_entity_index
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -107,7 +108,7 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
-    index = EntityIndex(wiki)
+    index = load_entity_index(wiki)
 
     entity = tier0_passthrough(raw, index, wiki, ["company"])
     assert entity is not None
@@ -181,7 +182,7 @@ def _run_seed(wiki: Path, raw: "RawFile"):  # noqa: F821
     from unittest.mock import MagicMock
 
     from athenaeum.librarian import process_one
-    from athenaeum.models import EntityIndex
+    from athenaeum.storage import load_entity_index
 
     client = MagicMock()
     client.messages.create.side_effect = AssertionError(
@@ -189,7 +190,7 @@ def _run_seed(wiki: Path, raw: "RawFile"):  # noqa: F821
     )
     result = process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         client,
         valid_types=["company", "person"],

@@ -59,7 +59,7 @@ from athenaeum.clusters import (  # noqa: E402
     cluster_auto_memory_files,
     resolve_cluster_threshold,
 )
-from athenaeum.config import load_config, resolve_extra_intake_roots  # noqa: E402
+from athenaeum.config import resolve_extra_intake_roots  # noqa: E402
 from athenaeum.contradictions import detect_contradictions  # noqa: E402
 from athenaeum.librarian import discover_auto_memory_files  # noqa: E402
 from athenaeum.merge import (  # noqa: E402
@@ -69,6 +69,7 @@ from athenaeum.merge import (  # noqa: E402
     resolve_cluster_output_path,
 )
 from athenaeum.provider import build_llm_client  # noqa: E402
+from athenaeum.storage import load_config  # noqa: E402
 
 log = logging.getLogger("measure_contradiction_baseline")
 

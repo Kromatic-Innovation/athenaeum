@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.config import load_config
+from athenaeum.storage import load_config
 
 if TYPE_CHECKING:
     from athenaeum.corrections import TrustDryRunReport

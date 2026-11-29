@@ -36,7 +36,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.librarian import process_one
-from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile
+from athenaeum.models import ClassifiedEntity, RawFile
+from athenaeum.storage import load_entity_index
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -149,7 +150,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -226,7 +227,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -283,7 +284,7 @@ class TestDegradedEmbedderNeverMerges:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -333,7 +334,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

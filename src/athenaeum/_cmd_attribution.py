@@ -163,8 +163,8 @@ def _resolve_roots(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | Non
     ``_cmd_pii_restore`` accepts one: an operator inspecting a surface that
     is not the one this machine's config resolves to.
     """
-    from athenaeum.config import load_config
     from athenaeum.pii import contacts_surface_root
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
@@ -329,12 +329,12 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
     ``same-entity`` ruling is for — the alias bookkeeping and the source
     tombstone — and leaves the body alone.
     """
-    from athenaeum.models import EntityIndex
     from athenaeum.pending_merges import resolve_target_page, write_pending_merge
+    from athenaeum.storage import load_entity_index
 
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         owner_page = index.get_by_uid(owner_uid)
         sources = [
             str(path)
@@ -376,8 +376,8 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
 def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum import pii, pii_attribution
     from athenaeum.clock import now_iso
-    from athenaeum.models import EntityIndex
     from athenaeum.pii import ExcludedSurfaceUnavailable
+    from athenaeum.storage import load_entity_index
 
     knowledge_root, config, contacts_root = _resolve_roots(args)
     wiki_root = knowledge_root / "wiki"
@@ -406,7 +406,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         )
         return 1
 
-    index = EntityIndex(wiki_root) if wiki_root.is_dir() else None
+    index = load_entity_index(wiki_root) if wiki_root.is_dir() else None
     owner_name: str | None = None
     if owner_uid is not None:
         owner_page = index.get_by_uid(owner_uid) if index is not None else None

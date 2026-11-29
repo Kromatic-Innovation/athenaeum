@@ -56,8 +56,9 @@ import pytest
 from athenaeum.identity_resolution import resolve_person_mention
 from athenaeum.intake import tier0_passthrough
 from athenaeum.librarian import process_one, tier0_handle_upsert
-from athenaeum.models import EntityIndex, RawFile
+from athenaeum.models import RawFile
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier1_programmatic_match
 
 # ---------------------------------------------------------------------------
@@ -144,7 +145,7 @@ class TestAC1EntityIndexPersonMatchingRestored:
     def test_tier1_can_match_a_person_name_again(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw = _make_raw("Had coffee with Alice Zhang yesterday.")
         matched = tier1_programmatic_match(raw, index)
@@ -156,7 +157,7 @@ class TestAC1EntityIndexPersonMatchingRestored:
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
         _write_company(wiki, uid="company1", name="Widget Traders")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         keys = dict(index.items())
         assert "alice zhang" in keys
@@ -170,7 +171,7 @@ class TestAC1EntityIndexPersonMatchingRestored:
         collision check rely on."""
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         hit = index.lookup("Alice Zhang")
         assert hit is not None
@@ -179,7 +180,7 @@ class TestAC1EntityIndexPersonMatchingRestored:
     def test_get_by_uid_still_finds_a_person_page(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         assert index.get_by_uid("person1a") == page
 
 
@@ -201,7 +202,7 @@ class TestAC2RegistryConsult:
         registry_root = tmp_path / "registry"
         _write_person(registry_root, uid="person1a", name="Alice Zhang")
 
-        index = EntityIndex(wiki)  # empty — person page not here
+        index = load_entity_index(wiki)  # empty — person page not here
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
@@ -221,7 +222,7 @@ class TestAC2RegistryConsult:
         never engage on today's corpus at all."""
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         entry = resolve_person_mention(
@@ -240,7 +241,7 @@ class TestAC2RegistryConsult:
         _write_company(wiki, uid="company1", name="Alice Zhang")
         registry_root = tmp_path / "registry"
         _write_person(registry_root, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
@@ -251,7 +252,7 @@ class TestAC2RegistryConsult:
     def test_resolve_person_mention_none_when_nobody_matches(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(tmp_path / "registry")
         entry = resolve_person_mention(
             "Nobody At All", wiki_root=wiki, entity_index=index, registry=registry
@@ -271,7 +272,7 @@ class TestAC3TierZeroNoLLM:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(registry_root)
 
         raw = _make_raw(
@@ -303,7 +304,7 @@ class TestAC3TierZeroNoLLM:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(registry_root)
 
         raw = _make_raw(
@@ -326,7 +327,7 @@ class TestAC3TierZeroNoLLM:
         `type: person` raw on the ORIGINAL wiki_root/index path."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n---\n\n"
             "# Alice Zhang\n\nProduct lead.\n"
@@ -345,7 +346,7 @@ class TestAC3TierZeroNoLLM:
             registry_root, uid="person1a", name="Alice Zhang", extra_fm="linkedin_url: ''\n"
         )
         registry = PersonRegistry(registry_root)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n"
@@ -371,7 +372,7 @@ class TestAC3TierZeroNoLLM:
         registry_root = tmp_path / "registry"
         page = _write_person(registry_root, uid="person1a", name="Alice Zhang")
         registry = PersonRegistry(registry_root)
-        index = EntityIndex(wiki)  # empty — proves resolution came via registry
+        index = load_entity_index(wiki)  # empty — proves resolution came via registry
 
         raw = _make_raw(
             "---\ntype: person\nname: Alice Zhang\n"
@@ -394,7 +395,7 @@ class TestAC3TierZeroNoLLM:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(registry_root)
 
         raw_dir = tmp_path / "raw" / "contact-wiki"
@@ -428,7 +429,7 @@ class TestAC3TierZeroNoLLM:
             registry_root, uid="person1a", name="Alice Zhang", extra_fm="linkedin_url: ''\n"
         )
         registry = PersonRegistry(registry_root)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
 
         raw_dir = tmp_path / "raw" / "contact-wiki"
         raw_dir.mkdir(parents=True)

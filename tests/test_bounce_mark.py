@@ -27,8 +27,9 @@ from unittest.mock import MagicMock
 
 from athenaeum.librarian import process_one, tier0_bounce_mark
 from athenaeum.mcp_server import remember_write
-from athenaeum.models import EntityIndex, RawFile, parse_frontmatter
+from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -194,7 +195,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -221,7 +222,7 @@ class TestProcessOneShortCircuits:
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
         process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],

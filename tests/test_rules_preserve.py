@@ -628,7 +628,8 @@ class TestFactCarriesSourcePointer:
         engine writes.
         """
         from athenaeum.corrections import run_correction_phase
-        from athenaeum.models import EntityIndex, parse_frontmatter
+        from athenaeum.models import parse_frontmatter
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True, exist_ok=True)
@@ -701,7 +702,7 @@ class TestFactCarriesSourcePointer:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda _r, _o: False,
         )

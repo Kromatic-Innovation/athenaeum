@@ -1802,7 +1802,7 @@ def _apply_field_correction(
     further validation: nothing is written either way.
     """
     from athenaeum import corrections
-    from athenaeum.models import EntityIndex
+    from athenaeum.storage import load_entity_index
 
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
@@ -1833,7 +1833,7 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = EntityIndex(wiki_root)
+    index = load_entity_index(wiki_root)
     registry_entities = corrections.load_registry(knowledge_root)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
@@ -2082,7 +2082,8 @@ def ingest_answers(
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
     cfg: dict | None = config
     try:
-        from athenaeum.config import load_config, resolve_extra_intake_roots
+        from athenaeum.config import resolve_extra_intake_roots
+        from athenaeum.storage import load_config
 
         knowledge_root = raw_root.parent
         cfg = config if config is not None else load_config(knowledge_root)

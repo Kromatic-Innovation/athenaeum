@@ -448,8 +448,8 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
     live wiki or raw tree. Distinct from slice 3's read-time filter — see
     :func:`athenaeum.merge.compile_as_of`.
     """
-    from athenaeum.config import load_config
     from athenaeum.merge import compile_as_of
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"
@@ -557,13 +557,13 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
     import time
 
     from athenaeum.config import (
-        load_config,
         resolve_embedding_model,
         resolve_index_globs,
         resolve_reindex_full_rehash_max_age_days,
         resolve_search_backend,
     )
     from athenaeum.search import build_fts5_index, build_vector_index
+    from athenaeum.storage import load_config
 
     # Issue athenaeum#349: `reindex` is the canonical name (the `rebuild-index`
     # back-compat alias that used to route here was removed, athenaeum#2459).
@@ -739,7 +739,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     import logging
 
     from athenaeum._cli_shared import refresh_index_after_run
-    from athenaeum.config import load_config
     from athenaeum.killswitch import DisabledError
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
@@ -748,6 +747,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         librarian_run_type,
     )
     from athenaeum.spend import RUN_TYPE_LIBRARIAN_TRIGGERED
+    from athenaeum.storage import load_config
 
     configure_logging(verbose=getattr(args, "verbose", False))
 
@@ -1048,7 +1048,7 @@ def _cmd_ingest_evaluate_only(
     """
     import json
 
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     if getattr(args, "if_triggered", False):
         print(
@@ -1199,7 +1199,7 @@ def _run_references_only(
     import json
 
     from athenaeum import push_metrics
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     session = inline_session or getattr(args, "session", None) or ""
     if not session:
@@ -1242,7 +1242,6 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     """
     import json
 
-    from athenaeum.config import load_config
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
         SESSION_END_MAX_API_CALLS,
@@ -1250,6 +1249,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
         session_end,
         session_end_max_runtime,
     )
+    from athenaeum.storage import load_config
 
     configure_logging(verbose=getattr(args, "verbose", False))
 

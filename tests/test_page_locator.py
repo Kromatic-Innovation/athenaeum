@@ -17,20 +17,14 @@ import pytest
 
 from athenaeum.entity_index_cache import (
     entity_index_for_uid,
-    load_entity_index,
     locate_entity_page,
 )
+from athenaeum.entity_index_cache import load_entity_index as load_cached_entity_index
 from athenaeum.librarian import tier0_structured_upsert
 from athenaeum.mcp_server import _LinkNameIndex, entity_read, recall_search
-from athenaeum.models import (
-    AmbiguousPageUidError,
-    EntityIndex,
-    PageLocator,
-    RawFile,
-    parse_frontmatter,
-)
+from athenaeum.models import AmbiguousPageUidError, RawFile, parse_frontmatter
 from athenaeum.search import get_backend
-from athenaeum.storage import resolve_locator_surfaces
+from athenaeum.storage import PageLocator, load_entity_index, resolve_locator_surfaces
 
 CONFIG: dict[str, Any] = {
     "storage": {
@@ -94,14 +88,14 @@ class TestLocator:
         loc = PageLocator(kb / "wiki", surfaces)
         assert loc.locate_uid("recipe-secret") is None
         assert loc.locate_name("Secret Sauce") is None
-        assert EntityIndex(kb / "wiki", surfaces).get_by_uid("recipe-secret") is None
+        assert load_entity_index(kb / "wiki", surfaces).get_by_uid("recipe-secret") is None
 
     def test_same_uid_on_two_surfaces_is_a_named_error(self, kb: Path) -> None:
         _write(kb / "wiki" / "a.md", "recipe-dup", "Dup One")
         _write(kb / "recipes" / "b.md", "recipe-dup", "Dup Two")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         with pytest.raises(AmbiguousPageUidError) as exc:
-            EntityIndex(kb / "wiki", surfaces)
+            load_entity_index(kb / "wiki", surfaces)
         assert exc.value.uid == "recipe-dup"
         assert set(exc.value.locations) == {"wiki", "recipes"}
         assert "recipe-dup" in str(exc.value)
@@ -116,11 +110,11 @@ class TestLocator:
         wiki = _write(kb / "wiki" / "w.md", "concept-w", "Shared Name", typ="concept")
         _write(kb / "recipes" / "r.md", "recipe-r", "Shared Name")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        idx = EntityIndex(kb / "wiki", surfaces)
+        idx = load_entity_index(kb / "wiki", surfaces)
         hit = idx.lookup("shared name")
         assert hit is not None and hit.path == wiki
         assert idx.get_by_uid("recipe-r") is not None  # still reachable by uid
-        cached = load_entity_index(kb / "wiki", cache_dir=kb / "cache", surfaces=surfaces)
+        cached = load_cached_entity_index(kb / "wiki", cache_dir=kb / "cache", surfaces=surfaces)
         hit = cached.lookup("shared name")
         assert hit is not None and hit.path == wiki
 
@@ -128,7 +122,7 @@ class TestLocator:
         _write(kb / "wiki" / "a.md", "recipe-a", "A")
         _write(kb / "recipes" / "b.md", "recipe-b", "B")  # not configured
         assert resolve_locator_surfaces(kb, {}) == []
-        idx = EntityIndex(kb / "wiki")
+        idx = load_entity_index(kb / "wiki")
         assert idx.get_by_uid("recipe-a") == kb / "wiki" / "a.md"
         assert idx.get_by_uid("recipe-b") is None
         assert len(idx) == 1
@@ -138,7 +132,7 @@ class TestLocator:
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         cache = kb / "cache"
         for _ in range(2):  # cold, then warm
-            idx = load_entity_index(kb / "wiki", cache, surfaces)
+            idx = load_cached_entity_index(kb / "wiki", cache, surfaces)
             assert idx.get_by_uid("recipe-loaf") == page.resolve()
         by_uid = entity_index_for_uid(
             kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces
@@ -212,7 +206,7 @@ class TestStructuredUpsert:
             encoding="utf-8",
         )
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = EntityIndex(kb / "wiki", resolve_locator_surfaces(kb, CONFIG))
+        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, CONFIG))
         out = tier0_structured_upsert(raw, index, kb / "wiki", ["recipe", "concept"], config=CONFIG)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))

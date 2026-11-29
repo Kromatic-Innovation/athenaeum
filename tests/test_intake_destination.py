@@ -24,10 +24,11 @@ from athenaeum.intake_destination import (
     destination_for_entity,
 )
 from athenaeum.librarian import _apply_tier3_results
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile, WikiEntity
+from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageConfigError,
+    load_entity_index,
     page_write_root_for_class,
 )
 
@@ -159,7 +160,7 @@ def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None) -> set[str]:
         updated_uids=[],
         escalations=[],
         wiki_root=wiki,
-        index=EntityIndex(wiki),
+        index=load_entity_index(wiki),
         config=cfg,
         raw=_raw(root),
     )

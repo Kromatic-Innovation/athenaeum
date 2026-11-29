@@ -16,8 +16,8 @@ This module holds the surface resolution and the two predicates; the link
 scan, the write-boundary guard and the lint live in
 :mod:`athenaeum.store_links`.
 
-Layering: L2. Imports only :mod:`athenaeum.models` (:class:`PageLocator`) and
-:mod:`athenaeum.storage` (L1).
+Layering: L2. Imports only :mod:`athenaeum.storage` (L1), which carries
+:class:`PageLocator`.
 """
 
 from __future__ import annotations
@@ -26,9 +26,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import load_config
-from athenaeum.models import PageLocator
-from athenaeum.storage import resolve_locator_surfaces, surface_visibility
+from athenaeum.storage import PageLocator, load_config, resolve_locator_surfaces, surface_visibility
 
 
 class StoreBoundaryError(ValueError):

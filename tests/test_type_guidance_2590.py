@@ -22,7 +22,8 @@ import pytest
 from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
 from athenaeum.librarian import _render_run_summary, process_one
-from athenaeum.models import EntityAction, EntityIndex, RawFile, TokenUsage
+from athenaeum.models import EntityAction, RawFile, TokenUsage
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,
     resolve_type_guidance,
@@ -254,7 +255,7 @@ class TestNotPages:
             names = [p.name for p in walker(wiki)]
             assert "lemon-tart.md" in names
             assert not [n for n in names if n.startswith(("_type-guidance-", "_entity-template-"))]
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         assert index.get_by_uid("zz999999") is None
         assert index.get_by_uid("abc12345") is not None
 
@@ -339,7 +340,7 @@ class TestFallbackAndParity:
         wiki_s, raw_s = seed(tmp_path / "s")
         sync_client = _Queued([classify, ops])
         process_one(
-            raw_s, EntityIndex(wiki_s), wiki_s, sync_client, types, tags, access,
+            raw_s, load_entity_index(wiki_s), wiki_s, sync_client, types, tags, access,
             usage=TokenUsage(), config={},
         )
         sync_merge = [c for c in sync_client.calls if "## Existing page content" in _content(c)]
@@ -382,7 +383,7 @@ class TestFallbackAndParity:
             messages=SimpleNamespace(create=None, batches=_Batches())
         )
         process_batch_run(
-            [raw_b], EntityIndex(wiki_b), wiki_b, _Queued([classify]), types, tags, access,
+            [raw_b], load_entity_index(wiki_b), wiki_b, _Queued([classify]), types, tags, access,
             usage=TokenUsage(), config={}, max_api_calls=100, write_client=write_client,
             batch_classify=False, batch_write=True,
         )

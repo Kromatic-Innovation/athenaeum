@@ -64,7 +64,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.contact_surface_lint import (
     ContactSurfaceLintError,
     ContactSurfaceLintResult,
@@ -73,6 +73,7 @@ from athenaeum.contact_surface_lint import (
 from athenaeum.librarian import librarian_max_api_calls
 from athenaeum.models import TokenUsage
 from athenaeum.provider import build_llm_client
+from athenaeum.storage import load_config
 
 #: Exit code when a finding is reported (the issue's own AC5: "1 means
 #: findings" — distinct from this repo's more common 0/2 "found something"

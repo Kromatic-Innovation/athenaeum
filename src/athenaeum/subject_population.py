@@ -156,8 +156,9 @@ from athenaeum.entity_resolution import (
     SubjectPage,
     resolve_same_subject,
 )
-from athenaeum.models import AutoMemoryFile, EntityIndex, parse_frontmatter, render_frontmatter
+from athenaeum.models import AutoMemoryFile, parse_frontmatter, render_frontmatter
 from athenaeum.search import embed_texts
+from athenaeum.storage import load_entity_index
 from athenaeum.verdicts import page_id_for_path
 from athenaeum.wiki_dedupe import DEDUPE_CANDIDATE_TYPES, discover_wiki_dedupe_candidates
 
@@ -623,7 +624,7 @@ def build_subject_population_report(
 
     prior_by_uid: dict[str, PageDecision] = {d.uid: d for d in (prior_decisions or ())}
 
-    index = EntityIndex(wiki_root)
+    index = load_entity_index(wiki_root)
     eligible_paths = {c.path for c in discover_wiki_dedupe_candidates(wiki_root, config=config)}
 
     report = SubjectPopulationReport()

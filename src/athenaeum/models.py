@@ -35,7 +35,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -310,7 +310,7 @@ def underscore_segment_excluded(parts: Iterable[str]) -> bool:
     The ONE segment rule behind the underscore-prefix convention: operational
     subdirectories (``wiki/_quarantine/``, a surface's ``_store/``) are never
     scanned as pages. ``athenaeum.search._wiki_relpath_excluded`` (the wiki
-    scan), :meth:`PageLocator.iter_surface_pages` and the index build's
+    scan), :meth:`athenaeum.storage.PageLocator.iter_surface_pages` and the index build's
     surface walk all call it, so the rule has no second copy.
     """
     return any(part.startswith("_") for part in parts)
@@ -3666,115 +3666,42 @@ class AmbiguousPageUidError(ValueError):
         )
 
 
-class PageLocator:
-    """The ONE way the read path finds a page by uid or name across indexed surfaces.
+class EntityIndexLocator(Protocol):
+    """What :class:`EntityIndex` needs from a page locator.
 
-    Built from the default ``wiki/`` directory plus the extra indexed surfaces
-    the search index builder includes
-    (:func:`athenaeum.storage.resolve_indexed_surfaces`, via
-    :func:`athenaeum.storage.resolve_locator_surfaces`). *surfaces* is any
-    sequence of objects with ``prefix`` and ``root`` attributes; a surface that
-    is not in that list is never visited, so a non-indexed surface's pages can
-    never be returned. With no surfaces it is exactly the historical wiki-only
-    walk (``wiki/*.md``, ``_``-prefixed names skipped).
-
-    Wiki pages are keyed by their bare filename; a surface page by
-    ``<prefix>/<relative path>``, mirroring the search index's naming, so a
-    surface cannot collide with the wiki or another surface.
+    The concrete locator, ``athenaeum.storage.PageLocator``, lives in the storage
+    package, which this module must not import; ``athenaeum.storage.load_entity_index``
+    builds one and hands it in.
     """
 
-    WIKI_SURFACE = "wiki"
+    WIKI_SURFACE: str
+    wiki_root: Path
+    surfaces: tuple[tuple[str, Path], ...]
 
-    def __init__(self, wiki_root: Path, surfaces: "Iterable[Any]" = ()) -> None:
-        self.wiki_root = Path(wiki_root)
-        self._specs = tuple(surfaces)
-        self.surfaces: tuple[tuple[str, Path], ...] = tuple(
-            (str(s.prefix), Path(s.root)) for s in self._specs
-        )
+    def iter_pages(self) -> "Iterator[tuple[str, Path]]": ...
 
-    def iter_pages(self) -> "Iterator[tuple[str, Path]]":
-        """Yield ``(key, path)`` for every candidate page: wiki first, then each surface."""
-        for fpath in sorted(self.wiki_root.glob("*.md")):
-            if fpath.name.startswith("_"):
-                continue
-            yield fpath.name, fpath
-        yield from self.iter_surface_pages()
+    def surface_of(self, path: Path) -> str: ...
 
-    def iter_surface_pages(self) -> "Iterator[tuple[str, Path]]":
-        """Yield ``(key, path)`` for the pages on the extra surfaces only.
-
-        A page under a ``_``-prefixed directory of a surface (such as
-        ``_store/``) is never yielded, the same segment rule the wiki scan
-        applies (:func:`underscore_segment_excluded`).
-        """
-        for prefix, root in self.surfaces:
-            if not root.is_dir():
-                continue
-            for fpath in sorted(root.rglob("*.md")):
-                rel = fpath.relative_to(root)
-                if fpath.name.startswith("_") or any(p.startswith(".") for p in rel.parts):
-                    continue
-                if underscore_segment_excluded(rel.parent.parts):
-                    continue
-                yield f"{prefix}/{rel.as_posix()}", fpath
-
-    def surface_of(self, path: Path) -> str:
-        """The surface name *path* lives on (``wiki`` unless under a surface root)."""
-        for prefix, root in self.surfaces:
-            if root in path.parents:
-                return prefix
-        return self.WIKI_SURFACE
-
-    def check_uid_unique(self, uid: str, existing: Path | None, new: Path) -> None:
-        """Raise :class:`AmbiguousPageUidError` when *uid* is already held on ANOTHER surface.
-
-        Two pages with one uid inside a single surface keep the historical
-        last-write-wins behaviour; only a cross-surface collision is an error.
-        """
-        if existing is None or existing == new:
-            return
-        a, b = self.surface_of(existing), self.surface_of(new)
-        if a != b:
-            raise AmbiguousPageUidError(uid, {a: existing, b: new})
-
-    def index(self) -> "EntityIndex":
-        """A full :class:`EntityIndex` over this locator's pages."""
-        return EntityIndex(self.wiki_root, surfaces=self._specs)
-
-    def locate_uid(self, uid: str) -> Path | None:
-        """The page whose frontmatter ``uid`` is *uid* on any indexed surface, else ``None``."""
-        return self.index().get_by_uid(uid)
-
-    def locate_name(self, name: str) -> Path | None:
-        """The page carrying *name* (or an alias) on any indexed surface, else ``None``."""
-        hit = self.index().lookup(name)
-        return hit.path if hit is not None else None
+    def check_uid_unique(self, uid: str, existing: Path | None, new: Path) -> None: ...
 
 
 class EntityIndex:
     """In-memory index of all wiki entities for name/alias lookup.
 
-    By default it covers ``wiki/`` only. Given *surfaces* (the extra indexed
-    surfaces, see :class:`PageLocator`) it also registers their pages, and a
-    uid held on two different surfaces raises :class:`AmbiguousPageUidError`.
+    Constructed empty from a *locator* (or from page records, see
+    :meth:`from_page_records`); ``athenaeum.storage.load_entity_index`` is the
+    function that reads the pages. It covers ``wiki/`` and any extra indexed
+    surfaces the locator carries, and a uid held on two different surfaces
+    raises :class:`AmbiguousPageUidError`.
     """
 
-    def __init__(self, wiki_root: Path, surfaces: "Iterable[Any]" = ()) -> None:
+    def __init__(self, wiki_root: Path, locator: EntityIndexLocator) -> None:
         self.wiki_root = wiki_root
-        self.locator = PageLocator(wiki_root, surfaces)
+        self.locator = locator
         self._by_name: dict[str, IndexEntry] = {}
         self._entities: dict[str, dict] = {}
         self._by_uid: dict[str, Path] = {}
         self._entity_format_paths: set[Path] = set()
-        self._load()
-
-    def _load(self) -> None:
-        for _key, fpath in self.locator.iter_pages():
-            parsed = self.read_page_record(fpath, keys=EntityIndex._INDEX_KEYS)
-            if parsed is None:
-                continue
-            record, meta = parsed
-            self._apply_record(fpath, record, meta)
 
     #: The frontmatter keys THIS CLASS's own consumers of ``meta`` look at
     #: (:meth:`pages_of_type`, the sole reader of ``_entities``, plus
@@ -3803,7 +3730,7 @@ class EntityIndex:
         Returns ``(record, meta)``, or ``None`` when the page contributes
         nothing to the index (unreadable, no frontmatter, or no ``name:``).
         This is the ONE place the per-page indexing rules live: the full
-        :meth:`_load` scan, the persisted cache in
+        ``athenaeum.storage.load_entity_index`` scan, the persisted cache in
         :mod:`athenaeum.entity_index_cache`, AND several other direct callers
         (:mod:`athenaeum.contact_record_repair`, :mod:`athenaeum.decay_sweep`,
         :mod:`athenaeum.identity_resolution`) all call it, so a page is
@@ -3896,8 +3823,8 @@ class EntityIndex:
             existing = self._by_name.get(key)
             if (
                 existing is not None
-                and self.locator.surface_of(existing.path) == PageLocator.WIKI_SURFACE
-                and self.locator.surface_of(entry.path) != PageLocator.WIKI_SURFACE
+                and self.locator.surface_of(existing.path) == self.locator.WIKI_SURFACE
+                and self.locator.surface_of(entry.path) != self.locator.WIKI_SURFACE
             ):
                 return
         self._by_name[key] = entry
@@ -3907,24 +3834,18 @@ class EntityIndex:
         cls,
         wiki_root: Path,
         records: "Iterable[tuple[Path, PageIndexRecord]]",
-        surfaces: "Iterable[Any]" = (),
+        locator: EntityIndexLocator,
     ) -> "EntityIndex":
         """Build an index from already-extracted page records, without a scan.
 
-        *records* must be in the same order :meth:`_load` visits pages
+        *records* must be in the same order ``load_entity_index`` visits pages
         (sorted path order): name/alias keys are last-write-wins, so order is
         part of the result. ``_entities`` holds :meth:`PageIndexRecord.meta`
         (identity fields only) rather than the page's full frontmatter —
         enough for every reader of it (:meth:`pages_of_type`), and the same
         reduced shape :meth:`register` already stores.
         """
-        index = cls.__new__(cls)
-        index.wiki_root = wiki_root
-        index.locator = PageLocator(wiki_root, surfaces)
-        index._by_name = {}
-        index._entities = {}
-        index._by_uid = {}
-        index._entity_format_paths = set()
+        index = cls(wiki_root, locator)
         for fpath, record in records:
             index._apply_record(fpath, record, record.meta())
         return index

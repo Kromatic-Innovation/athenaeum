@@ -58,7 +58,8 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     _resolve_wiki_root,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import load_config
 
 #: Exit code for `verify` when any seal failed or any range is unsealed. A
 #: distinct non-zero code (not 1) so a wrapper can tell "the ledger has a

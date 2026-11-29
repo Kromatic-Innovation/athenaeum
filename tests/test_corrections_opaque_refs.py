@@ -16,7 +16,7 @@ from athenaeum.corrections import (
     process_batch_file,
     run_correction_phase,
 )
-from athenaeum.models import EntityIndex
+from athenaeum.storage import load_entity_index
 
 SUBMITTER = "enrichment-service"
 BATCH_ID = "20260806T030000Z-1a2b3c4d"
@@ -69,7 +69,7 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path) -> None:
         raw_root=raw,
         wiki_root=wiki,
         knowledge_root=tmp_path,
-        index=EntityIndex(wiki),
+        index=load_entity_index(wiki),
         config=_config(),
         escalate_one=lambda r, o: True,
         now=date(2026, 8, 6),
@@ -79,7 +79,7 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path) -> None:
 def _computed_ids(tmp_path: Path, wiki: Path, raw: Path) -> list[str]:
     ((path, source, envelope),) = find_correction_batches(raw)
     outcome = process_batch_file(
-        path, envelope, source, index=EntityIndex(wiki), knowledge_root=tmp_path,
+        path, envelope, source, index=load_entity_index(wiki), knowledge_root=tmp_path,
         config=_config(), dry_run=True,
     )
     assert [r.ordinal for r in outcome.results] == [0, 1, 2]
@@ -163,7 +163,7 @@ def test_parked_row_keeps_the_original_ordinal(tmp_path: Path) -> None:
     wiki, raw = _seed(tmp_path)
     ((path, source, envelope),) = find_correction_batches(raw)
     outcome = process_batch_file(
-        path, envelope, source, index=EntityIndex(wiki), knowledge_root=tmp_path,
+        path, envelope, source, index=load_entity_index(wiki), knowledge_root=tmp_path,
         config=_config(), dry_run=True,
     )
     parked = outcome.results[1]

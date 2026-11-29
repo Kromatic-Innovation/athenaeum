@@ -65,9 +65,9 @@ from athenaeum.clusters import (
     cluster_auto_memory_files,
     resolve_cluster_threshold,
 )
-from athenaeum.config import load_config
 from athenaeum.measurement_docs import append_measurement_section
 from athenaeum.models import AutoMemoryFile
+from athenaeum.storage import load_config
 from athenaeum.wiki_dedupe import _resolve_wiki_embeddings, discover_wiki_dedupe_candidates
 
 #: The section this artifact writes into ``docs/measurements/memory-model-measurements.md``.

@@ -43,8 +43,9 @@ from athenaeum.librarian import (
     tier0_bounce_mark,
     tier0_bounce_verdict_mark,
 )
-from athenaeum.models import EntityIndex, RawFile, parse_frontmatter
+from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -317,7 +318,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_550_NOTE)
 
-        out = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -337,7 +338,7 @@ class TestTier0BounceVerdictMarkEligibility:
             name="someone@example.com",
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_552_NOTE)
-        out = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         assert out[1] is True
 
@@ -350,7 +351,7 @@ class TestTier0BounceVerdictMarkEligibility:
             name="someone@example.com",
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _VERDICT_TOKEN_NOTE)
-        out = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -376,7 +377,7 @@ class TestTier0BounceVerdictMarkEligibility:
             "someone@example.com: verdict SmtpConnectionTimeout.\n"
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note)
-        assert tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki) is None
         assert page.read_text(encoding="utf-8") == before
 
     def test_missing_observed_at_falls_through(self, tmp_path: Path) -> None:
@@ -392,7 +393,7 @@ class TestTier0BounceVerdictMarkEligibility:
             "someone@example.com: delivery failed. Diagnostic: 550 user unknown.\n"
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note)
-        assert tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_missing_source_falls_through(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -407,14 +408,14 @@ class TestTier0BounceVerdictMarkEligibility:
             "someone@example.com: delivery failed. Diagnostic: 550 user unknown.\n"
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note)
-        assert tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_ordinary_prose_falls_through(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         note = "---\nobserved_at: 2026-08-25\nsource: test\n---\n\nAcme raised a Series B.\n"
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note)
-        assert tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_unmatched_address_declines_and_falls_through(self, tmp_path: Path) -> None:
         # No existing page for this address — this deterministic path only
@@ -423,7 +424,7 @@ class TestTier0BounceVerdictMarkEligibility:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_550_NOTE)
-        assert tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_reseed_already_verdicted_is_noop(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -436,7 +437,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         before = page.read_text(encoding="utf-8")
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_550_NOTE)
-        out = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         _, changed = out
         assert changed is False
@@ -454,7 +455,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         before = page.read_text(encoding="utf-8")
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_550_NOTE)
-        out = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki, dry_run=True)
+        out = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki, dry_run=True)
         assert out is not None
         assert out[1] is True
         assert page.read_text(encoding="utf-8") == before
@@ -488,7 +489,7 @@ class TestDispatchOrder:
         # ...and this branch, called directly on the SAME note, declines it
         # rather than also claiming it — correct in isolation, not merely by
         # dispatch order.
-        wiki_upsert = tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        wiki_upsert = tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert wiki_upsert is None
 
     def test_process_one_claims_rfc_conforming_note_via_pii_surface_only(
@@ -514,7 +515,7 @@ class TestDispatchOrder:
         )
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -542,7 +543,7 @@ class TestPiiSurfaceUntouched:
             name="someone@example.com",
         )
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", _BARE_550_NOTE)
-        tier0_bounce_verdict_mark(raw, EntityIndex(wiki), wiki)
+        tier0_bounce_verdict_mark(raw, load_entity_index(wiki), wiki)
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         assert not (wiki.parent / "excluded").exists()
         contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
@@ -569,7 +570,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],

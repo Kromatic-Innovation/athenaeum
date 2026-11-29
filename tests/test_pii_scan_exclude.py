@@ -19,7 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from athenaeum.cli import main
-from athenaeum.config import load_config, resolve_pii_scan_exclude
+from athenaeum.config import resolve_pii_scan_exclude
 from athenaeum.pii import (
     DEFAULT_PII_SCAN_EXCLUDE_FILENAMES,
     iter_corpus_files,
@@ -27,6 +27,7 @@ from athenaeum.pii import (
     scan_corpus_pii,
     scan_excluded_by_name,
 )
+from athenaeum.storage import load_config
 
 #: Exit code ``storage lint-pii`` returns when it finds inline PII.
 EXIT_PII_FOUND = 2

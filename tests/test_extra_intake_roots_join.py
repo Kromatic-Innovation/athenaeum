@@ -31,8 +31,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.config import load_config, resolve_extra_intake_roots
+from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.search import _DB_NAME
+from athenaeum.storage import load_config
 
 
 def _seed_wiki(knowledge_root: Path) -> None:

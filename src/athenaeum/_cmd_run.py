@@ -281,7 +281,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     knowledge_root = args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT
     _warn_removed_config_keys(knowledge_root)
     # athenaeum#3170: refuse undeclared vault data before the lock or any write.
-    from athenaeum.config import load_config as _load_config
+    from athenaeum.storage import load_config as _load_config
     from athenaeum.vault_declaration import refuse_if_undeclared
 
     refused = refuse_if_undeclared(_load_config(knowledge_root), knowledge_root)
@@ -315,7 +315,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             run_type=getattr(args, "run_type", None),
         )
 
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     lock = _acquire_or_exit(
         knowledge_root,

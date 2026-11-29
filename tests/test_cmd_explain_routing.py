@@ -21,9 +21,9 @@ from pathlib import Path
 import pytest
 
 from athenaeum._cmd_explain_routing import cmd_explain_routing, resolve_routing_table
-from athenaeum.config import load_config
 from athenaeum.prompt_registry import KNOBS
 from athenaeum.provider import resolve_provider
+from athenaeum.storage import load_config
 
 
 def _write_config(tmp_path: Path, yaml_text: str) -> Path:

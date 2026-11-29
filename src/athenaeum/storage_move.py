@@ -49,9 +49,10 @@ from typing import Any
 
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
-from athenaeum.models import PageLocator, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    PageLocator,
     StorageAdapter,
     available_adapters,
     open_store,

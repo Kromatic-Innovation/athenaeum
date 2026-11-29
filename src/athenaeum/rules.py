@@ -114,7 +114,6 @@ from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
-    load_config,
     resolve_preserved_log_adapter,
     resolve_preserved_log_dir,
     resolve_shape_rules_dispositions_retention_days,
@@ -133,6 +132,7 @@ from athenaeum.provenance import parse_source
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    load_config,
     open_store,
     resolve_store_for_class,
 )

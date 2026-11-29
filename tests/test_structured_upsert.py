@@ -16,7 +16,8 @@ import pytest
 
 from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
 from athenaeum.librarian import process_one, tier0_structured_upsert
-from athenaeum.models import EntityIndex, RawFile, parse_frontmatter
+from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.storage import load_entity_index
 
 UID = "recipe-lemon-pistachio-loaf"
 TYPES = ["recipe", "company", "concept"]
@@ -169,7 +170,7 @@ def _page(wiki: Path) -> tuple[dict, str]:
 
 
 def _upsert(raw: RawFile, wiki: Path, **kw):
-    return tier0_structured_upsert(raw, EntityIndex(wiki), wiki, TYPES, config=CONFIG, **kw)
+    return tier0_structured_upsert(raw, load_entity_index(wiki), wiki, TYPES, config=CONFIG, **kw)
 
 
 def _headings(body: str) -> list[str]:
@@ -272,7 +273,7 @@ def test_unconfigured_type_and_no_config_are_inert(tmp_path: Path, wiki: Path) -
     assert _upsert(raw, wiki) is None
     assert (
         tier0_structured_upsert(
-            _raw(tmp_path, FULL_RAW, "r3.md"), EntityIndex(wiki), wiki, TYPES, config=None
+            _raw(tmp_path, FULL_RAW, "r3.md"), load_entity_index(wiki), wiki, TYPES, config=None
         )
         is None
     )
@@ -336,7 +337,7 @@ def _no_llm() -> MagicMock:
 def _run(raw: RawFile, wiki: Path, client: MagicMock):
     return process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         client,
         TYPES,
@@ -389,7 +390,7 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
     with pytest.raises(_ReachedNextTier):
         process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             MagicMock(),
             TYPES,
@@ -429,7 +430,7 @@ def test_process_one_unresolved_uid_refuses(tmp_path: Path, wiki: Path) -> None:
 
     A uid the index has never seen is a NEW page and is created by passthrough, so
     this stale-index shape is how a configured raw reaches the unresolved refusal."""
-    index = EntityIndex(wiki)
+    index = load_entity_index(wiki)
     (wiki / f"{UID}.md").unlink()
     client = _no_llm()
     raw = _raw(tmp_path, FULL_RAW)
@@ -514,7 +515,7 @@ def _batch(root: Path, raw: RawFile, wiki: Path):
     client.messages.batches.create.side_effect = AssertionError("batch client reached")
     result = process_batch_run(
         [raw],
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         client,
         TYPES,
@@ -913,7 +914,11 @@ def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
     raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
     with caplog.at_level(logging.WARNING):
         out = tier0_structured_upsert(
-            raw, EntityIndex(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+            raw,
+            load_entity_index(person_wiki),
+            person_wiki,
+            PERSON_TYPES,
+            config=FIELD_GROUP_CONFIG,
         )
     assert out is not None and out.status == "refused"
     assert out.reason == "field-group-misfit"
@@ -936,7 +941,7 @@ def test_matching_value_is_not_a_misfit(tmp_path: Path, person_wiki: Path) -> No
     case, not a misfit -- a misfit requires two DIFFERENT values."""
     raw = _raw(tmp_path, _second_deal_raw(name="Acme Renewal", amount="5000"), "deal_same.md")
     out = tier0_structured_upsert(
-        raw, EntityIndex(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
     )
     assert out is not None and out.status == "noop"
     assert out.field_group_misfits == ()
@@ -972,7 +977,7 @@ def test_same_record_update_applies_and_raises_no_misfit(tmp_path: Path, person_
     record already on the page."""
     raw = _raw(tmp_path, _stage_update_raw(), "stage_update.md")
     out = tier0_structured_upsert(
-        raw, EntityIndex(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
     )
     assert out is not None and out.status == "applied"
     assert out.field_group_misfits == ()
@@ -993,7 +998,7 @@ def test_no_declared_groups_means_the_misfit_path_never_fires(
         "librarian": {"structured_upsert": FIELD_GROUP_CONFIG["librarian"]["structured_upsert"]}
     }
     out = tier0_structured_upsert(
-        raw, EntityIndex(person_wiki), person_wiki, PERSON_TYPES, config=config_without_groups
+        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=config_without_groups
     )
     assert out is not None and out.status == "applied"
     assert out.field_group_misfits == ()
@@ -1016,7 +1021,11 @@ def test_declared_group_for_a_different_page_type_does_not_apply_here(
         }
     }
     out = tier0_structured_upsert(
-        raw, EntityIndex(person_wiki), person_wiki, PERSON_TYPES, config=config_other_type_group
+        raw,
+        load_entity_index(person_wiki),
+        person_wiki,
+        PERSON_TYPES,
+        config=config_other_type_group,
     )
     assert out is not None and out.status == "applied"
     assert out.field_group_misfits == ()
@@ -1034,7 +1043,7 @@ def test_dry_run_misfit_writes_no_proposal_ledger_entry(tmp_path: Path, person_w
     raw = _raw(tmp_path, _second_deal_raw(), "deal2_dry_run.md")
     result = process_one(
         raw,
-        EntityIndex(person_wiki),
+        load_entity_index(person_wiki),
         person_wiki,
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1058,7 +1067,7 @@ def test_live_run_misfit_does_write_a_proposal_ledger_entry(
     raw = _raw(tmp_path, _second_deal_raw(), "deal2_live_run.md")
     result = process_one(
         raw,
-        EntityIndex(person_wiki),
+        load_entity_index(person_wiki),
         person_wiki,
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1275,7 +1284,7 @@ def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     (wiki / f"{KITCHEN_UID}.md").write_text(KITCHEN_OLD_PAGE, encoding="utf-8")
     raw = _raw(tmp_path, KITCHEN_RAW, "kitchen.md")
 
-    out = tier0_structured_upsert(raw, EntityIndex(wiki), wiki, TYPES, config=KITCHEN_CONFIG)
+    out = tier0_structured_upsert(raw, load_entity_index(wiki), wiki, TYPES, config=KITCHEN_CONFIG)
     assert out is not None and out.status == "applied"
 
     meta, body = parse_frontmatter((wiki / f"{KITCHEN_UID}.md").read_text(encoding="utf-8"))
@@ -1338,7 +1347,11 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(tmp_path: Path) -> 
     )
 
     out = tier0_structured_upsert(
-        _raw(tmp_path, raw, "kitchen.md"), EntityIndex(wiki), wiki, TYPES, config=ranked_config
+        _raw(tmp_path, raw, "kitchen.md"),
+        load_entity_index(wiki),
+        wiki,
+        TYPES,
+        config=ranked_config,
     )
     assert out is not None and out.status == "applied"
     _, body = parse_frontmatter((wiki / f"{KITCHEN_UID}.md").read_text(encoding="utf-8"))

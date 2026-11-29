@@ -34,6 +34,7 @@ import athenaeum
 from athenaeum import entity_index_cache as eic
 from athenaeum import identity_resolution, mcp_server, pii
 from athenaeum.models import EntityIndex
+from athenaeum.storage import load_entity_index, loading
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -101,7 +102,7 @@ def cache_dir(tmp_path: Path) -> Path:
 
 class TestCacheEquivalence:
     def test_cold_and_warm_match_full_build(self, wiki: Path, cache_dir: Path) -> None:
-        full = EntityIndex(wiki)
+        full = load_entity_index(wiki)
         cold, cold_stats = eic.load_with_stats(wiki, cache_dir)
         warm, warm_stats = eic.load_with_stats(wiki, cache_dir)
         assert _shape(cold) == _shape(full)
@@ -124,10 +125,10 @@ class TestCacheEquivalence:
         cached, stats = eic.load_with_stats(wiki, cache_dir)
         assert stats.reparsed == 1
         assert cached.lookup("AQ").uid == "bbbb2222"
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
 
     def test_lookup_methods_agree(self, wiki: Path, cache_dir: Path) -> None:
-        full = EntityIndex(wiki)
+        full = load_entity_index(wiki)
         cached = eic.load_entity_index(wiki, cache_dir)
         for key in ("ada", "aq", "widgetworks", "dora nouid", "gale exact", "missing"):
             assert cached.lookup(key) == full.lookup(key)
@@ -145,7 +146,7 @@ class TestCacheInvalidation:
         cached, stats = eic.load_with_stats(wiki, cache_dir)
         assert stats.reparsed == 1
         assert cached.get_by_uid("hhhh8888") == wiki / "hhhh8888-hal-new.md"
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
 
     def test_edited_page_is_reparsed(self, wiki: Path, cache_dir: Path) -> None:
         eic.load_entity_index(wiki, cache_dir)
@@ -158,7 +159,7 @@ class TestCacheInvalidation:
         assert stats.reparsed == 1
         assert cached.lookup("widgetworks") is None
         assert cached.lookup("gadgetworks incorporated").uid == "cccc3333"
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
 
     def test_same_size_edit_with_mtime_restored_is_still_seen(
         self, wiki: Path, cache_dir: Path
@@ -186,7 +187,7 @@ class TestCacheInvalidation:
         assert stats.removed == 1 and stats.wrote is True
         assert cached.get_by_uid("bbbb2222") is None
         assert cached.lookup("aq").uid == "aaaa1111"
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
         names = json.loads(eic.cache_path(wiki, cache_dir).read_text(encoding="utf-8"))["pages"]
         assert "bbbb2222-bram-quill.md" not in names
 
@@ -222,7 +223,7 @@ class TestCacheRobustness:
         path.write_text(content, encoding="utf-8")
         cached, stats = eic.load_with_stats(wiki, cache_dir)
         assert stats.cache_was_valid is False
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
         # ...and the rebuilt file is a valid cache for the next call.
         assert eic.load_with_stats(wiki, cache_dir)[1].reparsed == 0
 
@@ -256,7 +257,7 @@ class TestCacheRobustness:
         blocker.write_text("a file where the cache dir should be", encoding="utf-8")
         cached, stats = eic.load_with_stats(wiki, blocker)
         assert stats.wrote is False
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
 
     def test_concurrent_cold_rebuilds(self, wiki: Path, cache_dir: Path) -> None:
         for i in range(200):
@@ -285,11 +286,11 @@ class TestCacheRobustness:
             out, err = proc.communicate(timeout=120)
             assert proc.returncode == 0, err
             outputs.append(json.loads(out))
-        expected = sorted((k, str(v)) for k, v in EntityIndex(wiki)._by_uid.items())
+        expected = sorted((k, str(v)) for k, v in load_entity_index(wiki)._by_uid.items())
         assert all(o == [list(pair) for pair in expected] for o in outputs)
         cached, stats = eic.load_with_stats(wiki, cache_dir)
         assert stats.cache_was_valid is True and stats.reparsed == 0
-        assert _shape(cached) == _shape(EntityIndex(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki))
         leftovers = [
             p for p in eic.cache_path(wiki, cache_dir).parent.iterdir() if p.suffix == ".tmp"
         ]
@@ -379,7 +380,7 @@ class TestHandleResolutionFastPath:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("full index built on the fast path")
 
-        monkeypatch.setattr(EntityIndex, "_load", _explode)
+        monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -407,7 +408,7 @@ class TestHandleResolutionFastPath:
         assert result is not None and result.uid == "bbbb2222"
         assert eic.cache_path(knowledge / "wiki", cache_dir).exists()
         # Warm: served from the cache file, no page re-parsed.
-        monkeypatch.setattr(EntityIndex, "_load", _explode)
+        monkeypatch.setattr(loading, "_read_page_records", _explode)
         result = identity_resolution.resolve_handle_query(
             knowledge,
             knowledge / "wiki",
@@ -518,7 +519,7 @@ class TestSingleUidReadersFastPath:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("full index built on the fast path")
 
-        monkeypatch.setattr(EntityIndex, "_load", _explode)
+        monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = mcp_server.entity_read(
             single_uid_knowledge,
@@ -549,7 +550,7 @@ class TestSingleUidReadersFastPath:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("full index built on the fast path")
 
-        monkeypatch.setattr(EntityIndex, "_load", _explode)
+        monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         result = pii.read_entity(
             single_uid_knowledge,
@@ -593,7 +594,7 @@ class TestSingleUidReadersFastPath:
         def _explode(*args: object, **kwargs: object) -> None:
             raise AssertionError("full index built on the fast path")
 
-        monkeypatch.setattr(EntityIndex, "_load", _explode)
+        monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         (identifier, facts), = pii.read_identifier_facts(
             single_uid_knowledge, EXCLUDED_CONFIG, ["ada@example.org"], cache_dir=cache_dir

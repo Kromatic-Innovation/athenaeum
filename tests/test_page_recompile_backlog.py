@@ -201,8 +201,8 @@ class TestBacklogBlockInStatus:
         """AC1's "built from the candidate scan added in athenaeum#2534" --
         the block is not a second, drifting implementation: it agrees with
         ``find_recompile_candidates`` page for page."""
-        from athenaeum.config import load_config
         from athenaeum.page_recompile import find_recompile_candidates
+        from athenaeum.storage import load_config
 
         root = _seed(tmp_path)
         scan = find_recompile_candidates(root / "wiki", load_config(root))

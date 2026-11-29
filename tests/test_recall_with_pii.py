@@ -150,10 +150,10 @@ class TestJoinReusesTheAssemblySeam:
 
         # athenaeum#2181 removed mcp_server's only `EntityIndex` reference
         # (entity_read's build moved to entity_index_cache.entity_index_for_uid),
-        # so `mcp_server.EntityIndex` no longer exists to patch -- `pii.EntityIndex`
+        # so `mcp_server.EntityIndex` no longer exists to patch -- `pii.load_entity_index`
         # alone still covers this module's own join path (recall_search /
         # _recall_via_backend), which is what this test actually exercises.
-        monkeypatch.setattr(pii, "EntityIndex", _explode)
+        monkeypatch.setattr(pii, "load_entity_index", _explode)
 
         result = recall_search(
             corpus / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True

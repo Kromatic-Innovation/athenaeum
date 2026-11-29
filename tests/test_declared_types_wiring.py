@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile, WikiEntity
+from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
+from athenaeum.storage import load_entity_index
 
 TYPE = "dishware"  # declared by the deployment, not built in
 assert TYPE not in KNOWN_TYPES
@@ -68,7 +69,7 @@ def test_structured_upsert_passes_declared_types(tmp_path: Path) -> None:
             }
         }
     }
-    out = tier0_structured_upsert(raw, EntityIndex(wiki), wiki, [TYPE], config=config)
+    out = tier0_structured_upsert(raw, load_entity_index(wiki), wiki, [TYPE], config=config)
     assert out is not None and out.status == "applied"
     assert "- b" in page.read_text(encoding="utf-8")
 
@@ -82,7 +83,7 @@ def test_handle_upsert_passes_declared_types(tmp_path: Path) -> None:
         tmp_path,
         f"---\nuid: {TYPE}-x\ntype: {TYPE}\nname: X\ndomains:\n  - x.example\n---\n\n# X\n",
     )
-    out = tier0_handle_upsert(raw, EntityIndex(wiki), wiki, [TYPE])
+    out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, [TYPE])
     assert out is not None and out[1] is True
     assert "x.example" in page.read_text(encoding="utf-8")
 
@@ -110,7 +111,7 @@ def test_tier3_create_passes_declared_types(tmp_path: Path) -> None:
         updated_uids=[],
         escalations=[],
         wiki_root=wiki,
-        index=EntityIndex(wiki),
+        index=load_entity_index(wiki),
         config=None,
     )
     assert [e.uid for e in result.created] == ["dish0001"]
@@ -158,7 +159,7 @@ def test_corrections_create_passes_declared_types(tmp_path: Path) -> None:
     result = process_correction_record(
         _corrections_record(type=TYPE, handle={"domains": "plates.example"}),
         _corrections_envelope(),
-        index=EntityIndex(wiki),
+        index=load_entity_index(wiki),
         knowledge_root=tmp_path,
         registry_entities={},
         config=_corrections_cfg(),
@@ -175,7 +176,7 @@ def test_corrections_update_passes_declared_types(tmp_path: Path) -> None:
     result = process_correction_record(
         _corrections_record(uid=f"{TYPE}-x"),
         _corrections_envelope(),
-        index=EntityIndex(wiki),
+        index=load_entity_index(wiki),
         knowledge_root=tmp_path,
         registry_entities={},
         config=_corrections_cfg(),
@@ -207,7 +208,7 @@ def test_batch_create_passes_declared_types(tmp_path: Path) -> None:
     _declare(root / "wiki")
     result = process_batch_run(
         discover_raw_files(root / "raw"),
-        EntityIndex(root / "wiki"),
+        load_entity_index(root / "wiki"),
         root / "wiki",
         _FakeClient(responder, allow_sync=False),
         [TYPE, "concept"],

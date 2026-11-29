@@ -100,13 +100,13 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         75 - the run lock is held (``EXIT_LOCK_HELD``). Apply only; a dry
              run never takes the lock because it never writes.
     """
-    from athenaeum.config import load_config
     from athenaeum.note_corrections import (
         NoteCorrectionError,
         apply_batch,
         dry_run_report,
         load_batch,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

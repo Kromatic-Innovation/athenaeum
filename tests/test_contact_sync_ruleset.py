@@ -28,7 +28,7 @@ import yaml
 
 from athenaeum.corrections import find_correction_batches, process_correction_record
 from athenaeum.init import _RULE_EXAMPLE_FILES, copy_example_rules
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.pii import is_bounced_identifier
 from athenaeum.registry import (
     SCALAR_HANDLE_KEYS,
@@ -37,6 +37,7 @@ from athenaeum.registry import (
     collect_handles,
 )
 from athenaeum.rules import load_rules, run_shape_rule_phase
+from athenaeum.storage import load_entity_index
 
 _RULESET = ("contact-sync-skip.yaml", "contact-sync-email-removal.yaml")
 
@@ -487,7 +488,7 @@ class TestUnresolvedTargetIsADefinedNoop:
             f"---\nuid: {_WIKI_UID}\ntype: person\nname: Alex\n---\n\nBody.\n",
             encoding="utf-8",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         envelope = {
             "record": "batch",
             "schema_version": 1,

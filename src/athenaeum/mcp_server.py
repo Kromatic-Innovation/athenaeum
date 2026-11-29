@@ -94,7 +94,6 @@ from athenaeum.models import (
     OWNER_ONLY_ACCESS_LEVELS,
     SOURCE_TYPES,
     AmbiguousPageUidError,
-    PageLocator,
     coerce_bucket,
     is_page_authorized,
     parse_bucket,
@@ -120,6 +119,7 @@ from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
     IndexedRoot,
+    PageLocator,
     as_indexed_surface,
     is_excluded,
     is_recallable,
@@ -5268,7 +5268,7 @@ def create_server(
         """
         if is_disabled("capture", cache_dir=cache_dir):
             return _KILL_SWITCH_MSG
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         result = remember_write(
             raw_root,
@@ -5371,8 +5371,9 @@ def create_server(
         unbounded 11MB response back through this tool.
         """
         from athenaeum.answers import list_unanswered
-        from athenaeum.config import load_config, resolve_decisions_page_limit
+        from athenaeum.config import resolve_decisions_page_limit
         from athenaeum.pagination import paginate
+        from athenaeum.storage import load_config
 
         if limit is None or limit <= 0:
             config = load_config(wiki_root.parent)
@@ -5481,11 +5482,11 @@ def create_server(
         if is_disabled("capture", cache_dir=cache_dir):
             return _kill_switch_result()
 
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import (
             preflight_question,
             write_and_apply_decision_answer,
         )
+        from athenaeum.storage import load_config
 
         if apply not in ("immediate", "deferred"):
             return _invalid_apply_result(apply)
@@ -5694,10 +5695,10 @@ def create_server(
         call this tool, present the list, and then call ``resolve_merge``
         with the id of the chosen item.
         """
-        from athenaeum.config import load_config
         from athenaeum.pending_merges import (
             list_pending_merges as _list_pending_merges,
         )
+        from athenaeum.storage import load_config
 
         merges_path = wiki_root / "_pending_merges.md"
         config = load_config(wiki_root.parent)
@@ -5793,12 +5794,12 @@ def create_server(
         flag alone decides.
         """
         from athenaeum.config import (
-            load_config,
             resolve_decisions_max_item_context_tokens,
             resolve_decisions_max_sources_per_merge,
             resolve_decisions_page_limit,
         )
         from athenaeum.decisions import list_pending_decisions_page
+        from athenaeum.storage import load_config
 
         config = load_config(wiki_root.parent)
         max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
@@ -5848,8 +5849,8 @@ def create_server(
         Caps limit what is offered here, never what may be answered. Fetch a
         full item and its options with ``list_pending_decisions``.
         """
-        from athenaeum.config import load_config
         from athenaeum.decision_digest import queue_digest as _queue_digest
+        from athenaeum.storage import load_config
 
         return _queue_digest(
             wiki_root,
@@ -5947,9 +5948,9 @@ def create_server(
         ``{"flagged": N, "items": [...]}`` for the records newly emitted by
         this scan.
         """
-        from athenaeum.config import load_config
         from athenaeum.pii import contacts_surface_root
         from athenaeum.retraction_cascade import scan_retraction_cascade as _scan
+        from athenaeum.storage import load_config
 
         knowledge_root = wiki_root.parent
         config = load_config(knowledge_root)
@@ -5975,10 +5976,8 @@ def create_server(
         # athenaeum#1200: T1 and T2 are independently armed, so this checks
         # EITHER via resolve_reasoning_tier_any_screen_enabled, not T1's flag
         # alone — a T2-only config must still see T2's sampled audit items.
-        from athenaeum.config import (
-            load_config,
-            resolve_reasoning_tier_any_screen_enabled,
-        )
+        from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
+        from athenaeum.storage import load_config
 
         if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_root.parent)):
             return {
@@ -6083,10 +6082,8 @@ def create_server(
         # disabled — gate behind the same opt-in as the summary surface.
         # Issue athenaeum#1200: checks EITHER tier's flag (see calibration_summary
         # above for why T1's flag alone is no longer sufficient).
-        from athenaeum.config import (
-            load_config,
-            resolve_reasoning_tier_any_screen_enabled,
-        )
+        from athenaeum.config import resolve_reasoning_tier_any_screen_enabled
+        from athenaeum.storage import load_config
 
         if not resolve_reasoning_tier_any_screen_enabled(load_config(wiki_root.parent)):
             return {
@@ -6252,11 +6249,11 @@ def create_server(
         if is_disabled("capture", cache_dir=cache_dir):
             return _kill_switch_result()
 
-        from athenaeum.config import load_config
         from athenaeum.decision_answers import (
             preflight_merge,
             write_and_apply_decision_answer,
         )
+        from athenaeum.storage import load_config
 
         if apply not in ("immediate", "deferred"):
             return _invalid_apply_result(apply)

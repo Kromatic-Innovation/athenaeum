@@ -175,11 +175,8 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         if not wiki_root.is_dir():
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
-        from athenaeum.config import (
-            load_config,
-            resolve_owner,
-            resolve_strong_identifier_keys,
-        )
+        from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
+        from athenaeum.storage import load_config
 
         cfg = load_config(wiki_root.parent)
         owner = resolve_owner(cfg)
@@ -213,11 +210,11 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         text = sys.stdin.read()
     pairs = pairs_from_yaml(text)
     from athenaeum.config import (
-        load_config,
         resolve_google_contact_keys,
         resolve_owner,
         resolve_strong_identifier_keys,
     )
+    from athenaeum.storage import load_config
 
     cfg = load_config(wiki_root.parent)
     lock = _acquire_or_exit(wiki_root.parent, args, cfg)
@@ -278,7 +275,8 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     doing nothing) when the comparator subsystem is disabled — the same
     posture ``athenaeum decisions recompare`` already takes.
     """
-    from athenaeum.config import load_config, resolve_comparator_enabled
+    from athenaeum.config import resolve_comparator_enabled
+    from athenaeum.storage import load_config
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
     knowledge_root = args.path.expanduser().resolve()

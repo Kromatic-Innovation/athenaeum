@@ -67,10 +67,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from athenaeum.models import (
     _C_SAFE_LOADER,
-    EntityIndex,
     parse_frontmatter,
     parse_frontmatter_selective,
 )
+from athenaeum.storage import load_entity_index
 
 _TYPES = ("person", "company", "project", "note", "decision")
 _VOCAB = (
@@ -205,12 +205,12 @@ def main() -> int:
             selective_times.append(t)
             print(f"  [selective] rep {r + 1}/{args.repeats}: {t:.3f}s")
 
-        # Also time the REAL caller end to end (EntityIndex._load, which
+        # Also time the REAL caller end to end (load_entity_index, which
         # pays read_text + selective parse + index bookkeeping) once, for a
         # sanity check that the function-level numbers above generalize to
         # the actual opted-in caller.
         idx_start = time.perf_counter()
-        EntityIndex(scratch)
+        load_entity_index(scratch)
         idx_elapsed = time.perf_counter() - idx_start
     finally:
         if scratch_is_tmp and not args.keep_scratch:
@@ -260,7 +260,7 @@ statistic alongside median.
 **Speedup: {speedup_min:.2f}x (min/min), {speedup_median:.2f}x (median/median).**
 
 Sanity check against the real opted-in caller end to end
-(`EntityIndex(scratch_corpus)`, read + parse + index bookkeeping, one run,
+(`load_entity_index(scratch_corpus)`, read + parse + index bookkeeping, one run,
 same ambient-load caveat): **{idx_elapsed:.3f}s** for {args.pages} pages
 ({args.pages / idx_elapsed:,.0f} pages/s).
 

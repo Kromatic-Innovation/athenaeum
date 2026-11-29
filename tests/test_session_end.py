@@ -1398,8 +1398,8 @@ class TestReindexGateOnStaleness:
         """
         pytest.importorskip("chromadb")
         import athenaeum.librarian as lib
-        from athenaeum.config import load_config
         from athenaeum.search import VectorBackend
+        from athenaeum.storage import load_config
 
         root = _seed_knowledge_root(tmp_path)
         _write_tier0_raw(root, "p-0001", "Alice Zhang", "20240410T120000Z", "aabbccdd")
@@ -2474,7 +2474,7 @@ class TestSessionEndCLIDerivedBudgets:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import athenaeum.librarian as lib
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         root = _seed_knowledge_root(tmp_path)
         cache = tmp_path / "cache"

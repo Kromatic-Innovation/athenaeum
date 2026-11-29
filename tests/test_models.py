@@ -39,6 +39,7 @@ from athenaeum.models import (
     stamp_tombstone,
     tombstone_target,
 )
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -483,7 +484,7 @@ class TestMixedWidthUids:
         (wiki / entity.filename).write_text(text, encoding="utf-8")
         (wiki / sibling.filename).write_text(sibling.render(), encoding="utf-8")
 
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         assert index.get_by_uid(uid) == wiki / entity.filename
         assert index.get_by_uid(other) == wiki / sibling.filename
         assert index.lookup("Acme Corp") is not None
@@ -543,12 +544,12 @@ class TestWikiEntity:
 
 class TestEntityIndex:
     def test_loads_pages(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         # Should have loaded 3 pages (skipping _index.md and MEMORY.md)
         assert len(index._by_name) >= 3  # names + aliases
 
     def test_lookup_by_name(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         result = index.lookup("Acme Corp")
         assert result is not None
         # Still a plain (uid, path) unpack via positional access -- IndexEntry
@@ -558,30 +559,30 @@ class TestEntityIndex:
         assert path.name == "a1b2c3d4-acme-corp.md"
 
     def test_lookup_by_alias(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         result = index.lookup("Acme")
         assert result is not None
         assert result.uid == "a1b2c3d4"
 
     def test_lookup_case_insensitive(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         result = index.lookup("acme corp")
         assert result is not None
 
     def test_lookup_old_format(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         result = index.lookup("Auth tokens must use system keychain")
         assert result is not None
         # Old format has no uid, so it returns the name
         assert result.uid == "Auth tokens must use system keychain"
 
     def test_lookup_missing(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         assert index.lookup("Nonexistent Entity") is None
 
     def test_lookup_carries_type(self, wiki_dir: Path) -> None:
         """Issue athenaeum#1169: EntityIndex._load carries `type:` into IndexEntry."""
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         result = index.lookup("Acme Corp")
         assert result is not None
         assert result.type == "company"
@@ -594,30 +595,30 @@ class TestEntityIndex:
         (wiki / "untyped-note.md").write_text(
             "---\nname: Untyped Note\n---\n\nNo type field here.\n"
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = index.lookup("Untyped Note")
         assert result is not None
         assert result.type is None
 
     def test_has_entity_format(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         entity_page = wiki_dir / "a1b2c3d4-acme-corp.md"
         old_page = wiki_dir / "feedback_keychain_auth.md"
         assert index.has_entity_format(entity_page) is True
         assert index.has_entity_format(old_page) is False
 
     def test_get_by_uid(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         path = index.get_by_uid("a1b2c3d4")
         assert path is not None
         assert path.name == "a1b2c3d4-acme-corp.md"
 
     def test_get_by_uid_missing(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         assert index.get_by_uid("nonexistent") is None
 
     def test_get_by_uid_after_register(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         entity = WikiEntity(uid="newuid01", type="tool", name="New Tool")
         index.register(entity)
         path = index.get_by_uid("newuid01")
@@ -625,13 +626,13 @@ class TestEntityIndex:
         assert path.name == entity.filename
 
     def test_has_entity_format_after_register(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         entity = WikiEntity(uid="reg12345", type="tool", name="New Tool")
         index.register(entity)
         assert index.has_entity_format(wiki_dir / entity.filename) is True
 
     def test_register(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         entity = WikiEntity(
             uid="new12345",
             type="person",
@@ -643,7 +644,7 @@ class TestEntityIndex:
         assert index.lookup("NP") is not None
 
     def test_skips_underscore_and_memory(self, wiki_dir: Path) -> None:
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         # _index.md and MEMORY.md should not be indexed
         assert index.lookup("Index") is None
         assert index.lookup("Memory Index") is None
@@ -1927,7 +1928,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         for fname, body in pages.items():
             self._write(tmp_path, fname, body)
 
-        index = EntityIndex(tmp_path)
+        index = load_entity_index(tmp_path)
         assert index.lookup("a") is not None
         assert index.lookup("a").uid == "1"
         assert index.lookup("b").type == "project"
