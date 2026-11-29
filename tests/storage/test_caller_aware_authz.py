@@ -365,3 +365,23 @@ def test_a_repo_above_an_unversioned_knowledge_root_does_not_count(tmp_path: Pat
         store.pages.put("a.md", b"x", page_type="keep")
         with pytest.raises(StoreCapabilityError, match="neither versioned"):
             store.pages.delete("a.md", page_type="keep")
+
+
+@pytest.mark.parametrize(
+    ("principal", "transport"),
+    [
+        ("system:cli", "mcp"),
+        ("system:hook", "http"),
+        ("system:scheduled", "mcp"),
+        ("system:cli", None),
+    ],
+)
+def test_a_system_principal_string_on_a_request_is_not_a_system_caller(
+    tmp_path: Path, principal: str, transport: str | None
+) -> None:
+    pred = _grants()
+    authz = DefaultAuthorizer(VAULT_CONFIG, tmp_path, vault_read_allowed=pred)
+    spoof = RequestContext(principal=principal, transport=transport)
+    assert not authz.check(spoof, "read", "vault").allowed
+    assert pred.asked == [(spoof, "vault")]  # an ordinary principal: the predicate decides
+    assert not DefaultAuthorizer(VAULT_CONFIG, tmp_path).check(spoof, "read", "vault").allowed

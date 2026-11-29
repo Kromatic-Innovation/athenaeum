@@ -234,7 +234,7 @@ def test_a_raising_identity_provider_fails_only_calls_that_need_a_principal(
         assert seen["principal"] is None and seen["vault"] == "denied"
         world.run(token, "recall", query="anything")
         # ... and the call that needs one fails with the provider's own error
-        with pytest.raises(BaseException):
+        with pytest.raises(ExceptionGroup):  # the client's task group re-raises the MCP error
             world.run(token, "recall", query="anything", include_sensitive=True)
         assert "identity provider is down" in caplog.text  # the provider's own error
     finally:

@@ -177,9 +177,11 @@ class DefaultAuthorizer:
         return Decision.allow()
 
     def _may_read_vault(self, caller: RequestContext, location: str) -> bool:
-        name = caller.system_name
-        if name is not None:
-            return name in _OWNER_CALLERS
+        # A system name is honoured only on a caller built by ``RequestContext.system``
+        # (transport ``system``); a request that merely carries a ``system:`` principal
+        # string is an ordinary principal and goes to the predicate.
+        if caller.transport == "system" and caller.system_name is not None:
+            return caller.system_name in _OWNER_CALLERS
         if self._vault_read_allowed is None:
             return False
         return bool(self._vault_read_allowed(caller, location))
