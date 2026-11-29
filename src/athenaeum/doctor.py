@@ -1444,7 +1444,8 @@ def check_quarantined_journals(knowledge_root: Path) -> CheckResult:
         "warn",
         f"{len(ids)} transaction journal(s) set aside and not replayed: {', '.join(ids)}",
         fix="read each journal:quarantine/<id> object (it holds the reason and the original "
-        "journal), settle the pages it names, then delete it",
+        "journal), settle the pages it names, then delete it; once the cause is fixed, "
+        "store.requeue_journal(<id>) puts it back for the next replay",
     )
 
 

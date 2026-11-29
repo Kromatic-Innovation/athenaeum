@@ -17,6 +17,7 @@ from athenaeum.storage.backend import (
     Key,
     LeaseLostError,
     Meta,
+    NotFoundError,
     list_all,
 )
 from athenaeum.storage.backends.memory import MemoryBackend
@@ -907,7 +908,7 @@ def _deferral(env: Env, txn_id: str = "p") -> dict:  # type: ignore[type-arg]
     return json.loads(env.home.read(Key("journal", f"{txn.DEFERRED_PREFIX}{txn_id}")))
 
 
-def test_a_permanent_permission_error_is_counted_then_quarantined_after_the_bound(
+def test_a_permanent_permission_error_quarantines_only_after_the_count_and_the_time(
     env: Env,
 ) -> None:
     import json
@@ -915,14 +916,17 @@ def test_a_permanent_permission_error_is_counted_then_quarantined_after_the_boun
     env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
     backends = dict(env.backends)
     backends[VAULT] = _Refusing(PermissionError(13, "EACCES"))
-    for attempt in range(1, txn.MAX_DEFERRALS):
+    # A flap: many failures in a moment never set a recoverable journal aside.
+    for attempt in range(1, txn.MAX_DEFERRALS + 3):
         _acquire_with(env, backends).release()
         assert env.journals() == ["txn/p"]
         assert _deferral(env)["count"] == attempt
-    _acquire_with(env, backends).release()  # the bound
+    env.clock.t += txn.DEFERRED_REPORT_SECONDS  # the failure has persisted for the window
+    _acquire_with(env, backends).release()
     assert env.journals() == []
     note = json.loads(env.home.read(Key("journal", "quarantine/p")))
-    assert note["reason"] == f"deferred {txn.MAX_DEFERRALS} times on a permanent error: EACCES"
+    assert note["reason"].startswith(f"deferred {txn.MAX_DEFERRALS + 3} times over 1.0h")
+    assert note["reason"].endswith("on a permanent error: EACCES")
     assert env.home.stat(Key("journal", f"{txn.DEFERRED_PREFIX}p")) is None  # record cleared
 
 
@@ -935,23 +939,99 @@ def test_every_permanent_permission_flavour_counts(env: Env, error: Exception) -
     backends[VAULT] = _Refusing(error)
     for _ in range(txn.MAX_DEFERRALS):
         _acquire_with(env, backends).release()
-    assert env.journals() == []
+    assert _deferral(env)["count"] == txn.MAX_DEFERRALS
+    env.clock.t += txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
     assert [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)] == [
         "quarantine/p"
     ]
 
 
-def test_a_transient_error_is_recorded_but_never_quarantined(env: Env) -> None:
+def test_a_transient_error_is_recorded_but_never_counted_or_quarantined(env: Env) -> None:
     env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
     backends = dict(env.backends)
     backends[VAULT] = _Refusing(OSError(28, "ENOSPC"))
     for _ in range(txn.MAX_DEFERRALS + 2):
         _acquire_with(env, backends).release()
+    env.clock.t += 10 * txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
     assert env.journals() == ["txn/p"]
-    assert _deferral(env)["count"] == txn.MAX_DEFERRALS + 2
+    assert _deferral(env)["count"] == 0  # only a permission error counts
     _acquire_with(env, dict(env.backends)).release()  # the disk has room again
     assert env.journals() == []
     assert env.home.stat(Key("journal", f"{txn.DEFERRED_PREFIX}p")) is None
+
+
+def test_an_authorizer_refusal_is_not_a_permanent_error(env: Env) -> None:
+    """``AccessDenied`` is a ``PermissionError`` but means "this caller cannot"."""
+    from athenaeum.storage.authz import AccessDenied
+
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(AccessDenied("put", VAULT, "no"))
+    for _ in range(txn.MAX_DEFERRALS + 1):
+        _acquire_with(env, backends).release()
+    env.clock.t += 10 * txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
+    assert env.journals() == ["txn/p"]
+    assert _deferral(env)["count"] == 0
+
+
+def test_a_quarantined_journal_can_be_requeued_and_replays(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(BackendKeyError("unknown namespace 'gone'"))
+    _acquire_with(env, backends).release()  # quarantined
+    assert env.journals() == []
+    handle = env.take()
+    txn.requeue_journal(env.home, handle, "p")
+    assert env.journals() == ["txn/p"]
+    assert list_all(env.home, "journal", txn.QUARANTINE_PREFIX) == []
+    with pytest.raises(NotFoundError):
+        txn.requeue_journal(env.home, handle, "p")
+    handle.release()
+    env.take().release()  # the location works again: replayed
+    assert env.journals() == []
+    assert "records/note/q/abc" in env.vault_names()
+
+
+def test_requeue_refuses_an_undecodable_journal_and_a_taken_id(env: Env) -> None:
+    import json
+
+    handle = env.take()
+    env.home.put(
+        Key("journal", "quarantine/bad"), json.dumps({"reason": "x"}).encode(), expect=None
+    )
+    with pytest.raises(ValueError, match="no original journal"):
+        txn.requeue_journal(env.home, handle, "bad")
+    inner = _journal_doc(VAULT)
+    import base64
+
+    env.home.put(
+        Key("journal", "quarantine/dup"),
+        json.dumps({"reason": "x", "journal": base64.b64encode(inner).decode()}).encode(),
+        expect=None,
+    )
+    env.home.put(Key("journal", "txn/dup"), inner, expect=None)
+    with pytest.raises(ValueError, match="already exists"):
+        txn.requeue_journal(env.home, handle, "dup")
+    handle.release()
+
+
+def test_a_stale_recoverer_writes_nothing_into_quarantine(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), b"not json", expect=None)
+    stale = lease_mod.acquire(
+        env.home, "txn", scope=env.scope, clock=env.clock, renew=False, ttl=60.0
+    )
+    env.clock.t += 120
+    env.take("txn", holder="proc-B", scope="B")  # a takeover (its own recovery quarantines p)
+    # Put an undecodable journal back, as the new holder could not have seen it yet.
+    env.home.put(Key("journal", "txn/q"), b"also not json", expect=None)
+    with pytest.raises(LeaseLostError):
+        txn.recover(env.home, env.resolve, stale)
+    assert [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)] == [
+        "quarantine/p"
+    ]  # only the new holder's own
 
 
 def test_a_journal_a_restricted_caller_cannot_reach_is_never_counted(env: Env) -> None:

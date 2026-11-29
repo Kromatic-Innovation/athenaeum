@@ -178,7 +178,10 @@ def test_erase_deletes_every_vault_version_and_leaves_no_byte_in_any_journal(
     journals.put(
         Key("journal", "txn/deferred"),
         _journal_doc(
-            [_step("elsewhere", "u1.md", SECRET), _step("vault", "records/secret/u1/ff", SECRET)],
+            [
+                _step("elsewhere", "u1.md", b"elsewhere-data"),
+                _step("vault", "records/secret/u1/ff", SECRET),
+            ],
             "deferred",
         ),
         expect=None,
@@ -216,6 +219,9 @@ def test_erase_deletes_every_vault_version_and_leaves_no_byte_in_any_journal(
     assert not any(n.startswith("records/secret/u1/") for n in names)
     assert "bystander.md" in names  # the rest of a rewritten journal still replays
     assert list_all(journals, "journal", "txn/garbage") == []
+    # The step for a location erase may not touch stays, for someone who can.
+    kept = json.loads(journals.read(Key("journal", "txn/deferred")))
+    assert [(x["location"], x["name"]) for x in kept["steps"]] == [("elsewhere", "u1.md")]
 
 
 def test_erase_ignores_the_sweep_grace_and_other_types_keep_their_versions(
@@ -282,6 +288,97 @@ def test_erase_refuses_a_non_purgeable_vault_location_and_deletes_nothing(
         store.erase(Ref("pages", "u1.md", "secret"))
     assert keep.stat(Key("pages", "records/secret/u1/aa")) is not None
     assert store._locations["vault"].backend.stat(Key("pages", "u1.md")) is not None
+
+
+def test_erase_does_not_scrub_a_pending_write_to_a_location_the_caller_cannot_touch(
+    tmp_path: Path, as_owner: None
+) -> None:
+    config = json.loads(json.dumps(VAULT_CONFIG))
+    config["storage"]["adapters"]["other"] = {
+        "backend": "memory",
+        "surface_root": "o",
+        "corpus_policy": {},
+    }
+    deny = {("put", "other"), ("delete", "other"), ("erase", "other")}
+    store = facade(tmp_path, config, authorizer=RecordingAuthorizer(deny=deny))
+    _file_entity(store, "u4", b"x")
+    journals = lease_mod.backend_for_root(tmp_path / "knowledge")
+    journals.put(
+        Key("journal", "txn/d"),
+        _journal_doc(
+            [
+                _step("other", "u4.md", b"OTHER-LOCATION-DATA"),  # same name, another location
+                _step("other", "records/secret/u4/aa", b"OTHER-VERSION"),  # not deletable there
+                _step("vault", "records/secret/u4/bb", b"mine"),
+            ],
+            "d",
+        ),
+        expect=None,
+    )
+    store.erase(Ref("pages", "u4.md", "secret"))
+    kept = json.loads(journals.read(Key("journal", "txn/d")))
+    assert sorted((x["location"], x["name"]) for x in kept["steps"]) == [
+        ("other", "records/secret/u4/aa"),
+        ("other", "u4.md"),
+    ]
+    rows = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
+    assert ("erase", HOME_LOC, "granted") in [(r["op"], r["location"], r["outcome"]) for r in rows]
+
+
+def test_a_transaction_staged_before_an_erase_cannot_commit_the_erased_bytes(
+    tmp_path: Path, as_owner: None
+) -> None:
+    store = _vault_store(tmp_path)
+    root = tmp_path / "knowledge"
+    _file_entity(store, "u1", b"v1")
+    t = store.transaction()  # staged: a new version of u1 under an alias page
+    h = t.put_vault("vault", "secret", "u1", SECRET)
+    t.put("vault", Key("pages", "u1-alias.md"), ref_body(h), expect=None)
+    store.erase(Ref("pages", "u1.md", "secret"))
+    with pytest.raises(txn.TransactionConflict):
+        t.commit()
+    assert _traces(store, root, SECRET) == []
+    fresh = store.transaction()  # staged after the erase: unaffected
+    fresh.put("vault", Key("pages", "after.md"), b"after", expect=None)
+    fresh.commit()
+    assert store.pages.read("after.md", page_type="secret") == b"after"
+
+
+def test_erase_does_not_need_put_on_the_default_location(tmp_path: Path, as_owner: None) -> None:
+    authz = RecordingAuthorizer(deny={("put", HOME_LOC)})
+    store = _vault_store(tmp_path, authorizer=authz)
+    backend = store._locations["vault"].backend
+    backend.put(Key("pages", f"records/secret/u3/{txn.content_hash(SECRET)}"), SECRET, expect=None)
+    backend.put(Key("pages", "u3.md"), b"page", expect=None)
+    assert store.erase(Ref("pages", "u3.md", "secret")) == 2
+    assert list_all(backend, "pages", "") == []
+    with pytest.raises(AccessDenied):
+        store.lease("txn")  # a public lease still asks for a put there
+
+
+def test_erase_of_a_page_ref_with_no_type_and_no_uid_refuses_instead_of_doing_nothing(
+    tmp_path: Path, as_owner: None
+) -> None:
+    store = _vault_store(tmp_path)
+    root = tmp_path / "knowledge"
+    _file_entity(store, "u2", SECRET)
+    with pytest.raises(ValueError, match="page_type"):
+        store.erase(Ref("pages", "u2.md"))
+    assert _traces(store, root, SECRET) != []  # nothing was deleted, nothing was claimed
+
+
+def test_a_requeued_journal_is_replayed_through_the_facade(tmp_path: Path, as_owner: None) -> None:
+    store = _vault_store(tmp_path)
+    journals = lease_mod.backend_for_root(tmp_path / "knowledge")
+    inner = _journal_doc([_step("vault", "back.md", b"requeued")], "r1")
+    journals.put(
+        Key("journal", "quarantine/r1"),
+        json.dumps({"reason": "x", "journal": base64.b64encode(inner).decode()}).encode(),
+        expect=None,
+    )
+    store.requeue_journal("r1")
+    store.lease("txn").release()  # the next acquisition replays it
+    assert store._locations["vault"].backend.read(Key("pages", "back.md")) == b"requeued"
 
 
 # -- the sweep: scan without txn, bounded batches, a barrier that times out ---------------------

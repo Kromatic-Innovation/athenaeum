@@ -108,6 +108,7 @@ __all__ = [
     "BARRIER_WAIT_SECONDS",
     "DEFERRED_PREFIX",
     "DEFERRED_REPORT_SECONDS",
+    "ERASE_EPOCH_KEY",
     "GRACE_SECONDS",
     "MAX_DEFERRALS",
     "TXN_LEASE",
@@ -125,7 +126,9 @@ __all__ = [
     "deferred_journals",
     "pending_targets",
     "quarantined_journals",
+    "bump_erase_epoch",
     "recover",
+    "requeue_journal",
     "scrub_journals",
     "sweep",
     "vault_name",
@@ -148,6 +151,8 @@ DEFERRED_PREFIX = "deferred/"
 MAX_DEFERRALS = 5
 #: ``athenaeum doctor`` reports a journal still pending after this long (seconds).
 DEFERRED_REPORT_SECONDS = 3600.0
+#: ``journal:erase-epoch``: bumped by every erase; a transaction staged before it cannot commit.
+ERASE_EPOCH_KEY = Key(JOURNAL, "erase-epoch")
 #: The in-process write barrier waits this long (seconds), like the cross-process ``txn`` wait.
 BARRIER_WAIT_SECONDS = 30.0
 #: A sweep deletes at most this many versions per ``txn`` hold, then lets writers in.
@@ -303,6 +308,21 @@ def _decode(raw: bytes) -> tuple[dict[str, Any], list[Step]]:
     return owner, steps
 
 
+def _read_epoch(backend: Backend) -> bytes | None:
+    try:
+        return backend.read(ERASE_EPOCH_KEY)
+    except (NotFoundError, _b.BackendKeyError):
+        return None
+
+
+def bump_erase_epoch(journal: Backend, lease: LeaseHandle) -> None:
+    """Move ``journal:erase-epoch`` (fenced). Every transaction staged earlier then refuses
+    to commit (:class:`TransactionConflict`): an erase must not be undone by a commit that
+    was staged before it and carries the erased bytes. Coarse on purpose: any erase
+    invalidates every transaction in flight; they are cheap to stage again."""
+    lease.fenced_put(journal, ERASE_EPOCH_KEY, uuid.uuid4().hex.encode("ascii"), expect=ANY)
+
+
 def _journal_key(txn_id: str) -> Key:
     return Key(JOURNAL, f"{JOURNAL_PREFIX}{txn_id}")
 
@@ -420,6 +440,8 @@ class Transaction:
         self._on_step = on_step
         self._pending = _Pending()
         self._done = False
+        # The erase epoch at staging time: an erase since then voids this transaction.
+        self._epoch = _read_epoch(journal or self._backends[home])
 
     # -- staging --------------------------------------------------------------
 
@@ -523,6 +545,8 @@ class Transaction:
 
     def _precheck(self, steps: list[Step]) -> None:
         stale: list[str] = []
+        if _read_epoch(self._journal or self._backends[self._home]) != self._epoch:
+            raise TransactionConflict(["erase-epoch"])  # staged before an erase: re-stage
         for step in steps:
             meta = self._backends[step.location].stat(step.key)
             current = None if meta is None else meta.version
@@ -600,7 +624,7 @@ def _recover_locked(
         try:
             owner, steps = _decode(raw)
         except (ValueError, KeyError, TypeError) as exc:
-            _quarantine(home, meta.key, raw, f"unreadable: {type(exc).__name__}")
+            _quarantine(home, lease, meta.key, raw, f"unreadable: {type(exc).__name__}")
             quarantined.append(txn_id)
             continue
         if owner_still_holds(home, owner["lease"], owner["holder"], int(owner["fence"]), when):
@@ -613,20 +637,25 @@ def _recover_locked(
         except _b.BackendKeyError as exc:
             # A well-formed journal that can never be applied here (a namespace the
             # location no longer maps): set it aside, never wedge the lease.
-            _quarantine(home, meta.key, raw, f"cannot be applied: {type(exc).__name__}: {exc}")
+            _quarantine(
+                home, lease, meta.key, raw, f"cannot be applied: {type(exc).__name__}: {exc}"
+            )
             quarantined.append(txn_id)
             continue
         except (_b.BackendError, OSError) as exc:
             # ENOSPC, EACCES, EIO, a flaky backend: left in place, tried again at the next
-            # acquisition. A permanent permission error is counted and, after
-            # MAX_DEFERRALS, quarantined (the doctor lists both).
-            count = _note_deferral(home, lease, txn_id, exc, when)
-            if _permanent(exc) and count >= MAX_DEFERRALS:
+            # acquisition. A permanent permission error is counted; only MAX_DEFERRALS of
+            # them spread over DEFERRED_REPORT_SECONDS quarantine the journal (a flap of
+            # a few seconds never does; the doctor lists both).
+            count, first = _note_deferral(home, lease, txn_id, exc, when)
+            if count >= MAX_DEFERRALS and when - first >= DEFERRED_REPORT_SECONDS:
                 _quarantine(
                     home,
+                    lease,
                     meta.key,
                     raw,
-                    f"deferred {count} times on a permanent error: {_errno_name(exc)}",
+                    f"deferred {count} times over {(when - first) / 3600:.1f}h on a permanent "
+                    f"error: {_errno_name(exc)}",
                 )
                 quarantined.append(txn_id)
                 continue
@@ -636,8 +665,9 @@ def _recover_locked(
         if outcomes is None:
             deferred.append(txn_id)  # a caller that cannot reach it: a privileged one replays it
             continue
+        lease.verify()
         home.delete(meta.key)
-        _clear_deferral(home, txn_id)
+        _clear_deferral(home, lease, txn_id)
         replayed.append(txn_id)
     return RecoveryReport(tuple(replayed), tuple(held), tuple(deferred), tuple(quarantined))
 
@@ -646,7 +676,15 @@ _PERMANENT_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 
 
 def _permanent(exc: BaseException) -> bool:
-    """Whether *exc* is a permission error that waiting will not fix."""
+    """Whether *exc* is an operating-system permission error that waiting will not fix.
+
+    An authorizer's refusal (``AccessDenied``, a ``PermissionError``) is not one: it says
+    this caller cannot, not that nobody can.
+    """
+    from athenaeum.storage.authz import AccessDenied
+
+    if isinstance(exc, AccessDenied):
+        return False
     return isinstance(exc, PermissionError) or (
         isinstance(exc, OSError) and exc.errno in _PERMANENT_ERRNOS
     )
@@ -667,20 +705,24 @@ def _deferred_key(txn_id: str) -> Key:
 
 def _note_deferral(
     home: Backend, lease: LeaseHandle, txn_id: str, exc: BaseException, when: float
-) -> int:
-    """Count one more deferral of *txn_id* in ``journal:deferred/<id>``; return the count.
+) -> tuple[int, float]:
+    """Record one more deferral of *txn_id* in ``journal:deferred/<id>``; return
+    ``(permanent_count, first_seen)``.
 
-    The record holds only counts, times and an error name. A failure to write it is
-    logged and the count comes back as 1: it never wedges the lease.
+    Only a permanent permission error (see :func:`_permanent`) raises the count; any other
+    failure just keeps the record (and its first time) fresh for the doctor. The record
+    holds only counts, times and an error name. A failure to write it is logged and the
+    count comes back as 0: it never wedges the lease or quarantines anything.
     """
     key = _deferred_key(txn_id)
+    count, first = 0, when
     try:
         previous = json.loads(home.read(key))
-        count, first = int(previous["count"]) + 1, float(previous["first"])
-    except (NotFoundError, ValueError, KeyError, TypeError):
-        count, first = 1, when
-    except (_b.BackendError, OSError):
-        count, first = 1, when
+        count, first = int(previous["count"]), float(previous["first"])
+    except (NotFoundError, ValueError, KeyError, TypeError, _b.BackendError, OSError):
+        pass
+    if _permanent(exc):
+        count += 1
     note = json.dumps(
         {"count": count, "first": first, "last": when, "error": _errno_name(exc)}, sort_keys=True
     ).encode("utf-8")
@@ -692,32 +734,68 @@ def _note_deferral(
         log.warning(
             "transaction journal %s: deferral not recorded: %s", txn_id, type(write_exc).__name__
         )
-        return 1
-    return count
+        return 0, when
+    return count, first
 
 
-def _clear_deferral(home: Backend, txn_id: str) -> None:
+def _clear_deferral(home: Backend, lease: LeaseHandle, txn_id: str) -> None:
+    lease.verify()
     try:
         home.delete(_deferred_key(txn_id))
     except (_b.BackendError, OSError):
         pass
 
 
-def _quarantine(home: Backend, key: Key, raw: bytes, reason: str) -> None:
-    """Move a journal aside (``journal:quarantine/<id>``, with the reason) and log it."""
+def _quarantine(home: Backend, lease: LeaseHandle, key: Key, raw: bytes, reason: str) -> None:
+    """Move a journal aside (``journal:quarantine/<id>``, with the reason) and log it.
+
+    Fenced: a recoverer taken over mid-way writes nothing into quarantine."""
     txn_id = key.name[len(JOURNAL_PREFIX) :]
     log.warning("transaction journal %s set aside: %s", txn_id, reason)
     note = json.dumps(
         {"reason": reason, "journal": base64.b64encode(raw).decode("ascii")}, sort_keys=True
     ).encode("utf-8")
     try:
-        home.put(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"), note, expect=ANY)
+        lease.fenced_put(home, Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"), note, expect=ANY)
+        lease.verify()
         home.delete(key)
+    except LeaseLostError:
+        raise
     except (_b.BackendError, OSError) as exc:
         # Leave it where it is; the next acquisition tries again. Never wedge the lease.
         log.warning("transaction journal %s could not be set aside: %s", txn_id, type(exc).__name__)
         return
-    _clear_deferral(home, txn_id)
+    _clear_deferral(home, lease, txn_id)
+
+
+def requeue_journal(home: Backend, lease: LeaseHandle, txn_id: str) -> None:
+    """Move ``journal:quarantine/<id>`` back to ``journal:txn/<id>`` so the next lease
+    acquisition replays it again (fenced; the caller holds the ``txn`` lease).
+
+    For a journal that was set aside for a reason since fixed (a permission error cleared,
+    a location mapped again). Raises :class:`NotFoundError` when there is no such
+    quarantined journal, and :class:`ValueError` when its original journal cannot be
+    decoded (nothing to replay) or ``txn/<id>`` exists already.
+    """
+    if lease.name != TXN_LEASE:
+        raise ValueError(f"requeueing runs only under the {TXN_LEASE} lease, not {lease.name!r}")
+    note = home.read(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"))
+    inner = _quarantined_journal(note)
+    if inner is None:
+        raise ValueError(f"quarantined journal {txn_id} has no original journal to requeue")
+    try:
+        _decode(inner)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"quarantined journal {txn_id} cannot be decoded: {exc}") from exc
+    try:
+        lease.fenced_put(home, _journal_key(txn_id), inner, expect=None)
+    except ConflictError as exc:
+        if isinstance(exc, LeaseLostError):
+            raise
+        raise ValueError(f"journal txn/{txn_id} already exists") from exc
+    lease.verify()
+    home.delete(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"))
+    _clear_deferral(home, lease, txn_id)
 
 
 def _quarantined_journal(raw: bytes) -> bytes | None:
@@ -900,7 +978,7 @@ def scrub_journals(
                 except ConflictError:
                     continue  # changed under us: read it again
                 if verdict == "delete":
-                    _clear_deferral(home, txn_id)
+                    _clear_deferral(home, lease, txn_id)
                 touched.append(txn_id)
                 break
     return tuple(touched)

@@ -638,18 +638,22 @@ class StorageFacade:
         holds pages, and scrubs the page's steps out of every pending and quarantined
         transaction journal, so no recovery can write the value back (an erased uid's
         steps are removed from a journal, which is deleted when nothing else remains;
-        its other steps still replay). *uid* defaults to the stem of the page name and is
-        needed to reach versions of a ref without a ``page_type`` (then every type's
-        ``records/*/<uid>/`` goes).
+        its other steps still replay). *uid* defaults to the stem of the page name; a page
+        ref without a ``page_type`` must pass it (then every type's ``records/*/<uid>/``
+        goes).
 
-        Runs under the ``txn`` lease and the write barrier, so it needs permission to
-        ``put`` on the default location (the lease object lives there) as well as ``erase``
-        on the page's locations and ``delete`` on every location that holds a version.
-        Refuses, before deleting anything, a location declared non-purgeable. Every delete
-        is fenced by the lease. Returns how many pages and vault versions went.
+        Runs under the ``txn`` lease and the write barrier, taken as a storage-internal hold:
+        it needs ``erase`` on the page's locations and ``delete`` on every location that
+        holds a version, not ``put`` on the default location. Journal steps are scrubbed only
+        for the page's own ``(location, key)`` targets and for vault versions of the uid at
+        locations the caller may delete on; a pending write elsewhere is left alone, and the
+        scrub is audited. Refuses, before deleting anything, a location declared
+        non-purgeable, and a page ref with neither ``page_type`` nor ``uid=``. Every delete
+        is fenced by the lease. Bumps ``journal:erase-epoch``, so a transaction staged before
+        the erase raises :class:`TransactionConflict` when committed. Returns how many pages
+        and vault versions went.
 
-        Not covered: a transaction staged before this call and committed after it writes
-        its bytes back, and a version history (git) keeps what it already committed.
+        Not covered: a version history (git) keeps what it already committed.
         """
         plan = self._plan("erase", ref, None)
         if plan is None:
@@ -658,7 +662,12 @@ class StorageFacade:
         for location, _ in targets:
             if not self._locations[location].adapter.purgeable:
                 raise ValueError(f"location {location!r} is declared non-purgeable; erase refused")
-        if uid is None and ref.namespace == "pages" and ref.page_type is not None:
+        if ref.namespace == "pages" and ref.page_type is None and uid is None:
+            raise ValueError(
+                "erase of a page needs its page_type (the vault versions are filed under it) "
+                "or an explicit uid=; refusing to report success after deleting nothing"
+            )
+        if uid is None and ref.namespace == "pages":
             uid = PurePosixPath(ref.name).stem
         page_type = ref.page_type if ref.namespace == "pages" else None
         sources = [
@@ -682,8 +691,8 @@ class StorageFacade:
                 and (page_type is None or parts[1] == page_type)
             )
 
-        page_keys = {key for _, key in targets}  # by name, whichever location a journal names
-        held = self.lease(TXN_LEASE)  # a fresh hold replays orphaned journals first
+        target_pairs = {(location, key) for location, key in targets}
+        held = self._take_lease(caller, TXN_LEASE)  # a fresh hold replays orphaned journals first
         try:
             with _txn.write_barrier():
                 held.renew()
@@ -702,19 +711,31 @@ class StorageFacade:
                         raise ValueError(
                             f"location {name!r} is declared non-purgeable; erase refused"
                         )
+                # A journal step is scrubbed only where this caller may delete: the page's
+                # own targets, and vault versions of the uid at a location it may delete on.
+                # A pending write to anywhere else is left for someone who can touch it.
+                deletable = set(self._gate(caller, "delete", sources, drop_denied=True))
                 # Journals first: a recovery must not write the page or a version back.
                 markers = [f'"{key.name}"'.encode() for _, key in targets]
                 if uid is not None and page_type is not None:
                     markers.append(f"records/{page_type}/{uid}/".encode())
-                _txn.scrub_journals(
+                scrubbed = _txn.scrub_journals(
                     self._journal_backend(),
                     held,
                     match=lambda step: (
-                        step.key in page_keys
-                        or (step.key.namespace == "pages" and is_version(step.key.name))
+                        (step.location, step.key) in target_pairs
+                        or (
+                            step.location in deletable
+                            and step.key.namespace == "pages"
+                            and is_version(step.key.name)
+                        )
                     ),
                     markers=markers,
                 )
+                if scrubbed:  # journals live in the default location: record that they were edited
+                    self._audit(caller, "erase", DEFAULT_ADAPTER_NAME, Decision.allow())
+                # Whatever was staged before now must not commit: it may carry the bytes.
+                _txn.bump_erase_epoch(self._journal_backend(), held)
                 count = 0
                 for location, key in targets:
                     held.verify()
@@ -780,6 +801,20 @@ class StorageFacade:
         """
         caller = self._caller()
         self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        return self._take_lease(caller, name, ttl=ttl, wait=wait, clock=clock)
+
+    def _take_lease(
+        self,
+        caller: RequestContext,
+        name: str,
+        *,
+        ttl: float | None = None,
+        wait: float | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> _lease.LeaseHandle:
+        """:meth:`lease` without asking the authorizer about a ``put`` on the default
+        location: a storage-internal hold for an action the caller was already authorized
+        for (erase, requeue), whose lease object is bookkeeping, not a wiki write."""
         home = self._journal_home()
         journal = self._journal_backend()
         scope = (
@@ -814,6 +849,17 @@ class StorageFacade:
             recover=recover,
             **extra,
         )
+
+    def requeue_journal(self, txn_id: str) -> None:
+        """Move a quarantined journal back so the next ``txn`` acquisition replays it.
+
+        For one set aside for a reason since fixed (``athenaeum doctor`` lists them and
+        says why). Needs ``put`` on the default location, where journals live.
+        """
+        caller = self._caller()
+        self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        with self._take_lease(caller, TXN_LEASE) as held, _txn.write_barrier():
+            _txn.requeue_journal(self._journal_backend(), held, txn_id)
 
     def transaction(
         self,

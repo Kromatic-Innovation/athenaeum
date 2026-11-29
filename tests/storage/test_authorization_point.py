@@ -398,6 +398,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "lease",
         "transaction",
         "sweep_vault",
+        "requeue_journal",
     }
     store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
     public = {n for n in dir(store) if not n.startswith("_")}
@@ -419,6 +420,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.history("vault").head(),
         lambda: store.sync("vault").fetch(),
         lambda: store.lease("run"),
+        lambda: store.requeue_journal("x"),
         lambda: store.sweep_vault("vault", lambda body: []),
         lambda: _commit_one_step(store),
     ]
