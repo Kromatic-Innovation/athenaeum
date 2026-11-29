@@ -1,9 +1,12 @@
 module,lane
+__init__,legacy-removal
 _cli_shared,wb27-cli-ledgers
 _cmd_attribution,wb27-cli-ledgers
 _cmd_audit,wb26-ops-health
 _cmd_authority,wb27-cli-ledgers
 _cmd_bounce_contract,wb22-subjects-owner
+_cmd_contact_surface_lint,wb21-storage-ops
+_cmd_convergence,wb24-metrics
 _cmd_correct_notes,wb08-corrections
 _cmd_curate,wb27-cli-ledgers
 _cmd_decay,wb09-retire-erasure
@@ -11,9 +14,11 @@ _cmd_decompose_page,wb13-page-structure
 _cmd_demo,wb27-cli-ledgers
 _cmd_description,wb13-page-structure
 _cmd_dimensions,wb27-cli-ledgers
+_cmd_doctor,wb26-ops-health
 _cmd_drain,wb24-metrics
 _cmd_drops,wb15-raw-recovery
 _cmd_enumerate,wb17-recall-surfaces
+_cmd_explain_routing,wb25-ops-host
 _cmd_import_memory,wb05-mcp-memory
 _cmd_index,wb17-recall-surfaces
 _cmd_lifecycle,wb27-cli-ledgers
@@ -24,6 +29,7 @@ _cmd_outbound,wb27-cli-ledgers
 _cmd_owner,wb22-subjects-owner
 _cmd_pending,wb07-decisions-verdicts
 _cmd_pii_restore,wb03-pii-attribution
+_cmd_push_metrics,wb24-metrics
 _cmd_quarantine,wb09-retire-erasure
 _cmd_query,wb17-recall-surfaces
 _cmd_quiesce,wb26-ops-health
@@ -34,6 +40,7 @@ _cmd_recovery_yield,wb23-spend-batch
 _cmd_relate,wb13-page-structure
 _cmd_repair,wb11-fold-repair
 _cmd_retire,wb09-retire-erasure
+_cmd_schedule,wb25-ops-host
 _cmd_schema,wa1-config
 _cmd_serve,wb05-mcp-memory
 _cmd_storage,wb21-storage-ops
@@ -43,6 +50,7 @@ _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
 adapter_provenance,wb05-mcp-memory
 answers,wb06-answers
+atomic_io,legacy-removal
 audit,wb26-ops-health
 audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
@@ -58,6 +66,7 @@ bounce_join,wb22-subjects-owner
 calibration,wb27-cli-ledgers
 claim_kind,wb05-mcp-memory
 claude_code_adapter,wb05-mcp-memory
+cli,wb27-cli-ledgers
 cli_tool_bridge,wb25-ops-host
 cluster_comparator,wb10-merge-dedupe
 clusters,wb10-merge-dedupe
@@ -72,6 +81,7 @@ contact_record_repair,wb11-fold-repair
 contact_surface_lint,wb21-storage-ops
 context,wb17-recall-surfaces
 contradictions,wb06-answers
+convergence,wb24-metrics
 coordinate_coverage,wb24-metrics
 corrections,wb08-corrections
 decay_bucket,wb09-retire-erasure
@@ -82,6 +92,7 @@ decision_notify,wb07-decisions-verdicts
 decision_presentations,wb07-decisions-verdicts
 decisions,wb07-decisions-verdicts
 dedupe,wb10-merge-dedupe
+delta,wb10-merge-dedupe
 deploy_check,wb25-ops-host
 dimension_proposals,wb27-cli-ledgers
 dimensions,wb27-cli-ledgers
@@ -100,6 +111,7 @@ fold_graph_lint,wb11-fold-repair
 fold_target_repair,wb11-fold-repair
 hook_status,wb25-ops-host
 identity_resolution,wb22-subjects-owner
+index_rebuild_marker,wb16-search-index
 init,wa1-config
 intake,wb14-intake
 intake_audit,wb14-intake
@@ -118,6 +130,7 @@ name_collisions,wb11-fold-repair
 name_structure,wb11-fold-repair
 never_ingest,wb14-intake
 note_corrections,wb08-corrections
+off_corpus,wb16-search-index
 ordinary_night_table,wb24-metrics
 owner_memory_bridge,wb05-mcp-memory
 owner_page,wb22-subjects-owner
@@ -156,6 +169,7 @@ raise_ledger,wb20-raise-witness
 raise_provenance,wb20-raise-witness
 raise_retract,wb20-raise-witness
 raise_supersede,wb20-raise-witness
+raw_screening,wb28-raw-screening
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
@@ -179,12 +193,14 @@ retraction_cascade,wb07-decisions-verdicts
 rule_proposals,wb18-relevance-rules
 rules,wb18-relevance-rules
 run_summary_log,wb23-spend-batch
+runlock,legacy-removal
 schedule,wb25-ops-host
 schema_amendment_proposals,wb27-cli-ledgers
 schema_migrate,wa1-config
 schema_text,wa1-config
 search,wb16-search-index
 sensitivity_lint,wb21-storage-ops
+sensitivity_routing,wb21-storage-ops
 session_recovery,wb14-intake
 shadow_linkage,wb20-raise-witness
 shadow_parity,wb24-metrics
@@ -194,20 +210,24 @@ status,wb26-ops-health
 storage_migrate,wb21-storage-ops
 storage_move,wb21-storage-ops
 storage_status,wb21-storage-ops
+store,legacy-removal
 store_access,wb19-sync-federation
 store_access_check,wb19-sync-federation
 store_access_evidence,wb19-sync-federation
 store_boundary,wb19-sync-federation
+store_conformance,legacy-removal
 store_decisions,wb07-decisions-verdicts
 store_intake_dispatch,wb19-sync-federation
 store_links,wb14-intake
 store_reviews,wb19-sync-federation
+store_rights,wb19-sync-federation
 structured_upsert,wb13-page-structure
 stuck_ledger,wb15-raw-recovery
 subject_population,wb22-subjects-owner
 supersession,wb07-decisions-verdicts
 sync_filing_checks,wb19-sync-federation
 sync_integrate,wb19-sync-federation
+sync_lease,legacy-removal
 sync_machine_local,wb19-sync-federation
 tier_movement_proposals,wb27-cli-ledgers
 tiers,wb01-tiers
@@ -225,6 +245,7 @@ viewer_corpus,wb17-recall-surfaces
 wiki_dedupe,wb10-merge-dedupe
 wiki_write_guard,wb14-intake
 witness_anchor,wb20-raise-witness
+witness_attestation,wb20-raise-witness
 witness_readout,wb20-raise-witness
 writer_registry,wb21-storage-ops
 yesno,wb07-decisions-verdicts

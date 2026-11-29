@@ -18,7 +18,11 @@ Two files are generated, both committed:
     test file. The owner is
     the lane of the module the test is named after (``test_config_x.py`` ->
     ``config``), else the lane whose modules the test imports most (ties go to
-    the lane name that sorts first), else ``unassigned``. The one exception is a lane's own
+    the lane name that sorts first; ``legacy-removal``, whose modules are deleted rather
+    than migrated, never competes), else ``legacy-removal`` when the test imports one of
+    its modules, else the shared lane ``wx-shared`` (athenaeum#3464, athenaeum#3496;
+    ``unassigned`` remains only for a file that does not parse). A ``test_promptwitness_*`` file is
+    always ``wx-shared``: promptwitness is outside the boundary. The one exception is a lane's own
     ``tests/storage_wave/test_<lane>_acceptance.py`` (lane id, hyphens as underscores),
     which is owned by that lane (athenaeum#3242).
 
@@ -50,8 +54,14 @@ MODULE_LANES = WAVE_DIR / "module_lanes.csv"
 OWNERS = WAVE_DIR / "owners.csv"
 
 EPIC_REPO = "Kromatic-Innovation/athenaeum"
-WAVE_ISSUES = range(3243, 3275)  # athenaeum#3243 .. athenaeum#3274
+#: athenaeum#3243 .. athenaeum#3274, the legacy-removal issue (athenaeum#3225) and
+#: the raw screening issue (athenaeum#3495), both added by athenaeum#3464.
+WAVE_ISSUES = (3225, *range(3243, 3275), 3495)
 UNASSIGNED = "unassigned"
+#: Owns the test files that import no module a wave issue claims (athenaeum#3496).
+SHARED_LANE = "wx-shared"
+#: athenaeum#3225: its modules are deleted or shimmed, so they never win an import vote.
+LEGACY_LANE = "legacy-removal"
 
 #: Test directories that belong to the storage epic itself, not to a wave lane.
 _SKIPPED_TEST_DIRS = frozenset({"storage", "storage_wave"})
@@ -76,7 +86,9 @@ def parse_wave_body(body: str) -> tuple[str | None, list[str]]:
     lane = re.search(r"assigned to `([^`]+)`", body)
     scope = re.search(r"## Scope\n(.*?)\n## ", body, re.S)
     modules = re.findall(r"`src/athenaeum/([^`]+)\.py`", scope.group(1)) if scope else []
-    return (lane.group(1) if lane else None), [m.replace("/", ".") for m in modules]
+    names = [m.replace("/", ".") for m in modules]
+    # ``storage/`` is the package the wave migrates to, not a module of the lint.
+    return (lane.group(1) if lane else None), [n for n in names if not n.startswith("storage.")]
 
 
 def fetch_module_lanes() -> list[tuple[str, str]]:
@@ -164,8 +176,15 @@ def owner_of(path: Path, module_lanes: dict[str, str], known: set[str]) -> str:
     if is_acceptance_file(path):
         return acceptance_lane(path, module_lanes) or UNASSIGNED
     stem = path.stem.removeprefix("test_")
+    if stem.startswith("promptwitness"):
+        # promptwitness is outside the storage boundary (to be extracted, athenaeum#2162).
+        return SHARED_LANE
+    # A legacy module's name is too short a prefix (``store`` prefixes ``store_intake``), so
+    # only an exact ``test_<module>.py`` names a ``legacy-removal`` module.
     named = [
-        m for m in module_lanes if stem == m.lstrip("_") or stem.startswith(m.lstrip("_") + "_")
+        m
+        for m, lane in module_lanes.items()
+        if stem == m.lstrip("_") or (lane != LEGACY_LANE and stem.startswith(m.lstrip("_") + "_"))
     ]
     if named:
         return module_lanes[max(named, key=len)]
@@ -173,9 +192,11 @@ def owner_of(path: Path, module_lanes: dict[str, str], known: set[str]) -> str:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError:
         return UNASSIGNED
-    votes = Counter(module_lanes[m] for m in imported_modules(tree, known) if m in module_lanes)
+    imported = [m for m in imported_modules(tree, known) if m in module_lanes]
+    votes = Counter(module_lanes[m] for m in imported if module_lanes[m] != LEGACY_LANE)
     if not votes:
-        return UNASSIGNED
+        legacy = any(module_lanes[m] == LEGACY_LANE for m in imported)
+        return LEGACY_LANE if legacy else SHARED_LANE
     top = max(votes.values())
     return min(lane for lane, count in votes.items() if count == top)
 

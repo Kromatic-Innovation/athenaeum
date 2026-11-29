@@ -267,3 +267,12 @@ def test_resolve_lane_refuses_a_branch_naming_two_lanes() -> None:
 def test_check_script_resolve_lane_prints_nothing_for_a_non_wave_branch(capsys) -> None:
     assert _check_script().main(["--resolve-lane", "chore/no-issue-here"]) == 0
     assert capsys.readouterr().out == "\n"
+
+
+def test_a_lane_that_owns_only_test_files_is_a_known_lane() -> None:
+    """``wx-shared`` owns no module; the check must not call it unknown (athenaeum#3464)."""
+    check = _check_script()
+    lanes = check.known_lanes(
+        {"config": "wa1-config"}, {"tests/a.py": "wx-shared", "t/u.py": "unassigned"}
+    )
+    assert lanes == {"wa1-config", "wx-shared"}
