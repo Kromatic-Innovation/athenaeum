@@ -27,8 +27,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum.models import EntityAction, EntityIndex, RawFile, TokenUsage
+from athenaeum.models import EntityAction, RawFile, TokenUsage
 from athenaeum.provider import text_or_truncated
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     MAX_PARKED_OBSERVATION_CHARS,
     TIER3_CREATE_TRUNCATED_MARKER,
@@ -285,7 +286,7 @@ class TestTier3DeriveActionsEscalatesATruncatedCreate:
         self, wiki_dir: Path
     ) -> None:
         raw = _make_raw("WidgetTruncated and WidgetGood both mentioned.")
-        index = EntityIndex(wiki_dir)
+        index = load_entity_index(wiki_dir)
         client = MagicMock()
         client.messages.create.side_effect = [
             _thinking_only("max_tokens"),

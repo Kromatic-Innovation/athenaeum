@@ -25,13 +25,14 @@ from datetime import date
 from pathlib import Path
 
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.config import load_config, resolve_owner, write_owner_config
+from athenaeum.config import resolve_owner, write_owner_config
 from athenaeum.models import (
     WikiEntity,
     generate_uid,
     parse_frontmatter,
     render_frontmatter,
 )
+from athenaeum.storage import load_config
 
 OWNER_PAGE_ACCESS = "personal"
 

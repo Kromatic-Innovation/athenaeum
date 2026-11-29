@@ -28,7 +28,7 @@ as the primary statistic alongside median.
 **Speedup: 1.54x (min/min), 1.41x (median/median).**
 
 Sanity check against the real opted-in caller end to end
-(`EntityIndex(scratch_corpus)`, read + parse + index bookkeeping, one run):
+(`load_entity_index(scratch_corpus)`, read + parse + index bookkeeping, one run):
 **16.207s** for 26,000 pages (1,604 pages/s) — consistent with the
 function-level `selective` number above.
 

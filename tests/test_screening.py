@@ -217,7 +217,8 @@ class TestScreenerAccessPropagation:
         import anthropic as anthropic_mod
 
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex, RawFile
+        from athenaeum.models import RawFile
+        from athenaeum.storage import load_entity_index
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -271,7 +272,7 @@ class TestScreenerAccessPropagation:
 
         result = process_one(
             raw,
-            EntityIndex(wiki_root),
+            load_entity_index(wiki_root),
             wiki_root,
             mock_client,
             valid_types=["reference", "person"],

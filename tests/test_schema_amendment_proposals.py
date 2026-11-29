@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.decisions import list_pending_decisions, schema_amendment_proposal_to_decision
-from athenaeum.models import EntityIndex, RawFile
+from athenaeum.models import RawFile
 from athenaeum.schema_amendment_proposals import (
     PROPOSAL_KIND,
     default_schema_amendment_proposals_ledger_path,
@@ -25,6 +25,7 @@ from athenaeum.schema_amendment_proposals import (
     record_field_group_misfits,
     record_schema_misfit,
 )
+from athenaeum.storage import load_entity_index
 from athenaeum.structured_upsert import tier0_structured_upsert
 
 PERSON_TYPES = ["person", "company"]
@@ -219,7 +220,7 @@ class TestRecordFieldGroupMisfits:
         (wiki / f"{PERSON_UID}.md").write_text(PERSON_PAGE, encoding="utf-8")
         raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
         out = tier0_structured_upsert(
-            raw, EntityIndex(wiki), wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+            raw, load_entity_index(wiki), wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
         )
         assert out is not None and out.status == "refused"
         assert len(out.field_group_misfits) == 2  # both crm_deal_* fields collided

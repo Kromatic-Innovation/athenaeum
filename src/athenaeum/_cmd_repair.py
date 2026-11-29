@@ -211,7 +211,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
     # `run`, so it takes the run lock. A dry-run reads only — no lock.
     lock: RunLock | int | None = None
     if args.apply:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
         if isinstance(lock, int):
@@ -280,8 +280,9 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
             auto-memory root was not found.
         2 — dry-run found memories that WOULD be upgraded (CI gate signal).
     """
-    from athenaeum.config import load_config, resolve_owner_asserter
+    from athenaeum.config import resolve_owner_asserter
     from athenaeum.repair import backfill_sources
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     auto_memory_root = knowledge_root / "raw" / "auto-memory"
@@ -356,8 +357,8 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
         2 — dry-run found orphaned pairs that WOULD be folded (CI gate
             signal).
     """
-    from athenaeum.config import load_config
     from athenaeum.pii import contacts_surface_root, fold_orphaned_bounce_marks
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     cfg = load_config(knowledge_root)
@@ -437,7 +438,7 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
     # other write-capable repair modes. A dry-run reads only — no lock.
     lock: RunLock | int | None = None
     if args.apply:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
         if isinstance(lock, int):
@@ -493,12 +494,12 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
         1 — errors encountered.
         2 — dry-run found records it WOULD fold or retire.
     """
-    from athenaeum.config import load_config
     from athenaeum.contact_record_fold import resolve_contacts_root
     from athenaeum.contact_record_repair import (
         apply_contact_record_repair,
         plan_contact_record_repair,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     cfg = load_config(knowledge_root)

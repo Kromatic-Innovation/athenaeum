@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Config loading and entity-index loading (storage epic athenaeum#3221).
+
+The three entry points that read files on behalf of :mod:`athenaeum.config` and
+:mod:`athenaeum.models` live here, so those two modules stay pure and storage
+imports them one way only:
+
+* :func:`load_config` reads ``athenaeum.yaml`` and calls
+  :func:`athenaeum.config.parse_config`.
+* :func:`load_entity_index` walks a :class:`PageLocator`'s pages and builds an
+  :class:`~athenaeum.models.EntityIndex` with
+  :meth:`~athenaeum.models.EntityIndex.from_page_records`.
+* :class:`PageLocator` finds a page by uid or name across indexed surfaces.
+
+Resolved lazily through :mod:`athenaeum.storage` (``from athenaeum.storage import
+load_config``), which imports nothing at module scope.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+from athenaeum.config import parse_config
+from athenaeum.models import (
+    AmbiguousPageUidError,
+    EntityIndex,
+    PageIndexRecord,
+    underscore_segment_excluded,
+)
+
+__all__ = ["PageLocator", "load_config", "load_entity_index"]
+
+
+def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
+    """Load athenaeum config from *knowledge_root*/athenaeum.yaml.
+
+    Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
+    Returns defaults merged with any values found in the file.
+    """
+    if knowledge_root is None:
+        knowledge_root = Path.home() / "knowledge"
+
+    config_path = knowledge_root / "athenaeum.yaml"
+    text: str | None = None
+
+    if config_path.is_file():
+        try:
+            text = config_path.read_text(encoding="utf-8")
+        except OSError:
+            pass  # fall back to defaults
+
+    return parse_config(text, knowledge_root)
+
+
+def load_entity_index(wiki_root: Path, surfaces: "Iterable[Any]" = ()) -> EntityIndex:
+    """Index every page under *wiki_root* (and any extra *surfaces*) for name/alias lookup.
+
+    By default it covers ``wiki/`` only. Given *surfaces* (see
+    :class:`PageLocator`) it also registers their pages, and a uid held on two
+    different surfaces raises :class:`~athenaeum.models.AmbiguousPageUidError`.
+    """
+    locator = PageLocator(wiki_root, surfaces)
+    return EntityIndex.from_page_records(wiki_root, _read_page_records(locator), locator)
+
+
+def _read_page_records(locator: "PageLocator") -> "Iterator[tuple[Path, PageIndexRecord]]":
+    """Yield ``(path, record)`` for every page *locator* visits that the index keeps."""
+    for _key, fpath in locator.iter_pages():
+        parsed = EntityIndex.read_page_record(fpath, keys=EntityIndex._INDEX_KEYS)
+        if parsed is None:
+            continue
+        yield fpath, parsed[0]
+
+
+class PageLocator:
+    """The ONE way the read path finds a page by uid or name across indexed surfaces.
+
+    Built from the default ``wiki/`` directory plus the extra indexed surfaces
+    the search index builder includes
+    (:func:`athenaeum.storage.routing.resolve_indexed_surfaces`, via
+    :func:`athenaeum.storage.routing.resolve_locator_surfaces`). *surfaces* is any
+    sequence of objects with ``prefix`` and ``root`` attributes; a surface that
+    is not in that list is never visited, so a non-indexed surface's pages can
+    never be returned. With no surfaces it is exactly the historical wiki-only
+    walk (``wiki/*.md``, ``_``-prefixed names skipped).
+
+    Wiki pages are keyed by their bare filename; a surface page by
+    ``<prefix>/<relative path>``, mirroring the search index's naming, so a
+    surface cannot collide with the wiki or another surface.
+    """
+
+    WIKI_SURFACE = "wiki"
+
+    def __init__(self, wiki_root: Path, surfaces: "Iterable[Any]" = ()) -> None:
+        self.wiki_root = Path(wiki_root)
+        self._specs = tuple(surfaces)
+        self.surfaces: tuple[tuple[str, Path], ...] = tuple(
+            (str(s.prefix), Path(s.root)) for s in self._specs
+        )
+
+    def iter_pages(self) -> "Iterator[tuple[str, Path]]":
+        """Yield ``(key, path)`` for every candidate page: wiki first, then each surface."""
+        for fpath in sorted(self.wiki_root.glob("*.md")):
+            if fpath.name.startswith("_"):
+                continue
+            yield fpath.name, fpath
+        yield from self.iter_surface_pages()
+
+    def iter_surface_pages(self) -> "Iterator[tuple[str, Path]]":
+        """Yield ``(key, path)`` for the pages on the extra surfaces only.
+
+        A page under a ``_``-prefixed directory of a surface (such as
+        ``_store/``) is never yielded, the same segment rule the wiki scan
+        applies (:func:`underscore_segment_excluded`).
+        """
+        for prefix, root in self.surfaces:
+            if not root.is_dir():
+                continue
+            for fpath in sorted(root.rglob("*.md")):
+                rel = fpath.relative_to(root)
+                if fpath.name.startswith("_") or any(p.startswith(".") for p in rel.parts):
+                    continue
+                if underscore_segment_excluded(rel.parent.parts):
+                    continue
+                yield f"{prefix}/{rel.as_posix()}", fpath
+
+    def surface_of(self, path: Path) -> str:
+        """The surface name *path* lives on (``wiki`` unless under a surface root)."""
+        for prefix, root in self.surfaces:
+            if root in path.parents:
+                return prefix
+        return self.WIKI_SURFACE
+
+    def check_uid_unique(self, uid: str, existing: Path | None, new: Path) -> None:
+        """Raise :class:`AmbiguousPageUidError` when *uid* is already held on ANOTHER surface.
+
+        Two pages with one uid inside a single surface keep the historical
+        last-write-wins behaviour; only a cross-surface collision is an error.
+        """
+        if existing is None or existing == new:
+            return
+        a, b = self.surface_of(existing), self.surface_of(new)
+        if a != b:
+            raise AmbiguousPageUidError(uid, {a: existing, b: new})
+
+    def index(self) -> "EntityIndex":
+        """A full :class:`EntityIndex` over this locator's pages."""
+        return load_entity_index(self.wiki_root, self._specs)
+
+    def locate_uid(self, uid: str) -> Path | None:
+        """The page whose frontmatter ``uid`` is *uid* on any indexed surface, else ``None``."""
+        return self.index().get_by_uid(uid)
+
+    def locate_name(self, name: str) -> Path | None:
+        """The page carrying *name* (or an alias) on any indexed surface, else ``None``."""
+        hit = self.index().lookup(name)
+        return hit.path if hit is not None else None

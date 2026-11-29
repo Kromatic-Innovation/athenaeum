@@ -81,7 +81,6 @@ from typing import Callable
 from athenaeum.answers import parse_pending_questions
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
-    load_config,
     resolve_cache_dir,
     resolve_extra_intake_roots,
     resolve_live_session_guard_enabled,
@@ -97,7 +96,7 @@ from athenaeum.merge import (
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.session_recovery import SessionRecoverer
-from athenaeum.storage import open_store, require_writable_paths
+from athenaeum.storage import load_config, open_store, require_writable_paths
 from athenaeum.store import Store, held_raw_paths_for_commit, note_no_restore_point
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
 from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path

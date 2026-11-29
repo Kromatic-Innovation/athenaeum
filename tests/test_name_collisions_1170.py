@@ -40,7 +40,7 @@ from athenaeum.librarian import (
     _run_qualified_name_phase,
     _run_wiki_dedup_phase,
 )
-from athenaeum.models import EntityIndex, is_tombstone, parse_frontmatter, tombstone_target
+from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.name_collisions import (
     CollisionPage,
     NameCollision,
@@ -51,6 +51,7 @@ from athenaeum.name_collisions import (
 )
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.run_summary_log import build_run_summary_ledger_record
+from athenaeum.storage import load_entity_index
 from tests.conftest import init_git_repo
 from tests.test_librarian_run_phases import _make_ctx
 
@@ -1012,7 +1013,7 @@ class TestResolveNameCollisionsAliasSurvival:
         aliases = meta.get("aliases") or []
         assert "u3-acme-duplicate" in [str(a).lower() for a in aliases]
 
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         hit = index.lookup("u3-acme-duplicate")
         assert hit is not None
         assert hit.path == canonical_path

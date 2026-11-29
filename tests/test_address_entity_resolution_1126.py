@@ -51,6 +51,7 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
+from athenaeum.storage import load_entity_index, loading
 from athenaeum.tiers import DEFAULT_CLASSIFY_MODEL, resolve_address_named_classifications
 from tests.conftest import FakeLLMClient
 
@@ -417,7 +418,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -470,7 +471,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -547,7 +548,7 @@ class TestOverBudgetInterleave:
         with pytest.raises(RawFileOverBudgetError):
             process_one(
                 raw,
-                EntityIndex(wiki),
+                load_entity_index(wiki),
                 wiki,
                 classify_client,
                 valid_types=VALID_TYPES,
@@ -677,7 +678,7 @@ class TestBatchTransportParity:
         client = _fake_client(_classify_or_merge_responder("alex@example.org"))
         result = process_batch_run(
             [raw],
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             VALID_TYPES,
@@ -713,7 +714,7 @@ class TestBatchTransportParity:
         client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
         result = process_batch_run(
             [raw],
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             VALID_TYPES,
@@ -771,7 +772,7 @@ class TestBatchTransportParity:
         )
         result = process_batch_run(
             [raw],
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             VALID_TYPES,
@@ -863,7 +864,7 @@ class TestEntityIndexCoherence2180:
 
         # The run's own starting index: exactly what `librarian.process_one`
         # / `batch.process_batch_run` hold as `index` at compile start.
-        run_index = EntityIndex(wiki)
+        run_index = load_entity_index(wiki)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
 
         def _answer(address: str, *, entity_index: EntityIndex | None) -> tuple[str, str]:
@@ -946,16 +947,16 @@ class TestEntityIndexCoherence2180:
             )
 
         build_calls: list[int] = []
-        original_load = EntityIndex._load
+        original_read = loading._read_page_records
 
-        def _counting_load(self: EntityIndex) -> None:
+        def _counting_read(locator: Any) -> Any:
             build_calls.append(1)
-            original_load(self)
+            return original_read(locator)
 
-        monkeypatch.setattr(EntityIndex, "_load", _counting_load)
+        monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
         # The one full index build a compile run pays for, at compile start.
-        run_index = EntityIndex(wiki)
+        run_index = load_entity_index(wiki)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
         assert len(build_calls) == 1
 

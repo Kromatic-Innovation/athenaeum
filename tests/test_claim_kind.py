@@ -22,10 +22,10 @@ from unittest.mock import MagicMock
 from athenaeum.claim_kind import classify_claim_kind, stamp_claim_kind
 from athenaeum.librarian import tier0_passthrough
 from athenaeum.models import (
-    EntityIndex,
     parse_claim_kind,
     parse_frontmatter,
 )
+from athenaeum.storage import load_entity_index
 
 
 def _client(payload_text: str) -> MagicMock:
@@ -165,7 +165,7 @@ class TestClaimKindRoundTrip:
             uuid8="aabb0011",
             _content=raw.read_text(encoding="utf-8"),
         )
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         entity = tier0_passthrough(rf, index, wiki_root, ["reference"])
         assert entity is not None
         written = (wiki_root / entity.filename).read_text(encoding="utf-8")

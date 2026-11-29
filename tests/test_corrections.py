@@ -40,6 +40,7 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
+from athenaeum.storage import load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
 
@@ -198,7 +199,7 @@ class TestResolveTarget:
     def test_by_uid(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         path = resolve_target({"uid": "person-a"}, index=index, registry_entities={})
         assert path is not None
         assert path.name == "p.md"
@@ -206,7 +207,7 @@ class TestResolveTarget:
     def test_by_type_and_name(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         path = resolve_target(
             {"type": "person", "name": "Alex Doe"}, index=index, registry_entities={}
         )
@@ -215,7 +216,7 @@ class TestResolveTarget:
     def test_cross_type_rejected(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         path = resolve_target(
             {"type": "company", "name": "Alex Doe"}, index=index, registry_entities={}
         )
@@ -224,13 +225,13 @@ class TestResolveTarget:
     def test_zero_matches_returns_none(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         assert resolve_target({"uid": "no-such"}, index=index, registry_entities={}) is None
 
     def test_handle_resolution(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {"person-a": {"type": "person", "handles": {"alt_emails": ["alex@example.org"]}}}
         path = resolve_target(
             {"type": "person", "handle": {"alt_emails": "alex@example.org"}},
@@ -243,7 +244,7 @@ class TestResolveTarget:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "person-a", "type": "person", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "person-b", "type": "person", "name": "B"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {
             "person-a": {"type": "person", "handles": {"alt_emails": ["x@example.org"]}},
             "person-b": {"type": "person", "handles": {"alt_emails": ["x@example.org"]}},
@@ -258,7 +259,7 @@ class TestResolveTarget:
     def test_handle_key_not_in_allowlist_returns_none(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         path = resolve_target(
             {"type": "person", "handle": {"not_a_real_key": "x"}},
             index=index,
@@ -271,7 +272,7 @@ class TestResolveTarget:
         resolves through registry.json on `apollo_organization_id`."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "c.md", {"uid": "company-acme", "type": "company", "name": "Acme"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {
             "company-acme": {
                 "type": "company",
@@ -297,7 +298,7 @@ class TestResolveTargetForApply:
     def test_existing_match_passes_through(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"uid": "person-a"}, index=index, registry_entities={}
         )
@@ -307,7 +308,7 @@ class TestResolveTargetForApply:
     def test_zero_match_handle_is_creatable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"type": "company", "handle": {"domains": "acme.example"}},
             index=index,
@@ -323,7 +324,7 @@ class TestResolveTargetForApply:
     def test_zero_match_uid_stays_unresolvable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"uid": "no-such"}, index=index, registry_entities={}
         )
@@ -332,7 +333,7 @@ class TestResolveTargetForApply:
     def test_zero_match_type_name_stays_unresolvable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"type": "company", "name": "Acme Inc"}, index=index, registry_entities={}
         )
@@ -342,7 +343,7 @@ class TestResolveTargetForApply:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "company-a", "type": "company", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "company-b", "type": "company", "name": "B"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {
             "company-a": {"type": "company", "handles": {"domains": ["acme.example"]}},
             "company-b": {"type": "company", "handles": {"domains": ["acme.example"]}},
@@ -357,7 +358,7 @@ class TestResolveTargetForApply:
     def test_missing_type_stays_unresolvable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"handle": {"domains": "acme.example"}}, index=index, registry_entities={}
         )
@@ -366,7 +367,7 @@ class TestResolveTargetForApply:
     def test_blank_type_stays_unresolvable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"type": "  ", "handle": {"domains": "acme.example"}},
             index=index,
@@ -377,7 +378,7 @@ class TestResolveTargetForApply:
     def test_handle_key_not_in_allowlist_stays_unresolvable(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         resolution = resolve_target_for_apply(
             {"type": "company", "handle": {"not_a_real_key": "x"}},
             index=index,
@@ -395,7 +396,7 @@ class TestAllowlistEmptyByDefault:
     def test_no_config_raises_tier(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw_record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -444,7 +445,7 @@ class TestScalarSetApplier:
     def test_applies_and_writes_field_sources(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -463,7 +464,7 @@ class TestScalarSetApplier:
         no rewrite, no `updated` bump."""
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = self._config()
         envelope = _envelope(submitter="enrichment-service")
         first = process_correction_record(
@@ -480,7 +481,7 @@ class TestScalarSetApplier:
         second = process_correction_record(
             self._record(),
             envelope,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -501,7 +502,7 @@ class TestScalarSetApplier:
                 "current_title: CTO\nfield_sources:\n  current_title: 'user:conv-1'",
             )
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         before = page.read_text()
         result = process_correction_record(
             self._record(),
@@ -543,7 +544,7 @@ class TestScalarSetApplier:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -579,7 +580,7 @@ class TestScalarSetApplier:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -590,7 +591,7 @@ class TestScalarSetApplier:
     def test_unparseable_source_raises_tier_not_rank_9(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(source="not-a-valid-source-shape!!"),
             _envelope(submitter="enrichment-service"),
@@ -605,7 +606,7 @@ class TestScalarSetApplier:
     def test_writer_not_permitted_raises_tier(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="some-other-writer"),
@@ -620,7 +621,7 @@ class TestScalarSetApplier:
     def test_target_unresolved_raises_tier(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(target={"uid": "does-not-exist"}),
             _envelope(submitter="enrichment-service"),
@@ -634,7 +635,7 @@ class TestScalarSetApplier:
     def test_bad_op_for_scalar_raises_tier(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(op="add"),
             _envelope(submitter="enrichment-service"),
@@ -648,7 +649,7 @@ class TestScalarSetApplier:
     def test_unknown_key_raises_tier(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = self._record()
         record["typo_key"] = "oops"
         result = process_correction_record(
@@ -679,7 +680,7 @@ class TestCreateByHandle:
         and its provenance."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry: dict = {}
         cfg = _fields_config(
             industry={"shape": "scalar", "writers": ["employer-feed"]},
@@ -726,7 +727,7 @@ class TestCreateByHandle:
         `applied`, not `noop`, and the value is not duplicated."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = _fields_config(domains={"shape": "list", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -775,7 +776,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -793,7 +794,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -828,7 +829,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             create_record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -848,7 +849,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             update_record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -888,7 +889,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             create_record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -914,7 +915,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             update_record,
             env,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -932,7 +933,7 @@ class TestCreateByHandle:
         target still raises a tier. No name-only creation."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -959,7 +960,7 @@ class TestCreateByHandle:
         to nothing still raises, never creates."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -987,7 +988,7 @@ class TestCreateByHandle:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "company-a", "type": "company", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "company-b", "type": "company", "name": "B"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {
             "company-a": {"type": "company", "handles": {"domains": ["acme.example"]}},
             "company-b": {"type": "company", "handles": {"domains": ["acme.example"]}},
@@ -1018,7 +1019,7 @@ class TestCreateByHandle:
         submitter must say what kind of entity to make."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -1061,7 +1062,7 @@ class TestCreateByHandle:
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -1091,7 +1092,7 @@ class TestCreateByHandle:
         the first record just created -- not create a second page."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         env = self._envelope()
         cfg = _fields_config(
             domains={"shape": "list", "writers": ["employer-feed"]},
@@ -1205,7 +1206,7 @@ class TestCreateByHandle:
                 batch_path,
                 env,
                 "employer-feed",
-                index=EntityIndex(wiki),
+                index=load_entity_index(wiki),
                 knowledge_root=root,
                 config=cfg,
                 dry_run=dry_run,
@@ -1265,7 +1266,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1297,7 +1298,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1325,7 +1326,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1362,7 +1363,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1412,7 +1413,7 @@ class TestMixedDispositionBatch:
         batch_path = tmp_path / "raw" / "enrichment-service" / "b.jsonl"
         batch_path.parent.mkdir(parents=True)
         batch_path.write_text("\n".join(lines) + "\n")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1492,7 +1493,7 @@ class TestSameWriterSameDaySupersession:
         )
         env = _envelope(submitter="enrichment-service")
         batch_path = self._batch_path(tmp_path, env)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1523,7 +1524,7 @@ class TestSameWriterSameDaySupersession:
         )
         env = _envelope(submitter="enrichment-service")
         batch_path = self._batch_path(tmp_path, env)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1551,7 +1552,7 @@ class TestListOps:
     def test_add_new_value_applies(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1579,7 +1580,7 @@ class TestListOps:
             "p.md",
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-b"]},
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         before = page.read_text()
         record = {
             "record": "correction",
@@ -1609,7 +1610,7 @@ class TestListOps:
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-c"]},
         )
         before = page.read_text()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1637,7 +1638,7 @@ class TestListOps:
             "p.md",
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-b"]},
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1678,7 +1679,7 @@ class TestMonotone:
                 "name: A", "name: A\nfield_sources:\n  bounced: 'user:conv-1'"
             )
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1704,7 +1705,7 @@ class TestMonotone:
         meta = {"uid": "person-a", "type": "person", "name": "A", "bounced": "2026-08-06"}
         page = _write_page(wiki, "p.md", meta)
         before = page.read_text()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1729,7 +1730,7 @@ class TestMonotone:
         result2 = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -1761,7 +1762,7 @@ class TestMonotone:
             result = process_correction_record(
                 record,
                 _envelope(submitter="delivery-monitor"),
-                index=EntityIndex(wiki),
+                index=load_entity_index(wiki),
                 knowledge_root=tmp_path,
                 registry_entities={},
                 config=self._config(),
@@ -1969,7 +1970,7 @@ class TestSensitivityRouting:
         meta = {"uid": "person-alex", "type": "person", "name": "Alex Doe"}
         page = _write_page(wiki, "p.md", meta)
         before = page.read_text()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = {
             "person-alex": {"type": "person", "handles": {"alt_emails": ["alex@example.org"]}}
         }
@@ -2013,7 +2014,7 @@ class TestSensitivityRouting:
         first = process_correction_record(
             self._record(),
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -2022,7 +2023,7 @@ class TestSensitivityRouting:
         second = process_correction_record(
             self._record(),
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -2053,7 +2054,7 @@ class TestSensitivityRouting:
         result = process_correction_record(
             self._record(),  # bounced=2026-08-06, monotone set -- applies over any prior value
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=self._config(),
@@ -2115,7 +2116,7 @@ class TestSensitivityRoutingUsageClass:
     def _setup(self, tmp_path: Path) -> tuple[EntityIndex, dict, Path]:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-alex", "type": "person", "name": "Alex Doe"})
-        return EntityIndex(wiki), {}, tmp_path / "excluded"
+        return load_entity_index(wiki), {}, tmp_path / "excluded"
 
     def test_correction_carries_a_class_agrees_with_classify_contact_value(
         self, tmp_path: Path
@@ -2326,7 +2327,7 @@ class TestSchemaEvolution:
     def test_alias_of_routes_to_existing_slot(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2342,7 +2343,7 @@ class TestSchemaEvolution:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         before = page.read_text()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2357,7 +2358,7 @@ class TestSchemaEvolution:
     def test_prose_is_recorded_as_prose(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2429,7 +2430,7 @@ class TestLedgerDenominator:
         ]
         # No trailing newline on the final line.
         batch.write_text("\n".join(lines))
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         outcome = process_batch_file(
             batch,
             _envelope(
@@ -2475,7 +2476,7 @@ class TestFallthroughHandoff:
             ),
         ]
         batch_path.write_text("\n".join(lines) + "\n")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -2666,7 +2667,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -2709,7 +2710,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -2769,7 +2770,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -2879,7 +2880,7 @@ class TestEmailKeyedApply:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=_fail_escalate,
         )
@@ -2921,7 +2922,7 @@ class TestEmailHandleRaisedReasonInHandoff:
     def test_orphan_uid_reason_is_specific_not_generic(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         config = self._config()
         # A contact record carrying a uid with NO corresponding entity page
         # -- `_resolve_email_handle`'s orphan-uid branch, a store-consistency
@@ -2963,7 +2964,7 @@ class TestEmailHandleRaisedReasonInHandoff:
         predates athenaeum#1884 still fires verbatim."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         config = _fields_config(current_title={"shape": "scalar", "writers": ["voltaire"]})
         result = process_correction_record(
             {
@@ -3049,7 +3050,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3096,7 +3097,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3118,7 +3119,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 10),
@@ -3155,7 +3156,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3166,7 +3167,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),  # 31 days later -- past the 30-day default
@@ -3200,7 +3201,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3224,7 +3225,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 7),
@@ -3267,7 +3268,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3282,7 +3283,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),
@@ -3305,7 +3306,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),
@@ -3364,7 +3365,7 @@ class TestListValueIdentityAcrossYamlAndJson:
                 "observed_at": "2026-10-30T04:06:00Z",
             },
             _envelope(submitter="enrichment-service"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -3475,7 +3476,7 @@ class TestRemoveDropsOrphanedContactFacts:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -3591,7 +3592,7 @@ class TestAttributionSeamWiring:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -3706,7 +3707,7 @@ class TestEnforceModeEscalatesASuspectValue:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3813,7 +3814,7 @@ class TestTrustGraphListRemovalFlip:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3836,7 +3837,7 @@ class TestTrustGraphListRemovalFlip:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3898,7 +3899,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3921,7 +3922,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3945,7 +3946,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -3984,7 +3985,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4030,7 +4031,7 @@ class TestTrustGraphMonotoneGuardF9:
         result = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4077,7 +4078,7 @@ class TestTrustGraphMonotoneGuardF9:
         result = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4198,7 +4199,7 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
@@ -4237,7 +4238,7 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
@@ -4290,7 +4291,7 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
@@ -4341,7 +4342,7 @@ class TestTrustGraphEvidenceKindUnknownAtSeams:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4410,7 +4411,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
                 raw_root=tmp_path / "raw",
                 wiki_root=wiki,
                 knowledge_root=tmp_path,
-                index=EntityIndex(wiki),
+                index=load_entity_index(wiki),
                 config=config,
                 escalate_one=self._noop_escalate,
             )
@@ -4464,7 +4465,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -4841,7 +4842,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -4885,7 +4886,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -4933,7 +4934,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -4966,7 +4967,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="api:govdb", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5014,7 +5015,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5068,7 +5069,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5121,7 +5122,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=EntityIndex(wiki),
+            index=load_entity_index(wiki),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),

@@ -58,7 +58,6 @@ from athenaeum.merge import (
 from athenaeum.models import (
     AutoMemoryFile,
     EntityAction,
-    EntityIndex,
     ProcessingResult,
     RawFile,
     parse_frontmatter,
@@ -71,6 +70,7 @@ from athenaeum.resolutions import (
     enact_resolution,
     propose_resolution,
 )
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier3_create, tier3_derive_actions, tier3_merge
 
 # ---------------------------------------------------------------------------
@@ -132,7 +132,7 @@ class TestTier0PassthroughSkipOnConflict:
     def test_tier0_passthrough_uid_already_in_index_skips(self, tmp_path: Path) -> None:
         wiki = _wiki_root(tmp_path)
         _person_wiki(wiki, uid="abc12345", name="Alice")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = self._make_raw_md("uid: abc12345\ntype: person\nname: Alice Different\n")
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
@@ -145,21 +145,21 @@ class TestTier0PassthroughSkipOnConflict:
         # Pre-existing file at the target filename, but with a different uid
         # so the index lookup misses; the on-disk collision still bails.
         (wiki / "newuid01-alice.md").write_text("---\nuid: oldother\n---\n")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = self._make_raw_md("uid: newuid01\ntype: person\nname: Alice\n")
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
 
     def test_tier0_passthrough_invalid_type_skips(self, tmp_path: Path) -> None:
         wiki = _wiki_root(tmp_path)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = self._make_raw_md("uid: newuid01\ntype: not-a-type\nname: Alice\n")
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
 
     def test_tier0_passthrough_missing_required_skips(self, tmp_path: Path) -> None:
         wiki = _wiki_root(tmp_path)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = self._make_raw_md("type: person\nname: Alice\n")  # no uid
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
 
@@ -168,7 +168,7 @@ class TestTier0PassthroughSkipOnConflict:
         tmp_path: Path,
     ) -> None:
         wiki = _wiki_root(tmp_path)
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = self._make_raw_md(
             "uid: newuid01\n"
             "type: person\n"
@@ -302,7 +302,7 @@ class TestTier3WriteAtomicity:
         wiki = _wiki_root(tmp_path)
         _person_wiki(wiki, uid="uid1aaaa", name="Alice", body="# Alice\n\nOriginal A.")
         _person_wiki(wiki, uid="uid2bbbb", name="Bob", body="# Bob\n\nOriginal B.")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         raw = _make_raw("source content")
 
         actions = [
@@ -1418,7 +1418,7 @@ class TestSourcePrecedenceTaxonomyChannelSplit:
         rf = RawFile(
             path=raw, source="session", timestamp="20260701T120000Z", uuid8="abcd1234"
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         result = tier0_passthrough(rf, index, wiki, ["concept"])
         assert result is not None
         # Read the written wiki page and confirm the channel-split fields

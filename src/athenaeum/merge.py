@@ -93,7 +93,6 @@ from athenaeum._lint import (
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clusters import resolve_cluster_output_path
 from athenaeum.config import (
-    load_config,
     resolve_decay_horizon_days,
     resolve_ephemeral_scopes,
     resolve_extra_intake_roots,
@@ -122,7 +121,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.storage import require_writable_paths
+from athenaeum.storage import load_config, require_writable_paths
 
 log = logging.getLogger(__name__)
 

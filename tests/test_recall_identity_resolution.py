@@ -40,7 +40,7 @@ import pytest
 from athenaeum import identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.mcp_server import recall_search
-from athenaeum.models import EntityIndex
+from athenaeum.storage import load_entity_index, loading
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -1002,7 +1002,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
         )
-        entity_index = EntityIndex(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki")
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1034,7 +1034,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, UNRECALLABLE_CONFIG)
         )
-        entity_index = EntityIndex(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki")
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1066,7 +1066,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
         )
-        entity_index = EntityIndex(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki")
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1088,7 +1088,7 @@ class TestPreparedIndexGatingParity:
         """Same query, same config: the prepared and unprepared paths must
         return identical `HandleResolution.to_dict()` payloads."""
         excluded_index = pii.ExcludedRecordIndex(pii.contacts_surface_root(corpus, EXCLUDED_CONFIG))
-        entity_index = EntityIndex(corpus / "wiki")
+        entity_index = load_entity_index(corpus / "wiki")
 
         unprepared = identity_resolution.resolve_handle_query(
             corpus, corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
@@ -1131,14 +1131,14 @@ class TestPreparedIndexCounterGuard:
             )
 
         entity_index_builds = 0
-        original_entity_init = EntityIndex.__init__
+        original_read = loading._read_page_records
 
-        def _counting_entity_init(self: EntityIndex, wiki_root: Path) -> None:
+        def _counting_read(locator: object) -> object:
             nonlocal entity_index_builds
             entity_index_builds += 1
-            original_entity_init(self, wiki_root)
+            return original_read(locator)
 
-        monkeypatch.setattr(EntityIndex, "__init__", _counting_entity_init)
+        monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
         iter_contact_records_calls = 0
         original_iter = pii.iter_contact_records
@@ -1153,7 +1153,7 @@ class TestPreparedIndexCounterGuard:
         # The one-time, process-lifetime build a caller like maecenas'
         # `default_resolver`/`default_uid_reader` closures perform once.
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
-        entity_index = EntityIndex(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki")
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # ExcludedRecordIndex is lazy
 

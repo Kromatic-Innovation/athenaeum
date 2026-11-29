@@ -39,7 +39,6 @@ from athenaeum.intake_decision import (
     StoreInfo,
     decide,
 )
-from athenaeum.models import EntityIndex
 from athenaeum.relevance_policy import RelevancePolicy
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
@@ -47,6 +46,7 @@ from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
+    load_entity_index,
     page_write_root_for_store,
     resolve_adapter_for_class,
     store_opaque_filenames,
@@ -194,4 +194,4 @@ def vault_page_exists(dest: Destination, name: str) -> bool:
     and a vault page's name never matches a lookup in the main store. ``False``
     for a destination that is not a vault.
     """
-    return dest.vault is not None and EntityIndex(dest.root).lookup(name) is not None
+    return dest.vault is not None and load_entity_index(dest.root).lookup(name) is not None

@@ -1381,7 +1381,7 @@ def list_pending_merges(
     Args:
         merges_path: Path to ``wiki/_pending_merges.md``.
         config: Resolved athenaeum config dict (as from
-            :func:`athenaeum.config.load_config`), or ``None`` to use the
+            :func:`athenaeum.storage.load_config`), or ``None`` to use the
             resolver's env/default fallback with no yaml override.
         full_body: When ``True``, skip truncation entirely and return the
             complete ``draft_merged_body`` for every item — the on-demand

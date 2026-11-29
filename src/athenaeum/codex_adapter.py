@@ -41,14 +41,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.config import (
-    load_config,
-    resolve_recall_cap_ceiling,
-    resolve_search_backend,
-)
+from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.context import build_context
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import parse_audience_index_string
+from athenaeum.storage import load_config
 
 RENDER_VERSION = "v1"
 SESSION_ID = "codex-context-refresh"

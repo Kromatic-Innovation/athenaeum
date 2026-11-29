@@ -113,8 +113,7 @@ def _git_uncommitted_targets(knowledge_root: Path, paths: list[Path]) -> list[Pa
     site. ``roots={}`` is correct: this call never touches any
     ``StoreKey``-addressed surface, only the git-argv helper.
     """
-    from athenaeum.config import load_config
-    from athenaeum.storage import open_store
+    from athenaeum.storage import load_config, open_store
 
     store = open_store(load_config(knowledge_root), knowledge_root)
     return store.uncommitted_paths(paths)
@@ -151,8 +150,8 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 
-    from athenaeum.config import load_config
     from athenaeum.provider import ProviderConfigError, build_llm_client, resolve_provider
+    from athenaeum.storage import load_config
 
     config = load_config(knowledge_root)
 

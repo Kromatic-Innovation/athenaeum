@@ -129,7 +129,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
 )
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config, resolve_cache_dir
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.memory_discovery import (
     CALLS_PER_FILE,
     CostEstimate,
@@ -138,6 +138,7 @@ from athenaeum.memory_discovery import (
     discover_project_memories,
     estimate_cost,
 )
+from athenaeum.storage import load_config
 
 if TYPE_CHECKING:
     from athenaeum.runlock import RunLock

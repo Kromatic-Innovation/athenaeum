@@ -98,7 +98,6 @@ def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_pii_restore(args: argparse.Namespace) -> int:
-    from athenaeum.config import load_config
     from athenaeum.pii import contacts_surface_root
     from athenaeum.pii_restore import (
         GIT_HISTORY_UNAVAILABLE_REASON,
@@ -107,6 +106,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         build_restore_plan,
         render_report,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     if _no_history_declared(knowledge_root, "pii-restore"):

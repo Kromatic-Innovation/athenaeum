@@ -34,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter
+from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.page_recompile import segment_page
 from athenaeum.page_recompile_apply import (
     access_widening_reason,
@@ -73,6 +73,7 @@ from athenaeum.page_recompile_undo import (
     write_undo,
 )
 from athenaeum.page_relations import read_relations
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Fixtures. The source page has FOUR units, one of which carries no citation
@@ -629,7 +630,7 @@ def _standalone_plan(wiki: Path, *, name: str, queue: bool = True) -> tuple[Reco
 
 
 def _page_by_uid(wiki: Path, uid: str) -> Path:
-    path = EntityIndex(wiki).get_by_uid(uid)
+    path = load_entity_index(wiki).get_by_uid(uid)
     assert path is not None, uid
     return path
 
@@ -757,7 +758,7 @@ class TestAC5NameResolutionConvertsToAMove:
             content_hash=page_content_hash(_BODY),
             known_uids=["target01"],
         )
-        return resolve_standalone_groups(plan, EntityIndex(wiki))
+        return resolve_standalone_groups(plan, load_entity_index(wiki))
 
     def test_a_name_hit_becomes_a_move(self, wiki: Path) -> None:
         _seed(wiki)
@@ -817,7 +818,7 @@ class TestAC5NameResolutionConvertsToAMove:
             + "\nNo uid here.\n",
             encoding="utf-8",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         entry = index.lookup("Orphan Topic")
         assert entry is not None
         # The exact trap: truthy, but not a uid.

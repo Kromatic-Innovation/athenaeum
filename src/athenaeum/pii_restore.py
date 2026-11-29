@@ -179,7 +179,7 @@ def safe_email_exact(knowledge_root: Path) -> frozenset[str]:
     """
     values: set[str] = set(SAFE_EMAIL_EXACT_DEFAULT)
     try:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
     except Exception:  # noqa: BLE001 - config is advisory; defaults still apply

@@ -142,7 +142,7 @@ def kr(tmp_path: Path) -> Path:
 
 
 def _config(kr: Path) -> dict:
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     return load_config(kr)
 

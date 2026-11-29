@@ -97,9 +97,9 @@ def test_scan_retractions_empty(tmp_path: Path) -> None:
 
 
 def test_scan_retractions_flags_and_surfaces_in_queue(tmp_path: Path) -> None:
-    from athenaeum.config import load_config
     from athenaeum.pii import append_supersession, contacts_surface_root
     from athenaeum.provenance import record_merge_provenance
+    from athenaeum.storage import load_config
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()

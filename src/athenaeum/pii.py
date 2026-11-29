@@ -197,6 +197,7 @@ from athenaeum.storage import (
     apply_to_targets,
     configured_routes,
     inside_git_repository,
+    load_entity_index,
     route_for,
     surface_read_permitted,
     surface_root_for_class,
@@ -6976,15 +6977,16 @@ class _UidPageLocator:
     def locate(self, uid: str) -> Path | None:
         if self._entity_index is not None:
             return self._entity_index.get_by_uid(uid)
-        from athenaeum.entity_index_cache import load_entity_index, page_by_uid_filename
+        from athenaeum.entity_index_cache import load_entity_index as load_cached_entity_index
+        from athenaeum.entity_index_cache import page_by_uid_filename
 
         if self._cache_dir is not None:
             fast = page_by_uid_filename(self._wiki_root, uid)
             if fast is not None:
                 return fast
-            self._entity_index = load_entity_index(self._wiki_root, self._cache_dir)
+            self._entity_index = load_cached_entity_index(self._wiki_root, self._cache_dir)
         else:
-            self._entity_index = EntityIndex(self._wiki_root)
+            self._entity_index = load_entity_index(self._wiki_root)
         return self._entity_index.get_by_uid(uid)
 
 
@@ -7092,7 +7094,7 @@ def read_identifier_facts(
             # above, and the same index `read_entities` builds once per
             # batch — never rebuilt per identifier).
             if entity_index is None:
-                entity_index = EntityIndex(wiki_root)
+                entity_index = load_entity_index(wiki_root)
             locate = entity_index.get_by_uid
         else:
             # Opted in: per-uid filename fast path first, falling back to at
@@ -7236,7 +7238,7 @@ def read_entities(
             # candidate list came back empty (a quiet week for the weekly
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
-            entity_index = EntityIndex(knowledge_root / "wiki")
+            entity_index = load_entity_index(knowledge_root / "wiki")
             contact_records = build_contact_record_uid_index(
                 excluded_surface_root(surface_class, knowledge_root, config)
             )

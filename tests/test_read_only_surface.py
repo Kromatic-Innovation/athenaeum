@@ -25,7 +25,7 @@ from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.entity_rename import RenamePreview, apply_rename
 from athenaeum.fold_target_repair import repair_dangling_fold_targets
 from athenaeum.mcp_server import entity_read, recall_search
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile
+from athenaeum.models import ProcessingResult, RawFile
 from athenaeum.pending_merges import _apply_fold_into_existing, resolve_merge
 from athenaeum.repair import repair_tag_indent
 from athenaeum.retire_pages import RetireCandidate, apply_retirement
@@ -37,6 +37,7 @@ from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
     is_read_only_path,
+    load_entity_index,
     open_store,
     require_writable_path,
     resolve_locator_surfaces,
@@ -199,7 +200,7 @@ class TestEveryWritePathRefuses:
         result = ProcessingResult(
             raw_file=RawFile(path=kb / "raw" / "r.md", source="r", timestamp="", uuid8="")
         )
-        index = EntityIndex(kb / "wiki", resolve_locator_surfaces(kb, cfg))
+        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg))
         with caplog.at_level("WARNING"):
             librarian._apply_tier3_results(
                 result,
@@ -242,7 +243,7 @@ class TestEveryWritePathRefuses:
             updated_uids=[],
             escalations=[],
             wiki_root=kb / "wiki",
-            index=EntityIndex(kb / "wiki"),
+            index=load_entity_index(kb / "wiki"),
             config=cfg,
         )
         assert not (kb / "wiki" / entity.filename).exists()
@@ -265,7 +266,7 @@ class TestEveryWritePathRefuses:
         raw = RawFile(path=raw_path, source="seed", timestamp="", uuid8="")
         result = librarian.process_one(
             raw,
-            EntityIndex(kb / "wiki", resolve_locator_surfaces(kb, cfg)),
+            load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg)),
             kb / "wiki",
             MagicMock(),
             valid_types=["recipe"],
@@ -317,7 +318,7 @@ class TestEveryWritePathRefuses:
             encoding="utf-8",
         )
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = EntityIndex(kb / "wiki", resolve_locator_surfaces(kb, cfg))
+        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg))
         out = librarian.tier0_structured_upsert(
             raw, index, kb / "wiki", ["recipe", "concept"], config=cfg
         )
@@ -626,7 +627,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             updated_uids=[],
             escalations=[],
             wiki_root=kb / "wiki",
-            index=EntityIndex(kb / "wiki"),
+            index=load_entity_index(kb / "wiki"),
             config=_config(),
         )
         assert not (kb / "recipes").exists()

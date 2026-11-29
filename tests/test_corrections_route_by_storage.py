@@ -19,7 +19,8 @@ from athenaeum.corrections import (
     run_correction_phase,
     run_trust_dryrun,
 )
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
+from athenaeum.storage import load_entity_index
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
@@ -73,7 +74,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any]) -> Any:
     return process_correction_record(
         record,
         envelope,
-        index=EntityIndex(root / "wiki"),
+        index=load_entity_index(root / "wiki"),
         knowledge_root=root,
         registry_entities=registry,
         config=cfg,
@@ -225,7 +226,7 @@ def test_run_refuses_before_any_batch_is_read(tmp_path: Path) -> None:
             raw_root=root / "raw",
             wiki_root=root / "wiki",
             knowledge_root=root,
-            index=EntityIndex(root / "wiki"),
+            index=load_entity_index(root / "wiki"),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
         )
@@ -251,7 +252,7 @@ def test_run_with_replacement_config_applies(tmp_path: Path) -> None:
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=EntityIndex(root / "wiki"),
+        index=load_entity_index(root / "wiki"),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,
     )

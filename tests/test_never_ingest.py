@@ -443,7 +443,7 @@ class TestEntityTierWiring:
 
     def test_refused_file_never_reaches_the_llm_tiers(self, tmp_path: Path) -> None:
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -456,7 +456,7 @@ class TestEntityTierWiring:
         )
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -480,7 +480,7 @@ class TestEntityTierWiring:
         never "progress pending" the way a structured-upsert refusal is).
         """
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -489,7 +489,7 @@ class TestEntityTierWiring:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -504,7 +504,7 @@ class TestEntityTierWiring:
         self, tmp_path: Path
     ) -> None:
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -514,7 +514,7 @@ class TestEntityTierWiring:
 
         process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -535,7 +535,7 @@ class TestEntityTierWiring:
         wrote ``_never_ingest_refusals.jsonl`` under the cache dir here too.
         """
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
@@ -546,7 +546,7 @@ class TestEntityTierWiring:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -568,7 +568,7 @@ class TestEntityTierWiring:
         fired.
         """
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -576,7 +576,7 @@ class TestEntityTierWiring:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -633,7 +633,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
         """
         from athenaeum.intake import discover_raw_files
         from athenaeum.librarian import process_one
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         raw_root = tmp_path / "raw"
         matching = (
@@ -650,7 +650,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
         process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             None,
             valid_types=["person", "company"],

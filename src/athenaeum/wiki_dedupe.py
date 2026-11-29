@@ -179,7 +179,6 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.config import (
-    load_config,
     resolve_comparator_enabled,
     resolve_heartbeat_interval,
     resolve_reasoning_tier_auditing_enabled,
@@ -200,7 +199,7 @@ from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.runlock import RunLock
 from athenaeum.search import embed_texts
-from athenaeum.storage import is_merge_eligible
+from athenaeum.storage import is_merge_eligible, load_config
 from athenaeum.store_boundary import locator_for, same_surface
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME, queue_coordinate_batch

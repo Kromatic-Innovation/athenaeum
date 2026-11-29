@@ -37,8 +37,9 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from athenaeum.librarian import process_one, tier0_do_not_email_mark
-from athenaeum.models import EntityIndex, RawFile, parse_frontmatter
+from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
+from athenaeum.storage import load_entity_index
 
 
 def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
@@ -185,7 +186,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com. Operator-directed opt-out.\n",
         )
-        out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -198,7 +199,7 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\nAcme raised a Series B.\n",
         )
-        assert tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_unmatched_address_declines_and_falls_through(self, tmp_path: Path) -> None:
         # No existing page for this address — this deterministic path only
@@ -211,7 +212,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email nobody@example.com.\n",
         )
-        assert tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
 
     def test_bounce_report_falls_through_untouched(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -227,7 +228,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "someone@example.com hard-bounced. Diagnostic: 550 5.1.1 user unknown.\n",
         )
-        assert tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki) is None
+        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
         assert page.read_text(encoding="utf-8") == before
 
     def test_reseed_already_marked_is_noop(self, tmp_path: Path) -> None:
@@ -248,7 +249,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com. New re-report.\n",
         )
-        out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         _, changed = out
         assert changed is False
@@ -269,7 +270,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com.\n",
         )
-        out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki, dry_run=True)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki, dry_run=True)
         assert out is not None
         assert out[1] is True
         assert page.read_text(encoding="utf-8") == before
@@ -290,7 +291,7 @@ class TestTier0DoNotEmailMarkEligibility:
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com.\n",
         )
-        tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+        tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         # No sibling contacts/excluded directory was created by this call.
         assert not (wiki.parent / "excluded").exists()
@@ -324,7 +325,7 @@ class TestUidPinning:
             "---\nuid: bbbb2222\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email fixture@example.com; Fixture Person asked to stop receiving email.\n",
         )
-        out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -360,7 +361,7 @@ class TestUidPinning:
         import logging
 
         with caplog.at_level(logging.WARNING):
-            out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+            out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert out is None
         assert addr_page.read_text(encoding="utf-8") == before
         assert any("does-not-exist" in record.message for record in caplog.records)
@@ -415,7 +416,7 @@ class TestUpdatePathFixture:
             filename="20260825T010715Z-fixture0001.md",
         )
 
-        out = tier0_do_not_email_mark(raw, EntityIndex(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -456,7 +457,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],

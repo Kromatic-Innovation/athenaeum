@@ -29,8 +29,9 @@ import pytest
 
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
 from athenaeum.librarian import process_one
-from athenaeum.models import EntityIndex, RawFile, TokenUsage
+from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import load_entity_index
 
 
 def _write_person(root: Path, *, uid: str, name: str, body: str = "Body.\n") -> Path:
@@ -93,7 +94,7 @@ class TestAC1HintNeverClaimsTheFileWhole:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw(
@@ -161,7 +162,7 @@ class TestAC5TierOneMatchedHintHasNoUnconditionalUpdate:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw("Alice Zhang shipped the new onboarding flow this week.")
@@ -213,7 +214,7 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
             body="# Alice Zhang\n\n## Notes\n\n- 2026-01-01: old note.\n",
         )
         before = page.read_text(encoding="utf-8")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw("Talked to Alice Zhang briefly in the hallway.")
@@ -244,7 +245,7 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw("Talked to Alice Zhang briefly in the hallway.")
@@ -288,7 +289,7 @@ class TestAC8HintActionFanoutCap:
         # (which tier3_derive_actions's update branch resolves the write
         # target through, via ``index.get_by_uid``) snapshots the wiki at
         # construction time.
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw(" ".join(mentions))
@@ -335,7 +336,7 @@ class TestAC9PersonHintDecisionsLedger:
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
         _write_person(wiki, uid="person2b", name="Bob Diaz")
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw(

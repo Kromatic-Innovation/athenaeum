@@ -30,7 +30,8 @@ from athenaeum.field_constraints import (
     load_field_constraints,
 )
 from athenaeum.librarian import _apply_tier3_results
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile, WikiEntity
+from athenaeum.models import ProcessingResult, RawFile, WikiEntity
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -426,7 +427,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         result = ProcessingResult(raw_file=_raw())
         entity = WikiEntity(
             uid="abc12345",
@@ -454,7 +455,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",
@@ -498,7 +499,7 @@ class TestWritePathIntegrationPopulatedSchema:
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         result = ProcessingResult(raw_file=_raw())
         entity = WikiEntity(
             uid="abc12345",
@@ -535,7 +536,7 @@ class TestWritePathIntegrationPopulatedSchema:
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",

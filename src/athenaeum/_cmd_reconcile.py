@@ -67,8 +67,8 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         2 — dry-run found files that WOULD be removed (CI/operator gate
             signal).
     """
-    from athenaeum.config import load_config
     from athenaeum.reconcile import run_reconcile
+    from athenaeum.storage import load_config
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     if not knowledge_root.is_dir():

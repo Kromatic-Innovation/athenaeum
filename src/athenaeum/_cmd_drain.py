@@ -110,8 +110,8 @@ def cmd_drain(args: argparse.Namespace) -> int:
     """Handle ``athenaeum drain`` (issue athenaeum#470). Returns a process exit code."""
     from athenaeum import drain, drain_advisor, spend
     from athenaeum._cli_shared import _acquire_or_exit
-    from athenaeum.config import load_config
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
+    from athenaeum.storage import load_config
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()

@@ -61,7 +61,6 @@ from athenaeum._cli_shared import (
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
-    load_config,
     resolve_pii_hazard_classifier_interpreter,
     resolve_pii_hazard_classifier_mode,
     resolve_pii_hazard_classifier_timeout_secs,
@@ -101,6 +100,7 @@ from athenaeum.sensitivity_lint import (
     SensitivityMappingLintResult,
     lint_sensitivity_storage_mapping,
 )
+from athenaeum.storage import load_config
 from athenaeum.storage_migrate import (
     NameEmailRenameReport,
     PiiMigrationPlan,

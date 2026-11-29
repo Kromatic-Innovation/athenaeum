@@ -132,7 +132,7 @@ def _cmd_schedule_dispatch(args: argparse.Namespace) -> int:
 
 def _cmd_install(args: argparse.Namespace) -> int:
     from athenaeum import schedule
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     config = load_config(knowledge_root)

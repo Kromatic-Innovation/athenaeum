@@ -40,11 +40,8 @@ from athenaeum.authority import (
     find_duplicates_in_wiki,
     load_authority_manifest,
 )
-from athenaeum.config import (
-    DEFAULT_KNOWLEDGE_ROOT,
-    load_config,
-    resolve_authority_manifest_path,
-)
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
+from athenaeum.storage import load_config
 
 
 def _load_manifest_or_exit(knowledge_root: Path):

@@ -209,8 +209,8 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
 
     Exit codes: 0 clean run; 1 wiki root missing.
     """
-    from athenaeum.config import load_config
     from athenaeum.page_recompile import find_recompile_candidates
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"
@@ -257,9 +257,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     """
     import json as _json
 
-    from athenaeum.config import load_config
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.provider import build_llm_client
+    from athenaeum.storage import load_config
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -338,9 +338,9 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     """
     import json as _json
 
-    from athenaeum.config import load_config
     from athenaeum.page_recompile_apply import write_apply
     from athenaeum.provider import build_llm_client
+    from athenaeum.storage import load_config
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -415,13 +415,13 @@ def _cmd_undo(args: argparse.Namespace) -> int:
     """
     import json as _json
 
-    from athenaeum.config import load_config
     from athenaeum.page_recompile_undo import (
         REASON_NO_APPLY_RECORD,
         UNDO_DIRECT,
         UNDO_QUEUED,
         write_undo,
     )
+    from athenaeum.storage import load_config
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
