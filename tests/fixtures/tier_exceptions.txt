@@ -5,72 +5,51 @@
 #
 # Each line is `importer -> target`. Under [libraries] the target is a
 # library: anthropic belongs to the provider group, fastmcp and mcp to the
-# surfaces tier, urllib.request to the seams tier.
+# surfaces tier (mcp also to cli_tool_bridge), urllib.request to the seams tier
+# (also to doctor), chromadb and onnxruntime to search only.
 #
 # Until athenaeum#3225: an edge whose target is store, storage (any
-# submodule), atomic_io, runlock or sync_lease is reported but never fails,
-# whether it is listed here or not.
+# submodule), atomic_io, runlock or sync_lease, an edge whose importer is in
+# the storage group (storage, storage.*, store, off_corpus, runlock,
+# sensitivity_routing, sync_lease, store_conformance), and a stale line in this
+# file are each reported but never fail, whether listed here or not.
 
 [upward]
-asserter_authority -> config
+answers -> corrections
+answers -> pii_attribution
+answers -> resolutions
 audit -> batch
-clusters -> search
+bounce_contract -> pii
 config -> dimensions
 config -> screening
-corrections -> pii_attribution
-corrections -> storage
-corrections -> store
-delta -> search
-entity_schema -> page_relations
-field_constraints -> store
+config -> serve_auth
 fingerprint -> search
-ingestion_gate -> push_metrics
-intake -> runlock
-intake -> storage
-off_corpus -> search
-ordinary_night_table -> librarian
-person_hints -> identity_resolution
-pii -> entity_index_cache
-pii -> storage
-pii -> store
-provenance -> store
-raise_provenance -> storage
-receipt_sealers -> store
+identity_resolution -> corrections
+outbound_pii -> pii
+page_merge -> config
+pending_merges -> audit_on_touch
+pending_merges -> comparator
+pending_merges -> contact_record_fold
+pending_merges -> decision_framing
+pending_merges -> search
+raise_messages -> corrections
+raise_projection -> verdicts
+relevance_policy -> store_access
 retire_pages -> librarian
-run_summary_log -> store
-schema_migrate -> storage
-schemas -> dimensions
 schemas -> pii
-schemas -> storage
-spend -> store
-storage -> raw_screening
-store_boundary -> storage
-store_links -> storage
-store_links -> store
-store_reviews -> store
-store_reviews -> store_rights
-structured_upsert -> storage
-transcript_receipts -> runlock
-transcript_receipts -> store
-uid_collision_lint -> storage
-verdicts -> off_corpus
-verdicts -> runlock
-verdicts -> store
-wiki_write_guard -> store
+sensitivity -> pii
+transcript_receipts -> intake
+wiki_dedupe -> decisions
 
 [seam-to-seam]
-storage -> store_rights
 
 [libraries]
 batch -> anthropic
 claim_kind -> anthropic
-cli_tool_bridge -> mcp
 comparator -> anthropic
 contradictions -> anthropic
 decay_bucket -> anthropic
 decision_answers -> anthropic
-doctor -> urllib.request
 pii_attribution -> anthropic
 resolutions -> anthropic
-serve_auth -> urllib.request
 tiers -> anthropic
