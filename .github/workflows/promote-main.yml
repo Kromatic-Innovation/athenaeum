@@ -19,7 +19,7 @@ on:
       sha:
         description: >-
           Optional exact commit SHA to promote. When set, this exact commit is
-          promoted instead of re-resolving the source-branch tip (hestia#1021).
+          promoted instead of re-resolving the source-branch tip (pinned-SHA promotion).
           Must be reachable from source_branch. When empty (the default),
           behavior is unchanged — the source-branch tip is promoted.
         required: false
@@ -183,7 +183,7 @@ jobs:
 
       - name: Mint GitHub App installation token
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
           app-id: ${{ env.KROMATIC_WORKFLOW_BOT_APP_ID }}
           private-key: ${{ env.KROMATIC_WORKFLOW_BOT_PRIVATE_KEY }}
@@ -414,10 +414,10 @@ jobs:
               existing_count=$(printf '%s' "$source_runs_json" | jq --argjson wf "$workflow_id" \
                 '[.workflow_runs[] | select(.workflow_id == $wf)] | length')
               if [ "${existing_count:-0}" -gt 0 ]; then
-                echo "An evidence run for workflow ${workflow_id} already exists at ${source_sha}; adopting it (polling) instead of dispatching a second one (cwc#2749)."
+                echo "An evidence run for workflow ${workflow_id} already exists at ${source_sha}; adopting it (polling) instead of dispatching a second one."
               else
                 if ! gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_id}/dispatches" -X POST -f "ref=${SOURCE_BRANCH}" 2>/tmp/rung3_dispatch_err.txt; then
-                  echo "::error::Failed to dispatch workflow ${workflow_id} on ${SOURCE_BRANCH} to produce evidence for ${source_sha} — the consumer's ci.yml likely lacks a 'workflow_dispatch' trigger (cwc#2749 prerequisite): $(cat /tmp/rung3_dispatch_err.txt 2>/dev/null)"
+                  echo "::error::Failed to dispatch workflow ${workflow_id} on ${SOURCE_BRANCH} to produce evidence for ${source_sha} — the consumer's ci.yml likely lacks a 'workflow_dispatch' trigger (required for evidence dispatch): $(cat /tmp/rung3_dispatch_err.txt 2>/dev/null)"
                   exit 1
                 fi
                 echo "Dispatched workflow ${workflow_id} on ${SOURCE_BRANCH} to produce fresh 'CI Required' evidence for ${source_sha}."
@@ -490,7 +490,7 @@ jobs:
           {
             echo "## Main Promotion"
             if [ "${NOTHING_TO_PROMOTE:-false}" = "true" ]; then
-              echo "- status: no-op — ${SOURCE_BRANCH} and ${TARGET_BRANCH} were already at \`${source_sha}\`. Nothing to promote (cwc#2283)."
+              echo "- status: no-op — ${SOURCE_BRANCH} and ${TARGET_BRANCH} were already at \`${source_sha}\`. Nothing to promote."
             else
               echo "- status: promoted"
             fi
