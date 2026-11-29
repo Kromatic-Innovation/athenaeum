@@ -276,3 +276,19 @@ def test_a_lane_that_owns_only_test_files_is_a_known_lane() -> None:
         {"config": "wa1-config"}, {"tests/a.py": "wx-shared", "t/u.py": "unassigned"}
     )
     assert lanes == {"wa1-config", "wx-shared"}
+
+
+def test_the_legacy_removal_branch_resolves_to_no_lane() -> None:
+    """athenaeum#3225 edits files no lane owns, so its branch is not scope-checked."""
+    check = _check_script()
+    lanes = {"wa1-config", "legacy-removal"}
+    body = "Test files assigned to `legacy-removal` in `tests/storage_wave/owners.csv`"
+    assert check.lane_for_branch("hestia/3225-enforce", lanes, issue=lambda n: ("t", body)) is None
+    assert check.lane_for_branch("wave/wa1-config", lanes) == "wa1-config"
+
+
+def test_legacy_removal_txt_is_read_for_modules_and_tests() -> None:
+    owners = _load_script("storage_wave_owners")
+    assert "store" in owners.read_legacy_modules()
+    assert "tests/test_tier_boundary.py" in owners.read_legacy_tests()
+    assert not set(owners.read_legacy_modules()) & set(owners.read_legacy_tests())

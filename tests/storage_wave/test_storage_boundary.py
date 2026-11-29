@@ -804,6 +804,11 @@ def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> No
     owners = _load_script("storage_wave_owners")
     rows = owners.read_owners()
     assert owners.UNASSIGNED not in rows.values()
+    on_disk = {path.relative_to(REPO).as_posix() for path in owners.test_files()}
+    assert set(rows) == on_disk, (
+        "owners.csv is stale; run scripts/storage_wave_owners.py "
+        f"(missing: {sorted(on_disk - set(rows))[:5]}, extra: {sorted(set(rows) - on_disk)[:5]})"
+    )
     assert not any("promptwitness" in name for name in modules())
     promptwitness_tests = [t for t in rows if Path(t).name.startswith("test_promptwitness_")]
     assert promptwitness_tests

@@ -150,7 +150,12 @@ def fetch_issue(number: int) -> tuple[str, str]:
 
 
 def lane_for_branch(branch: str, lanes: set[str], issue=fetch_issue) -> str | None:
-    """The lane *branch* belongs to, or None when it is not a wave branch."""
+    """The lane *branch* belongs to, or None when it is not a wave branch.
+
+    ``legacy-removal`` (athenaeum#3225) never resolves: that issue closes the epic and edits
+    files no lane owns (``pyproject.toml``, the tier fixtures), so it is not scope-checked.
+    """
+    lanes = lanes - {owners.LEGACY_LANE}
     lane = _one_lane(_lanes_named(branch, lanes), f"branch {branch!r}")
     if lane:
         return lane
