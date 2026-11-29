@@ -825,6 +825,20 @@ def _reset_model_rates() -> Iterator[None]:
     configure_model_rates(None)
 
 
+@pytest.fixture(autouse=True)
+def _ambient_test_caller() -> Iterator[None]:
+    """Run every test as a named test caller (athenaeum#3237).
+
+    The storage facade takes its caller from ``acting_as``; a test that does not
+    care who it is gets this one. A test that checks the no-caller path clears it
+    with ``acting_as(None)``.
+    """
+    from athenaeum.request_context import RequestContext, acting_as
+
+    with acting_as(RequestContext(principal="test", transport="test")):
+        yield
+
+
 @pytest.fixture
 def wiki_dir(tmp_path: Path) -> Path:
     """Create a minimal wiki directory with sample entity pages."""

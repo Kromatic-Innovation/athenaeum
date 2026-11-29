@@ -184,6 +184,11 @@ class StorageAdapter:
     #: repository keeps its own history while the rest of the installation has
     #: none, or the reverse. ``None`` (default) = follow the installation.
     history: str | None = None
+    #: ``backend: files | git | memory`` in config names the facade backend that
+    #: holds this location (athenaeum#3237). ``None`` (default) = ``git`` when the
+    #: location declares git history and a repository exists, else ``files``. The
+    #: legacy store (:func:`open_store`) holds files only and refuses ``memory``.
+    backend: str | None = None
 
     def resolve_root(self, knowledge_root: Path) -> Path:
         """Absolute on-disk root for this surface under *knowledge_root*."""
@@ -323,6 +328,10 @@ def _visibility_from_config(name: str, raw: Any) -> int:
 #: They cannot be shadowed by :func:`register_store_backend`.
 BUILTIN_BACKING_STORES: tuple[str, ...] = ("markdown", "wiki-markdown")
 
+#: The ``backend`` values the storage facade can build a location from
+#: (athenaeum#3237); mixed values across locations are allowed.
+FACADE_BACKENDS: tuple[str, ...] = ("files", "git", "memory")
+
 
 @dataclass(frozen=True)
 class StoreBuildSpec:
@@ -408,7 +417,13 @@ def _adapter_from_config(name: str, raw: Any) -> StorageAdapter:
         raise StorageConfigError(
             f"storage.adapters.{name} must be a mapping, got {type(raw).__name__}"
         )
-    backing_store = raw.get("backing_store")
+    backend = raw.get("backend")
+    if backend is not None and backend not in FACADE_BACKENDS:
+        raise StorageConfigError(
+            f"storage.adapters.{name}.backend must be one of {list(FACADE_BACKENDS)}, "
+            f"got {backend!r}"
+        )
+    backing_store = raw.get("backing_store", "markdown" if backend is not None else None)
     surface_root = raw.get("surface_root")
     if not isinstance(backing_store, str) or not backing_store.strip():
         raise StorageConfigError(
@@ -457,6 +472,7 @@ def _adapter_from_config(name: str, raw: Any) -> StorageAdapter:
         name=name,
         read_only=read_only,
         history=history,
+        backend=backend,
         opaque_filenames=opaque_filenames,
         sensitive=sensitive,
         sync_mode=sync_mode,
@@ -1588,6 +1604,64 @@ def location_for_class(entity_class: str | None, config: dict[str, Any] | None) 
     return resolve_adapter_for_class(entity_class, config).name
 
 
+@dataclass(frozen=True)
+class Ref:
+    """A logical reference to one stored object (athenaeum#3237).
+
+    *namespace* is a backend namespace (``pages``, ``raw``, ``queue``, ``ledgers``,
+    ``state``, ``config``, ``quarantine``); *name* the name in it. *page_type*
+    (pages only) is what :func:`route_for` routes by. *location* pins the
+    location. With a *page_type* the location must be one routing chose (a pinned
+    location never overrides routing, vault routing or a discard rule); without
+    one it is used as given, which is how ``ref_for_path`` refs (a path already
+    says where it is) and non-routed namespaces work.
+    """
+
+    namespace: str
+    name: str
+    page_type: str | None = None
+    location: str | None = None
+
+
+@dataclass(frozen=True)
+class Discard:
+    """:func:`resolve`'s answer when a ``to: []`` rule stores the value nowhere."""
+
+    rule: str
+
+
+def resolve(
+    ref: Ref, field: str | None = None, *, config: dict[str, Any] | None
+) -> list[tuple[str, Any]] | Discard:
+    """Where *ref* (or one *field* of it) is stored: ``[(location, Key)]`` or :class:`Discard`.
+
+    Pure, from today's :func:`route_for` tables. Only a page of a known page
+    type is routed; every other namespace lives in the default location. A
+    value :func:`route_for` keeps on the page (no targets, no rule) resolves to
+    the default location; a rule with several targets resolves to all of them,
+    in order.
+    """
+    from athenaeum.storage.backend import Key
+
+    key = Key(ref.namespace, ref.name)
+    routed = ref.namespace == "pages" and ref.page_type is not None
+    if not routed and field is not None and ref.location is not None:
+        raise ValueError("a field cannot be routed without a page type; drop the pinned location")
+    if not routed:
+        return [(ref.location or DEFAULT_ADAPTER_NAME, key)]
+    decision = route_for(cast(str, ref.page_type), field, config=config)
+    if decision.discarded:
+        return Discard(cast(str, decision.rule))
+    targets = decision.targets or (DEFAULT_ADAPTER_NAME,)
+    if ref.location is not None and ref.location not in targets:
+        raise ValueError(
+            f"{ref.location!r} is not where a {ref.page_type!r} page"
+            f"{' field ' + repr(field) if field else ''} is stored (routing says "
+            f"{list(targets)}); a pinned location cannot override routing"
+        )
+    return [(target, key) for target in targets]
+
+
 def surface_read_permitted(
     check: Callable[[str], bool] | None,
     surface_class: str,
@@ -1896,6 +1970,11 @@ def _store_factory_for(adapters: Mapping[str, StorageAdapter]) -> StoreFactory:
     """
     used: set[str] = set()
     for name, adapter in adapters.items():
+        if adapter.backend == "memory":
+            raise StorageConfigError(
+                f"storage adapter {name!r} uses backend 'memory', which only the storage "
+                "facade can open (athenaeum.storage.facade.open_store)"
+            )
         used.add(
             _validate_backing_store(
                 adapter.backing_store, f"storage adapter {name!r} backing_store"

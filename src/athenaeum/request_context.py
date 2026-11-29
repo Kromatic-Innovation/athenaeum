@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Who is acting: the one caller type and the ambient caller (athenaeum#3237).
+
+:class:`RequestContext` is a frozen record of the caller of one piece of work.
+Every field is optional. The storage facade takes its caller from a
+:mod:`contextvars` variable set with :func:`acting_as`, so a routine never
+passes a caller down its call chain and cannot forget to.
+
+``RequestContext.system(name)`` names a routine started by an entry point
+(``cli``, ``hook``, ``scheduled``). What a system name means is decided by the
+authorizer, not here.
+
+Layering: tier 0 foundation. Standard library only.
+"""
+
+from __future__ import annotations
+
+import contextvars
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+__all__ = [
+    "Caller",
+    "RequestContext",
+    "SYSTEM_PREFIX",
+    "acting_as",
+    "current_caller",
+]
+
+#: A system caller's ``principal`` starts with this.
+SYSTEM_PREFIX = "system:"
+
+
+@dataclass(frozen=True)
+class RequestContext:
+    """The caller of one piece of work. No field is required."""
+
+    principal: str | tuple[str, ...] | None = None
+    on_behalf_of: str | None = None
+    host_application: str | None = None
+    model: str | None = None
+    device: str | None = None
+    session: str | None = None
+    transport: str | None = None
+
+    @classmethod
+    def system(cls, name: str) -> RequestContext:
+        """A routine started by an entry point, called *name*."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("a system caller needs a non-empty name")
+        return cls(principal=f"{SYSTEM_PREFIX}{name.strip()}", transport="system")
+
+    @property
+    def system_name(self) -> str | None:
+        """The name given to :meth:`system`, or ``None`` for any other caller."""
+        principal = self.principal
+        if isinstance(principal, str) and principal.startswith(SYSTEM_PREFIX):
+            return principal[len(SYSTEM_PREFIX) :]
+        return None
+
+    def label(self) -> str:
+        """A short text for an audit line: the principal, never a value."""
+        principal = self.principal
+        if principal is None:
+            return "anonymous"
+        if isinstance(principal, tuple):
+            return "/".join(principal)
+        return principal
+
+
+#: There is no second caller type.
+Caller = RequestContext
+
+_CALLER: contextvars.ContextVar[RequestContext | None] = contextvars.ContextVar(
+    "athenaeum_caller", default=None
+)
+
+
+def current_caller() -> RequestContext | None:
+    """The caller set by the innermost :func:`acting_as`, or ``None``."""
+    return _CALLER.get()
+
+
+@contextmanager
+def acting_as(caller: RequestContext | None) -> Iterator[RequestContext | None]:
+    """Run the block as *caller* (``None`` clears the caller for the block)."""
+    token = _CALLER.set(caller)
+    try:
+        yield caller
+    finally:
+        _CALLER.reset(token)

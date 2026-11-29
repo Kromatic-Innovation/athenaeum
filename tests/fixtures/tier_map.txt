@@ -269,6 +269,7 @@ relevance_policy 2 policy
 relevance_policy_edit 6 routines
 remote_policy 0 foundation
 repair 6 routines
+request_context 0 foundation
 resolution_claims 6 routines
 resolutions 6 routines
 retention_packs 0 foundation
@@ -305,12 +306,14 @@ signal_mining 6 routines
 spend 3 provider
 status 7 orchestration
 storage 3 storage
+storage.authz 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage
 storage.backends.files 0 foundation
 storage.backends.git 3 storage
 storage.backends.memory 0 foundation
 storage.conformance 3 storage
+storage.facade 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
 storage.routing 3 storage

@@ -34,6 +34,7 @@ adapters and every ``_cmd_*.py`` module.
 
 from __future__ import annotations
 
+import functools
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -45,6 +46,7 @@ from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 from athenaeum.context import build_context
 from athenaeum.killswitch import is_disabled
 from athenaeum.models import parse_audience_index_string
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import load_config
 
 RENDER_VERSION = "v1"
@@ -140,6 +142,18 @@ def _classify(envelope: dict[str, Any], cache_dir: Path) -> str:
     return STATUS_EMPTY
 
 
+def _as_hook(fn: Callable[..., int]) -> Callable[..., int]:
+    """Run *fn* as the system caller ``hook`` (athenaeum#3237)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> int:
+        with acting_as(RequestContext.system("hook")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_as_hook
 def refresh(
     seed: str,
     *,

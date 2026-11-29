@@ -141,6 +141,18 @@ __all__ = [
     "NotFoundError",
     "Page",
     "SURFACE_LAYOUT",
+    "AccessDenied",
+    "Authorizer",
+    "Caller",
+    "DefaultAuthorizer",
+    "Discard",
+    "NoCallerError",
+    "Ref",
+    "SourceStamper",
+    "StorageFacade",
+    "acting_as",
+    "open_facade",
+    "resolve",
 ]
 
 
@@ -178,11 +190,30 @@ _BACKEND_MODULES: dict[str, str] = {
 }
 
 
+#: Names served from the facade modules (athenaeum#3237). ``open_facade`` is
+#: ``athenaeum.storage.facade.open_store``: ``open_store`` here is still the
+#: legacy one until athenaeum#3225.
+_FACADE_NAMES: dict[str, tuple[str, str]] = {
+    "AccessDenied": ("athenaeum.storage.authz", "AccessDenied"),
+    "Authorizer": ("athenaeum.storage.authz", "Authorizer"),
+    "DefaultAuthorizer": ("athenaeum.storage.authz", "DefaultAuthorizer"),
+    "SourceStamper": ("athenaeum.storage.authz", "SourceStamper"),
+    "Caller": ("athenaeum.request_context", "Caller"),
+    "acting_as": ("athenaeum.request_context", "acting_as"),
+    "NoCallerError": ("athenaeum.storage.facade", "NoCallerError"),
+    "StorageFacade": ("athenaeum.storage.facade", "StorageFacade"),
+    "open_facade": ("athenaeum.storage.facade", "open_store"),
+}
+
+
 def __getattr__(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     if name == "local":
         return importlib.import_module("athenaeum.storage.local")
+    if name in _FACADE_NAMES:
+        module, attr = _FACADE_NAMES[name]
+        return getattr(importlib.import_module(module), attr)
     if name in _BACKEND_MODULES:
         return getattr(importlib.import_module(_BACKEND_MODULES[name]), name)
     if name in _LOADING_NAMES:
