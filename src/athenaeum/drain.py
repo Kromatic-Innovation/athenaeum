@@ -217,12 +217,16 @@ def per_day_limit_warning(max_usd: float, config: dict[str, Any] | None) -> str 
 
 
 def per_day_limit_stop_note(
-    config: dict[str, Any] | None, ledger_path: Path
+    config: dict[str, Any] | None,
+    ledger_path: Path,
+    wiki_root: Path | None = None,
 ) -> str | None:
     """A sentence naming the per-day limit when it has been reached, else None.
 
     Appended to the zero-progress exit so a window that made no progress
-    because the per-day limit stopped it says so (athenaeum#3372).
+    because the per-day limit stopped it says so (athenaeum#3372). Counts
+    outstanding batch reservations the way the limit check does, so a stop
+    caused by in-flight batches is named too (athenaeum#3407).
     """
     from athenaeum.config import spend_usd_per_day_limit
 
@@ -230,14 +234,21 @@ def per_day_limit_stop_note(
         limit = spend_usd_per_day_limit(config)
         if limit.value is None:
             return None
-        today = spend.spend_today(ledger_path, config=config)["api_usd"]
+        ledger_usd = spend.spend_today(ledger_path, config=config)["api_usd"]
+        in_flight = (
+            spend.outstanding_reservation_usd(wiki_root) if wiki_root is not None else 0.0
+        )
     except Exception as exc:  # noqa: BLE001 — a hint must never break the drain
         log.debug("drain: per-day limit stop note skipped (%s): %s", type(exc).__name__, exc)
         return None
+    today = ledger_usd + in_flight
     if today < limit.value:
         return None
+    spent = f"${today:.2f} spent today"
+    if in_flight:
+        spent += f" (${ledger_usd:.2f} billed plus ${in_flight:.2f} committed in flight)"
     return (
-        f"The per-day dollar limit stopped it: ${today:.2f} spent today against "
+        f"The per-day dollar limit stopped it: {spent} against "
         f"a limit of {_per_day_limit_label(limit)}. Raise it with "
         "ATHENAEUM_SPEND_MAX_USD_PER_DAY (or spend.max_usd_per_day in "
         "athenaeum.yaml), or set it to none / null for no limit, then re-run."
@@ -388,7 +399,7 @@ def run_drain(
 
             new_backlog = backlog_fn(raw_root)
             if new_backlog >= backlog:
-                day_note = per_day_limit_stop_note(config, ledger_path)
+                day_note = per_day_limit_stop_note(config, ledger_path, wiki_root)
                 log.error(
                     "athenaeum drain: window %d made ZERO progress (backlog %d → "
                     "%d) — stopping loudly to avoid a spin. %s",

@@ -1167,12 +1167,15 @@ def check_removed_config_keys(config: dict) -> CheckResult:
 def check_spend_limits(config: dict) -> CheckResult:
     """Report the API dollar limits in force and whether each is a default (athenaeum#3372).
 
-    Always "ok": a default limit is the safe state. The detail names both limits,
+    "ok" for a default or a deliberate limit. The detail names both limits,
     marks a default as such, and says when the per-day default was skipped
-    because the spend ledger is off.
+    because the spend ledger is off. A value that is present but not a usable
+    limit (a typo such as ``1O``) is a warning naming the key and the value,
+    because it reads as "no limit" (athenaeum#3407).
     """
     from athenaeum.config import (
         format_spend_limit,
+        invalid_spend_usd_limit_values,
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
@@ -1185,7 +1188,20 @@ def check_spend_limits(config: dict) -> CheckResult:
             format_spend_limit("per-day", spend_usd_per_day_limit(config), metered=metered),
         )
     )
-    return CheckResult("spend_limits", "ok", detail)
+    bad = invalid_spend_usd_limit_values(config)
+    if not bad:
+        return CheckResult("spend_limits", "ok", detail)
+    problems = "; ".join(
+        f"spend.{key} is {value!r}, which is not a positive number, null or none, "
+        "so it sets no limit"
+        for key, value in bad
+    )
+    return CheckResult(
+        "spend_limits",
+        "warn",
+        f"{problems} | {detail}",
+        fix="set the key to a positive number of dollars, or to null for no limit",
+    )
 
 
 def check_unmarked_vault_locations(config: dict) -> CheckResult:
