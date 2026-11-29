@@ -221,7 +221,6 @@ from pathlib import Path
 from types import TracebackType
 
 from athenaeum.storage import lease as _lease_mod
-from athenaeum.storage import txn as _txn
 from athenaeum.storage.backend import LeaseHeldError as RecordHeldError
 from athenaeum.store import (
     FileLease,
@@ -702,17 +701,11 @@ class RunLock:
         The kernel lock is the authority over a record a dead (or force-broken)
         holder left, so a crashed run never waits for a TTL. Anything but a held
         record (an unwritable directory, say) leaves the run guarded by the kernel
-        lock alone, as it was before the record existed.
+        lock alone, as it was before the record existed. A ``RunLock`` does not replay
+        transaction journals: it has no routing or authorizer, so the next
+        ``store.lease`` acquisition (which does) completes them.
         """
-        from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
-
         backend = _lease_mod.backend_for_root(self.knowledge_root)
-
-        def recover(handle: _lease_mod.LeaseHandle) -> None:
-            _txn.recover(
-                backend, lambda loc: backend if loc == DEFAULT_ADAPTER_NAME else None, handle
-            )
-
         try:
             return _lease_mod.acquire(
                 backend,
@@ -722,7 +715,6 @@ class RunLock:
                 ttl=max(_lease_mod.DEFAULT_TTL_SECONDS, 10 * self.heartbeat_interval),
                 guard=guard,
                 force=force,
-                recover=recover,
             )
         except RecordHeldError:
             raise

@@ -424,10 +424,10 @@ class Transaction:
         if self._gate is not None:
             for step in steps:
                 self._gate("put" if step.kind == "put" else "delete", step.location)
-        self._precheck(steps)
-        lease = self._lease or self._acquire_lease()
+        lease = self._lease or self._acquire_lease()  # a fresh one replays orphaned journals
         owned = self._lease is None
         try:
+            self._precheck(steps)
             return self._commit_under(steps, lease)
         finally:
             if owned:

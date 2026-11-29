@@ -14,6 +14,7 @@ import textwrap
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -220,6 +221,42 @@ def test_the_runlock_shares_the_fence_with_the_run_lease(tmp_path: Path) -> None
     with RunLock(root):
         with store.lease("run") as inside:
             assert inside.fence == first + 2
+
+
+def test_a_runlock_keeps_the_shared_record_when_a_transaction_journal_is_orphaned(
+    tmp_path: Path,
+) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    home = "wiki-markdown-embedded"
+    with store.lease("run") as handle:
+        t = store.transaction(handle, on_step=crash_at("step:0"))
+        t.put(home, Key("pages", "a.md"), b"a", expect=None)
+        t.put(home, Key("pages", "b.md"), b"b", expect=None)
+        with pytest.raises(SimulatedCrash):
+            t.commit()
+    lock = RunLock(root)
+    lock.acquire()
+    scope = lease_mod.scope_for_root(root)
+    assert lease_mod.peek(scope, "run") == "runlock"  # the record is held, not dropped
+    journals = list((root / ".athenaeum" / "journal" / "txn").iterdir())
+    assert len(journals) == 1  # RunLock leaves the replay to the facade
+    with pytest.raises(LeaseHeldError):
+        _plain_lease_elsewhere(store)
+    lock.release()
+    with store.lease("run"):  # completes the orphaned transaction
+        assert sorted(x.meta.key.name for x in store.list("pages")) == ["a.md", "b.md"]
+
+
+def _plain_lease_elsewhere(store: Any) -> None:
+    """A plain lease asked as another process would: not joined, so it meets the record."""
+    home = store._journal_home()
+    lease_mod.acquire(
+        home.backend,
+        "run",
+        scope="another-process",
+        holder="lease:other-host:1:feedface",
+    )
 
 
 _RUNLOCK_CHILD = textwrap.dedent(
