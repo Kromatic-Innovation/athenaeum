@@ -5,21 +5,37 @@
 ``python scripts/storage_wave_check.py <lane>`` exits non-zero when the branch
 differs from ``origin/develop`` in any file other than:
 
-* a ``src/athenaeum/<module>.py`` named in ``tests/storage_wave/done/<lane>.txt``;
+* a ``src/athenaeum/<module>.py`` named in ``tests/storage_wave/done/<lane>.txt``
+  that ``tests/storage_wave/module_lanes.csv`` assigns to the lane;
 * a test file ``tests/storage_wave/owners.csv`` assigns to the lane;
 * the done file itself.
+
+A done file that names a module ``module_lanes.csv`` gives to another lane, or
+to no lane, grants nothing and fails the check (athenaeum#3481): a lane cannot
+widen its own scope by listing a module.
 
 Test files assigned to the ``unassigned`` pseudo-lane (they import no module a
 wave issue claims) belong to no lane: a lane that touches one fails with a
 message telling it to ask the orchestrator.
 
 "The branch" is the merge base of ``origin/develop`` and ``HEAD`` against the
-working tree, plus untracked files, so uncommitted work is checked too.
+working tree, plus untracked files, so uncommitted work is checked too. Renames
+count as a deletion of the old name and an addition of the new one, so moving a
+file out of the lane's scope is caught.
+
+``python scripts/storage_wave_check.py --resolve-lane <branch>`` prints the lane
+a branch belongs to, or nothing when it is not a wave branch; CI runs the check
+for every pull request whose branch resolves to a lane. A branch belongs to a
+lane when its name contains the lane id (``wave/wa1-config``), or when it starts
+``<prefix>/<issue number>`` and that issue's body says "assigned to
+`<lane>`" or its title names exactly one lane.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -40,14 +56,27 @@ def read_done(lane: str, done_dir: Path = DONE_DIR) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
+def foreign_done_modules(
+    lane: str, done_modules: list[str], module_lanes: dict[str, str]
+) -> list[tuple[str, str | None]]:
+    """``(module, owning lane or None)`` for each done module that is not *lane*'s."""
+    return [
+        (name, module_lanes.get(name)) for name in done_modules if module_lanes.get(name) != lane
+    ]
+
+
 def allowed_files(
     lane: str,
     done_modules: list[str],
     module_paths: dict[str, Path],
     owner_rows: dict[str, str],
+    module_lanes: dict[str, str],
 ) -> set[str]:
     allowed = {f"tests/storage_wave/done/{lane}.txt"}
+    foreign = {name for name, _owner in foreign_done_modules(lane, done_modules, module_lanes)}
     for name in done_modules:
+        if name in foreign:
+            continue
         if name in module_paths:
             allowed.add(str(module_paths[name].relative_to(REPO)))
         else:
@@ -65,30 +94,102 @@ def unassigned_files(changed: list[str], owner_rows: dict[str, str]) -> list[str
     return sorted(f for f in changed if owner_rows.get(f) == owners.UNASSIGNED)
 
 
-def _git(*args: str) -> list[str]:
+def _git(*args: str, repo: Path = REPO) -> list[str]:
     out = subprocess.run(
-        ["git", *args], cwd=REPO, capture_output=True, text=True, check=True
+        ["git", *args], cwd=repo, capture_output=True, text=True, check=True
     ).stdout
     return [line for line in out.splitlines() if line]
 
 
-def changed_files() -> list[str]:
-    base = _git("merge-base", "origin/develop", "HEAD")[0]
+def changed_files(repo: Path = REPO, base_ref: str = "origin/develop") -> list[str]:
+    """Paths that differ from the merge base; a rename reports both names."""
+    base = _git("merge-base", base_ref, "HEAD", repo=repo)[0]
     return sorted(
-        set(_git("diff", "--name-only", base)) | set(_git("ls-files", "-o", "--exclude-standard"))
+        set(_git("diff", "--name-only", "--no-renames", base, repo=repo))
+        | set(_git("ls-files", "-o", "--exclude-standard", repo=repo))
     )
+
+
+_BRANCH_ISSUE = re.compile(r"^[^/]+/(\d+)(?:-|$)")
+_ASSIGNED = re.compile(r"assigned to `([^`]+)`")
+
+
+class AmbiguousLane(ValueError):
+    """A branch or issue names more than one lane."""
+
+
+def _lanes_named(text: str, lanes: set[str]) -> list[str]:
+    return sorted(
+        lane
+        for lane in lanes
+        if re.search(rf"(?<![A-Za-z0-9]){re.escape(lane)}(?![A-Za-z0-9])", text)
+    )
+
+
+def _one_lane(found: list[str], where: str) -> str | None:
+    if len(found) > 1:
+        raise AmbiguousLane(f"{where} names more than one lane: {', '.join(found)}")
+    return found[0] if found else None
+
+
+def fetch_issue(number: int) -> tuple[str, str]:
+    """``(title, body)`` of an issue in this repository, read with ``gh``."""
+    out = subprocess.run(
+        ["gh", "issue", "view", str(number), "-R", owners.EPIC_REPO, "--json", "title,body"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    data = json.loads(out)
+    return data["title"], data["body"]
+
+
+def lane_for_branch(branch: str, lanes: set[str], issue=fetch_issue) -> str | None:
+    """The lane *branch* belongs to, or None when it is not a wave branch."""
+    lane = _one_lane(_lanes_named(branch, lanes), f"branch {branch!r}")
+    if lane:
+        return lane
+    match = _BRANCH_ISSUE.match(branch)
+    if not match:
+        return None
+    title, body = issue(int(match.group(1)))
+    assigned = sorted({name for name in _ASSIGNED.findall(body) if name in lanes})
+    lane = _one_lane(assigned, f"issue {match.group(1)} body")
+    return lane or _one_lane(_lanes_named(title, lanes), f"issue {match.group(1)} title")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("lane", help="lane name, e.g. wa1-config")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("lane", nargs="?", help="lane name, e.g. wa1-config")
+    group.add_argument(
+        "--resolve-lane",
+        metavar="BRANCH",
+        help="print the lane BRANCH belongs to (nothing if none) and exit",
+    )
     args = parser.parse_args(argv)
-    lanes = set(owners.read_module_lanes().values())
+    module_lanes = owners.read_module_lanes()
+    lanes = set(module_lanes.values())
+    if args.resolve_lane is not None:
+        try:
+            print(lane_for_branch(args.resolve_lane, lanes) or "")
+        except (AmbiguousLane, subprocess.CalledProcessError) as exc:
+            print(f"cannot resolve the lane of {args.resolve_lane!r}: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.lane not in lanes:
         print(f"unknown lane {args.lane!r}; known: {', '.join(sorted(lanes))}", file=sys.stderr)
         return 2
+    done = read_done(args.lane)
+    foreign = foreign_done_modules(args.lane, done, module_lanes)
+    for name, owner in foreign:
+        print(
+            f"done/{args.lane}.txt lists {name}, which module_lanes.csv assigns to "
+            f"{owner or 'no lane'}",
+            file=sys.stderr,
+        )
     allowed = allowed_files(
-        args.lane, read_done(args.lane), owners.all_modules(), owners.read_owners()
+        args.lane, done, owners.all_modules(), owners.read_owners(), module_lanes
     )
     changed = changed_files()
     unassigned = unassigned_files(changed, owners.read_owners())
@@ -100,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     bad = [p for p in offending_files(changed, allowed) if p not in unassigned]
     for path in bad:
         print(f"outside lane {args.lane}: {path}", file=sys.stderr)
-    return 1 if bad or unassigned else 0
+    return 1 if bad or unassigned or foreign else 0
 
 
 if __name__ == "__main__":

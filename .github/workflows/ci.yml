@@ -539,6 +539,46 @@ jobs:
           echo "::error file=$file::$file adds a line. Fix the import, or add the layering-exception label to the pull request."
           exit 1
 
+  # athenaeum#3481 — storage-wave lane scope. A wave lane (storage epic
+  # athenaeum#3221) may change only its own modules and tests; until this job
+  # existed, `scripts/storage_wave_check.py <lane>` ran only if the lane chose
+  # to run it. The first step resolves the lane from the branch name (a lane id
+  # in the name, or a `<prefix>/<issue number>` branch whose issue names its
+  # lane); a branch that resolves to no lane is not a wave branch and the check
+  # step is skipped. `issues: read` lets `gh` read that issue. Full history so
+  # `git merge-base origin/develop HEAD` resolves. Stdlib only, no install.
+  storage-wave-scope:
+    name: Storage wave lane scope
+    needs: [check_duplicate]
+    if: needs.check_duplicate.outputs.skip != 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Resolve the wave lane from the branch
+        id: lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -eu
+          lane=$(python3 scripts/storage_wave_check.py --resolve-lane "$HEAD_REF")
+          if [ -z "$lane" ]; then
+            echo "$HEAD_REF is not a storage-wave branch; nothing to check."
+          else
+            echo "$HEAD_REF belongs to lane $lane."
+          fi
+          echo "lane=$lane" >> "$GITHUB_OUTPUT"
+      - name: Check the lane touched only what it owns
+        if: steps.lane.outputs.lane != ''
+        env:
+          LANE: ${{ steps.lane.outputs.lane }}
+        run: python3 scripts/storage_wave_check.py "$LANE"
+
   # athenaeum#2297 — prove the documented uv install path actually clears the
   # "pip silently resolves backwards on an old interpreter" trap that
   # README.md and docs/guides/install.md warn about, on exactly the
@@ -702,7 +742,7 @@ jobs:
   # not-yet-tested PR head).
   ci-required:
     name: CI Required
-    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity]
+    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-wave-scope]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -715,8 +755,9 @@ jobs:
           PUBLIC_SAFE_LINT_RESULT: ${{ needs.public-safe-lint.result }}
           CLEAN_VENV_RESULT: ${{ needs.clean-venv.result }}
           PIN_PARITY_RESULT: ${{ needs.pin-parity.result }}
+          STORAGE_WAVE_SCOPE_RESULT: ${{ needs.storage-wave-scope.result }}
         run: |
-          echo "check_duplicate=$DUP_RESULT test=$TEST_RESULT coverage=$COVERAGE_RESULT types=$TYPES_RESULT public-safe-lint=$PUBLIC_SAFE_LINT_RESULT clean-venv=$CLEAN_VENV_RESULT pin-parity=$PIN_PARITY_RESULT"
+          echo "check_duplicate=$DUP_RESULT test=$TEST_RESULT coverage=$COVERAGE_RESULT types=$TYPES_RESULT public-safe-lint=$PUBLIC_SAFE_LINT_RESULT clean-venv=$CLEAN_VENV_RESULT pin-parity=$PIN_PARITY_RESULT storage-wave-scope=$STORAGE_WAVE_SCOPE_RESULT"
           # The duplicate detector must itself have succeeded; otherwise we
           # cannot trust its skip decision and must fail closed.
           if [ "$DUP_RESULT" != "success" ]; then
@@ -735,7 +776,7 @@ jobs:
           # `skipped`  → check_duplicate verified this push's tree was already
           #              tested green on the PR head; nothing new to prove.
           # anything else (failure/cancelled) → fail the gate.
-          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT"; do
+          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT" "storage-wave-scope:$STORAGE_WAVE_SCOPE_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in
