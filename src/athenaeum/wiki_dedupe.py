@@ -289,6 +289,8 @@ _CHUNK_CHARS = 900
 #: Lives in the resolved cache dir beside the other index caches (never in the
 #: knowledge repo). Bump :data:`_EMBED_CACHE_SCHEMA` to invalidate every entry
 #: when the pooling or storage format changes.
+#: The cache's behaviours are pinned by
+#: ``tests/test_incremental_compile_cost_3399.py::TestWikiEmbeddingCache``.
 WIKI_EMBED_CACHE_NAME = "wiki-dedupe-embeddings.sqlite"
 _EMBED_CACHE_SCHEMA = "v1"
 
