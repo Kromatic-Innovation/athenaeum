@@ -2,10 +2,11 @@
 
 ``resolve_storage_routes`` is the resolver's input (athenaeum#3173 deleted the
 two resolvers for ``storage.excluded_fields`` and ``storage.excluded_read_mapping``,
-which must not come back). Any module other than ``storage.py`` that calls it
-has reintroduced a second reader of "where is this field stored"; it must go
-through ``storage.route_for`` (or the resolver's own ``configured_*`` accessors
-that ``pii`` uses for its field policy) instead. ``config.py`` defines it and
+which must not come back). Any module other than the resolver
+(``storage/routing.py``) that calls it has reintroduced a second reader of
+"where is this field stored"; it must go through ``storage.route_for`` (or the
+resolver's own ``configured_*`` accessors that ``pii`` uses for its field policy)
+instead. ``config.py`` defines it and
 never calls it.
 """
 
@@ -42,10 +43,12 @@ def _called_names(tree: ast.AST) -> set[str]:
 
 
 def test_config_resolvers_are_called_only_from_the_resolver() -> None:
-    src = Path(storage.__file__).parent
+    storage_dir = Path(storage.__file__).parent
+    src = storage_dir.parent
+    resolver = storage_dir / "routing.py"
     offenders = []
     for path in sorted(src.rglob("*.py")):
-        if path.name == "storage.py":
+        if path == resolver:
             continue
         called = _called_names(ast.parse(path.read_text(encoding="utf-8")))
         hit = sorted(called & RESOLVER_FUNCS)

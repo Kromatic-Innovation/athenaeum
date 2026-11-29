@@ -8411,7 +8411,7 @@ _Supersedes six untagged, unpublished patch bumps (0.18.2–0.18.7) that never s
   resolves to a *storage surface* whose backing store AND corpus policy
   (embedded / recallable / merge-eligible) are a configuration choice,
   changeable later — not a hardcoded path.
-  - New internal module [`athenaeum/storage.py`](src/athenaeum/storage.py):
+  - New internal module [`athenaeum/storage.py`](src/athenaeum/storage/routing.py):
     `CorpusPolicy`, `StorageAdapter`, a built-in registry, `register_adapter`
     (the in-process extension point), `resolve_adapter_for_class`, and the
     consumer/writer helpers (`is_embedded` / `is_recallable` /

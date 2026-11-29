@@ -13,7 +13,7 @@ than by review alone:
   library — this module must not have weakened that invariant to serve as
   ``FilesystemStore.put``'s implementation.
 * The ``athenaeum.store`` <-> ``athenaeum.storage`` edge is ONE-DIRECTIONAL
-  (``storage.py`` imports ``store.py``, never the reverse — see
+  (the storage resolver imports ``store.py``, never the reverse — see
   ``athenaeum.store``'s module docstring for why the design note's own
   stated module split for ``resolve_store_for_class`` had to be adjusted:
   the reverse edge is exactly what
@@ -35,6 +35,9 @@ from pathlib import Path
 import pytest
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
+# The resolver's source, found through the package so no path names a file that
+# moved (the package ``__init__`` holds no code; ``routing`` holds the resolver).
+_STORAGE_ROUTING = Path(importlib.import_module("athenaeum.storage").__file__).parent / "routing.py"
 
 # Modules athenaeum.store may import from, beyond the standard library.
 _ALLOWED_ATHENAEUM_IMPORTS = {"athenaeum.atomic_io", "athenaeum.clock", "athenaeum.models"}
@@ -106,18 +109,18 @@ def test_atomic_io_still_stdlib_only() -> None:
 def test_store_never_imports_storage_not_even_deferred() -> None:
     """``athenaeum.store`` must have NO edge to ``athenaeum.storage`` — top-level
     or function-local. This is the load-bearing half of the one-directional
-    shape: it is what lets ``storage.py`` safely import ``store.py``."""
+    shape: it is what lets the storage resolver safely import ``store.py``."""
     imports = _all_imports(_SRC / "store.py")
     assert "athenaeum.storage" not in imports
 
 
 def test_storage_imports_store_at_module_level() -> None:
-    """The other half: ``storage.py`` DOES import ``store.py``, at module
+    """The other half: the storage resolver DOES import ``store.py``, at module
     level (real, not deferred) — this is what makes ``resolve_store_for_class``
-    a genuine function in ``storage.py`` rather than a call-time-deferred
+    a genuine function in the storage resolver rather than a call-time-deferred
     wrapper (which the repo's import-graph guard would treat identically to
     a module-level import anyway)."""
-    tree = ast.parse((_SRC / "storage.py").read_text(encoding="utf-8"))
+    tree = ast.parse(_STORAGE_ROUTING.read_text(encoding="utf-8"))
     top_level_imports: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module == "athenaeum.store":
@@ -131,7 +134,7 @@ def test_store_and_storage_form_no_scc() -> None:
     ``tests/test_import_graph_acyclic.py``'s internals) — belt-and-suspenders
     for the specific edge this slice adds."""
     store_imports = _all_imports(_SRC / "store.py") & {"athenaeum.store", "athenaeum.storage"}
-    storage_imports = _all_imports(_SRC / "storage.py") & {"athenaeum.store", "athenaeum.storage"}
+    storage_imports = _all_imports(_STORAGE_ROUTING) & {"athenaeum.store", "athenaeum.storage"}
     # A 2-node cycle exists iff each imports the other.
     cycle = "athenaeum.storage" in store_imports and "athenaeum.store" in storage_imports
     assert not cycle, "athenaeum.store <-> athenaeum.storage form a 2-node import cycle"
@@ -150,6 +153,8 @@ def test_store_and_storage_modules_import_cleanly(monkeypatch: pytest.MonkeyPatc
         # the import below also rebinds the attribute on the package; undo both
         monkeypatch.setattr(athenaeum, name.split(".")[1], sys.modules[name], raising=False)
         monkeypatch.delitem(sys.modules, name, raising=False)
+    # the package resolves its names from ``routing``; re-import that fresh too
+    monkeypatch.delitem(sys.modules, "athenaeum.storage.routing", raising=False)
     store_module = importlib.import_module("athenaeum.store")
     storage_module = importlib.import_module("athenaeum.storage")
     assert hasattr(store_module, "FilesystemStore")

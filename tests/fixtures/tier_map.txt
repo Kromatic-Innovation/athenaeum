@@ -305,6 +305,7 @@ signal_mining 6 routines
 spend 3 provider
 status 7 orchestration
 storage 3 storage
+storage.routing 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
 storage_status 7 orchestration

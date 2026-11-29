@@ -61,9 +61,13 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 # such a call: ``storage`` and ``raw_screening`` resolve ``pii`` and
 # ``sensitivity_routing`` by name at call time, and ``librarian`` resolves
 # ``raise_retract`` the same way. Shrink-only: delete or narrow an entry when its
-# cycle shrinks; never add one.
+# cycle shrinks; never add one. ``storage.routing`` is the old ``storage`` module
+# moved into the package (athenaeum#3232), so the first cycle names both nodes;
+# no import edge was added.
 ALLOWED_SCCS: list[frozenset[str]] = [
-    frozenset({"pii", "raw_screening", "sensitivity", "sensitivity_routing", "storage"}),
+    frozenset(
+        {"pii", "raw_screening", "sensitivity", "sensitivity_routing", "storage", "storage.routing"}
+    ),
     frozenset({"librarian", "raise_retract", "retire_pages"}),
 ]
 

@@ -65,6 +65,7 @@ PINNED_IMPORTS: dict[str, frozenset[str]] = {
             "athenaeum.pii",
             "athenaeum.search",
             "athenaeum.storage",
+            "athenaeum.storage.routing",
             "athenaeum.store",
         }
     ),
