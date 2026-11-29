@@ -318,6 +318,7 @@ storage.lease 3 storage
 storage.ledger_text 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
+storage.registry 3 storage
 storage.routing 3 storage
 storage.screen 3 storage
 storage.txn 3 storage
