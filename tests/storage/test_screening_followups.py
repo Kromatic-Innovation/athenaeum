@@ -534,3 +534,45 @@ def test_the_mapping_branches_are_exercised() -> None:
     cfg = {"storage": {"adapters": {"archive": OFF_ADAPTER}, "mapping": {"old": "archive"}}}
     assert screen_mod.whole_page_types(cfg) == frozenset({"old"})
     assert raw_screening.whole_page_types(cfg) == frozenset({"old"})
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"ts": "t", "stage": {PRIVATE: 1}},  # nested key, undeclared field
+        {PRIVATE: "v", "ts": "t"},  # top-level key
+        {"ts": "t", "excerpt": {PRIVATE: "v"}},  # nested key, declared field
+        {"ts": "t", "excerpt": [{"a": {PRIVATE: 1}}]},  # deeper, inside a list
+    ],
+)
+@pytest.mark.parametrize("ledger", ["_drops.jsonl", "_page_recompiles.jsonl"])  # the 2nd is ``*``
+def test_a_private_value_in_a_ledger_key_is_refused(
+    tmp_path: Path, owner: Any, ledger: str, record: dict[str, Any]
+) -> None:
+    store = facade(tmp_path, config(), classifier=SentinelClassifier())
+    with pytest.raises(ScreeningError) as err:
+        store.ledgers.append(ledger, json.dumps(record).encode() + b"\n")
+    assert PRIVATE not in str(err.value)
+    assert store.ledgers.stat(ledger) is None
+
+
+def test_a_racing_raw_append_conflicts_and_the_racers_bytes_stay(
+    tmp_path: Path, owner: Any
+) -> None:
+    from athenaeum.storage.backend import ConflictError
+
+    store = facade(tmp_path, config(), classifier=SentinelClassifier())
+    store.raw.append("sessions/log.md", b"- first\n")
+    backend = store._locations["wiki-markdown-embedded"].backend
+    real_read = backend.read
+
+    def racing_read(key: Any, *args: Any, **kwargs: Any) -> bytes:
+        data = real_read(key, *args, **kwargs)
+        backend.read = real_read  # type: ignore[method-assign]
+        store.raw.append("sessions/log.md", b"- racer\n")  # lands between read and put
+        return data
+
+    backend.read = racing_read  # type: ignore[method-assign]
+    with pytest.raises(ConflictError):
+        store.raw.append("sessions/log.md", b"- loser\n")
+    assert store.raw.read("sessions/log.md") == b"- first\n- racer\n"

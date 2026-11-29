@@ -548,6 +548,15 @@ def _string_leaves(value: Any, path: list[str | int]) -> list[tuple[list[str | i
     return []
 
 
+def _dict_keys(value: Any) -> list[str]:
+    """Every key of every dict nested in *value* (a key is text too, and is stored)."""
+    if isinstance(value, list):
+        return [k for item in value for k in _dict_keys(item)]
+    if isinstance(value, dict):
+        return [str(k) for k in value] + [k for item in value.values() for k in _dict_keys(item)]
+    return []
+
+
 def _replace_at(root: Any, path: list[str | int], new: str) -> None:
     for step in path[:-1]:
         root = root[step]
@@ -574,8 +583,10 @@ def screen_ledger(
     ledger's writer declared no free text there. Every vault the row set will write is
     passed to *authorize* before the first record is stored. A row that needs no
     change is kept byte for byte; a changed one is re-serialised as
-    :class:`athenaeum.storage.local.Ledger` does. With no *classifier* the text is
-    returned unchanged.
+    :class:`athenaeum.storage.local.Ledger` does. A private value in a *key* (top level or
+    nested, in a declared field or not) is refused too: a key cannot be swapped for a
+    pointer without changing the row's shape. With no *classifier* the text is
+    returned unchanged. A value split across two strings of one row is not detected.
     """
     if classifier is None:
         return text
@@ -594,6 +605,16 @@ def screen_ledger(
         if not isinstance(row, dict):
             raise ScreeningError(f"ledgers:{name} line {number + 1} is not a JSON object")
         rows[number] = row
+        # A key is stored as it is and cannot be replaced by a pointer without changing the
+        # row's shape, so a private value in any key, declared field or not, refuses.
+        for key_text in [*map(str, row), *(k for v in row.values() for k in _dict_keys(v))]:
+            found = classifier.classify(key_text, page_type=None, source=None)
+            if found:
+                classes = sorted({span.cls for span in found})
+                raise ScreeningError(
+                    f"ledgers:{name} line {number + 1}: a key holds a value of class {classes}; "
+                    "a key cannot be screened (athenaeum.storage.ledger_text)"
+                )
         for key, value in row.items():
             free = every or key in declared
             for path, leaf in _string_leaves(value, [key]):
