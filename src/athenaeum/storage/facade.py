@@ -23,8 +23,10 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -41,6 +43,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
+from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
     AccessDenied,
@@ -55,6 +58,7 @@ from athenaeum.storage.backend import (
     ANY,
     Backend,
     Capabilities,
+    ConflictError,
     Key,
     LeaseHeldError,
     Meta,
@@ -66,7 +70,7 @@ from athenaeum.storage.backends.files import (
     FilesBackend,
     NamespaceLayout,
 )
-from athenaeum.storage.backends.git import GitBackend
+from athenaeum.storage.backends.git import _RAW_HOLDS, GitBackend, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
@@ -79,9 +83,13 @@ from athenaeum.storage.routing import (
     note_discard,
     resolve,
 )
+from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
 
 __all__ = [
     "AccessDenied",
+    "AdoptionReport",
+    "Classifier",
+    "ScreeningError",
     "Authorizer",
     "Caller",
     "CapabilityError",
@@ -170,6 +178,15 @@ class _Location:
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
     if adapter.backend is not None:
         return adapter.backend
+    if (
+        adapter.purgeable
+        and not adapter.corpus_policy.in_corpus
+        and adapter.history != "git"
+        and not (root / ".git").exists()
+    ):
+        # An erasure surface (off-corpus, a vault) is not given a repository of its
+        # own by ``create``: history would defeat the erasure (athenaeum#3239).
+        return "files"
     if history == "git" and ((root / ".git").exists() or create):
         return "git"
     return "files"
@@ -212,6 +229,7 @@ def open_store(
     require_caller: bool | None = None,
     cache_dir: Path | str | None = None,
     vault_read_allowed: VaultReadCheck | None = None,
+    classifier: Classifier | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -221,7 +239,10 @@ def open_store(
     a machine-local kind inside it. *authorizer* defaults to
     :class:`~athenaeum.storage.authz.DefaultAuthorizer` over today's checks
     (*vault_read_allowed* is its per-caller vault read predicate,
-    ``(caller, location) -> bool``).
+    ``(caller, location) -> bool``). *classifier* finds the spans of free text a
+    rule acts on before a raw, queue, quarantine or page object is written; it
+    defaults to :class:`athenaeum.sensitivity_routing.SensitivityClassifier` over
+    *config* when value routing is on (athenaeum#3239).
     """
     from athenaeum.config import resolve_storage_history
 
@@ -239,7 +260,11 @@ def open_store(
             local.register_store_location(location.root)
     if authorizer is None:
         authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
-    return StorageFacade(
+    if classifier is None and _screen.routing_enabled(config):
+        classifier = importlib.import_module("athenaeum.sensitivity_routing").SensitivityClassifier(
+            config
+        )
+    store = StorageFacade(
         config=config,
         knowledge_root=root,
         locations=locations,
@@ -247,7 +272,13 @@ def open_store(
         stamper=stamper if stamper is not None else NoStamper(),
         require_caller=require_caller,
         cache_dir=cache_dir,
+        classifier=classifier,
     )
+    if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
+        # Whole-directory commits made behind the facade's back (the legacy store, a
+        # restore) honour the same hold; a hold the legacy store registered is kept.
+        set_raw_hold(root, store._screening.hold())
+    return store
 
 
 class Space:
@@ -352,6 +383,99 @@ class QueueSpace(Space):
         return self._facade._write("answer", self.ref(name, location=location), data, expect, None)
 
 
+class RawSpace(Space):
+    """The raw helper: dropped files are unadopted until :meth:`adopt` screens them."""
+
+    def adopt(self, name: str | None = None) -> AdoptionReport:
+        """Screen the unadopted raw file *name* (or every one) in place; see the facade."""
+        return self._facade._adopt_raw(name)
+
+    def unadopted(self) -> list[str]:
+        """Names of the raw files neither screened nor adopted, sorted (read-only)."""
+        facade = self._facade
+        facade._gate(facade._caller(), "list", [DEFAULT_ADAPTER_NAME])
+        return [key.name for key in facade._unadopted_raw(DEFAULT_ADAPTER_NAME)]
+
+
+class VaultSpace:
+    """The vault read join: a pointer's ``(class, record id)`` back to its value.
+
+    Every read passes the authorizer for the vault location (which audits a
+    sensitive one) before the backend is touched. A refusal, an unknown class or
+    record, a record that is not what the pointer named: all answer ``None``
+    alike, so a failure cannot be used to probe the vault.
+    """
+
+    def __init__(self, facade: StorageFacade) -> None:
+        self._facade = facade
+
+    def locations(self, sensitivity_class: str) -> tuple[str, ...]:
+        """The locations *sensitivity_class* is stored in, primary first."""
+        return _screen.vault_read_targets(sensitivity_class, self._facade._config)
+
+    def read(
+        self,
+        sensitivity_class: str,
+        record_id: str,
+        *,
+        authorized: Callable[[str], bool] | None = None,
+    ) -> str | None:
+        """The value of one record, or ``None``.
+
+        *authorized* is the class-level ``read_policy`` check (``class -> bool``)
+        the caller owns; it runs before any location is asked.
+        """
+        facade = self._facade
+        if not isinstance(record_id, str) or not isinstance(sensitivity_class, str):
+            return None
+        record_id, sensitivity_class = record_id.strip(), sensitivity_class.strip()
+        if not _screen.RECORD_ID_RE.match(record_id) or not _screen.CLASS_RE.match(
+            sensitivity_class
+        ):
+            return None
+        if authorized is not None and not authorized(sensitivity_class):
+            return None
+        targets = self.locations(sensitivity_class)
+        if not targets or targets[0] not in facade._locations:
+            return None
+        location = targets[0]
+        caller = facade._caller()
+        try:
+            facade._gate(caller, "read", [location])
+        except AccessDenied:
+            return None
+        try:
+            raw = facade._locations[location].backend.read(
+                _screen.vault_record_key(sensitivity_class, record_id)
+            )
+            from athenaeum.models import parse_frontmatter
+
+            meta, body = parse_frontmatter(raw.decode("utf-8"))
+        except (OSError, KeyError, ValueError, UnicodeDecodeError):
+            return None
+        if not meta.get(_screen.SENSITIVITY_ROUTED_FLAG):
+            return None
+        if str(meta.get("sensitivity_class", "")).strip() != sensitivity_class:
+            return None
+        return _screen.value_from_vault_body(body)
+
+    def resolve(self, text: str, *, authorized: Callable[[str], bool] | None = None) -> str:
+        """Replace each resolvable pointer in *text* with its value; leave the rest."""
+
+        def sub(match: re.Match[str]) -> str:
+            value = self.read(match.group(1), match.group(2), authorized=authorized)
+            return match.group(0) if value is None else value
+
+        return _screen._POINTER_RE.sub(sub, text)
+
+
+#: Namespaces whose objects are screened on the way in, and those whose
+#: frontmatter fields a ``storage.routes`` rule routes (a page's own fields are
+#: routed when it is resolved).
+_SCREENED_NAMESPACES = frozenset({"raw", "quarantine", "queue", "pages"})
+_FIELD_NAMESPACES = frozenset({"raw", "quarantine"})
+
+
 class StorageFacade:
     """The one door to stored data. Build it with :func:`open_store`."""
 
@@ -365,8 +489,12 @@ class StorageFacade:
         stamper: SourceStamper,
         require_caller: bool | None,
         cache_dir: Path | str | None,
+        classifier: Classifier | None = None,
     ) -> None:
         self._config = config
+        self._classifier = classifier
+        self._rules = _screen.rules_configured(config)
+        self._screening = RawScreening(config, knowledge_root, cache_dir=cache_dir)
         self._knowledge_root = knowledge_root
         self._locations = dict(locations)
         self._authorizer = authorizer
@@ -377,12 +505,13 @@ class StorageFacade:
         self._invalidators: list[Callable[[Ref], None]] = []
         self._legacy: Any = None
         self.pages = Space(self, "pages")
-        self.raw = Space(self, "raw")
+        self.raw = RawSpace(self, "raw")
         self.queue = QueueSpace(self, "queue")
         self.ledgers = Space(self, "ledgers")
         self.state = Space(self, "state")
         self.config = Space(self, "config")
         self.quarantine = Space(self, "quarantine")
+        self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
         self._tokens = sorted(
             ((loc.root, loc.name) for loc in self._locations.values() if loc.root is not None),
@@ -566,16 +695,254 @@ class StorageFacade:
     def _write(
         self, op: str, ref: Ref, data: bytes, expect: str | None | object, field: str | None
     ) -> dict[str, str]:
-        plan = self._plan(op, ref, field)
-        if plan is None:
+        """Resolve, authorize, screen, stamp, write -- in that order.
+
+        Every location the call will touch (the object's and each vault a span
+        routes to) is authorized before any backend is called. Vault records
+        are written before the screened bytes; the stamper sees only the
+        screened bytes, once; a value with no vault is replaced in memory and
+        reaches no backend.
+        """
+        caller = self._caller()
+        targets = self._resolve(ref, field)
+        if isinstance(targets, Discard):
+            if op in ("put", "append", "answer"):
+                note_discard(targets.rule)
             return {}
-        caller, targets = plan
+        job = self._screen_job(ref, data, [loc for loc, _ in targets])
+        self._gate(caller, op, [loc for loc, _ in targets])
+        if job is not None:
+            self._gate(caller, "put", list(job.vault_locations))
+            data = job.apply(self._store_vault_record).encode("utf-8")
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
-        return {
+        written = {
             location: self._locations[location].backend.put(key, data, expect=expect)
             for location, key in targets
         }
+        if ref.namespace == "raw" and op == "put":
+            self._mark_adopted(ref, [loc for loc, _ in targets], data)
+        return written
+
+    def _screen_job(
+        self, ref: Ref, data: bytes, locations: Sequence[str]
+    ) -> _screen.ScreenJob | None:
+        """What screening *data* would do, or ``None`` when no rule applies. Pure."""
+        namespace = ref.namespace
+        if namespace not in _SCREENED_NAMESPACES:
+            return None
+        if namespace == "pages" and any(
+            self._locations[loc].adapter.corpus_policy.in_corpus is False for loc in locations
+        ):
+            return None  # a page already routed to a vault is the vault's own content
+        fields = namespace in _FIELD_NAMESPACES
+        if self._classifier is None and not (fields and self._rules):
+            return None
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ScreeningError(
+                f"{namespace}:{ref.name} is not UTF-8 text, so it cannot be screened"
+            ) from exc
+        return _screen.build_job(
+            text,
+            config=self._config,
+            classifier=self._classifier,
+            adapters={name: loc.adapter for name, loc in self._locations.items()},
+            locations=frozenset(self._locations),
+            raw_ref=f"raw:raw/{ref.name}" if namespace == "raw" else f"{namespace}:{ref.name}",
+            page_type=ref.page_type,
+            source=ref.name.split("/", 1)[0] if namespace == "raw" and "/" in ref.name else None,
+            fields=fields,
+        )
+
+    def _store_vault_record(
+        self,
+        targets: tuple[str, ...],
+        sensitivity_class: str,
+        base_id: str,
+        value: str,
+        source_ref: str,
+    ) -> str:
+        """Write one record to every target (idempotent) and return its id.
+
+        The id is derived from the raw reference, class and span; when an
+        existing record under it holds a different value, the next
+        deterministic id is used, so a retry of the same text converges.
+        """
+        if not _screen.CLASS_RE.match(sensitivity_class):
+            raise ScreeningError(f"{source_ref}: {sensitivity_class!r} is not a class name")
+        try:
+            primary = self._locations[targets[0]].backend
+            for probe in range(_screen._MAX_ID_PROBES):
+                record_id = _screen.next_record_id(base_id, probe)
+                try:
+                    existing = primary.read(_screen.vault_record_key(sensitivity_class, record_id))
+                except NotFoundError:
+                    break
+                from athenaeum.models import parse_frontmatter
+
+                if (
+                    _screen.value_from_vault_body(
+                        parse_frontmatter(existing.decode("utf-8"))[1]
+                    )
+                    == value
+                ):
+                    break
+            else:
+                raise ScreeningError(f"{source_ref}: no free vault record id -- failing closed")
+            rendered = _screen.render_vault_record(
+                record_id=record_id,
+                sensitivity_class=sensitivity_class,
+                source_ref=source_ref,
+                value=value,
+            ).encode("utf-8")
+            key = _screen.vault_record_key(sensitivity_class, record_id)
+            for name in targets:
+                self._locations[name].backend.put(key, rendered, expect=ANY)
+        except ScreeningError:
+            raise
+        except Exception as exc:
+            raise ScreeningError(
+                f"{source_ref}: failed to write class {sensitivity_class!r} to its vault "
+                f"({type(exc).__name__}) -- failing closed"
+            ) from exc
+        return record_id
+
+    # -- unscreened raw: the hold, adoption -------------------------------------------
+
+    def _is_unadopted(self, key: Key, ledger: dict[str, dict[str, str]]) -> bool:
+        if key.namespace != "raw" or not self._screening.in_scope(key.name):
+            return False
+        if f"raw/{key.name}" not in ledger:
+            return True
+        try:
+            data: bytes | None = self._locations[DEFAULT_ADAPTER_NAME].backend.read(key)
+        except (NotFoundError, OSError):
+            data = None
+        return self._screening.is_unadopted(key.name, data, ledger)
+
+    def _unadopted_raw(self, location: str) -> list[Key]:
+        """The raw objects of *location* neither screened nor adopted (none with no hold)."""
+        if not self._screening.active or location != DEFAULT_ADAPTER_NAME:
+            return []
+        ledger = self._screening.load()
+        backend = self._locations[location].backend
+        keys = [m.key for m in _backend.list_all(backend, "raw", "")]
+        return [key for key in keys if self._is_unadopted(key, ledger)]
+
+    def _with_held(
+        self,
+        location: str,
+        held: Sequence[Key],
+        position: int,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Add the held raw paths to a call's ``exclude`` (positional at *position*, or keyword)."""
+        backend = self._locations[location].backend
+        rels = {str(backend.rel_path(key)) for key in held}  # type: ignore[attr-defined]
+        if len(args) > position:
+            args = (*args[:position], {*args[position], *rels}, *args[position + 1 :])
+        else:
+            kwargs = {**kwargs, "exclude": {*kwargs.get("exclude", ()), *rels}}
+        return args, kwargs
+
+    def _mark_adopted(self, ref: Ref, locations: Sequence[str], data: bytes) -> None:
+        if (
+            self._screening.active
+            and DEFAULT_ADAPTER_NAME in locations
+            and self._screening.in_scope(ref.name)
+        ):
+            self._screening.mark(ref.name, RawScreening.sha(data))
+
+    def _adopt_raw(self, name: str | None) -> AdoptionReport:
+        """Screen unadopted raw files in place, by compare-and-swap, and record them.
+
+        For each file not yet screened: read it with its version, screen it (vault
+        records first), call the stamper once with the ambient context, replace
+        the bytes only if the version is unchanged, and mark the bytes written.
+        A file rewritten meanwhile, one over the size limit, one that is not
+        UTF-8 or cannot be screened without being processed stays unadopted and
+        is named in the report. Nothing here puts a value in the report or a log.
+        """
+        caller = self._caller()
+        home = DEFAULT_ADAPTER_NAME
+        self._gate(caller, "read", [home])
+        self._gate(caller, "put", [home])
+        report = AdoptionReport()
+        screening = self._screening
+        backend = self._locations[home].backend
+        names = (
+            [name]
+            if name is not None
+            else sorted(m.key.name for m in _backend.list_all(backend, "raw", ""))
+        )
+        ledger = screening.load()
+        adapters = {n: loc.adapter for n, loc in self._locations.items()}
+        for item in names:
+            if not screening.in_scope(item):
+                continue
+            key = Key("raw", item)
+            try:
+                meta = backend.stat(key)
+                if meta is None:
+                    continue
+                data = backend.read(key)
+            except NotFoundError:
+                continue
+            entry = ledger.get(f"raw/{item}")
+            if entry is not None and entry.get("sha") == RawScreening.sha(data):
+                report.already.append(item)
+                continue
+            if screening.max_bytes and len(data) > screening.max_bytes:
+                report.failed.append(item)
+                continue
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                report.failed.append(item)
+                continue
+            from athenaeum.models import parse_frontmatter
+
+            if _screen.needs_processing(parse_frontmatter(text)[0], screening.whole):
+                report.needs_processing.append(item)
+                continue
+            ref = Ref("raw", item, None, home)
+            try:
+                job = _screen.build_job(
+                    text,
+                    config=self._config,
+                    classifier=self._classifier,
+                    adapters=adapters,
+                    locations=frozenset(self._locations),
+                    raw_ref=f"raw:raw/{item}",
+                    source=item.split("/", 1)[0] if "/" in item else None,
+                    fields=True,
+                )
+                screened = text
+                if job is not None:
+                    self._gate(caller, "put", list(job.vault_locations))
+                    screened = job.apply(self._store_vault_record)
+                out = self._stamper.stamp(caller, ref, screened.encode("utf-8"))
+                if out != data:
+                    backend.put(key, out, expect=meta.version)
+                else:
+                    current = backend.stat(key)
+                    if current is None or current.version != meta.version:
+                        raise ConflictError("rewritten while being screened")
+            except (ScreeningError, ConflictError, NotFoundError, OSError) as exc:
+                _log.warning("raw adoption: %s stays unadopted (%s)", item, type(exc).__name__)
+                report.failed.append(item)
+                continue
+            ledger[f"raw/{item}"] = {"sha": RawScreening.sha(out), "state": _screen.STATE_SCREENED}
+            report.adopted.append(item)
+        if name is None:
+            present = set(names)
+            for rel in [r for r in ledger if r.startswith("raw/") and r[4:] not in present]:
+                del ledger[rel]
+        screening.save(ledger)
+        return report
 
     def append(self, ref: Ref, data: bytes) -> None:
         plan = self._plan("append", ref, None)
@@ -612,8 +979,12 @@ class StorageFacade:
         ]
         readable = self._gate(caller, "list", candidates, drop_denied=True)
         out: list[Listed] = []
+        hide = namespace == "raw" and self._screening.active
+        ledger = self._screening.load() if hide else {}
         for name in readable:
             metas = _backend.list_all(self._locations[name].backend, namespace, prefix)
+            if hide and name == DEFAULT_ADAPTER_NAME:
+                metas = [m for m in metas if not self._is_unadopted(m.key, ledger)]
             out.extend(Listed(name, meta) for meta in metas)
         return out
 
@@ -966,6 +1337,15 @@ class _HistoryAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "history")
+            held = self._facade._unadopted_raw(self._location)
+            if held and name == "commit":
+                keys, rest = (args[0], args[1:]) if args else (kwargs.pop("keys"), ())
+                kept = [k for k in keys if k not in set(held)]
+                if not kept:
+                    return inner.head()  # nothing but held raw files was named
+                args = (kept, *rest)
+            elif held and name in ("snapshot", "restore"):
+                args, kwargs = self._facade._with_held(self._location, held, 1, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)
 
         return call
@@ -992,6 +1372,9 @@ class _SyncAccess:
             caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "sync")
+            held = self._facade._unadopted_raw(self._location)
+            if held and name == "push":
+                args, kwargs = self._facade._with_held(self._location, held, 0, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)
 
         return call

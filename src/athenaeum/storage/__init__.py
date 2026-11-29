@@ -154,6 +154,10 @@ __all__ = [
     "acting_as",
     "open_facade",
     "resolve",
+    "AdoptionReport",
+    "Classifier",
+    "ScreeningError",
+    "Span",
 ]
 
 
@@ -205,6 +209,10 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "StorageFacade": ("athenaeum.storage.facade", "StorageFacade"),
     "open_facade": ("athenaeum.storage.facade", "open_store"),
     "quarantined_journals": ("athenaeum.storage.txn", "quarantined_journals"),
+    "AdoptionReport": ("athenaeum.storage.screen", "AdoptionReport"),
+    "Classifier": ("athenaeum.storage.screen", "Classifier"),
+    "ScreeningError": ("athenaeum.storage.screen", "ScreeningError"),
+    "Span": ("athenaeum.storage.screen", "Span"),
 }
 
 

@@ -103,6 +103,7 @@ def test_kinds_resolve_to_todays_cache_paths(cache):
         erasure,
         librarian,
         push_metrics,
+        raw_screening,
         search,
         wiki_dedupe,
     )
@@ -117,6 +118,7 @@ def test_kinds_resolve_to_todays_cache_paths(cache):
         "wiki_dedupe_embeddings": cache / wiki_dedupe.WIKI_EMBED_CACHE_NAME,
         "wiki_vectors": cache / search._VECTOR_DIR,
         "contact_index": cache / contact_index_cache.CACHE_SUBDIR,
+        "raw_screened": cache / raw_screening.LEDGER_DIRNAME,
     }
     for name, path in expected.items():
         assert local._locate(local.kind(name), cache) == path, name
