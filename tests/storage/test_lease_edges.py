@@ -304,7 +304,7 @@ def test_a_waiting_runlock_names_the_plain_lease_holder_and_leaves_the_lockfile_
     assert caught.value.holder.get("host") == "other-host"
     assert str(os.getpid()) not in str(caught.value)  # not the waiter itself
     lockfile = root / ".athenaeum.lock"
-    assert not lockfile.exists() or lockfile.read_text() == ""  # the waiter wrote nothing
+    assert "pid:" not in lockfile.read_text()  # the waiter's own metadata was put back
     holder.release()
     with RunLock(root):  # and a real acquisition still publishes its metadata
         assert f"pid: {os.getpid()}" in lockfile.read_text()
@@ -386,3 +386,260 @@ def test_an_object_already_at_the_new_location_is_never_overwritten(tmp_path: Pa
     lease_mod.backend_for_root(root)
     assert (target / legacy_txn.name).read_bytes() == b"newer"
     assert not legacy_txn.exists()
+
+
+# -- review follow-ups: fail-closed migration, erase, fence, run lock ----------------------
+
+
+def _journal_names(directory: Path) -> set[str]:
+    return (
+        {p.name for p in (directory / "txn").iterdir()} if (directory / "txn").is_dir() else set()
+    )
+
+
+def _orphan_two_journals(root: Path, secret: bytes) -> object:
+    """Two orphaned journals under the pre-git location; one writes *secret*. Returns the
+    pages backend the steps target."""
+    backend = lease_mod.backend_for_root(root)
+    handle = lease_mod.acquire(backend, "txn", scope=f"pre-{root}", renew=False)
+    for name, data in (("a-ok", b"harmless"), ("b-secret", secret)):
+        step = txn.Step(
+            kind="put", location="pages", key=Key("wiki", f"{name}.md"), expect=None, data=data
+        )
+        handle.fenced_put(
+            backend,
+            Key(lease_mod.JOURNAL, f"{txn.JOURNAL_PREFIX}{name}"),
+            txn._encode(name, handle, [step]),
+            expect=None,
+        )
+    handle.release()
+    return MemoryBackend()
+
+
+def test_a_partial_move_fails_closed_and_an_erase_cannot_be_undone_by_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    pages = _orphan_two_journals(root, b"SECRET-PII")
+    resolver = lambda location, op="put": pages  # noqa: E731
+    _git_init(root)
+    real = lease_mod.shutil.copy2
+
+    def flaky(src, dst, *a, **k):  # type: ignore[no-untyped-def]
+        if "b-secret" in str(src):
+            raise FileNotFoundError(src)  # what a racing process used to see
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(lease_mod.shutil, "copy2", flaky)
+    with pytest.raises(lease_mod.JournalTransitionRefused):  # no half-moved backend is returned
+        lease_mod.backend_for_root(root)
+    monkeypatch.setattr(lease_mod.shutil, "copy2", real)
+    # Belt and braces: an erase that can only see the git directory still scrubs what is left.
+    git_view = lease_mod.backend_for_git_dir(root / ".git")
+    handle = lease_mod.acquire(git_view, "txn", scope="erase", renew=False)
+    with txn.write_barrier():
+        scrubbed = txn.scrub_journals(
+            git_view,
+            handle,
+            match=lambda step: step.key.name == "b-secret.md",
+            markers=[b"SECRET"],
+        )
+    handle.release()
+    assert scrubbed == ("b-secret",)
+    backend = lease_mod.backend_for_root(root)  # the move completes
+    after = lease_mod.acquire(backend, "txn", scope="after", renew=False)
+    txn.recover(backend, resolver, after)
+    after.release()
+    with pytest.raises(Exception):  # NotFoundError: the erased page never came back
+        pages.read(Key("wiki", "b-secret.md"))
+    assert pages.read(Key("wiki", "a-ok.md")) == b"harmless"
+
+
+def test_a_scrub_also_deletes_migration_staging_copies(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    _git_init(root)
+    staging = root / ".git" / "athenaeum" / "migrating"
+    staging.mkdir(parents=True)
+    (staging / "123-abc").write_bytes(b"SECRET copy of a journal")
+    backend = lease_mod.backend_for_root(root)
+    handle = lease_mod.acquire(backend, "txn", scope="erase", renew=False)
+    with txn.write_barrier():
+        txn.scrub_journals(backend, handle, match=lambda step: False, markers=[b"SECRET"])
+    handle.release()
+    assert list(staging.iterdir()) == []
+
+
+def test_the_next_move_clears_staging_leftovers(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    _orphan_two_journals(root, b"x")
+    _git_init(root)
+    staging = root / ".git" / "athenaeum" / "migrating"
+    staging.mkdir(parents=True)
+    (staging / "999-dead").write_bytes(b"left by a killed mover")
+    lease_mod.backend_for_root(root)
+    assert list(staging.iterdir()) == []
+    assert _journal_names(root / ".git" / "athenaeum" / "journal") == {"a-ok", "b-secret"}
+
+
+def test_the_move_fsyncs_the_copy_and_the_directory_before_the_source_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    _orphan_two_journals(root, b"x")
+    _git_init(root)
+    synced: list[Path] = []
+    real = lease_mod._fsync_path
+    monkeypatch.setattr(lease_mod, "_fsync_path", lambda p: (synced.append(Path(p)), real(p))[1])
+    lease_mod.backend_for_root(root)
+    kinds = {p.is_dir() for p in synced}
+    assert kinds == {True, False}  # a file (the staged copy) and a directory
+
+
+_MIGRATE_CHILD = """
+import sys
+from athenaeum.storage import lease
+try:
+    lease.backend_for_root(sys.argv[1])
+except Exception as exc:
+    print("error", type(exc).__name__, exc)
+    sys.exit(1)
+"""
+
+
+def test_concurrent_processes_move_the_journal_once_and_lose_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    backend = lease_mod.backend_for_root(root)
+    handle = lease_mod.acquire(backend, "txn", scope="pre", renew=False)
+    for i in range(40):
+        handle.fenced_put(
+            backend,
+            Key(lease_mod.JOURNAL, f"{txn.JOURNAL_PREFIX}t{i:03d}"),
+            os.urandom(2000),
+            expect=None,
+        )
+    handle.release()
+    before = {p.name: p.read_bytes() for p in (_legacy_dir(root) / "txn").iterdir()}
+    _git_init(root)
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", _MIGRATE_CHILD, str(root)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(6)
+    ]
+    outputs = [(c.communicate(timeout=120)[0], c.returncode) for c in children]
+    assert all(code == 0 for _, code in outputs), outputs
+    target = root / ".git" / "athenaeum" / "journal" / "txn"
+    assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+    assert not _legacy_dir(root).exists()
+
+
+def test_the_fence_never_decreases_across_the_move(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    backend = lease_mod.backend_for_root(root)
+    for _ in range(5):
+        lease_mod.acquire(backend, "run", scope="runs", renew=False).release()
+    legacy_fence = lease_mod.acquire(backend, "run", scope="runs", renew=False)
+    fence = legacy_fence.fence
+    legacy_fence.release()
+    _git_init(root)
+    # A lower fence already at the new location that is still held blocks the move.
+    git_side = lease_mod.backend_for_git_dir(root / ".git")
+    live = lease_mod.acquire(git_side, "run", scope="other", renew=False)
+    assert live.fence < fence
+    with pytest.raises(lease_mod.JournalTransitionRefused):
+        lease_mod.backend_for_root(root)
+    live.release()  # now it is expired, and the higher legacy fence replaces it
+    moved = lease_mod.backend_for_root(root)
+    after = lease_mod.acquire(moved, "run", scope="after", renew=False)
+    assert after.fence > fence
+    after.release()
+
+
+def test_a_run_lock_refused_by_an_unfinished_move_says_so_instead_of_a_traceback(
+    tmp_path: Path,
+) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    held = store.lease("run")  # still held under the old location
+    _git_init(root)
+    with pytest.raises(LockHeld, match="became a git repository"):
+        RunLock(root).acquire()
+    held.release()
+
+
+class _JournalAlreadyGone(MemoryBackend):
+    def delete(self, key: Key, *, expect: object = ANY) -> bool:
+        if key.namespace == "journal" and key.name.startswith(txn.JOURNAL_PREFIX):
+            from athenaeum.storage.backend import NotFoundError
+
+            raise NotFoundError(str(key))
+        return super().delete(key, expect=expect)
+
+
+def test_a_journal_already_gone_when_the_commit_drops_it_is_a_success() -> None:
+    env = Env("memory", _JournalAlreadyGone(), MemoryBackend(), scope="gone")
+    versions = seed(env)
+    t = env.transaction(env.take())
+    stage(t, versions)
+    assert t.commit().skipped == 0
+
+
+_STALE_HOLDER_CHILD = """
+import sys, time
+from pathlib import Path
+from athenaeum.storage import lease as L
+original = L.backend_for_root
+def slow(root):
+    Path(sys.argv[2]).write_text("in the slow part")
+    time.sleep(2.5)
+    return original(root)
+L.backend_for_root = slow
+from athenaeum.runlock import RunLock
+lock = RunLock(Path(sys.argv[1]))
+lock.acquire()
+print("held", flush=True)
+sys.stdin.read()
+lock.release()
+"""
+
+
+def test_a_claim_in_progress_is_never_broken_on_the_previous_holders_stale_heartbeat(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    old = "2026-01-01T00:00:00+00:00"
+    (root / ".athenaeum.lock").write_text(
+        f"pid: {sleeper.pid}\ntimestamp: {old}\nhost: {socket.gethostname()}\nheartbeat: {old}\n"
+    )
+    marker = tmp_path / "marker"
+    child = subprocess.Popen(
+        [sys.executable, "-c", _STALE_HOLDER_CHILD, str(root), str(marker)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.exists()  # the child holds the kernel lock and is taking the record
+        contender = RunLock(root, break_stale_after=21600)
+        with pytest.raises(LockHeld):  # no auto-break on the stale metadata of the last run
+            contender.acquire()
+    finally:
+        assert child.stdin is not None
+        child.stdin.close()
+        child.wait(timeout=30)
+        sleeper.kill()

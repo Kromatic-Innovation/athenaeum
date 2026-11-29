@@ -421,6 +421,18 @@ def _age_str(iso_ts: str | None) -> str:
 #: originally defined, so patching ``runlock.<name>`` still intercepts it.
 
 
+class JournalTransitionHeld(LockHeld):
+    """The run lock was not taken because the root's journal could not be moved into its
+    new git directory yet (athenaeum#3452); the message says why and what to do."""
+
+    def __init__(self, lockfile: Path, reason: str) -> None:
+        self.reason = reason
+        super().__init__(lockfile, None)
+
+    def _render(self) -> str:
+        return self.reason
+
+
 class RunLock:
     """Advisory single-machine run lock over ``<knowledge_root>/.athenaeum.lock``.
 
@@ -543,10 +555,7 @@ class RunLock:
             return self
 
         def _attempt(*, force: bool) -> FileLease | None:
-            # The lockfile metadata names the holder in a ``LockHeld``: it is written
-            # only once the run record is ours too, so a poll that finds the record held
-            # (by a plain ``store.lease("run")``) leaves it alone (athenaeum#3452).
-            lease = FileLease(self.lockfile, force=force, defer_metadata=True)
+            lease = FileLease(self.lockfile, force=force)
             try:
                 lease.__enter__()
             except LeaseHeldError:
@@ -557,14 +566,22 @@ class RunLock:
             except RecordHeldError as exc:
                 # A plain ``store.lease("run")`` holds the record: the kernel lock is
                 # free but the run lease is not, so this is contention like any other.
+                # The claim wrote our own pid and a fresh heartbeat while we held the
+                # kernel lock (so no contender broke us on the previous holder's stale
+                # one); the earlier content goes back, never ours (athenaeum#3452).
                 self._record_holder = exc.holder
+                lease.restore_metadata()
                 lease.__exit__(None, None, None)
                 return None
+            except _lease_mod.JournalTransitionRefused as exc:
+                lease.restore_metadata()
+                lease.__exit__(None, None, None)
+                raise JournalTransitionHeld(self.lockfile, str(exc)) from exc
             except BaseException:
+                lease.restore_metadata()
                 lease.__exit__(None, None, None)
                 raise
             self._record_holder = None
-            lease.publish_metadata()
             return lease
 
         lease = _attempt(force=False)
@@ -730,7 +747,10 @@ class RunLock:
         kind = _lease_mod.peek(scope, "run")
         if kind is None or kind == "runlock":
             return False
-        backend = _lease_mod.backend_for_root(self.knowledge_root)
+        try:
+            backend = _lease_mod.backend_for_root(self.knowledge_root)
+        except _lease_mod.JournalTransitionRefused as exc:
+            raise JournalTransitionHeld(self.lockfile, str(exc)) from exc
         try:
             self._joined = _lease_mod.acquire(backend, "run", scope=scope, kind="runlock")
         except RecordHeldError:

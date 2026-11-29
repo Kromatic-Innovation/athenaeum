@@ -702,14 +702,12 @@ class FileLease:
     reaching into a private attribute.
     """
 
-    def __init__(
-        self, lockfile: Path, *, force: bool = False, defer_metadata: bool = False
-    ) -> None:
+    def __init__(self, lockfile: Path, *, force: bool = False) -> None:
         self._lockfile = lockfile
         self._force = force
-        self._defer_metadata = defer_metadata
         self._fd: int | None = None
         self._acquired_at: str | None = None
+        self._prior: bytes | None = None
 
     @property
     def fd(self) -> int | None:
@@ -740,22 +738,30 @@ class FileLease:
         fd = lease_open_fd(self._lockfile)
         if lease_try_flock(fd) and lease_holds_current_inode(fd, self._lockfile):
             self._fd = fd
-            if not self._defer_metadata:
-                self._acquired_at = lease_write_metadata(fd)
+            self._prior = os.pread(fd, 65536, 0)
+            self._acquired_at = lease_write_metadata(fd)
             return True
         os.close(fd)
         return False
 
-    def publish_metadata(self) -> None:
-        """Write this holder's diagnostics (``defer_metadata`` callers, once they own the lock).
+    def restore_metadata(self) -> None:
+        """Put back the metadata this claim found (a caller that took the kernel lock but
+        then could not take the rest, so it never became the holder).
 
-        A caller that needs more than the kernel lock to hold (``RunLock`` also takes the
-        shared run record) defers this until it has everything, so a waiter that then finds
-        the record held never overwrites the metadata :class:`LockHeld` reports. A no-op once
-        written or when not held.
+        The claim wrote this process's own pid and a fresh heartbeat straight away, so a
+        contender never reads the previous holder's stale heartbeat while this lock is
+        held. The old content goes back in one write, padded with blank lines to the
+        current size rather than truncated (:func:`lease_refresh_heartbeat` explains why a
+        reader must never see a shorter file mid-write).
         """
-        if self._fd is not None and self._acquired_at is None:
-            self._acquired_at = lease_write_metadata(self._fd)
+        fd, prior = self._fd, self._prior
+        if fd is None or prior is None:
+            return
+        size = os.fstat(fd).st_size
+        data = prior + b"\n" * max(0, size - len(prior))
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, data)
+        os.fsync(fd)
 
     def heartbeat(self) -> None:
         """Refresh the lockfile's ``heartbeat`` line. No-op when not held."""

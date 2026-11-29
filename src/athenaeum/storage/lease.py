@@ -70,7 +70,8 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -98,13 +99,20 @@ __all__ = [
     "acquire",
     "backend_for_git_dir",
     "backend_for_root",
+    "discard_migration_staging",
     "lease_key",
+    "legacy_journal_backend",
     "local_identity",
     "owner_still_holds",
     "peek",
     "scope_for_root",
     "with_journal",
 ]
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: the thread lock alone serializes
+    fcntl = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
 
@@ -173,26 +181,94 @@ class JournalTransitionRefused(_b.BackendError):
 
 
 _ADOPT_LOCK = threading.Lock()
+_MIGRATION_LOCK_FILE = "migrate.lock"
+_STAGING_DIRECTORY = "migrating"
+
+
+def _fsync_path(path: Path) -> None:
+    """fsync a file or a directory (the latter so a new directory entry is durable)."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _move_without_clobbering(source: Path, dest: Path, staging: Path) -> None:
     """Move *source* to *dest* unless *dest* exists (it then stays and *source* is dropped).
 
-    Copied to *staging* first and linked into place, so a reader listing the journal never
-    sees a half-written object, and two processes moving the same file cannot both win.
+    Copied to *staging*, fsynced, linked into place and the directory fsynced before the
+    source goes, so a reader listing the journal never sees a half-written object and a
+    power loss never leaves a zero-length destination with the source already gone.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging.mkdir(parents=True, exist_ok=True)
     temp = staging / f"{os.getpid()}-{uuid.uuid4().hex}"
     try:
         shutil.copy2(source, temp)
+        _fsync_path(temp)
         try:
             os.link(temp, dest)
         except FileExistsError:
             pass
+        _fsync_path(dest.parent)
     finally:
         temp.unlink(missing_ok=True)
     source.unlink(missing_ok=True)
+
+
+@contextmanager
+def _migration_lock(git: Path) -> Iterator[None]:
+    """Serialize the journal move across threads *and* processes (a flock in the git dir)."""
+    with _ADOPT_LOCK:
+        directory = git / "athenaeum"
+        directory.mkdir(parents=True, exist_ok=True)
+        fd = os.open(directory / _MIGRATION_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing drops the flock
+
+
+def _clear_staging(git: Path) -> None:
+    """Delete migration leftovers. Every staged file is a copy of one still in the old
+    location (the source goes only after the copy is linked), so none is ever needed, and
+    one must not outlive an erase."""
+    staging = git / "athenaeum" / _STAGING_DIRECTORY
+    if staging.is_dir():
+        for leftover in staging.iterdir():
+            leftover.unlink(missing_ok=True)
+
+
+def _git_root_of(home: Backend) -> Path | None:
+    """The ``.git`` directory a :func:`backend_for_root` backend is rooted at, else ``None``."""
+    root = getattr(home, "root", None)
+    if not isinstance(root, (str, Path)) or Path(root).name != ".git":
+        return None
+    return Path(root)
+
+
+def legacy_journal_backend(home: Backend) -> Backend | None:
+    """The pre-``git init`` journal location of the repository *home* lives in, while it
+    still holds objects (a move that has not finished); ``None`` otherwise. Erase scrubs it
+    too, so an unfinished move can never bring an erased value back."""
+    root = _git_root_of(home)
+    if root is None:
+        return None
+    legacy = root.parent / _FILES_JOURNAL_DIRECTORY
+    if not legacy.is_dir() or not any(p.is_file() for p in legacy.rglob("*")):
+        return None
+    return FilesBackend(root.parent, {JOURNAL: NamespaceLayout(_FILES_JOURNAL_DIRECTORY)})
+
+
+def discard_migration_staging(home: Backend) -> None:
+    """Remove migration staging copies next to the journal of *home* (erase calls it)."""
+    root = _git_root_of(home)
+    if root is not None:
+        with _migration_lock(root):
+            _clear_staging(root)
 
 
 def _adopt_legacy_journal(root: Path, git: Path) -> None:
@@ -202,64 +278,84 @@ def _adopt_legacy_journal(root: Path, git: Path) -> None:
     records, the erase epoch) lives in ``<root>/.athenaeum/journal``; afterwards every
     reader looks in ``<git dir>/athenaeum/journal`` only. Left alone, pending journals are
     stranded (never replayed) and the lease fence restarts at 1. On the first
-    :func:`backend_for_root` after the transition each object moves across, once:
+    :func:`backend_for_root` after the transition each object moves across, once, under
+    a flock in the git directory (so concurrent processes take turns, the later ones
+    finding nothing left):
 
     * transaction, quarantine and deferral records and the erase epoch keep their place and
       are never overwritten (an object already at the new location stays);
     * each lease record moves with its fence, and the higher fence of the two wins, so a
       fence never goes back;
-    * a lease still *held* in the old location (a process started before ``git init`` and
-      still running) is not moved: :class:`JournalTransitionRefused` says so, and nothing
-      moves until it is released or has expired.
+    * a lease still *held* in either location with a lower fence than the other (a process
+      started before ``git init`` and still running) blocks the move.
 
-    A filesystem error while moving is logged and leaves the rest for the next call.
+    **It fails closed.** If anything is left in the old location when the move ends (a held
+    lease, a filesystem error) :class:`JournalTransitionRefused` is raised and no backend is
+    returned: a caller never sees a git-directory journal that is missing objects (which
+    would let an erase miss a journal and a later run replay the erased value).
     """
     legacy = root / _FILES_JOURNAL_DIRECTORY
     target = git / _GIT_JOURNAL_DIRECTORY
     if not legacy.is_dir() or legacy.resolve() == target.resolve():
         return
-    with _ADOPT_LOCK:
+    try:
+        with _migration_lock(git):
+            _move_journal(root, git, legacy, target)
+    except OSError as exc:
+        raise JournalTransitionRefused(
+            f"{root} became a git repository and its journal under {legacy} could not be "
+            f"moved into {target} ({type(exc).__name__}: {exc}); fix that and run again"
+        ) from exc
+
+
+def _move_journal(root: Path, git: Path, legacy: Path, target: Path) -> None:
+    _clear_staging(git)
+    files = sorted(p for p in legacy.rglob("*") if p.is_file())
+    if not files:
+        return
+    when = now_epoch()
+    for source in files:
+        rel = source.relative_to(legacy)
+        if rel.parts[0] != "lease":
+            continue
+        dest = target / rel
+        held_legacy = _lease_file_expires(source) > when
+        if held_legacy or (
+            dest.is_file()
+            and _lease_file_expires(dest) > when
+            and _lease_file_fence(source) > _lease_file_fence(dest)
+        ):
+            raise JournalTransitionRefused(
+                f"{root} became a git repository while the lease {rel.name!r} is still held "
+                f"({legacy if held_legacy else target}); stop the running athenaeum process or "
+                f"wait for the lease to expire, and its journal then moves to {target} on the "
+                "next run"
+            )
+    staging = git / "athenaeum" / _STAGING_DIRECTORY
+    for source in files:
+        rel = source.relative_to(legacy)
+        dest = target / rel
+        if rel.parts[0] == "lease" and dest.is_file():
+            if _lease_file_fence(source) > _lease_file_fence(dest):
+                dest.unlink(missing_ok=True)  # an expired lower fence: replace it
+            else:
+                source.unlink(missing_ok=True)
+                continue
+        _move_without_clobbering(source, dest, staging)
+    for directory in sorted((d for d in legacy.rglob("*") if d.is_dir()), reverse=True):
         try:
-            files = sorted(p for p in legacy.rglob("*") if p.is_file())
-            if not files:
-                return
-            when = now_epoch()
-            held = [
-                f
-                for f in files
-                if f.relative_to(legacy).parts[0] == "lease" and _lease_file_expires(f) > when
-            ]
-            if held:
-                raise JournalTransitionRefused(
-                    f"{root} became a git repository while a lease ({held[0].name!r}) is "
-                    f"still held under {legacy}; stop the running athenaeum process or wait "
-                    "for the lease to expire, and its journal then moves to "
-                    f"{target} on the next run"
-                )
-            staging = git / "athenaeum" / "migrating"
-            for source in files:
-                rel = source.relative_to(legacy)
-                dest = target / rel
-                if rel.parts[0] == "lease" and dest.is_file():
-                    if _lease_file_fence(source) > _lease_file_fence(dest) and (
-                        _lease_file_expires(dest) <= when
-                    ):
-                        dest.unlink(missing_ok=True)  # the lower fence is not live: replace it
-                    else:
-                        source.unlink(missing_ok=True)
-                        continue
-                _move_without_clobbering(source, dest, staging)
-            for directory in sorted((d for d in legacy.rglob("*") if d.is_dir()), reverse=True):
-                try:
-                    directory.rmdir()
-                except OSError:
-                    pass
-            try:
-                legacy.rmdir()
-            except OSError:
-                pass
-        except OSError as exc:
-            log.warning("journal transition for %s incomplete: %s", root, type(exc).__name__)
+            directory.rmdir()
+        except OSError:
+            pass
+    left = [p for p in legacy.rglob("*") if p.is_file()]
+    if left:
+        raise JournalTransitionRefused(
+            f"{len(left)} journal object(s) under {legacy} did not move into {target}"
+        )
+    try:
+        legacy.rmdir()
+    except OSError:
+        pass
 
 
 def _lease_file_fields(path: Path) -> tuple[int, float]:
