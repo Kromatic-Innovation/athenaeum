@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 
 from athenaeum.deploy_check import (
+    EXIT_CONFIG_REFUSING,
     EXIT_DRIFT,
     EXIT_IN_SYNC,
     EXIT_UNDETERMINED,
     DriftResult,
     VersionDriftError,
+    check_live_config,
     check_version_drift,
     installed_version,
     main,
@@ -111,3 +113,72 @@ class TestMain:
         _write_pyproject(tmp_path, "1.0.0")
         assert main([str(tmp_path), "--dist", "no-such-dist-xyz"]) == EXIT_UNDETERMINED
         assert "UNDETERMINED" in capsys.readouterr().err
+
+
+class TestConfigCheck:
+    """``--config-check``: the live athenaeum.yaml vs the current schema (athenaeum#3460)."""
+
+    def _root(self, tmp_path: Path, yaml_text: str | None) -> Path:
+        if yaml_text is not None:
+            (tmp_path / "athenaeum.yaml").write_text(yaml_text, encoding="utf-8")
+        return tmp_path
+
+    def test_clean_config_exits_zero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(tmp_path, "search_backend: fts5\nlibrarian:\n  retire: true\n")
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
+        assert "config-ok" in capsys.readouterr().out
+
+    def test_refusing_removed_key_exits_30(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(
+            tmp_path, "librarian:\n  corrections:\n    sensitive_fields:\n      emails: pii\n"
+        )
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_CONFIG_REFUSING
+        err = capsys.readouterr().err
+        assert "REFUSING" in err
+        assert "librarian.corrections.sensitive_fields" in err
+        assert "Delete it from athenaeum.yaml" in err
+
+    @pytest.mark.parametrize(
+        "yaml_text, key",
+        [
+            ("storage:\n  excluded_fields: {person: [emails]}\n", "storage.excluded_fields"),
+            ("serve:\n  excluded_fields: on\n", "serve.excluded_fields"),
+        ],
+    )
+    def test_other_refusing_keys_exit_30(self, tmp_path: Path, yaml_text: str, key: str) -> None:
+        root = self._root(tmp_path, yaml_text)
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_CONFIG_REFUSING
+        assert key in check_live_config(root).refusing[0][0]
+
+    def test_ignored_removed_key_warns_but_exits_zero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(tmp_path, "contradiction:\n  resolved_similarity_threshold: 0.9\n")
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
+        captured = capsys.readouterr()
+        assert "contradiction.resolved_similarity_threshold" in captured.err
+        assert "WARN" in captured.err
+
+    def test_unknown_key_warns_but_exits_zero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = self._root(tmp_path, "libarian:\n  retire: true\n")
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
+        assert "libarian" in capsys.readouterr().err
+        assert check_live_config(root).unknown == ["libarian"]
+
+    def test_missing_config_is_undetermined(self, tmp_path: Path) -> None:
+        assert main(["--config-check", "--knowledge-root", str(tmp_path)]) == EXIT_UNDETERMINED
+
+    def test_non_mapping_config_is_undetermined(self, tmp_path: Path) -> None:
+        root = self._root(tmp_path, "- just\n- a list\n")
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_UNDETERMINED
+
+    def test_config_check_does_not_run_version_check(self, tmp_path: Path) -> None:
+        # No pyproject.toml anywhere: the version check would be undetermined (20).
+        root = self._root(tmp_path, "search_backend: fts5\n")
+        assert main(["--config-check", "--knowledge-root", str(root), str(tmp_path / "x")]) == 0

@@ -110,6 +110,24 @@
 #                             venv's OWN python, never bare .venv/bin/pip, so
 #                             it can never target a different interpreter tree
 #                             than the version-check reads; see athenaeum#894)
+#   ATHENAEUM_GUARD_CONFIG_CHECK_CMD  pre-cutover live-config check (athenaeum#3460):
+#                             a removed config key that makes a stage refuse
+#                             (e.g. librarian.corrections.sensitive_fields,
+#                             storage.excluded_*, serve.excluded_fields) aborts
+#                             the redeploy LOUDLY BEFORE the incoming code takes
+#                             over, instead of failing the first scheduled run.
+#                             Exit: 0 clean (unknown/ignored keys only warn),
+#                             30 a refusing key is set -> abort, anything else
+#                             (20 undetermined, import error, no config file,
+#                             missing venv) -> WARN and continue: a broken
+#                             check never blocks a deploy. Default: export the
+#                             INCOMING ref's src/ to a temp dir and run, from
+#                             it, <dir>/.venv/bin/python -m
+#                             athenaeum.deploy_check --config-check (so the NEW
+#                             code judges the live ~/knowledge/athenaeum.yaml
+#                             before the reset). Runs on the drift/unstamped
+#                             path only; an in-sync checkout is already running
+#                             that code.
 #   ATHENAEUM_DEPLOY_EXTRAS   pip extras for the default install (default: mcp,vector —
 #                             what the MCP server + librarian's vector search need;
 #                             matches deploy-sync.sh)
@@ -466,6 +484,51 @@ _dg_reconcile_metadata() {
   return 0
 }
 
+# --- live-config check (athenaeum#3460) ---------------------------------------
+# A removed config key that makes a stage refuse stopped every scheduled compile
+# for ~27h because nothing checked the live athenaeum.yaml before the new code
+# took over. This runs the INCOMING ref's own config check BEFORE the reconcile:
+# export origin/<ref>'s src/ to a temp dir, put it first on PYTHONPATH of the
+# deploy venv's python (the venv's own deps, the new code), and let
+# `deploy_check --config-check` read the live config. Exit 30 = a refusing key.
+_dg_default_config_check_cmd() {
+  printf 'PYTHONPATH="%s/src" "%s/.venv/bin/python" -m athenaeum.deploy_check --config-check' "$1" "$2"
+}
+
+# Returns 0 (clean, or the check could not run: warned, never blocks) or 1 (loud
+# abort: a refusing removed key is set in the live config).
+_dg_config_check() {
+  local dir="$1" refsha="$2" check tmp="" out rc workdir
+  check="${ATHENAEUM_GUARD_CONFIG_CHECK_CMD:-}"
+  workdir="$dir"
+  if [ -z "$check" ]; then
+    tmp="$(mktemp -d 2>/dev/null)" || tmp=""
+    if [ -z "$tmp" ] || ! git -C "$dir" archive "$refsha" src 2>/dev/null | tar -x -C "$tmp" 2>/dev/null \
+      || [ ! -d "$tmp/src/athenaeum" ]; then
+      echo "deploy-guard: WARN could not export ${refsha} to check the live config before cutover; continuing" >&2
+      [ -n "$tmp" ] && rm -rf "$tmp"
+      return 0
+    fi
+    check="$(_dg_default_config_check_cmd "$tmp" "$dir")"
+    workdir="$tmp"
+  fi
+  out="$( cd "$workdir" && eval "$check" 2>&1 )"
+  rc=$?
+  [ -n "$tmp" ] && rm -rf "$tmp"
+  if [ "$rc" -eq 0 ]; then
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/deploy-guard: /' >&2
+    return 0
+  fi
+  if [ "$rc" -ne 30 ]; then
+    echo "deploy-guard: WARN live-config check could not run (rc=${rc}); continuing: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)" >&2
+    return 0
+  fi
+  # JSONL-safe: no double quotes, backslashes or newlines in the summary.
+  out="$(printf '%s' "$out" | tr '\n' ' ' | tr -d '"\\')"
+  _dg_alert "live config carries a REMOVED key that makes a stage refuse, so the cutover to the incoming ref is BLOCKED before the new code takes over: ${out} Recovery: delete the named key(s) from the live athenaeum.yaml (see the CHANGELOG removal step), then re-run the guard. Check by hand: python -m athenaeum.deploy_check --config-check."
+  return 1
+}
+
 # Loud abort: always stderr; optionally a JSONL line for a supervising job to
 # surface. Keep $summary free of double-quotes so the JSONL stays valid.
 _dg_alert() {
@@ -545,6 +608,12 @@ _dg_sync() {
     _dg_reconcile_metadata "$dir" || return 1
     return 0
   fi
+
+  # PRE-CUTOVER live-config check (athenaeum#3460): before the incoming code
+  # takes over, make sure the live athenaeum.yaml carries no removed key that
+  # would make a stage refuse. Aborts loudly (nothing mutated yet); a check
+  # that cannot run only warns.
+  _dg_config_check "$dir" "$refsha" || return 1
 
   # Drift. If HEAD is not at the ref -- in EITHER direction, including a REWIND
   # to an ancestor that --ff-only would treat as a successful no-op -- reconcile

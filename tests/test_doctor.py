@@ -1058,7 +1058,8 @@ def test_default_claude_config_dir_falls_back_to_home(
 
 
 # ---------------------------------------------------------------------------
-# Removed config keys: a WARN row, never a FAIL (issue athenaeum#2686).
+# Removed config keys: WARN for an ignored key (issue athenaeum#2686), FAIL for one
+# that makes a stage refuse (athenaeum#3460); unknown top-level keys WARN.
 # ---------------------------------------------------------------------------
 
 
@@ -1082,6 +1083,56 @@ def test_removed_config_key_warns_in_doctor(healthy_install: dict) -> None:
     assert "[WARN] removed_config_keys:" in text
     assert "fix: delete the listed key(s)" in text
     assert "All checks passed, with 1 warning(s)." in text
+
+
+def _append_yaml(healthy_install: dict, text: str) -> None:
+    cfg_path = healthy_install["knowledge_root"] / "athenaeum.yaml"
+    existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+    cfg_path.write_text(existing + "\n" + text, encoding="utf-8")
+
+
+def test_refusing_removed_config_key_fails_in_doctor(healthy_install: dict) -> None:
+    # athenaeum#3460: a removed key that makes a stage refuse is a FAIL, not a warn,
+    # so the operator hears it from doctor and not from the first scheduled compile.
+    _append_yaml(
+        healthy_install,
+        "librarian:\n  corrections:\n    sensitive_fields:\n      emails: pii\n",
+    )
+    results = _run_healthy(healthy_install)
+    row = next(r for r in results if r.name == "removed_config_keys")
+    assert row.status == "fail"
+    assert "librarian.corrections.sensitive_fields" in row.detail
+    assert "skips field corrections" in row.detail
+    assert "delete the listed key(s) from athenaeum.yaml" in row.fix
+    assert doctor.exit_code(results) != 0
+
+
+def test_ignored_only_removed_key_is_still_a_warn_in_doctor(healthy_install: dict) -> None:
+    _append_yaml(healthy_install, "contradiction:\n  resolved_similarity_threshold: 0.9\n")
+    row = next(
+        r for r in _run_healthy(healthy_install) if r.name == "removed_config_keys"
+    )
+    assert row.status == "warn"
+    assert "contradiction.resolved_similarity_threshold" in row.detail
+
+
+def test_unknown_top_level_key_warns_in_doctor(healthy_install: dict) -> None:
+    _append_yaml(healthy_install, "libarian:\n  retire: true\n")
+    results = _run_healthy(healthy_install)
+    row = next(r for r in results if r.name == "removed_config_keys")
+    assert row.status == "warn"
+    assert "`libarian`" in row.detail
+    assert "typo" in row.detail
+    assert doctor.exit_code(results) == 0
+
+
+def test_removed_and_unknown_keys_together_fail_naming_both(healthy_install: dict) -> None:
+    _append_yaml(healthy_install, "serve:\n  excluded_fields: on\nlibarian: {}\n")
+    row = next(
+        r for r in _run_healthy(healthy_install) if r.name == "removed_config_keys"
+    )
+    assert row.status == "fail"
+    assert "serve.excluded_fields" in row.detail and "`libarian`" in row.detail
 
 
 def test_no_removed_config_keys_is_ok(healthy_install: dict) -> None:
