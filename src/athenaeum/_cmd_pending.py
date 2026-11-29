@@ -737,7 +737,12 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     if decision_preflight_err:
         print(f"error: {decision_preflight_err}", file=sys.stderr)
         return 1
-    decision_backend = build_decision_client(decision_provider_cfg, aspect="compile")
+    try:
+        decision_backend = build_decision_client(decision_provider_cfg, aspect="compile")
+    except DecisionProviderConfigError as exc:
+        # athenaeum#3478: e.g. a non-https JEV_BASE_URL; report, don't traceback.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     # Issue athenaeum#330: construct via the provider seam (api key -> SDK client;
     # claude-cli -> subscription CLI client; None when the api backend has no

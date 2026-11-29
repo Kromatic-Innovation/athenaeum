@@ -94,3 +94,25 @@ class TestReresolveQuestionsProviderRouting:
 
         assert rc == 0
         assert captured["kwargs"].get("knob") == "resolve"
+
+
+class TestReresolveQuestionsDecisionBackendConfigError:
+    def test_non_https_jev_base_url_exits_cleanly(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """athenaeum#3478: a refused JEV_BASE_URL is an error line, not a traceback."""
+        from athenaeum import decision_provider
+        from athenaeum._cmd_pending import cmd_reresolve_questions
+
+        monkeypatch.setenv("ATHENAEUM_RESOLVE_DECISION_PROVIDER", "jev")
+        monkeypatch.setenv("JEV_API_KEY", "k")
+        monkeypatch.setenv("JEV_BASE_URL", "http://example.com")
+        monkeypatch.setattr(decision_provider, "preflight_decision_provider", lambda p: None)
+
+        rc = cmd_reresolve_questions(_args(tmp_path))
+
+        assert rc == 1
+        assert "https" in capsys.readouterr().err
