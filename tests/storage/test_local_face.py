@@ -750,6 +750,21 @@ def test_override_never_tightens_an_existing_parent(cache, tmp_path):
     assert mode(parent / "a.jsonl") == 0o600
 
 
+def test_override_climbing_out_of_the_cache_root_never_tightens_the_outside(cache, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    os.chmod(outside, 0o755)
+    cache.mkdir()
+    os.chmod(cache, 0o755)
+    before = mode(tmp_path)
+    local.ledger("audit_log", cache_dir=cache, override=cache / ".." / "shared" / "a.jsonl").append(
+        {"a": 1}
+    )
+    assert mode(outside) == 0o755
+    assert mode(tmp_path) == before and mode(cache) == 0o755
+    assert mode(outside / "a.jsonl") == 0o600
+
+
 def test_override_keeps_the_api_binding(cache, tmp_path):
     with pytest.raises(local.KindError, match="not registered for state"):
         local.state("audit_log", cache_dir=cache, override=tmp_path / "x")

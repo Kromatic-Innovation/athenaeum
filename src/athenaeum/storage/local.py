@@ -422,7 +422,9 @@ def _override_path(k: Kind, override: Path | str | None) -> Path | None:
         raise KindError(f"kind {k.name!r} is not overridable")
     for candidate in (override, os.environ.get(k.override_env) if k.override_env else None):
         if candidate is not None and str(candidate).strip():
-            return Path(candidate).expanduser()
+            # Collapse ``..`` lexically, so a path that starts inside the cache root
+            # and climbs out of it is anchored where it really is, not tightened above it.
+            return Path(os.path.normpath(Path(candidate).expanduser()))
     return None
 
 
