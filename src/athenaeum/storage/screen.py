@@ -376,7 +376,8 @@ class ScreenJob:
     def vault_locations(self) -> tuple[str, ...]:
         """Every vault the job will write, in first-use order (to authorize before any write)."""
         seen: dict[str, None] = {}
-        for item in (*self.spans, *self.fields):
+        items: list[_SpanItem | _FieldItem] = [*self.spans, *self.fields]
+        for item in items:
             for name in item.targets:
                 seen.setdefault(name)
         return tuple(seen)
