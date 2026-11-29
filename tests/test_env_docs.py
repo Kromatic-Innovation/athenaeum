@@ -312,3 +312,35 @@ def test_empty_any_prefix_scan_fails_loudly(
     monkeypatch.setattr(check_env_docs, "scan_env_reads", lambda root: set())
     assert check_env_docs.main([]) == 2
     assert "AST scan is broken" in capsys.readouterr().err
+
+
+def test_dynamic_env_reads_are_listed_for_review(tmp_path: Path) -> None:
+    """athenaeum#3478: reads the constant-name scan cannot see are reported."""
+    (tmp_path / "m.py").write_text(
+        "import os\n"
+        "CONST = 'OK_NAME'\n"
+        "a = os.environ.get('LITERAL')\n"
+        "b = os.environ.get(CONST)\n"
+        "knob = input()\n"
+        "c = os.environ.get(f'ATHENAEUM_{knob}_THING')\n"
+        "env = os.environ\n"
+        "d = env.get(knob)\n"
+        "e = dict(os.environ)\n"
+        "def f(name):\n"
+        "    return os.getenv(name)\n",
+        encoding="utf-8",
+    )
+    assert sorted(check_env_docs.scan_dynamic_env_reads(tmp_path)) == [
+        "m.py:L11",
+        "m.py:L6",
+        "m.py:L8",
+        "m.py:L9",
+    ]
+
+
+def test_constant_only_reads_are_not_listed_for_review(tmp_path: Path) -> None:
+    (tmp_path / "m.py").write_text(
+        "import os\nCONST = 'A'\nx = os.environ.get('B')\ny = os.environ[CONST]\n",
+        encoding="utf-8",
+    )
+    assert check_env_docs.scan_dynamic_env_reads(tmp_path) == []
