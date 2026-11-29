@@ -15,6 +15,24 @@ version is tightened on its next touch.
 Store content is not machine-local data. A kind's resolved location may not
 fall inside a store location (:func:`register_store_location`), except the
 ``config`` kind, which is ``athenaeum.yaml`` at the root of the store itself.
+The check runs when an accessor is built and again on every write, so a store
+registered after an accessor was created is still enforced. The one gap is a
+SQLite connection or a log handler already open: their later writes happen
+inside ``sqlite3`` / ``logging``, so they are checked when opened (the handler
+also on every emit), not per statement.
+
+Operator override paths: a file kind registered ``overridable`` accepts a full
+file path that replaces its cache-relative location while keeping the kind's
+private mode and API binding. The caller passes ``override=`` (the value its own
+config resolver produced, e.g. ``config.resolve_serve_audit_log``: CLI, env and
+yaml tiers already folded) and, when the kind names an ``override_env``,
+:mod:`local` reads that variable itself for a caller that has no config. An
+explicit ``override`` beats the env var, which beats the cache default. This
+module cannot import ``config`` (tier 0), so yaml and CLI tiers stay with the
+caller; parity tests pin the env tier to the real resolvers. A blank value at any
+tier means unset. The override is a file the operator named: it is created
+``0700`` for its parent only when that parent is absent, and an existing parent
+is never tightened.
 
 The cache root is resolved here exactly as ``athenaeum.config.resolve_cache_dir``
 does: ``argument > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``, ``~``
@@ -155,6 +173,8 @@ class Kind:
     apis: frozenset[str]
     shape: Literal["file", "dir"] = "file"
     anchor: Literal["cache", "root"] = "cache"
+    overridable: bool = False
+    override_env: str | None = None
 
 
 #: The accessors a kind may be registered for. Each accessor refuses a kind
@@ -175,13 +195,24 @@ def register_kind(
     apis: Sequence[str],
     shape: Literal["file", "dir"] = "file",
     anchor: Literal["cache", "root"] = "cache",
+    overridable: bool = False,
+    override_env: str | None = None,
 ) -> Kind:
     """Register a kind. Re-registering an identical kind is a no-op.
 
     *apis* names the accessors the kind may be used through (see :data:`APIS`).
     A relpath may not equal, contain or sit inside another kind's relpath under
-    the same anchor.
+    the same anchor. *overridable* lets the accessors take ``override=``, a full
+    file path replacing the cache-relative location (file kinds, cache anchor
+    only); *override_env* names an environment variable consulted when no
+    explicit override is passed, and implies *overridable*.
     """
+    if override_env is not None:
+        overridable = True
+        if not override_env or not override_env.replace("_", "").isalnum():
+            raise KindError(f"kind {name!r}: override_env {override_env!r} is not a variable name")
+    if overridable and (shape != "file" or anchor != "cache"):
+        raise KindError(f"kind {name!r}: only cache file kinds may be overridable")
     if not name or not name.replace("_", "").isalnum():
         raise KindError(f"kind name {name!r} must be letters, digits and underscores")
     if shape not in ("file", "dir") or anchor not in ("cache", "root"):
@@ -201,6 +232,8 @@ def register_kind(
         apis=api_set,
         shape=shape,
         anchor=anchor,
+        overridable=overridable,
+        override_env=override_env,
     )
     existing = _KINDS.get(name)
     if existing is not None and existing != new:
@@ -235,7 +268,13 @@ def kinds() -> dict[str, Kind]:
 
 # Kinds that resolve to today's cache paths (no file moves). Private flags follow
 # the mode the writing code gives the file today.
-register_kind("audit_log", private=True, relpath="remote-audit.jsonl", apis=("ledger",))
+register_kind(
+    "audit_log",
+    private=True,
+    relpath="remote-audit.jsonl",
+    apis=("ledger",),
+    override_env="ATHENAEUM_SERVE_AUDIT_LOG",
+)
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
 register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
 register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
@@ -260,6 +299,64 @@ register_kind(
 )
 register_kind("vector_write_lock", private=True, relpath=".vector-write.lock", apis=("lock",))
 register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", apis=("config",))
+
+# The remaining machine-local cache files (athenaeum#3445). Private flag = the mode
+# the writing code gives the file today (none narrows it; they take the umask),
+# except ``witness_hook_errors``, which may carry prompt fragments and so is private
+# from here on. Ledgers are JSON-lines appends, states are one JSON document.
+#
+# Deliberately NOT kinds, with the reason (a test pins this list against a scan of
+# the source, so a new unregistered cache file fails):
+# - cli_tool_bridge socket: an AF_UNIX socket made inside a private ``mkdtemp``
+#   directory (``0700``, socket ``0600``), never under the cache root, so no cache
+#   path could name it; ``sun_path`` is capped at 104 bytes, which a cache path under
+#   a long home directory can exceed. A kind would need a path it cannot have. Exempt.
+# - ``replay.jsonl`` (spend backtest) and the provider ``tools.json`` / ``mcp.json``:
+#   files in a ``tempfile`` directory, which :func:`temp` already covers.
+# - ``schedule-run.log`` and ``athenaeum-run.log``: live under the home directory
+#   (``~/.local/state``, ``~/Library/Logs``), outside the cache root. They need a
+#   home anchor, which is a new anchor type and is left to a follow-up.
+# - Store-side files (``registry.json``, ``registry-body-emails.json``,
+#   ``compiled-exempt.json``, ``athenaeum-sync.lock`` and every ``_``-prefixed
+#   ledger): they live in the store, which the facade owns.
+# - ``disabled`` (kill switch), the ``push_used_scoring`` reports, ``_asof`` and
+#   ``1944/`` outputs: text or derived output with no JSON or ledger shape yet.
+register_kind(
+    "spend_ledger",
+    private=False,
+    relpath="spend.jsonl",
+    apis=("ledger",),
+    override_env="ATHENAEUM_SPEND_LEDGER",
+)
+register_kind(
+    "batch_reservations", private=False, relpath="batch_reservations.jsonl", apis=("ledger",)
+)
+register_kind("batch_reconcile", private=False, relpath="batch_reconcile.jsonl", apis=("ledger",))
+register_kind("run_summary", private=False, relpath="run_summary.jsonl", apis=("ledger",))
+register_kind("hook_degradation", private=False, relpath="hook_degradation.jsonl", apis=("ledger",))
+register_kind(
+    "witness_hook_errors", private=True, relpath="witness_hook_errors.jsonl", apis=("ledger",)
+)
+_STATE_KINDS: tuple[tuple[str, str], ...] = (
+    ("pending_batches", "pending_batches.json"),
+    ("decision_notify_state", "decision-notify-state.json"),
+    ("push_failure_state", "push_failure_state.json"),
+    ("zero_yield_state", "zero_yield_state.json"),
+    ("recovery_yield_state", "recovery_yield_state.json"),
+    ("import_memory_state", "import_memory_state.json"),
+    ("full_rebuild_marker", "full-rebuild-required.json"),
+    ("full_compile_stamp", "full-compile-stamp.json"),
+    ("ingest_manifest", "ingest-manifest.json"),
+    ("reasoning_trigger_stamp", "reasoning-trigger-stamp.json"),
+    ("fts5_manifest", "fts5-manifest.json"),
+    ("vector_manifest", "vector-manifest.json"),
+    ("spend_limit_notice", "spend-limit-notice.json"),
+    ("repair_debt_counters", "repair_debt_counters.json"),
+    ("store_access_evidence", "store_access_evidence.json"),
+)
+for _name, _relpath in _STATE_KINDS:
+    register_kind(_name, private=False, relpath=_relpath, apis=("state",))
+del _name, _relpath
 
 
 def _unregister_kind(name: str) -> None:
@@ -303,21 +400,58 @@ def _reset_store_locations() -> None:
     _STORE_LOCATIONS.clear()
 
 
-def _locate(k: Kind, cache_dir: Path | str | None = None, root: Path | str | None = None) -> Path:
+def _refuse_in_store(label: str, path: Path) -> None:
+    """Refuse when *path* resolves inside a declared store location.
+
+    Called when an accessor is built and again on every write, against the store
+    locations declared *now*, so a store registered later is still enforced.
+    """
+    if not _STORE_LOCATIONS:
+        return
+    resolved = path.resolve()
+    for store in _STORE_LOCATIONS:
+        if resolved == store or resolved.is_relative_to(store):
+            raise LocalRefusal(
+                f"{label} would live inside a store location; machine-local kinds "
+                "may not share a directory with store content"
+            )
+
+
+def _override_path(k: Kind, override: Path | str | None) -> Path | None:
+    """The operator override for *k*: explicit argument, else its env var, else ``None``."""
+    if override is not None and not k.overridable:
+        raise KindError(f"kind {k.name!r} is not overridable")
+    for candidate in (override, os.environ.get(k.override_env) if k.override_env else None):
+        if candidate is not None and str(candidate).strip():
+            # Collapse ``..`` lexically, so a path that starts inside the cache root
+            # and climbs out of it is anchored where it really is, not tightened above it.
+            return Path(os.path.normpath(Path(candidate).expanduser()))
+    return None
+
+
+def _locate(
+    k: Kind,
+    cache_dir: Path | str | None = None,
+    root: Path | str | None = None,
+    override: Path | str | None = None,
+) -> Path:
     if k.anchor == "root":
         if root is None:
             raise KindError(f"kind {k.name!r} is addressed through its store root, not the cache")
-        return Path(root).expanduser() / k.relpath
-    path = cache_root(cache_dir) / k.relpath
+        path = Path(root).expanduser() / k.relpath
+    else:
+        path = _override_path(k, override) or cache_root(cache_dir) / k.relpath
     if k.name != "config":
-        resolved = path.resolve()
-        for store in _STORE_LOCATIONS:
-            if resolved == store or resolved.is_relative_to(store):
-                raise LocalRefusal(
-                    f"kind {k.name!r} would live inside a store location; machine-local kinds "
-                    "may not share a directory with store content"
-                )
+        _refuse_in_store(f"kind {k.name!r}", path)
     return path
+
+
+def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
+    """The directory below which :func:`_ensure_dir` may create levels: the cache
+    root, or, for an override path the operator named, that file's own parent."""
+    if k.overridable and not path.is_relative_to(cache_root(cache_dir)):
+        return path.parent
+    return cache_root(cache_dir)
 
 
 def _need(name: str, api: str, *, shape: str, private: bool | None = None, what: str) -> Kind:
@@ -362,7 +496,14 @@ def _ensure_dir(directory: Path, *, private: bool, root: Path) -> None:
 
 
 def _prepare_file(k: Kind, path: Path, anchor: Path) -> None:
+    """Every write path starts here: refuse a store location, then make the directories."""
+    _guard(k, path)
     _ensure_dir(path.parent, private=k.private, root=anchor)
+
+
+def _guard(k: Kind, path: Path) -> None:
+    if k.name != "config":
+        _refuse_in_store(f"kind {k.name!r}", path)
 
 
 def _write_atomic(path: Path, data: bytes, *, private: bool) -> None:
@@ -415,12 +556,15 @@ def _version(data: bytes) -> str:
 class _FileLock:
     """An exclusive ``flock`` on a sidecar file, held for a compare-and-swap."""
 
-    def __init__(self, path: Path, private: bool) -> None:
+    def __init__(self, path: Path, private: bool, kind_name: str | None = None) -> None:
         self._path = path
         self._private = private
+        self._kind_name = kind_name
         self._fd = -1
 
     def __enter__(self) -> _FileLock:
+        if self._kind_name is not None:
+            _refuse_in_store(f"kind {self._kind_name!r}", self._path)
         self._fd = os.open(self._path, os.O_RDWR | os.O_CREAT, _file_mode(self._private))
         _tighten(self._path, self._private)
         fcntl.flock(self._fd, fcntl.LOCK_EX)
@@ -493,6 +637,7 @@ class State:
         Serialised with :meth:`put` on the same lock, so a delete is never
         silently overwritten by a compare-and-swap that already passed its check.
         """
+        _guard(self._k, self._path)
         if not self._path.parent.is_dir():
             return
         with _FileLock(self._path.with_name(self._path.name + ".lock"), self._k.private):
@@ -502,10 +647,13 @@ class State:
                 pass
 
 
-def state(name: str, *, cache_dir: Path | str | None = None) -> State:
+def state(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> State:
     """JSON get/put with compare-and-swap for the file kind *name*."""
     k = _need(name, "state", shape="file", what="state")
-    return State(k, _locate(k, cache_dir), cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    return State(k, path, _anchor(k, path, cache_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -547,10 +695,13 @@ def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
         os.close(fd)
 
 
-def ledger(name: str, *, cache_dir: Path | str | None = None) -> Ledger:
+def ledger(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> Ledger:
     """Append-only JSON-lines ledger for the file kind *name*."""
     k = _need(name, "ledger", shape="file", what="ledger")
-    return Ledger(k, _locate(k, cache_dir), cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    return Ledger(k, path, _anchor(k, path, cache_dir))
 
 
 class Log:
@@ -573,27 +724,48 @@ class Log:
             return ""
 
 
-def log(name: str, *, cache_dir: Path | str | None = None) -> Log:
+def log(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> Log:
     """Text log for the file kind *name*."""
     k = _need(name, "log", shape="file", what="log")
-    return Log(k, _locate(k, cache_dir), cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    return Log(k, path, _anchor(k, path, cache_dir))
 
 
-def log_handler(name: str, *, cache_dir: Path | str | None = None) -> logging.Handler:
+class _GuardedFileHandler(logging.FileHandler):
+    """A file handler that re-checks the store locations on every emit."""
+
+    def __init__(self, k: Kind, path: Path) -> None:
+        self._kind = k
+        super().__init__(path, encoding="utf-8")
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _guard(self._kind, Path(self.baseFilename))
+        except LocalRefusal:
+            self.handleError(record)
+            return
+        super().emit(record)
+
+
+def log_handler(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> logging.Handler:
     """A :class:`logging.FileHandler` on the file kind *name*, mode applied.
 
     The file exists, with the kind's mode, before the handler opens it.
     """
     k = _need(name, "log", shape="file", what="log_handler")
-    path = _locate(k, cache_dir)
-    _prepare_file(k, path, cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    _prepare_file(k, path, _anchor(k, path, cache_dir))
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _file_mode(k.private))
     try:
         if k.private:
             os.fchmod(fd, _PRIVATE_FILE_MODE)
     finally:
         os.close(fd)
-    return logging.FileHandler(path, encoding="utf-8")
+    return _GuardedFileHandler(k, path)
 
 
 # ---------------------------------------------------------------------------
@@ -620,16 +792,20 @@ class Secret:
         _write_atomic(self._path, bytes(data), private=True)
 
     def delete(self) -> None:
+        _guard(self._k, self._path)
         try:
             self._path.unlink()
         except FileNotFoundError:
             pass
 
 
-def secret(name: str, *, cache_dir: Path | str | None = None) -> Secret:
+def secret(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> Secret:
     """Secret bytes for the private file kind *name*."""
     k = _need(name, "secret", shape="file", private=True, what="secret")
-    return Secret(k, _locate(k, cache_dir), cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    return Secret(k, path, _anchor(k, path, cache_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -637,11 +813,17 @@ def secret(name: str, *, cache_dir: Path | str | None = None) -> Secret:
 # ---------------------------------------------------------------------------
 
 
-def sqlite(name: str, *, cache_dir: Path | str | None = None) -> sqlite3.Connection:
-    """A connection to the SQLite file kind *name*, created with the kind's mode."""
+def sqlite(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> sqlite3.Connection:
+    """A connection to the SQLite file kind *name*, created with the kind's mode.
+
+    The store-location check runs when the connection is opened; statements run
+    later inside ``sqlite3`` are not checked.
+    """
     k = _need(name, "sqlite", shape="file", what="sqlite")
-    path = _locate(k, cache_dir)
-    _prepare_file(k, path, cache_root(cache_dir))
+    path = _locate(k, cache_dir, override=override)
+    _prepare_file(k, path, _anchor(k, path, cache_dir))
     fd = os.open(path, os.O_RDWR | os.O_CREAT, _file_mode(k.private))
     try:
         if k.private:
@@ -656,15 +838,17 @@ def sqlite(name: str, *, cache_dir: Path | str | None = None) -> sqlite3.Connect
 # ---------------------------------------------------------------------------
 
 
-def lock(name: str, *, cache_dir: Path | str | None = None) -> AbstractContextManager[object]:
+def lock(
+    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+) -> AbstractContextManager[object]:
     """An exclusive, blocking ``flock`` on the file kind *name*, as a context manager.
 
     The kernel drops the lock if the holder dies.
     """
     k = _need(name, "lock", shape="file", what="lock")
-    path = _locate(k, cache_dir)
-    _prepare_file(k, path, cache_root(cache_dir))
-    return _FileLock(path, k.private)
+    path = _locate(k, cache_dir, override=override)
+    _prepare_file(k, path, _anchor(k, path, cache_dir))
+    return _FileLock(path, k.private, k.name)
 
 
 # ---------------------------------------------------------------------------
@@ -684,8 +868,10 @@ class Area:
         return self._path / _check_name(name)
 
     def put(self, name: str, data: bytes) -> None:
+        obj = self._object(name)
+        _guard(self._k, self._path)
         _ensure_dir(self._path, private=True, root=self._anchor)
-        _write_atomic(self._object(name), bytes(data), private=True)
+        _write_atomic(obj, bytes(data), private=True)
 
     def read(self, name: str) -> bytes:
         return self._object(name).read_bytes()
@@ -699,8 +885,10 @@ class Area:
             return []
 
     def delete(self, name: str) -> None:
+        obj = self._object(name)
+        _guard(self._k, self._path)
         try:
-            self._object(name).unlink()
+            obj.unlink()
         except FileNotFoundError:
             pass
 
@@ -722,7 +910,9 @@ class TempArea:
         return Path(self._dir.name) / _check_name(name)
 
     def put(self, name: str, data: bytes) -> None:
-        _write_atomic(self._object(name), bytes(data), private=True)
+        obj = self._object(name)
+        _refuse_in_store("temp area", obj)
+        _write_atomic(obj, bytes(data), private=True)
 
     def read(self, name: str) -> bytes:
         return self._object(name).read_bytes()
@@ -755,6 +945,7 @@ class Export:
 
     def write(self, data: bytes | str) -> None:
         payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        _refuse_in_store("export target", self._path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(self._path, payload, private=False)
 
@@ -881,6 +1072,7 @@ class Handoff:
         new_kw = {key: _substitute(v, self._path, found) for key, v in kw.items()}
         if not found[0]:
             raise LocalRefusal("handoff.call needs HANDOFF_PATH in the arguments; none was found")
+        _guard(self._k, self._path)
         _ensure_dir(self._path, private=self._k.private, root=self._anchor)
         return target(*new_args, **new_kw)
 
