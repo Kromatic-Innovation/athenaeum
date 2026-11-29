@@ -43,7 +43,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from athenaeum.storage.backend import (
     BackendError,
@@ -56,7 +56,6 @@ from athenaeum.storage.backends.files import (
     DEFAULT_HAND_EDITED,
     KNOWLEDGE_ROOT_LAYOUT,
     FilesBackend,
-    Mount,
     NamespaceLayout,
 )
 
@@ -760,8 +759,8 @@ def list_files_at_revision(repo: Path, rev: str, prefix: str = "") -> list[str]:
 #: the git directory, so no commit ever stages it.
 JOURNAL = "journal"
 
-#: Stands in for the journal's directory in its layout; :meth:`GitBackend._mount_dir`
-#: maps it to a directory inside the git directory.
+#: Stands in for the journal's directory in its layout; :class:`GitBackend` passes
+#: it to the files backend as a redirect to a directory inside the git directory.
 _JOURNAL_DIRECTORY = ".git/athenaeum/journal"
 
 _HISTORY_VALUES = ("git", "none")
@@ -805,7 +804,7 @@ class GitHistory:
 
     def _rel(self, key: Key) -> str:
         """The repository-relative path of *key* (never a journal key)."""
-        return self._backend.rel_path(key)
+        return str(self._backend.rel_path(key))
 
     def _rels(self, keys: Collection[Key]) -> list[str]:
         return [self._rel(key) for key in keys]
@@ -1066,9 +1065,14 @@ class GitBackend(FilesBackend):
                 f"{root_text}: history is declared 'git' but there is no repository; "
                 "create it with GitBackend.open(..., initialize=True)"
             )
-        super().__init__(root_text, layout, sensitive=sensitive, hand_edited=hand_edited)
-        self._layout[JOURNAL] = NamespaceLayout(_JOURNAL_DIRECTORY)
         self._journal_dir = str(git_dir(Path(root_text)) / "athenaeum" / JOURNAL)
+        super().__init__(
+            root_text,
+            {**layout, JOURNAL: NamespaceLayout(_JOURNAL_DIRECTORY)},
+            sensitive=sensitive,
+            hand_edited=hand_edited,
+            redirects={_JOURNAL_DIRECTORY: self._journal_dir},
+        )
         self.history = GitHistory(self)
         self.sync = GitSync(self, branch=branch, remote=remote)
         base = self.capabilities
@@ -1104,48 +1108,12 @@ class GitBackend(FilesBackend):
 
     # -- addressing ----------------------------------------------------------------
 
-    def layout_for(self, namespace: str) -> NamespaceLayout:
-        return self._layout_for(namespace)
-
-    def rel_path(self, key: Key) -> str:
+    def rel_path(self, key: Key) -> PurePosixPath:
         """The repository-relative path of *key*. A journal key has none: it is never committed."""
         if key.namespace == JOURNAL:
             raise BackendKeyError(f"{key} is in the journal namespace, which git never holds")
-        for mount in self.layout_for(key.namespace).all_mounts:
-            if mount.accepts(key.name):
-                relative = key.name[len(mount.strip) :]
-                return f"{mount.directory}/{relative}" if mount.directory else relative
-        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
-
-    def key_for(self, rel: str) -> Key | None:
-        """The key that owns repository-relative path *rel*, or ``None``."""
-        for namespace, layout in self._layout.items():
-            if namespace == JOURNAL:
-                continue
-            for mount in layout.all_mounts:
-                if not mount.directory:
-                    inner = rel
-                elif rel.startswith(mount.directory + "/"):
-                    inner = rel[len(mount.directory) + 1 :]
-                else:
-                    continue
-                name = mount.strip + inner
-                if mount.accepts(name):
-                    return Key(namespace, name)
-        return None
+        return super().rel_path(key)
 
     def stash_dir(self) -> Path:
         """Where :meth:`GitHistory.restore` parks held files while it resets the tree."""
         return Path(self._journal_dir).parent / "restore-stash"
-
-    def _mount_dir(self, mount: Mount) -> str:
-        if mount.directory == _JOURNAL_DIRECTORY:
-            return self._journal_dir
-        return super()._mount_dir(mount)
-
-    def _inside(self, path: str) -> bool:
-        journal = os.path.realpath(self._journal_dir)
-        real = os.path.realpath(path)
-        if real == journal or real.startswith(journal + os.sep):
-            return True
-        return super()._inside(path)

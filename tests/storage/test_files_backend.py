@@ -494,3 +494,208 @@ def test_importing_the_backends_pulls_in_no_other_athenaeum_module() -> None:
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+# -- listing without reading (athenaeum#3444) ---------------------------------------------
+
+
+@contextmanager
+def _no_reads() -> Iterator[None]:
+    """Fail if the backend opens a file or hashes bytes inside the block."""
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("list must not open or hash a file")
+
+    patch_open = pytest.MonkeyPatch()
+    try:
+        patch_open.setattr(files_mod, "open", boom, raising=False)
+        patch_open.setattr(files_mod.hashlib, "sha256", boom)
+        yield
+    finally:
+        patch_open.undo()
+
+
+def test_list_neither_opens_nor_hashes_a_file(backend: FilesBackend) -> None:
+    for i in range(5):
+        backend.put(Key("pages", f"p{i}.md"), b"x" * (i + 1))
+    with _no_reads():
+        page = backend.list("pages")
+    assert [m.key.name for m in page.items] == [f"p{i}.md" for i in range(5)]
+    assert [m.size for m in page.items] == [1, 2, 3, 4, 5]
+
+
+def test_a_version_taken_from_list_satisfies_put_and_delete_expect(
+    backend: FilesBackend,
+) -> None:
+    backend.put(PAGE, b"one")
+    listed = backend.list("pages").items[0].version
+    new = backend.put(PAGE, b"two", expect=listed)
+    assert backend.read(PAGE) == b"two"
+    listed = backend.list("pages").items[0].version
+    assert backend.delete(PAGE, expect=listed) is True
+    assert backend.stat(PAGE) is None
+    assert isinstance(new, str)
+
+
+def test_a_list_version_is_stable_while_nothing_changes(backend: FilesBackend) -> None:
+    backend.put(PAGE, b"one")
+    first = backend.list("pages").items[0].version
+    backend.stat(PAGE)  # reading the strong version must not change the listed form
+    assert backend.list("pages").items[0].version == first
+
+
+def test_a_list_version_goes_stale_when_the_object_is_replaced(backend: FilesBackend) -> None:
+    backend.put(PAGE, b"one")
+    listed = backend.list("pages").items[0].version
+    backend.put(PAGE, b"two")
+    with pytest.raises(ConflictError):
+        backend.put(PAGE, b"stale", expect=listed)
+    with pytest.raises(ConflictError):
+        backend.delete(PAGE, expect=listed)
+    assert backend.read(PAGE) == b"two"
+
+
+def test_an_in_place_edit_that_restores_the_mtime_refuses_a_list_version(
+    backend: FilesBackend, root: Path
+) -> None:
+    """The ABA case again, for a version that carries no content hash: the
+    inode, size and mtime are all put back, but ctime cannot be."""
+    backend.put(PAGE, b"abc")
+    listed = backend.list("pages").items[0].version
+    path = root / "wiki" / "people" / "ada.md"
+    st = path.stat()
+    time.sleep(0.01)
+    with open(path, "r+b") as fh:
+        fh.write(b"xyz")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
+        st.st_mtime_ns,
+        st.st_size,
+        st.st_ino,
+    )
+    with pytest.raises(ConflictError):
+        backend.put(PAGE, b"stale", expect=listed)
+    with pytest.raises(ConflictError):
+        backend.delete(PAGE, expect=listed)
+    assert path.read_bytes() == b"xyz"
+
+
+def test_a_cas_with_a_strong_version_hashes_only_when_the_stat_matches(
+    backend: FilesBackend,
+) -> None:
+    version = backend.put(PAGE, b"abc")
+    backend.put(PAGE, b"abcd")  # a new file: the stat no longer matches
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a stat mismatch must refuse without hashing")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(files_mod.hashlib, "sha256", boom)
+        with pytest.raises(ConflictError):
+            backend.put(PAGE, b"stale", expect=version)
+
+
+@pytest.mark.parametrize("token", ["", "garbage", "1:2:3", "stat:1:2:3", "a:b:c:d", "1:2:3:4:5"])
+def test_a_malformed_version_is_a_conflict_not_a_parse_error(
+    backend: FilesBackend, token: str
+) -> None:
+    backend.put(PAGE, b"abc")
+    with pytest.raises(ConflictError):
+        backend.put(PAGE, b"x", expect=token)
+    with pytest.raises(ConflictError):
+        backend.delete(PAGE, expect=token)
+
+
+def test_listing_a_few_thousand_files_is_a_small_multiple_of_walk_and_stat(
+    root: Path,
+) -> None:
+    count = 3000
+    wiki = root / "wiki"
+    for d in range(30):
+        (wiki / f"d{d:02d}").mkdir(parents=True)
+    for i in range(count):
+        (wiki / f"d{i % 30:02d}" / f"p{i}.md").write_bytes(b"x" * 2048)
+    backend = FilesBackend(root, KNOWLEDGE_ROOT_LAYOUT)
+
+    def walk_and_stat() -> int:
+        total = 0
+        for base, _dirs, files in os.walk(wiki):
+            for name in files:
+                total += os.stat(os.path.join(base, name)).st_size
+        return total
+
+    def best(fn: object, runs: int = 3) -> float:
+        times = []
+        for _ in range(runs):
+            start = time.perf_counter()
+            fn()  # type: ignore[operator]
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    baseline = best(walk_and_stat)
+    listed = best(lambda: backend.list("pages", limit=count))
+    assert len(backend.list("pages", limit=count).items) == count
+    # Reading every file costs well over 10x a walk; a generous 8x bound keeps CI calm.
+    assert listed <= max(baseline * 8, 0.25), (listed, baseline)
+
+
+# -- the public addressing API (athenaeum#3444) --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "relative"),
+    [
+        (Key("pages", "people/ada.md"), "wiki/people/ada.md"),
+        (Key("queue", "_deferred_work.md"), "wiki/_deferred_work.md"),
+        (Key("ledgers", "_verdicts/a.jsonl"), "wiki/_verdicts/a.jsonl"),
+        (Key("ledgers", "_store_reviews/r.json"), "_store_reviews/r.json"),
+        (Key("state", "registry.json"), "registry.json"),
+        (Key("config", "wiki/_schema/person.yaml"), "wiki/_schema/person.yaml"),
+        (Key("config", "athenaeum.yaml"), "athenaeum.yaml"),
+        (Key("quarantine", "src/a.md"), "wiki/_quarantine/src/a.md"),
+        (Key("quarantine", "_type_rejected/a.md"), "wiki/_type_rejected/a.md"),
+        (Key("raw", "notes/x.txt"), "raw/notes/x.txt"),
+    ],
+)
+def test_rel_path_and_key_for_round_trip_through_every_mount(
+    backend: FilesBackend, key: Key, relative: str
+) -> None:
+    from pathlib import PurePosixPath
+
+    assert backend.rel_path(key) == PurePosixPath(relative)
+    assert backend.key_for(relative) == key
+    assert backend.key_for(PurePosixPath(relative)) == key
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["stray.txt", "wiki/notes.txt", "wiki/_Schema/x.yaml", "/abs/x.md", "wiki/../x", "", "."],
+)
+def test_key_for_is_none_for_a_path_no_namespace_owns(backend: FilesBackend, relative: str) -> None:
+    assert backend.key_for(relative) is None
+
+
+def test_rel_path_refuses_a_key_its_namespace_does_not_accept(backend: FilesBackend) -> None:
+    with pytest.raises(BackendKeyError):
+        backend.rel_path(Key("pages", "_hidden.md"))
+    with pytest.raises(BackendKeyError):
+        backend.rel_path(Key("nope", "x"))
+
+
+def test_rel_path_names_the_file_the_backend_writes(backend: FilesBackend, root: Path) -> None:
+    backend.put(PAGE, b"x")
+    assert (root / backend.rel_path(PAGE)).read_bytes() == b"x"
+
+
+def test_a_redirected_mount_has_no_path_under_the_root(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    layout = {**KNOWLEDGE_ROOT_LAYOUT, "side": NamespaceLayout(".side")}
+    backend = FilesBackend(tmp_path / "root", layout, redirects={".side": str(elsewhere)})
+    key = Key("side", "a/b.txt")
+    backend.put(key, b"1")
+    assert (elsewhere / "a" / "b.txt").read_bytes() == b"1"
+    assert [m.key for m in backend.list("side").items] == [key]
+    with pytest.raises(BackendKeyError, match="outside"):
+        backend.rel_path(key)
+    assert backend.key_for(".side/a/b.txt") is None

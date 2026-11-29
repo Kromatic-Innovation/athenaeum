@@ -186,7 +186,14 @@ class Key:
 
 @dataclass(frozen=True)
 class Meta:
-    """What ``stat`` and ``list`` say about one object."""
+    """What ``stat`` and ``list`` say about one object.
+
+    ``version`` is opaque. A backend may report a cheaper token from ``list``
+    than from ``stat`` (the files backend does, so a listing reads no file), so
+    two versions of the same object from different calls are not comparable
+    unless they came from the same call; any version a backend reports is
+    accepted by that backend's ``put(expect=...)`` and ``delete(expect=...)``.
+    """
 
     key: Key
     version: str
