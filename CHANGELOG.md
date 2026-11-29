@@ -82,6 +82,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 - `athenaeum init` writes `search_backend: fts5` into a new `athenaeum.yaml` when the `vector` extra (chromadb) is not installed (athenaeum#3431), so the first `session-end` on an `athenaeum[mcp]`-only install no longer logs a fallback warning. With the extra installed it still writes `vector`; an existing file is never rewritten.
 - Docs: the README Quick start now says `mcp` in `athenaeum doctor` is OK only after `claude mcp add`, and the upgrading guide documents that `athenaeum doctor` already reports undeclared vault data (FAIL for an unnamed mapping, WARN for an uncovered field) before the first scheduled run (athenaeum#3431). A test now pins that `doctor` reports it, exits non-zero and writes nothing.
 
+### Added
+
+- Tests that pin the wiki-dedupe embedding cache (athenaeum#3430). Each behaviour the 0.32.0 entry lists (the hash key, scoping to the knowledge root, invalidation on an embedder or chunking change, removal of entries for deleted pages, no caching of fallback vectors, rebuild of a corrupt file, no write under `--dry-run`) is asserted in `tests/test_incremental_compile_cost_3399.py::TestWikiEmbeddingCache`, and each fails when its behaviour is broken. Two new tests close gaps: a chunking-parameter change re-embeds every page end to end, and a dry run leaves an already-populated cache file byte-identical.
+
 ### Fixed
 
 - The environment-variable check now covers every variable name read under
