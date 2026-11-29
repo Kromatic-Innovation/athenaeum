@@ -173,35 +173,66 @@ class TestLoadConfig:
         assert str(tmp_path / "athenaeum.yaml") in caplog.text
 
 
+def _storage_import_offenders(source: str, *, allow_local_module_import: bool) -> list[int]:
+    """Line numbers of ``athenaeum.storage*`` imports other than the tier-0 ``local``.
+
+    Allowed: ``from athenaeum.storage import local`` always (tier 0, importable
+    from any tier); ``import athenaeum.storage.local`` only when
+    ``allow_local_module_import``. Everything else under ``athenaeum.storage``
+    (facade, loading, routing, ``from athenaeum.storage.local import x``) is refused.
+    """
+    offenders: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("athenaeum.storage"):
+            if not (
+                node.module == "athenaeum.storage" and [a.name for a in node.names] == ["local"]
+            ):
+                offenders.append(node.lineno)
+        elif isinstance(node, ast.Import):
+            offenders += [
+                node.lineno
+                for a in node.names
+                if a.name.startswith("athenaeum.storage")
+                and not (allow_local_module_import and a.name == "athenaeum.storage.local")
+            ]
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "athenaeum"
+            and any(a.name == "storage" for a in node.names)
+        ):
+            offenders.append(node.lineno)
+    return offenders
+
+
 class TestConfigAndModelsStayPure:
     @pytest.mark.parametrize("module", ["config", "models"])
     def test_imports_nothing_from_storage(self, module: str) -> None:
-        tree = ast.parse((SRC / f"{module}.py").read_text(encoding="utf-8"))
-        offenders = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-                "athenaeum.storage"
-            ):
-                # ``athenaeum.storage.local`` is tier 0 and may be imported by
-                # a module of any tier; it is how ``models`` reads a page.
-                allowed = (
-                    module == "models"
-                    and node.module == "athenaeum.storage"
-                    and [a.name for a in node.names] == ["local"]
-                )
-                if not allowed:
-                    offenders.append(node.lineno)
-            elif isinstance(node, ast.Import):
-                offenders += [
-                    node.lineno for a in node.names if a.name.startswith("athenaeum.storage")
-                ]
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module == "athenaeum"
-                and any(a.name == "storage" for a in node.names)
-            ):
-                offenders.append(node.lineno)
-        assert offenders == []
+        # ``athenaeum.storage.local`` is tier 0 and may be imported by a module
+        # of any tier; ``config`` may spell it either way (athenaeum#3469).
+        source = (SRC / f"{module}.py").read_text(encoding="utf-8")
+        assert _storage_import_offenders(source, allow_local_module_import=module == "config") == []
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "from athenaeum.storage import facade",
+            "from athenaeum.storage import open_facade",
+            "from athenaeum.storage import local, facade",
+            "from athenaeum.storage.facade import open_facade",
+            "from athenaeum.storage.local import read_page",
+            "import athenaeum.storage.facade",
+            "import athenaeum.storage",
+            "from athenaeum import storage",
+        ],
+    )
+    def test_config_refuses_every_non_local_storage_import(self, line: str) -> None:
+        assert _storage_import_offenders(line, allow_local_module_import=True) == [1]
+
+    @pytest.mark.parametrize(
+        "line", ["import athenaeum.storage.local", "from athenaeum.storage import local"]
+    )
+    def test_config_allows_exactly_the_local_imports(self, line: str) -> None:
+        assert _storage_import_offenders(line, allow_local_module_import=True) == []
 
     def test_moved_names_are_gone_from_config_and_models(self) -> None:
         from athenaeum import models
