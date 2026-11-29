@@ -2,6 +2,26 @@
 
 # Upgrading and data lifecycle
 
+## I want to check before the first scheduled run whether an upgrade left vault data undeclared
+
+After upgrading to 0.32.0, an unattended `athenaeum run` refuses to start when
+the installation maps a class outside the corpus (for example
+`storage.mapping: {pii: excluded}`) and no `storage.routes` rule names the
+fields. `athenaeum doctor` already checks this, read-only, so run it once after
+`pip install -U` and before the next scheduled run:
+
+- `[FAIL] undeclared_vault_data` (exit `1`): a `storage.mapping` entry points at
+  a location outside the corpus and no rule names it. `run` and the contact
+  writers will refuse until it is declared. The `fix:` line names the command.
+- `[WARN] undeclared_vault_data` (exit `0`): the mapping is covered, but a field
+  held in that location still has no rule. The report lists locations, field
+  names and record counts, never values.
+- `[OK] undeclared_vault_data`: nothing to declare.
+
+To declare it, run `athenaeum storage status --suggest-routes` and paste the
+printed `storage.routes` entries into `athenaeum.yaml`. `doctor` itself never
+refuses to run and never changes a file.
+
 ## I want to know why `serve --profile remote` now refuses to start
 
 `athenaeum serve --transport http --profile remote` now exits non-zero when no
