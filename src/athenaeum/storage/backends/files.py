@@ -93,6 +93,9 @@ __all__ = [
 _TEMP_RE = re.compile(r"^\..+\.[a-z0-9_]{8}\.tmp$")
 _CHUNK = 65536
 
+#: ``list`` is shadowed by the ``list`` method inside the class body.
+_Names = list[str]
+
 
 def _replace(src: str, dst: str) -> None:
     """The publish step of a write: the one call a crash test interrupts."""
@@ -347,7 +350,7 @@ class FilesBackend:
         )
 
     def _walk(
-        self, layout: NamespaceLayout, base: str, prefix: str, skipped: list[str]
+        self, layout: NamespaceLayout, base: str, prefix: str, skipped: _Names
     ) -> Iterator[tuple[str, str]]:
         stack = [prefix.rpartition("/")[0]]
         while stack:
