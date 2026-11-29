@@ -89,6 +89,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 ### Added
 
 - `athenaeum ingest --raw PATH|GLOB ...` compiles only the named raw files on demand (athenaeum#3223). Paths and globs resolve against the raw root (a path outside it is refused with a non-zero exit), the flag can repeat, and every named file gets an outcome in the output (created, updated, retained with a reason, dropped, failed, deferred, held, `not-found` or `not-entity-intake`). Any other pending raw file is left untouched and unstamped, and the corpus-wide phases (wiki-dedupe, name-collision, qualified-name, the auto-memory block, page recompile and the other late phases) are skipped; the raw-screen hold, run preconditions, budget and spend-ceiling checks, run deadline and finalize still run, and batch mode is forced off. After a real write it refreshes the search index (`athenaeum recall` finds the page straight away), sharing one helper with `athenaeum run`. With `--dry-run` it runs the compile in no-write mode and reports the same outcomes (a file that needs an LLM tier reports `would-reach-tier2-3`) with nothing written to disk.
+- Docs: tests now pin both values of `librarian.scope_aware_recall_enabled` (athenaeum#3396): with it off a recall that passes a scope matches one that does not, with it on pages outside the scope drop and a general page yields to a more specific one, and an unknown scope keeps only unscoped pages. No behaviour change.
 
 ### Fixed
 
