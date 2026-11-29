@@ -68,6 +68,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
 
+### Added
+
+- A byte-level storage backend protocol in `athenaeum.storage.backend`, with an in-memory backend and a plain-files backend (athenaeum#3234, part of the storage rework in athenaeum#3221). A backend has five required methods (`read`, `stat`, `list`, `put`, `delete`); `put(expect=None)` creates only, a version string is compare-and-swap, and `ANY` overwrites. Optional fast paths (`read_many`, streaming reads, `append`, `move`, leases, fenced writes, change feeds) are each emulated over the required five when a backend does not declare them. The files backend writes exactly where athenaeum writes today, fsyncs the file and its directory, and serializes compare-and-swap between threads and processes. Nothing calls the new backends yet, so there is no change to existing behaviour. `athenaeum.storage.conformance.BackendConformanceTests` is the suite any backend can run against itself.
+
 ## [0.32.0] - 2026-11-28
 
 **Summary.** 0.32.0 has two themes. The first is that athenaeum no longer
