@@ -32,6 +32,8 @@ import importlib
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 
 # Modules athenaeum.store may import from, beyond the standard library.
@@ -135,11 +137,19 @@ def test_store_and_storage_form_no_scc() -> None:
     assert not cycle, "athenaeum.store <-> athenaeum.storage form a 2-node import cycle"
 
 
-def test_store_and_storage_modules_import_cleanly() -> None:
+def test_store_and_storage_modules_import_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     """Belt-and-suspenders: actually re-import both modules fresh and confirm no
     circular-import error surfaces at runtime, not just in the AST checks above."""
+    # Restore the original module objects afterwards (athenaeum#3404): a fresh
+    # ``athenaeum.storage`` left in ``sys.modules`` would carry its own copy of
+    # the run counters, while every test module that already imported from the
+    # original keeps writing to (and reading) the old one.
+    import athenaeum
+
     for name in ("athenaeum.store", "athenaeum.storage"):
-        sys.modules.pop(name, None)
+        # the import below also rebinds the attribute on the package; undo both
+        monkeypatch.setattr(athenaeum, name.split(".")[1], sys.modules[name], raising=False)
+        monkeypatch.delitem(sys.modules, name, raising=False)
     store_module = importlib.import_module("athenaeum.store")
     storage_module = importlib.import_module("athenaeum.storage")
     assert hasattr(store_module, "FilesystemStore")
