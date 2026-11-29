@@ -97,11 +97,11 @@ def test_preflight_jev_with_key_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_decision_client_none_provider_returns_none() -> None:
-    assert build_decision_client(DecisionProviderConfig("none", False)) is None
+    assert build_decision_client(DecisionProviderConfig("none", False), aspect="compile") is None
 
 
 def test_build_decision_client_jev_provider_returns_jev_backend() -> None:
-    backend = build_decision_client(DecisionProviderConfig("jev", False))
+    backend = build_decision_client(DecisionProviderConfig("jev", False), aspect="compile")
     assert isinstance(backend, JevDecisionBackend)
 
 
@@ -469,7 +469,7 @@ def test_decide_end_to_end_score_pinned(monkeypatch: pytest.MonkeyPatch) -> None
 def test_jev_base_url_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JEV_BASE_URL", "https://override.example/v1/systemone")
     cfg = DecisionProviderConfig("jev", False)
-    backend = build_decision_client(cfg)
+    backend = build_decision_client(cfg, aspect="compile")
     assert isinstance(backend, JevDecisionBackend)
     assert backend._base_url == "https://override.example/v1/systemone"
 

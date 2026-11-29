@@ -171,7 +171,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         )
         return 1
 
-    client = build_llm_client(config, knob="classify")
+    client = build_llm_client(config, aspect="compile", knob="classify")
     if client is None:
         print(
             "error: no LLM client could be constructed for the 'classify' "

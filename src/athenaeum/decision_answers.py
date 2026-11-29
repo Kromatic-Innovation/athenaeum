@@ -2311,7 +2311,7 @@ def _page_recompile_verify_client(
         return None
     from athenaeum.provider import build_llm_client
 
-    return build_llm_client(config, knob="verify")
+    return build_llm_client(config, aspect="compile", knob="verify")
 
 
 def _page_recompile_live_hash(wiki_root: Path, uid: str) -> tuple[str, str]:

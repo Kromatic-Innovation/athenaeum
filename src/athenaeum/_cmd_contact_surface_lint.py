@@ -211,7 +211,7 @@ def cmd_contact_surface_lint(args: argparse.Namespace) -> int:
         if not args.attribution:
             print("error: --escalate requires --attribution", file=sys.stderr)
             return EXIT_ERROR
-        client = build_llm_client(config, knob="attribution")
+        client = build_llm_client(config, aspect="compile", knob="attribution")
         if client is None:
             print(
                 "error: --escalate requires an LLM client for the `attribution` "

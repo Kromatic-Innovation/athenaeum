@@ -886,7 +886,7 @@ def _answer_classify_client(config: dict):
     from athenaeum.provider import build_llm_client
 
     try:
-        return build_llm_client(config, knob="classify")
+        return build_llm_client(config, aspect="compile", knob="classify")
     except Exception:  # noqa: BLE001 - same offline fallback as ingest-answers
         return None
 

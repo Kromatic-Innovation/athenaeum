@@ -26,7 +26,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _iso_date
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _iso_date,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
 
@@ -274,7 +279,12 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "librarian.reasoning_triggers.*) against LIVE state. When none "
         "fired, does NOT compile — prints the same one-line JSON summary "
         "carrying trigger=\"none\" and exits 0 (cheap, side-effect-free: "
-        "no lock taken). When one fired, runs the normal incremental "
+        "no lock taken). When one fired but today's spend already meets a "
+        "per-day spending limit, it does not compile either: it prints the "
+        "same summary carrying trigger=\"per-day-spend-limit\" and the limit "
+        "reached, exits 0 without taking the lock or calling a model, and "
+        "logs a WARNING once per accounting day (the next accounting day "
+        "runs normally). When one fired and there is room to spend, runs the normal incremental "
         "ingest exactly as without this flag, with the firing trigger's "
         "name in the summary, and — on a clean non-dry-run completion — "
         "advances the reasoning-trigger last-run stamp used by the "
@@ -705,6 +715,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         lock.release()
 
 
+@exit_when_compile_disabled("ingest")
 def cmd_ingest(args: argparse.Namespace) -> int:
     """On-demand compile of new/changed raw intake (issue athenaeum#349).
 
@@ -729,6 +740,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
     from athenaeum._cli_shared import refresh_index_after_run
     from athenaeum.config import load_config
+    from athenaeum.killswitch import DisabledError
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
         RawTargetError,
@@ -815,7 +827,27 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             knowledge_root, raw_root, cfg, args.cache_dir
         )
         trigger_reason = decision.reason
-        if not decision.fired:
+        # Issue athenaeum#3406: a trigger that fired cannot compile anything once
+        # today's spend already meets a per-day limit -- the run would take the
+        # lock, run every phase, defer every file and exit 3, on every tick
+        # until the accounting day rolls. Report it as its own outcome instead.
+        # A dry run never hit the ceiling, so it skips the check. The check is
+        # an optimisation over the old path: any failure in it (provider,
+        # ledger, accounting day, notice marker) fails open to that path.
+        spend_limit: str | None = None
+        if decision.fired and not args.dry_run:
+            try:
+                spend_limit = _per_day_limit_reached(knowledge_root, cfg)
+                if spend_limit is not None:
+                    _log_spend_limit_once(spend_limit, cfg, args.cache_dir)
+            except Exception as exc:  # noqa: BLE001 — fail open to the run path
+                logging.getLogger(__name__).debug(
+                    "per-day spend-limit check failed, running as before: %s", exc
+                )
+                spend_limit = None
+        if spend_limit is not None:
+            trigger_reason = SPEND_LIMIT_TRIGGER_REASON
+        if not decision.fired or spend_limit is not None:
             # Issue athenaeum#1898: `trigger_reason` used to be redundant here —
             # `evaluate_triggers` had exactly one non-firing reason ("none"),
             # so a hardcoded literal and the variable always agreed. Now that
@@ -845,6 +877,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     quiesce_state.holder,
                     expires_at_iso,
                 )
+            if spend_limit is not None:
+                noop_summary["spend_limit"] = spend_limit
             if args.session is not None:
                 noop_summary["session"] = args.session
             print(json.dumps(noop_summary))
@@ -898,6 +932,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     except LockHeld:
         # athenaeum#3362: a refused lock is "retry later" (75, converted in
         # cli.main), never the generic exit 1 below.
+        raise
+    except DisabledError:
+        # athenaeum#3374: the kill switch is a no-op exit, not a failure;
+        # `exit_when_compile_disabled` on this command turns it into one.
         raise
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
@@ -1057,6 +1095,69 @@ def _cmd_ingest_evaluate_only(
         )
     )
     return exit_code
+
+
+#: ``trigger`` value of the no-op summary when a trigger fired but today's
+#: spend already meets a per-day limit (athenaeum#3406). Distinct from ``none``
+#: (an idle tick) so a scheduler can tell the two apart.
+SPEND_LIMIT_TRIGGER_REASON = "per-day-spend-limit"
+
+#: Cache-dir stamp naming the accounting day the spend-limit notice was last
+#: logged for, so a periodic ``--if-triggered`` tick warns once per day.
+SPEND_LIMIT_NOTICE_STAMP_NAME = "spend-limit-notice.json"
+
+
+def _per_day_limit_reached(knowledge_root: Path, config: dict[str, Any]) -> str | None:
+    """The reason today's spend already meets a per-day limit, or ``None``.
+
+    Asked the way the run itself asks: the global provider, the default
+    ledger and the wiki's batch reservations, so a ``None`` here is a run that
+    can compile and a reason is a run that would defer every file. A provider
+    that cannot be resolved is not a spend limit; the run reports that itself.
+    """
+    from athenaeum import spend
+    from athenaeum.provider import ProviderConfigError, resolve_provider
+
+    try:
+        provider = resolve_provider(config)
+    except ProviderConfigError:
+        return None
+    return spend.per_day_limit_reached(
+        provider=provider, config=config, wiki_root=knowledge_root / "wiki"
+    )
+
+
+def _log_spend_limit_once(reason: str, config: dict[str, Any], cache_dir: Path | None) -> None:
+    """Log the spend-limit refusal at WARNING the first time in each accounting day.
+
+    Later ticks that day log at INFO. The marker is a one-field stamp in the
+    cache directory that holds the trigger stamp; a marker that cannot be
+    read or written costs one extra warning, never a failed tick.
+    """
+    import logging
+    from datetime import datetime, timezone
+
+    from athenaeum.librarian import _load_timestamp_stamp, _write_timestamp_stamp
+    from athenaeum.spend import _start_of_accounting_day
+
+    log = logging.getLogger(__name__)
+    day = _start_of_accounting_day(datetime.now(timezone.utc), config)
+    stamp_path = resolve_cache_dir(cache_dir) / SPEND_LIMIT_NOTICE_STAMP_NAME
+    if _load_timestamp_stamp(stamp_path) == day:
+        log.info(
+            "ingest --if-triggered: not triggered: per-day spending limit reached (%s)",
+            reason,
+        )
+        return
+    log.warning(
+        "ingest --if-triggered: not triggered: per-day spending limit reached (%s); "
+        "later ticks today log at INFO and the next accounting day runs normally",
+        reason,
+    )
+    try:
+        _write_timestamp_stamp(stamp_path, day)
+    except Exception as exc:  # noqa: BLE001 — a notice marker must not fail the tick
+        log.debug("spend-limit notice stamp write failed (non-fatal): %s", exc)
 
 
 def _record_ingest_trigger_completion(cache_dir: Path | None) -> None:
