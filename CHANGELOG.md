@@ -82,6 +82,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 - `athenaeum init` writes `search_backend: fts5` into a new `athenaeum.yaml` when the `vector` extra (chromadb) is not installed (athenaeum#3431), so the first `session-end` on an `athenaeum[mcp]`-only install no longer logs a fallback warning. With the extra installed it still writes `vector`; an existing file is never rewritten.
 - Docs: the README Quick start now says `mcp` in `athenaeum doctor` is OK only after `claude mcp add`, and the upgrading guide documents that `athenaeum doctor` already reports undeclared vault data (FAIL for an unnamed mapping, WARN for an uncovered field) before the first scheduled run (athenaeum#3431). A test now pins that `doctor` reports it, exits non-zero and writes nothing.
 
+### Added
+
+- `athenaeum.storage.local`, the local face of the storage package (athenaeum#3236): machine-local files are reached by registered kind, not by path. A kind is private or not; a private kind's files are `0600` and its directories `0700`, re-applied on every write. The module gives JSON state with compare-and-swap, append-only ledgers, logs and a log handler, secrets, SQLite connections, scratch space, a private directory of named objects, user-named export files, `athenaeum.yaml` read and write, package resources, `run` (the one way to start a subprocess; it refuses `shell=True` and `git`, `cp`, `mv`, `rm` and `tar`) and `handoff(kind).call(...)`, which replaces the `HANDOFF_PATH` sentinel with the kind's directory. It resolves the cache root exactly as `resolve_cache_dir` does, imports only the standard library and `athenaeum.clock`, and refuses a kind whose location falls inside a declared store location (the `config` kind excepted). Nothing calls it yet and no file moves.
+
 ### Fixed
 
 - The environment-variable check now covers every variable name read under
