@@ -1001,11 +1001,23 @@ class GitSync:
     def push(self, exclude: Collection[str] = ()) -> PushResult:
         """Push the branch without force.
 
-        Refuses (``PushFailureReason.OTHER``) when a commit not yet on the remote
+        A branch with no commits is not pushable: ``PushFailureReason.OTHER``, never an
+        exception. Refuses (``PushFailureReason.OTHER``) when a commit not yet on the remote
         touches a path in *exclude* (a merge commit counts when it differs from
         either parent there): a held path must never leave the machine.
         """
         branch = self._branch_name()
+        tip = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
+            cwd=str(self._repo),
+            capture_output=True,
+        )
+        if tip.returncode != 0:  # a branch with no commit has nothing to push or to scan
+            return PushResult(
+                False,
+                PushFailureReason.OTHER,
+                f"nothing to push: branch {branch!r} has no commits",
+            )
         held = sorted(set(exclude))
         if held:
             leaked = _git_z(
