@@ -196,6 +196,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "multi_target_divergence",
         "raw_values_in_history",
         "quarantined_journals",
+        "deferred_journals",
     }
     failed = [r for r in results if r.status == "fail"]
     assert not failed, failed

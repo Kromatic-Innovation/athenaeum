@@ -79,6 +79,7 @@ __all__ = [
     "note_discard",
     "note_vault_page",
     "open_store",
+    "deferred_journals",
     "quarantined_journals",
     "page_embedding_disabled",
     "page_is_embedded",
@@ -205,6 +206,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "StorageFacade": ("athenaeum.storage.facade", "StorageFacade"),
     "open_facade": ("athenaeum.storage.facade", "open_store"),
     "quarantined_journals": ("athenaeum.storage.txn", "quarantined_journals"),
+    "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
 }
 
 
