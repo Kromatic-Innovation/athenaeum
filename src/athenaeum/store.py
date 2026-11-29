@@ -82,8 +82,12 @@ not even a call-time-deferred import escapes it: any edge in either direction
 between two mutually-importing modules is a 2-node SCC, a hard CI-blocking
 regression. Concretely this means:
 
-* This module has **no** import of :mod:`athenaeum.storage` — not even
-  deferred. :class:`FilesystemStore` therefore knows nothing about
+* This module has **no** import of the :mod:`athenaeum.storage` routing
+  layer — not even deferred. The one exception is the git backend
+  (:mod:`athenaeum.storage.backends.git`, athenaeum#3235), whose own imports
+  stop at ``storage.backend`` and ``storage.backends.files``; importing it runs
+  the package ``__init__``, which imports nothing at module scope.
+  :class:`FilesystemStore` therefore knows nothing about
   ``storage.py``'s adapter/mapping config model; it takes an explicit
   ``roots: Mapping[str, Path]`` (surface name → resolved root) at
   construction instead (see :class:`FilesystemStore`), so surface → root
@@ -95,7 +99,9 @@ regression. Concretely this means:
   door.
 
 Only real imports: :mod:`athenaeum.atomic_io` (L0) for the atomic write
-primitive, :mod:`athenaeum.clock` for the re-exported :func:`now_iso`, and
+primitive, :mod:`athenaeum.clock` for the re-exported :func:`now_iso`,
+:mod:`athenaeum.storage.backends.git` for the git operations this module
+re-exports until athenaeum#3225 (they live there since athenaeum#3235), and
 :mod:`athenaeum.models` (L1) for
 :func:`~athenaeum.models.parse_frontmatter` (``iter_records``' "list + read +
 parse" convenience) — all stdlib/yaml-only, so this module stays strictly
