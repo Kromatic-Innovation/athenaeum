@@ -109,6 +109,7 @@ from athenaeum.atomic_io import atomic_write_text
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
+    auto_apply_threshold_ledger_override_for,
     read_calibration_ledger,
     record_audit_review,
     sample_tier_decision,
@@ -2566,7 +2567,7 @@ def threshold_for_class(
     Precedence: the operator's ``librarian.attribution.thresholds.<class>``
     override (:func:`athenaeum.config.resolve_attribution_thresholds`) >
     an APPROVED attribution-threshold proposal's ledger override (issue
-    athenaeum#2219, design §8.3 — :func:`athenaeum.config.
+    athenaeum#2219, design §8.3 — :func:`athenaeum.calibration.
     auto_apply_threshold_ledger_override_for`, keyed by
     :func:`athenaeum.calibration.attribution_threshold_action_id`) > the
     shipped calibration entry's own :attr:`~CalibrationEntry.threshold` >
@@ -2584,7 +2585,7 @@ def threshold_for_class(
     *wiki_root* (default ``None``, meaning "consult no ledger override" —
     every pre-existing caller that omits it keeps today's two-layer
     behavior byte-for-byte) and *as_of* are threaded straight through to
-    :func:`athenaeum.config.auto_apply_threshold_ledger_override_for`,
+    :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`,
     whose own docstring carries the full ``as_of``-fences-in-flight-work
     contract (an approval dated after the item was already escalated never
     retroactively widens or narrows the floor that gated it).
@@ -2611,7 +2612,7 @@ def threshold_for_class(
     if override is not None:
         return float(override)
     if wiki_root is not None:
-        ledger_override = config_module.auto_apply_threshold_ledger_override_for(
+        ledger_override = auto_apply_threshold_ledger_override_for(
             attribution_threshold_action_id(question_class),
             wiki_root=wiki_root,
             config=config,

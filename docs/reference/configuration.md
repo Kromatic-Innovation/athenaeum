@@ -6642,7 +6642,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RECALL_PUSH_MIN_SCORE_KEYWORD` | `src/athenaeum/config.py` |
 | `ATHENAEUM_RECOVERY_YIELD_THRESHOLD` | `src/athenaeum/recovery_yield.py` |
 | `ATHENAEUM_RESOLVE_AUTO_APPLY` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_RESOLVE_AUTO_APPLY_THRESHOLD` | `src/athenaeum/config.py`, `src/athenaeum/resolutions.py` |
+| `ATHENAEUM_RESOLVE_AUTO_APPLY_THRESHOLD` | `src/athenaeum/calibration.py`, `src/athenaeum/config.py`, `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_RESOLVE_DECISION_PROVIDER` | `src/athenaeum/decision_provider.py` |
 | `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND` | `src/athenaeum/decision_provider.py` |
 | `ATHENAEUM_RESOLVE_FULL_BODY_TOKEN_CAP` | `src/athenaeum/resolutions.py` |
