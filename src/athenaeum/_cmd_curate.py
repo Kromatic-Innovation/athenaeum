@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
+from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, exit_when_compile_disabled
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
@@ -139,6 +139,7 @@ def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
     claims_parser.set_defaults(func=cmd_claims)
 
 
+@exit_when_compile_disabled("dedupe")
 def cmd_dedupe(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum dedupe persons --find|--apply`` / ``dedupe wiki-pages``."""
     target = getattr(args, "dedupe_target", None)
@@ -297,11 +298,14 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         )
         return 2
 
+    from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
 
     client = None
     try:
-        client = build_llm_client(config=config, knob="classify")
+        client = build_llm_client(config=config, aspect="compile", knob="classify")
+    except DisabledError:
+        raise  # the kill switch is not an offline degrade; the entry point exits
     except ProviderConfigError as exc:
         print(f"Provider misconfigured: {exc}", file=sys.stderr)
         return 1

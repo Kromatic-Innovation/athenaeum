@@ -779,6 +779,30 @@ def _reset_t1_census() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_run_scoped_storage_counters() -> Iterator[None]:
+    """Zero the run-scoped storage counters before AND after every test
+    (athenaeum#3404).
+
+    ``athenaeum.storage`` keeps two process-wide counters that
+    ``librarian.run()`` resets only at its own top: the per-vault page counts
+    (``_VAULT_PAGE_COUNTS``, athenaeum#3174) and the per-rule discard counts
+    (``_DISCARD_COUNTS``, athenaeum#3168). A test that calls a later phase
+    directly never passes through that reset, so it inherited whatever an
+    earlier test in the same worker had counted -- an order-dependent
+    failure. Reset on both sides of the test so the counters are empty at its
+    start whatever ran before, and nothing leaks out of it. Next to
+    :func:`_reset_t1_census`, which guards the same class of leak.
+    """
+    from athenaeum.storage import reset_discard_counts, reset_vault_page_counts
+
+    reset_vault_page_counts()
+    reset_discard_counts()
+    yield
+    reset_vault_page_counts()
+    reset_discard_counts()
+
+
+@pytest.fixture(autouse=True)
 def _reset_model_rates() -> Iterator[None]:
     """Reset the ACTIVE per-MTok rate table to the code default after every
     test (issue athenaeum#783).

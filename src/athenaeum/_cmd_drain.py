@@ -22,6 +22,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from athenaeum._cli_shared import exit_when_compile_disabled
+
 
 def _positive_float(value: str) -> float:
     """Argparse type for ``--max-usd``: a strictly positive dollar amount."""
@@ -103,6 +105,7 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
     parser.set_defaults(func=cmd_drain)
 
 
+@exit_when_compile_disabled("drain")
 def cmd_drain(args: argparse.Namespace) -> int:
     """Handle ``athenaeum drain`` (issue athenaeum#470). Returns a process exit code."""
     from athenaeum import drain, drain_advisor, spend

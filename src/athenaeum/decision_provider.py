@@ -96,6 +96,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
 
 from athenaeum._retry import TransientError
+from athenaeum.killswitch import Aspect, require_enabled
 
 log = logging.getLogger(__name__)
 
@@ -403,13 +404,20 @@ class JevDecisionBackend:
 
 def build_decision_client(
     provider_config: DecisionProviderConfig,
+    *,
+    aspect: Aspect,
 ) -> DecisionBackend | None:
     """Construct the :class:`DecisionBackend` named by *provider_config*, or
     ``None`` for ``"none"``.
 
+    *aspect* is the kill-switch aspect the caller is acting under; a disabled
+    aspect raises :class:`athenaeum.killswitch.DisabledError` before anything
+    is constructed.
+
     Call :func:`preflight_decision_provider` BEFORE this — this function
     does not itself check credential presence; it only constructs.
     """
+    require_enabled(aspect)
     if provider_config.provider == "jev":
         return JevDecisionBackend()
     return None
