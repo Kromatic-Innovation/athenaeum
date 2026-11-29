@@ -95,9 +95,9 @@ def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(raw_screening, "_EMITTED", set())
     monkeypatch.setattr(raw_screening, "_EXTRA_RAW_ROOTS", {})
     # The hold is registered per knowledge root, process-wide: drop what a test leaves.
-    from athenaeum import store
+    from athenaeum.storage.backends import git as git_backend
 
-    monkeypatch.setattr(store, "_RAW_HOLDS", {})
+    monkeypatch.setattr(git_backend, "_RAW_HOLDS", {})
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -478,15 +478,15 @@ def test_no_rule_every_commit_is_byte_identical_to_a_plain_add_all(tmp_path: Pat
 
 
 def test_hold_registered_only_with_a_rule(tmp_path: Path) -> None:
-    from athenaeum import store
+    from athenaeum.storage.backends import git as git_backend
 
     kb = _kb(tmp_path, None)
     open_store({}, kb)
-    assert store._RAW_HOLDS == {}
+    assert git_backend._RAW_HOLDS == {}
     open_store(_cfg(tmp_path / "vault"), kb)
-    assert kb.resolve() in store._RAW_HOLDS
+    assert kb.resolve() in git_backend._RAW_HOLDS
     open_store({}, kb)  # a config with no rule withdraws it
-    assert store._RAW_HOLDS == {}
+    assert git_backend._RAW_HOLDS == {}
 
 
 # ---------------------------------------------------------------------------

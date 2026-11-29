@@ -1,0 +1,534 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The git backend (athenaeum#3235): every history and sync method against real
+repositories in a temporary directory, the declared-history refusal, the
+journal mapping, and the screening hold on every whole-tree operation."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
+from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
+from athenaeum.storage.backends.git import (
+    JOURNAL,
+    GitBackend,
+    HistoryMismatchError,
+    PushFailureReason,
+)
+from athenaeum.storage.conformance import BackendConformanceTests, RequiredOnly
+
+ADA = Key("pages", "people/ada.md")
+BOB = Key("pages", "people/bob.md")
+HELD = Key("raw", "notes/held.txt")
+HELD_REL = "raw/notes/held.txt"
+
+
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check
+    )
+    return result.stdout.strip()
+
+
+def init_repo(path: Path, *, bare: bool = False) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q", "-b", "main", *(["--bare"] if bare else []))
+    if not bare:
+        git(path, "config", "user.email", "t@example.com")
+        git(path, "config", "user.name", "T")
+        git(path, "config", "commit.gpgsign", "false")
+    return path
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return init_repo(tmp_path / "kb")
+
+
+@pytest.fixture
+def backend(repo: Path) -> GitBackend:
+    return GitBackend.open(repo)
+
+
+# -- the conformance suite ----------------------------------------------------------
+
+
+class TestGitBackendConformance(BackendConformanceTests):
+    def make_backend(self):  # type: ignore[no-untyped-def]
+        self._tmp = tempfile.TemporaryDirectory()
+        return GitBackend.open(init_repo(Path(self._tmp.name) / "kb"))
+
+    def teardown_method(self, method: object = None) -> None:
+        self._tmp.cleanup()
+
+
+class TestGitBackendConformanceEmulated(TestGitBackendConformance):
+    def make_backend(self):  # type: ignore[no-untyped-def]
+        return RequiredOnly(super().make_backend())
+
+
+def test_it_declares_history_and_whether_it_can_sync(tmp_path: Path) -> None:
+    local = GitBackend.open(init_repo(tmp_path / "a"))
+    assert local.capabilities.history is True
+    assert local.capabilities.sync is False
+    assert local.capabilities.append and local.capabilities.move
+
+    other = init_repo(tmp_path / "b")
+    git(other, "remote", "add", "origin", str(tmp_path / "elsewhere"))
+    assert GitBackend.open(other).capabilities.sync is True
+
+
+# -- open() checks the declaration against the repository ---------------------------
+
+
+def test_open_refuses_declared_git_without_a_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(HistoryMismatchError, match="no repository"):
+        GitBackend.open(plain, history="git")
+
+
+def test_open_refuses_declared_none_over_a_repository(repo: Path) -> None:
+    with pytest.raises(HistoryMismatchError, match="declared 'none' but a repository exists"):
+        GitBackend.open(repo, history="none")
+
+
+def test_open_refuses_declared_none_without_a_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(HistoryMismatchError, match="files backend"):
+        GitBackend.open(plain, history="none")
+
+
+def test_open_refuses_an_unknown_declaration(repo: Path) -> None:
+    with pytest.raises(ValueError, match="history must be one of"):
+        GitBackend.open(repo, history="svn")
+
+
+def test_open_can_create_the_repository_when_asked(tmp_path: Path) -> None:
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    backend = GitBackend.open(fresh, history="git", initialize=True)
+    assert (fresh / ".git").exists()
+    assert backend.history.head() is None
+    assert backend.history.initialize() is False  # already there
+
+
+def test_initialize_recreates_a_repository_removed_after_open(tmp_path: Path) -> None:
+    backend = GitBackend.open(init_repo(tmp_path / "kb"))
+    subprocess.run(["rm", "-rf", str(tmp_path / "kb" / ".git")], check=True)
+    assert backend.history.initialize() is True
+    assert (tmp_path / "kb" / ".git").exists()
+
+
+# -- the journal lives inside the git directory -------------------------------------
+
+
+def test_journal_objects_live_in_the_git_directory_and_are_never_staged(
+    backend: GitBackend, repo: Path
+) -> None:
+    entry = Key(JOURNAL, "runs/one.jsonl")
+    backend.put(entry, b"{}\n")
+    backend.append(Key(JOURNAL, "runs/one.jsonl"), b"{}\n")
+    backend.put(ADA, b"page")
+
+    assert backend.read(entry) == b"{}\n{}\n"
+    assert [m.key for m in backend.list(JOURNAL).items] == [entry]
+    assert (repo / ".git" / "athenaeum" / JOURNAL / "runs" / "one.jsonl").is_file()
+    assert not (repo / "runs").exists()
+
+    backend.history.snapshot("snap")
+    assert git(repo, "status", "--porcelain") == ""
+    assert "one.jsonl" not in git(repo, "ls-files")
+    assert "one.jsonl" not in git(repo, "log", "--name-only", "--format=")
+
+
+def test_a_journal_key_cannot_be_committed_or_listed_at_a_revision(backend: GitBackend) -> None:
+    backend.put(Key(JOURNAL, "x"), b"1")
+    with pytest.raises(BackendKeyError, match="journal"):
+        backend.history.commit([Key(JOURNAL, "x")], "no")
+    with pytest.raises(BackendKeyError, match="journal"):
+        backend.history.read_at(Key(JOURNAL, "x"), "HEAD")
+
+
+def test_the_journal_works_in_a_linked_worktree(tmp_path: Path) -> None:
+    main = init_repo(tmp_path / "main")
+    (main / "seed.txt").write_text("x")
+    git(main, "add", "-A")
+    git(main, "commit", "-q", "-m", "seed")
+    linked = tmp_path / "linked"
+    git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+    assert (linked / ".git").is_file()
+
+    backend = GitBackend.open(linked, history="git")
+    backend.put(Key(JOURNAL, "a"), b"1")
+    assert backend.read(Key(JOURNAL, "a")) == b"1"
+    assert git(linked, "status", "--porcelain") == ""
+
+
+# -- history ----------------------------------------------------------------------------
+
+
+def test_snapshot_commits_everything_and_is_none_when_clean(
+    backend: GitBackend, repo: Path
+) -> None:
+    assert backend.history.snapshot("empty") is None
+    backend.put(ADA, b"one")
+    point = backend.history.snapshot("first")
+    assert point is not None and point.label == "first"
+    assert point.rev == backend.history.head() == git(repo, "rev-parse", "HEAD")
+    assert git(repo, "log", "-1", "--format=%s") == "first"
+    assert backend.history.snapshot("again") is None
+
+
+def test_snapshot_never_stages_an_excluded_path(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"page")
+    backend.put(HELD, b"held")
+    point = backend.history.snapshot("snap", exclude={HELD_REL})
+    assert point is not None
+    assert git(repo, "ls-files") == "wiki/people/ada.md"
+    assert (repo / HELD_REL).read_bytes() == b"held"
+    assert git(repo, "status", "--porcelain", "-uall") == f"?? {HELD_REL}"
+    # Nothing but the held path changed: no commit at all.
+    assert backend.history.snapshot("second", exclude={HELD_REL}) is None
+    # Released, it is committed on the next snapshot.
+    assert backend.history.snapshot("third") is not None
+    assert HELD_REL in git(repo, "ls-files")
+
+
+def test_snapshot_takes_a_staged_excluded_path_back_out(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"page")
+    backend.put(HELD, b"held")
+    git(repo, "add", HELD_REL)
+    backend.history.snapshot("snap", exclude={HELD_REL})
+    assert git(repo, "ls-files") == "wiki/people/ada.md"
+
+
+def test_commit_takes_exactly_the_named_keys(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"a")
+    backend.put(BOB, b"b")
+    git(repo, "add", "wiki/people/bob.md")
+    rev = backend.history.commit([ADA], "only ada")
+    assert rev == backend.history.head()
+    assert git(repo, "show", "--name-only", "--format=", "HEAD") == "wiki/people/ada.md"
+    assert backend.history.uncommitted([ADA, BOB]) == [BOB]
+
+
+def test_commit_can_record_an_unchanged_key_when_allowed(backend: GitBackend) -> None:
+    backend.put(ADA, b"a")
+    first = backend.history.commit([ADA], "one")
+    with pytest.raises(subprocess.CalledProcessError):
+        backend.history.commit([ADA], "two")
+    second = backend.history.commit([ADA], "two", allow_empty=True)
+    assert second != first
+
+
+def test_read_at_list_at_and_changed(backend: GitBackend) -> None:
+    backend.put(ADA, b"v1")
+    backend.put(Key("pages", "top.md"), b"t")
+    backend.put(Key("queue", "_pending.md"), b"q")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    backend.put(ADA, b"v2")
+    backend.delete(Key("pages", "top.md"))
+    backend.put(BOB, b"b")
+    second = backend.history.snapshot("two").rev  # type: ignore[union-attr]
+
+    assert backend.history.read_at(ADA, first) == b"v1"
+    assert backend.history.read_at(ADA, second) == b"v2"
+    assert backend.history.read_at(BOB, first) is None
+    with pytest.raises(subprocess.CalledProcessError):
+        backend.history.read_at(ADA, "no-such-rev")
+
+    assert backend.history.list_at("pages", "", first) == [
+        Key("pages", "people/ada.md"),
+        Key("pages", "top.md"),
+    ]
+    assert backend.history.list_at("pages", "people/", second) == [ADA, BOB]
+    assert backend.history.list_at("queue", "", second) == [Key("queue", "_pending.md")]
+
+    assert backend.history.changed(first, second) == [
+        ADA,
+        BOB,
+        Key("pages", "top.md"),
+    ]
+    assert backend.history.changed(first, second, exclude={"wiki/people/bob.md"}) == [
+        ADA,
+        Key("pages", "top.md"),
+    ]
+
+
+def test_changed_leaves_out_paths_no_namespace_owns(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"a")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    (repo / "stray.txt").write_text("x")
+    second = backend.history.snapshot("two").rev  # type: ignore[union-attr]
+    assert backend.history.changed(first, second) == []
+
+
+def test_restore_returns_the_tree_to_a_revision(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"v1")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    backend.put(ADA, b"v2")
+    backend.put(BOB, b"b")
+    backend.history.snapshot("two")
+    backend.put(Key("pages", "loose.md"), b"untracked")
+
+    backend.history.restore(first)
+
+    assert backend.read(ADA) == b"v1"
+    assert backend.stat(BOB) is None
+    assert backend.stat(Key("pages", "loose.md")) is None
+    assert backend.history.head() == first
+
+
+def test_restore_keeps_the_bytes_of_an_excluded_path(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"v1")
+    backend.put(HELD, b"committed")
+    first = backend.history.snapshot("one").rev  # type: ignore[union-attr]
+    backend.put(ADA, b"v2")
+    backend.put(HELD, b"local edit")
+    backend.put(Key("raw", "notes/new-held.txt"), b"never committed")
+
+    backend.history.restore(first, exclude={HELD_REL, "raw/notes/new-held.txt"})
+
+    assert backend.read(ADA) == b"v1"
+    assert backend.read(HELD) == b"local edit"
+    assert backend.read(Key("raw", "notes/new-held.txt")) == b"never committed"
+
+
+def test_content_id_is_the_blob_id_of_the_working_file(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"hello\n")
+    assert backend.history.content_id(ADA) == git(repo, "hash-object", "wiki/people/ada.md")
+
+
+def test_pin_keeps_a_blob_no_commit_holds_and_reads_it_back(
+    backend: GitBackend, repo: Path
+) -> None:
+    pin_id = backend.history.pin(b"raised copy")
+    assert backend.history.read_pinned(pin_id) == b"raised copy"
+    assert git(repo, "rev-parse", f"refs/athenaeum/pins/{pin_id}") == pin_id
+    git(repo, "gc", "-q", "--prune=now")
+    assert backend.history.read_pinned(pin_id) == b"raised copy"
+    assert backend.history.read_pinned("0" * 40) is None
+    assert backend.history.read_pinned("not-a-blob") is None
+
+
+def test_uncommitted_reports_modified_staged_and_untracked(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"a")
+    backend.put(BOB, b"b")
+    backend.history.snapshot("seed")
+    assert backend.history.uncommitted([ADA, BOB]) == []
+    backend.put(ADA, b"changed")
+    carol = Key("pages", "people/carol.md")
+    backend.put(carol, b"new")
+    assert backend.history.uncommitted([ADA, BOB, carol]) == [ADA, carol]
+    assert backend.history.uncommitted([Key("pages", "people/missing.md")]) == []
+
+
+def test_uncommitted_fails_closed_when_git_cannot_answer(backend: GitBackend, repo: Path) -> None:
+    backend.put(ADA, b"a")
+    backend.history.snapshot("seed")
+    subprocess.run(["rm", "-rf", str(repo / ".git")], check=True)
+    assert backend.history.uncommitted([ADA]) == [ADA]
+
+
+def test_deletion_messages_name_the_commits_that_deleted_a_key(backend: GitBackend) -> None:
+    backend.put(ADA, b"a")
+    first = backend.history.snapshot("add").rev  # type: ignore[union-attr]
+    backend.delete(ADA)
+    backend.history.snapshot("retire ada: duplicate")
+    backend.put(BOB, b"b")
+    second = backend.history.snapshot("add bob").rev  # type: ignore[union-attr]
+    assert backend.history.deletion_messages(ADA, first, second) == ["retire ada: duplicate"]
+    assert backend.history.deletion_messages(BOB, first, second) == []
+
+
+# -- sync: two clones through a bare remote ---------------------------------------
+
+
+@pytest.fixture
+def clones(tmp_path: Path) -> tuple[GitBackend, GitBackend, Path]:
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    seed = GitBackend.open(one)
+    seed.put(ADA, b"shared\n")
+    seed.history.snapshot("seed")
+    assert seed.sync.push().ok
+    git(tmp_path, "clone", "-q", str(remote), "two")
+    two = tmp_path / "two"
+    git(two, "config", "user.email", "t@example.com")
+    git(two, "config", "user.name", "T")
+    git(two, "config", "commit.gpgsign", "false")
+    return GitBackend.open(one), GitBackend.open(two), remote
+
+
+def test_remote_reports_the_url_or_none(tmp_path: Path, clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, remote = clones
+    assert one.sync.remote() == str(remote)
+    assert two.sync.remote() == str(remote)
+    assert GitBackend.open(init_repo(tmp_path / "solo")).sync.remote() is None
+
+
+def test_fetch_returns_the_remote_tip_without_touching_the_tree(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(BOB, b"from two\n")
+    two.history.snapshot("two adds bob")
+    assert two.sync.push().ok
+
+    before = one.history.head()
+    tip = one.sync.fetch()
+    assert tip == two.history.head()
+    assert one.history.head() == before
+    assert one.stat(BOB) is None
+
+
+def test_two_clones_fetch_integrate_and_push(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, remote = clones
+    # Both edit different pages from the same base.
+    one.put(Key("pages", "people/one.md"), b"one\n")
+    one.history.snapshot("one edits")
+    two.put(Key("pages", "people/two.md"), b"two\n")
+    two.history.snapshot("two edits")
+    assert two.sync.push().ok
+
+    # one's push is refused: the remote moved.
+    refused = one.sync.push()
+    assert not refused.ok and refused.reason is PushFailureReason.REJECTED_REMOTE_MOVED
+
+    local = one.history.head()
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", local, tip)
+    merged = one.sync.integrate(
+        base,
+        local,
+        tip,
+        {"wiki/people/two.md": b"two\n"},
+        message="merge two",
+    )
+    assert merged == one.history.head()
+    assert git(one.history._repo, "rev-list", "--parents", "-n1", merged).split()[1:] == [
+        local,
+        tip,
+    ]
+    assert one.read(Key("pages", "people/two.md")) == b"two\n"
+    assert one.read(Key("pages", "people/one.md")) == b"one\n"
+
+    assert one.sync.push().ok
+    assert git(remote, "rev-parse", "main") == merged
+    assert git(one.history._repo, "status", "--porcelain") == ""
+
+
+def test_integrate_refuses_when_the_branch_moved_or_base_is_not_an_ancestor(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(BOB, b"b")
+    two.history.snapshot("two")
+    two.sync.push()
+    one.put(Key("pages", "one.md"), b"1")
+    stale = one.history.snapshot("one").rev  # type: ignore[union-attr]
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", stale, tip)
+
+    one.put(Key("pages", "later.md"), b"2")
+    one.history.snapshot("later")
+    with pytest.raises(ConflictError, match="not "):
+        one.sync.integrate(base, stale, tip, {})
+    with pytest.raises(ConflictError, match="not an ancestor"):
+        one.sync.integrate(tip, one.history.head(), tip, {})
+
+
+def test_integrate_never_merges_an_excluded_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(BOB, b"b")
+    two.history.snapshot("two")
+    two.sync.push()
+    one.put(Key("pages", "one.md"), b"1")
+    local = one.history.snapshot("one").rev  # type: ignore[union-attr]
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", local, tip)
+
+    merged = one.sync.integrate(
+        base,
+        local,
+        tip,
+        {"wiki/people/bob.md": b"b", HELD_REL: b"must not land"},
+        exclude={HELD_REL},
+    )
+    assert HELD_REL not in git(one.history._repo, "ls-tree", "-r", "--name-only", merged)
+
+
+def test_push_refuses_commits_that_contain_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, _, remote = clones
+    one.put(HELD, b"held")
+    one.history.snapshot("accidentally commits the held path")
+
+    result = one.sync.push(exclude={HELD_REL})
+    assert not result.ok and result.reason is PushFailureReason.OTHER
+    assert HELD_REL in result.detail
+    assert git(remote, "rev-parse", "main") != one.history.head()
+
+    # Without the hold the same push goes through.
+    assert one.sync.push().ok
+    assert git(remote, "rev-parse", "main") == one.history.head()
+
+
+def test_push_with_a_hold_pushes_when_no_unpushed_commit_touches_it(clones) -> None:  # type: ignore[no-untyped-def]
+    one, _, remote = clones
+    one.put(ADA, b"changed\n")
+    one.put(HELD, b"held")
+    one.history.snapshot("snap", exclude={HELD_REL})
+    assert one.sync.push(exclude={HELD_REL}).ok
+    assert git(remote, "rev-parse", "main") == one.history.head()
+    assert HELD_REL not in git(remote, "ls-tree", "-r", "--name-only", "main")
+
+
+def test_rewritten_since_detects_a_rewritten_remote(clones, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    one, two, remote = clones
+    seen = one.sync.fetch()
+    with pytest.raises(HistoryMismatchError, match="fetch first"):
+        two.sync.rewritten_since(seen)
+
+    assert one.sync.rewritten_since(None) is False
+    assert one.sync.rewritten_since(seen) is False
+
+    # The remote's history is rewritten away from `seen`.
+    other = init_repo(tmp_path / "rewrite")
+    (other / "x.txt").write_text("x")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "unrelated root")
+    git(other, "push", "-q", "--force", str(remote), "main:main")
+
+    one.sync.fetch()
+    assert one.sync.rewritten_since(seen) is True
+
+
+def test_a_detached_head_with_no_named_branch_is_refused(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path / "kb")
+    (repo / "a.txt").write_text("a")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a")
+    git(repo, "checkout", "-q", "--detach")
+    backend = GitBackend.open(repo)
+    with pytest.raises(HistoryMismatchError, match="no branch"):
+        backend.sync.fetch()
+    named = GitBackend.open(repo, branch="main")
+    assert named.sync._branch_name() == "main"
+
+
+# -- it is still a files backend --------------------------------------------------------
+
+
+def test_the_file_operations_are_the_files_backends(repo: Path) -> None:
+    git_backend = GitBackend.open(repo)
+    plain = FilesBackend(repo, KNOWLEDGE_ROOT_LAYOUT)
+    git_backend.put(ADA, b"x")
+    assert plain.read(ADA) == b"x"
+    assert [m.key for m in git_backend.list("pages").items] == [
+        m.key for m in plain.list("pages").items
+    ]
+    with pytest.raises(BackendKeyError):
+        plain.list(JOURNAL)  # only the git backend has the journal namespace
