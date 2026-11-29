@@ -202,7 +202,7 @@ There are two supported mechanisms.
 
 If your integration can speak the MCP protocol, the sanctioned write path is the
 `remember` tool exposed by `athenaeum serve` (see the
-[MCP memory server](../../README.md#mcp-memory-server) section of the README). It:
+[MCP memory server](../../README.md#quick-start) section of the README). It:
 
 - writes to `raw/<source>/<timestamp>-<uuid8>.md` for you,
 - path-guards the write (stays in `raw/`, never `wiki/`),
@@ -229,7 +229,7 @@ The `sources=` argument grammar (scalar shorthand, `_source`,
 If MCP is not available (a cron job, a one-shot importer, a language other than
 Python calling the CLI), write the file directly following §1–§3. A minimal,
 synthetic, runnable example lives at
-[`examples/adapters/minimal_adapter.py`](../examples/adapters/minimal_adapter.py):
+[`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py):
 it uses only the public `render_frontmatter` helper and the stdlib, writes
 atomically, path-guards, and declares provenance. Copy it as a starting point.
 
@@ -274,7 +274,7 @@ What this does not cover:
 ## See also
 
 - [`skills/adapter-authoring/SKILL.md`](../../skills/adapter-authoring/SKILL.md) — the bundled, user-invocable adapter-authoring skill (the guided version of this contract).
-- [`examples/adapters/minimal_adapter.py`](../examples/adapters/minimal_adapter.py) — the synthetic worked example (Lane A, direct drop).
+- [`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py) — the synthetic worked example (Lane A, direct drop).
 - [`docs/guides/claude-code.md`](../guides/claude-code.md) — a complete worked adapter for Lane B (auto-memory), including the frontmatter/citation contract.
 - [`docs/design/field-corrections.md`](../design/field-corrections.md) — "Lane C": a conformance format a writer that already knows the target entity, attribute, and value MAY use to arrive with the work already done, entering the tier ladder at its cheapest (LLM-free) rung instead of paying prose compilation per fact. Same `raw/<source>/<timestamp>-<uuid8>` tree as Lane A — no reserved subtree, recognized by shape (`.jsonl` + a `record: "batch"` first line), not by a separate write path.
 - [`docs/design/provenance-shape.md`](../design/provenance-shape.md) — the design lock for on-disk provenance shape and the MCP `remember` API.

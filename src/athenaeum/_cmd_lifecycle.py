@@ -131,8 +131,9 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--compile",
         action="store_true",
         help="Granular: stop only the expensive compile/detect pass -- "
-        "'athenaeum session-end' and 'athenaeum run' both no-op -- leave "
-        "recall on.",
+        "every command that calls a model to compile (session-end, run, "
+        "ingest, drain, dedupe wiki-pages, recompile, audit, description, "
+        "decisions recompare) no-ops -- leave recall on.",
     )
     disable_parser.add_argument(
         "--reason",

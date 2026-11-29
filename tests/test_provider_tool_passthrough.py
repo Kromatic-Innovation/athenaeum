@@ -196,7 +196,7 @@ class TestOptInGate:
 
     def test_build_llm_client_claude_cli_defaults_passthrough_off(self, monkeypatch):
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
-        client = build_llm_client(None)
+        client = build_llm_client(None, aspect="compile")
         assert isinstance(client, ClaudeCliClient)
         assert client.tool_passthrough is False
 

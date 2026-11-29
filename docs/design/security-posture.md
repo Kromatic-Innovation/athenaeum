@@ -407,7 +407,7 @@ operator-invokable purge will be designed separately.
   not this module's) to the off-corpus ledger shard instead of the in-git
   ledger, INCLUDING a cross-boundary pair where only one side is
   erasure-class — the whole pair routes off-git, never a partial write. See
-  [`docs/reference/configuration.md`](../reference/configuration.md#off-corpus-store-athenaeum984--off-by-default).
+  [`docs/reference/configuration.md`](../reference/configuration.md#resolve_off_corpus_enabled).
 - **Off by default.** With `off_corpus.enabled` unset, none of this code
   runs — no off-corpus index, no federation, and `record_pair_decision`
   keeps its pre-athenaeum#984 behavior of refusing (not writing anywhere) an

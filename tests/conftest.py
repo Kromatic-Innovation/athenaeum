@@ -143,6 +143,43 @@ def init_git_repo(root: Path, *, branch: str = "develop") -> None:
     run("commit", "-q", "-m", "initial: seed fixture")
 
 
+def disable_git_background_work(repo: Path) -> None:
+    """Turn off git's background maintenance and auto-gc in *repo* (athenaeum#3405).
+
+    A commit can start ``git maintenance run --auto`` or ``gc --auto``, which
+    briefly holds lock files under ``.git`` (e.g. ``objects/maintenance.lock``)
+    and may repack while a test is still reading or copying the tree. A
+    temporary test repository has nothing worth maintaining, so every test that
+    builds one and then copies it should call this right after ``git init``.
+    """
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(
+            ["git", "-C", str(repo), "config", key, value],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+
+def _ignore_git_locks(directory: str, names: list[str]) -> set[str]:
+    """``shutil.copytree`` ignore callback: skip ``*.lock`` files under ``.git``."""
+    if ".git" not in Path(directory).parts:
+        return set()
+    return {name for name in names if name.endswith(".lock")}
+
+
+def copy_git_tree(src: Path, dst: Path) -> Path:
+    """Copy a git working tree, ignoring transient ``*.lock`` files under ``.git``.
+
+    Use this instead of a bare ``shutil.copytree`` for any tree that holds a
+    ``.git``: a lock file git deletes mid-copy otherwise fails the copy with
+    ``No such file or directory`` (athenaeum#3405). Lock files are never state
+    worth copying. Pair with :func:`disable_git_background_work` on the source.
+    """
+    shutil.copytree(src, dst, ignore=_ignore_git_locks)
+    return dst
+
+
 def make_llm_response(text: str, usage: Any = None) -> SimpleNamespace:
     """Build an anthropic-shaped ``messages.create`` response.
 
@@ -739,6 +776,30 @@ def _reset_t1_census() -> Iterator[None]:
     from athenaeum.t1_census import reset_t1_census
 
     reset_t1_census()
+
+
+@pytest.fixture(autouse=True)
+def _reset_run_scoped_storage_counters() -> Iterator[None]:
+    """Zero the run-scoped storage counters before AND after every test
+    (athenaeum#3404).
+
+    ``athenaeum.storage`` keeps two process-wide counters that
+    ``librarian.run()`` resets only at its own top: the per-vault page counts
+    (``_VAULT_PAGE_COUNTS``, athenaeum#3174) and the per-rule discard counts
+    (``_DISCARD_COUNTS``, athenaeum#3168). A test that calls a later phase
+    directly never passes through that reset, so it inherited whatever an
+    earlier test in the same worker had counted -- an order-dependent
+    failure. Reset on both sides of the test so the counters are empty at its
+    start whatever ran before, and nothing leaks out of it. Next to
+    :func:`_reset_t1_census`, which guards the same class of leak.
+    """
+    from athenaeum.storage import reset_discard_counts, reset_vault_page_counts
+
+    reset_vault_page_counts()
+    reset_discard_counts()
+    yield
+    reset_vault_page_counts()
+    reset_discard_counts()
 
 
 @pytest.fixture(autouse=True)

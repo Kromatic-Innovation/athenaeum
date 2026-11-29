@@ -40,9 +40,9 @@ happened, and the CLI will appear to work. Older releases are **not** yanked
 (see the [CHANGELOG archive](../../CHANGELOG-archive.md) for
 why), so they stay installable. Compare what `--version` prints against the
 live [PyPI version badge](https://pypi.org/project/athenaeum/) rather than a
-number written out here: the PATCH digit moves on every merge to `develop`
+number written out here: the version changes with each release
 (see [Versioning and releases](../../CONTRIBUTING.md#versioning-and-releases)),
-so any floor pinned in this paragraph by hand would be stale within days. If
+so any floor pinned in this paragraph by hand would go stale. If
 `--version` reports anything below **0.17.1** — the first release to raise
 the declared floor to 3.13, so anything older is a version pip could only
 have chosen for an older interpreter — you are on the wrong interpreter, not

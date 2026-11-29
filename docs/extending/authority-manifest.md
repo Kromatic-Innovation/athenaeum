@@ -24,7 +24,7 @@
 > production merge behavior is unchanged until an operator sets
 > `ATHENAEUM_REASONING_TIER_AUDITING_ENABLED` and/or
 > `ATHENAEUM_REASONING_TIER_T2_AUTO_APPLY_ENABLED`. Full operator-facing writeup:
-> [Reasoning-tier screening (T1/T2)](../reference/configuration.md#reasoning-tier-screening-t1t2--off-by-default).
+> [Reasoning-tier screening (T1/T2)](../reference/configuration.md#resolve_reasoning_tier_t2_auto_apply_enabled).
 > Running the converter against the live corpus remains operator task athenaeum#437.
 > Neither is in scope here.
 

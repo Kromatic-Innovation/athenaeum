@@ -83,7 +83,7 @@ def _build_client(config: dict[str, object] | None):
     behavior byte-for-byte: ``max_retries=3``, ``None`` when
     ``ANTHROPIC_API_KEY`` is unset.
     """
-    return build_llm_client(config, max_retries=3)
+    return build_llm_client(config, aspect="compile", max_retries=3)
 
 
 def main() -> int:
