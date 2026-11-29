@@ -648,3 +648,14 @@ def test_the_screen_and_the_legacy_hold_agree_on_what_is_configured(cfg: Any) ->
     meta = {"type": "contact"}
     whole = screen_mod.whole_page_types(cfg)
     assert screen_mod.needs_processing(meta, whole) == raw_screening._needs_processing(meta, whole)
+
+
+def test_an_appended_chunk_is_screened_like_a_put(tmp_path: Path, owner: Any) -> None:
+    stamper = RecordingStamper()
+    store = facade(tmp_path, config(), classifier=SentinelClassifier(), stamper=stamper)
+    log: list[tuple[str, str]] = []
+    written = spy(store, log)
+    store.raw.append("sessions/log.md", NOTE.encode())
+    everything = b"".join(b"".join(chunks) for chunks in written.values())
+    assert PRIVATE.encode() not in everything and ROUTED.encode() in b"".join(written["vault"])
+    assert len(stamper.seen) == 1 and PRIVATE.encode() not in stamper.seen[0][2]

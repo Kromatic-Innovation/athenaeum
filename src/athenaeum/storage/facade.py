@@ -945,10 +945,20 @@ class StorageFacade:
         return report
 
     def append(self, ref: Ref, data: bytes) -> None:
-        plan = self._plan("append", ref, None)
-        if plan is None:
+        caller = self._caller()
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            note_discard(targets.rule)
             return
-        for location, key in plan[1]:
+        job = self._screen_job(ref, data, [loc for loc, _ in targets])
+        self._gate(caller, "append", [loc for loc, _ in targets])
+        if job is not None:
+            # An appended chunk is screened like a put: records first, then the bytes.
+            self._gate(caller, "put", list(job.vault_locations))
+            data = job.apply(self._store_vault_record).encode("utf-8")
+        if ref.namespace == "raw":
+            data = self._stamper.stamp(caller, ref, data)
+        for location, key in targets:
             _backend.append(self._locations[location].backend, key, data)
 
     def delete(self, ref: Ref, *, expect: str | object = ANY, field: str | None = None) -> bool:
