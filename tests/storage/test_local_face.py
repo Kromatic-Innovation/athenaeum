@@ -233,7 +233,7 @@ def test_area_is_a_private_directory_of_named_objects(cache):
         area.read("a.bin")
 
 
-@pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "../x", "a\\b"])
+@pytest.mark.parametrize("bad", ["", ".", "..", ".hidden", "a/b", "../x", "a\\b"])
 def test_area_refuses_names_with_path_parts(cache, bad):
     area = local.area("contact_index", cache_dir=cache)
     with pytest.raises(local.KindError):
@@ -480,3 +480,30 @@ def test_storage_package_serves_local_lazily():
 
     assert storage.local is local
     assert "local" in storage.__all__
+
+
+def test_state_delete_waits_for_a_held_compare_and_swap_lock(kinds, cache):
+    import fcntl
+    import threading
+
+    st = local.state("t_pub_file", cache_dir=cache)
+    st.put({"n": 1}, expect=None)
+    lock_path = cache / "pub" / "file.json.lock"
+    fd = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    done = threading.Event()
+    worker = threading.Thread(target=lambda: (st.delete(), done.set()))
+    worker.start()
+    assert not done.wait(0.3)
+    assert (cache / "pub" / "file.json").exists()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+    worker.join(5)
+    assert done.is_set() and st.get() is None
+
+
+def test_area_list_ignores_in_flight_temporary_files(cache):
+    area = local.area("contact_index", cache_dir=cache)
+    area.put("a.bin", b"1")
+    (cache / "contact-index" / ".a.bin.123.deadbeef").write_bytes(b"partial")
+    assert area.list() == ["a.bin"]

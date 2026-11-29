@@ -333,8 +333,11 @@ def _tighten(path: Path, private: bool) -> None:
 
 
 def _check_name(name: str) -> str:
-    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
-        raise KindError(f"object name {name!r} must be a plain name with no path parts")
+    if not name or name.startswith(".") or "/" in name or "\\" in name or "\x00" in name:
+        raise KindError(
+            f"object name {name!r} must be a plain name: no path parts, no leading dot "
+            "(dot-prefixed names are the temporary files of an in-flight write)"
+        )
     return name
 
 
@@ -414,11 +417,18 @@ class State:
         return _version(data)
 
     def delete(self) -> None:
-        """Remove the stored value; a missing value is not an error."""
-        try:
-            self._path.unlink()
-        except FileNotFoundError:
-            pass
+        """Remove the stored value; a missing value is not an error.
+
+        Serialised with :meth:`put` on the same lock, so a delete is never
+        silently overwritten by a compare-and-swap that already passed its check.
+        """
+        if not self._path.parent.is_dir():
+            return
+        with _FileLock(self._path.with_name(self._path.name + ".lock"), self._k.private):
+            try:
+                self._path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def state(name: str, *, cache_dir: Path | str | None = None) -> State:
@@ -595,7 +605,9 @@ class Area:
 
     def list(self) -> list[str]:
         try:
-            return sorted(p.name for p in self._path.iterdir() if p.is_file())
+            return sorted(
+                p.name for p in self._path.iterdir() if p.is_file() and not p.name.startswith(".")
+            )
         except FileNotFoundError:
             return []
 
