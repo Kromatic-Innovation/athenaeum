@@ -726,3 +726,453 @@ def test_lock_serialises_holders(cache):
         order.append("first")
     t.join(5)
     assert order == ["first", "other"]
+
+
+# --- operator override paths (athenaeum#3445) -----------------------------------
+
+
+def test_override_replaces_the_cache_location_and_keeps_the_private_mode(cache, tmp_path):
+    target = tmp_path / "elsewhere" / "audit.jsonl"
+    local.ledger("audit_log", cache_dir=cache, override=target).append({"a": 1})
+    assert json.loads(target.read_text()) == {"a": 1}
+    assert mode(target) == 0o600
+    assert not (cache / "remote-audit.jsonl").exists()
+    # the operator's directory is only created, 0700, when it was absent
+    assert mode(target.parent) == 0o700
+
+
+def test_override_never_tightens_an_existing_parent(cache, tmp_path):
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o755)
+    os.chmod(parent, 0o755)
+    local.ledger("audit_log", cache_dir=cache, override=parent / "a.jsonl").append({"a": 1})
+    assert mode(parent) == 0o755
+    assert mode(parent / "a.jsonl") == 0o600
+
+
+def test_override_keeps_the_api_binding(cache, tmp_path):
+    with pytest.raises(local.KindError, match="not registered for state"):
+        local.state("audit_log", cache_dir=cache, override=tmp_path / "x")
+
+
+def test_override_is_refused_for_a_kind_that_is_not_overridable(cache, tmp_path):
+    with pytest.raises(local.KindError, match="not overridable"):
+        local.ledger("push_records", cache_dir=cache, override=tmp_path / "x")
+
+
+@pytest.mark.parametrize("shape,anchor", [("dir", "cache"), ("file", "root")])
+def test_only_cache_file_kinds_can_be_overridable(shape, anchor):
+    with pytest.raises(local.KindError, match="only cache file kinds"):
+        local.register_kind(
+            "t_bad_override",
+            private=False,
+            relpath="bad",
+            shape=shape,
+            anchor=anchor,
+            apis=("ledger",),
+            overridable=True,
+        )
+
+
+def test_override_env_is_read_by_the_kind_and_the_argument_beats_it(cache, tmp_path, monkeypatch):
+    env_path = tmp_path / "env.jsonl"
+    arg_path = tmp_path / "arg.jsonl"
+    monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", str(env_path))
+    local.ledger("audit_log", cache_dir=cache).append({"v": "env"})
+    assert env_path.exists() and mode(env_path) == 0o600
+    local.ledger("audit_log", cache_dir=cache, override=arg_path).append({"v": "arg"})
+    assert arg_path.exists()
+    assert local.ledger("audit_log", cache_dir=cache).read() == [{"v": "env"}]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_override_means_unset(cache, blank, monkeypatch):
+    monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", blank)
+    local.ledger("audit_log", cache_dir=cache, override=blank).append({"a": 1})
+    assert (cache / "remote-audit.jsonl").exists()
+
+
+def test_override_expands_tilde(cache, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    local.ledger("audit_log", cache_dir=cache, override="~/a.jsonl").append({"a": 1})
+    assert (tmp_path / "home" / "a.jsonl").exists()
+
+
+def test_override_inside_a_store_location_is_refused(cache, tmp_path):
+    store = tmp_path / "wiki"
+    store.mkdir()
+    local.register_store_location(store)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        local.ledger("audit_log", cache_dir=cache, override=store / "a.jsonl")
+
+
+def test_override_env_must_be_a_variable_name():
+    with pytest.raises(local.KindError, match="override_env"):
+        local.register_kind(
+            "t_bad_env", private=False, relpath="bad2", apis=("ledger",), override_env="NOT OK"
+        )
+
+
+# Parity with the real resolvers. config and spend may be imported here; local cannot.
+
+
+@pytest.mark.parametrize("level", ["default", "env", "env_tilde", "env_blank", "yaml", "cli"])
+def test_audit_log_override_matches_config_resolve_serve_audit_log(
+    level, cache, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ATHENAEUM_SERVE_AUDIT_LOG", raising=False)
+    cfg: dict = {}
+    cli = None
+    if level == "env":
+        monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", str(tmp_path / "e.jsonl"))
+    elif level == "env_tilde":
+        monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", "~/e.jsonl")
+    elif level == "env_blank":
+        monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", " ")
+        cfg = {"serve": {"audit_log": str(tmp_path / "y.jsonl")}}
+    elif level == "yaml":
+        cfg = {"serve": {"audit_log": str(tmp_path / "y.jsonl")}}
+    elif level == "cli":
+        monkeypatch.setenv("ATHENAEUM_SERVE_AUDIT_LOG", str(tmp_path / "e.jsonl"))
+        cfg = {"serve": {"audit_log": str(tmp_path / "y.jsonl")}}
+        cli = str(tmp_path / "c.jsonl")
+    resolved = config.resolve_serve_audit_log(cfg, cli)
+    # A caller with config passes the resolver's answer; an env-only caller passes nothing.
+    via_resolver = local._locate(local.kind("audit_log"), cache, override=resolved)
+    assert via_resolver == (resolved if resolved is not None else cache / "remote-audit.jsonl")
+    if level in ("default", "env", "env_tilde", "env_blank"):
+        # blank env with a yaml value is the one tier local cannot see: yaml is the caller's
+        expect = resolved if level != "env_blank" else None
+        assert local._locate(local.kind("audit_log"), cache) == (
+            expect if expect is not None else cache / "remote-audit.jsonl"
+        )
+
+
+@pytest.mark.parametrize("level", ["default", "env", "env_tilde", "env_blank", "yaml"])
+def test_spend_ledger_override_matches_spend_resolve_ledger_path(
+    level, cache, tmp_path, monkeypatch
+):
+    from athenaeum import spend
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
+    cfg: dict = {}
+    if level == "env":
+        monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(tmp_path / "e.jsonl"))
+    elif level == "env_tilde":
+        monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", "~/e.jsonl")
+    elif level == "env_blank":
+        monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", "  ")
+        cfg = {"spend": {"ledger_path": str(tmp_path / "y.jsonl")}}
+    elif level == "yaml":
+        cfg = {"spend": {"ledger_path": str(tmp_path / "y.jsonl")}}
+    expected = spend.resolve_ledger_path(cfg, cache_dir=cache)
+    override = config.resolve_spend_ledger_path(cfg)
+    assert local._locate(local.kind("spend_ledger"), cache, override=override) == expected
+    if level != "yaml":
+        # env tier and default need no help from the caller
+        assert local._locate(local.kind("spend_ledger"), cache) == (
+            expected if level != "env_blank" else cache / "spend.jsonl"
+        )
+    assert expected == local._locate(local.kind("spend_ledger"), cache, override=override)
+
+
+def test_default_spend_and_audit_locations_are_todays(cache, monkeypatch):
+    from athenaeum import audit_log, spend
+
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
+    monkeypatch.delenv("ATHENAEUM_SERVE_AUDIT_LOG", raising=False)
+
+    assert local._locate(local.kind("spend_ledger"), cache) == spend.default_ledger_path(cache)
+    assert local._locate(local.kind("audit_log"), cache) == audit_log.default_audit_log_path(cache)
+
+
+# --- store-location refusal on every write (athenaeum#3445) ----------------------
+
+
+def _store(tmp_path: Path) -> Path:
+    store = tmp_path / "wiki"
+    store.mkdir()
+    return store
+
+
+ANY = local.ANY
+
+
+@pytest.mark.parametrize("which", ["state.put", "ledger", "log", "secret", "area", "handoff"])
+def test_a_store_registered_after_the_accessor_was_built_is_still_enforced(
+    which, kinds, cache, tmp_path
+):
+    accessors = {
+        "state.put": (local.state("t_pub_file", cache_dir=cache), lambda a: a.put({}, expect=ANY)),
+        "ledger": (local.ledger("t_pub_file", cache_dir=cache), lambda a: a.append({"a": 1})),
+        "log": (local.log("t_pub_file", cache_dir=cache), lambda a: a.append("x")),
+        "secret": (local.secret("t_priv_file", cache_dir=cache), lambda a: a.write(b"x")),
+        "area": (local.area("t_priv_dir", cache_dir=cache), lambda a: a.put("x", b"1")),
+        "handoff": (
+            local.handoff("t_pub_dir", cache_dir=cache),
+            lambda a: a.call(lambda p: None, local.HANDOFF_PATH),
+        ),
+    }
+    accessor, write = accessors[which]
+    write(accessor)  # fine before the store is declared
+    local.register_store_location(cache)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        write(accessor)
+
+
+def test_state_delete_and_secret_delete_and_area_delete_refuse(kinds, cache):
+    st = local.state("t_pub_file", cache_dir=cache)
+    sec = local.secret("t_priv_file", cache_dir=cache)
+    ar = local.area("t_priv_dir", cache_dir=cache)
+    st.put({}, expect=ANY)
+    sec.write(b"x")
+    ar.put("x", b"1")
+    local.register_store_location(cache)
+    with pytest.raises(local.LocalRefusal):
+        st.delete()
+    with pytest.raises(local.LocalRefusal):
+        sec.delete()
+    with pytest.raises(local.LocalRefusal):
+        ar.delete("x")
+    assert (cache / "priv" / "file.json").exists() and (cache / "privdir" / "x").exists()
+
+
+def test_held_lock_refuses_when_a_store_is_registered_before_entry(kinds, cache):
+    held = local.lock("t_priv_file", cache_dir=cache)
+    local.register_store_location(cache)
+    with pytest.raises(local.LocalRefusal), held:
+        pass
+
+
+def test_temp_area_put_checks_the_store_locations(tmp_path):
+    with local.temp() as scratch:
+        scratch.put("ok", b"1")
+        import tempfile
+
+        local.register_store_location(tempfile.gettempdir())
+        with pytest.raises(local.LocalRefusal, match="temp area"):
+            scratch.put("blocked", b"2")
+
+
+def test_export_refuses_a_target_inside_a_store_location(tmp_path):
+    store = _store(tmp_path)
+    exp = local.export(store / "out" / "dump.json")
+    exp.write(b"fine")
+    local.register_store_location(store)
+    with pytest.raises(local.LocalRefusal, match="export target"):
+        exp.write(b"blocked")
+    local.export(tmp_path / "outside.json").write(b"ok")
+
+
+def test_log_handler_refuses_emits_once_a_store_is_registered(kinds, cache):
+    handler = local.log_handler("t_pub_file", cache_dir=cache)
+    logger = logging.getLogger("t3445-handler")
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        logger.error("before")
+        local.register_store_location(cache)
+        handler.handleError = lambda record: None  # type: ignore[method-assign]
+        logger.error("after")
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    text = (cache / "pub" / "file.json").read_text()
+    assert "before" in text and "after" not in text
+
+
+def test_a_root_anchored_non_config_kind_is_checked(tmp_path):
+    local.register_kind("t_root", private=False, relpath="r.json", anchor="root", apis=("config",))
+    try:
+        store = _store(tmp_path)
+        local.register_store_location(store)
+        k = local.kind("t_root")
+        with pytest.raises(local.LocalRefusal, match="store location"):
+            local._locate(k, root=store)
+        assert local._locate(k, root=tmp_path / "other") == tmp_path / "other" / "r.json"
+    finally:
+        local._unregister_kind("t_root")
+
+
+def test_write_config_still_lives_in_the_store(tmp_path):
+    store = _store(tmp_path)
+    local.register_store_location(store)
+    local.write_config(store, "a: 1\n")
+    assert local.read_config(store) == "a: 1\n"
+
+
+# --- the machine-local catalog (athenaeum#3445) -----------------------------------
+
+#: kind name -> (relpath, private, api). Every cache-side file today's code writes.
+CATALOG = {
+    "spend_ledger": ("spend.jsonl", False, "ledger"),
+    "batch_reservations": ("batch_reservations.jsonl", False, "ledger"),
+    "batch_reconcile": ("batch_reconcile.jsonl", False, "ledger"),
+    "run_summary": ("run_summary.jsonl", False, "ledger"),
+    "hook_degradation": ("hook_degradation.jsonl", False, "ledger"),
+    "witness_hook_errors": ("witness_hook_errors.jsonl", True, "ledger"),
+    "pending_batches": ("pending_batches.json", False, "state"),
+    "decision_notify_state": ("decision-notify-state.json", False, "state"),
+    "push_failure_state": ("push_failure_state.json", False, "state"),
+    "zero_yield_state": ("zero_yield_state.json", False, "state"),
+    "recovery_yield_state": ("recovery_yield_state.json", False, "state"),
+    "import_memory_state": ("import_memory_state.json", False, "state"),
+    "full_rebuild_marker": ("full-rebuild-required.json", False, "state"),
+    "full_compile_stamp": ("full-compile-stamp.json", False, "state"),
+    "ingest_manifest": ("ingest-manifest.json", False, "state"),
+    "reasoning_trigger_stamp": ("reasoning-trigger-stamp.json", False, "state"),
+    "fts5_manifest": ("fts5-manifest.json", False, "state"),
+    "vector_manifest": ("vector-manifest.json", False, "state"),
+    "spend_limit_notice": ("spend-limit-notice.json", False, "state"),
+    "repair_debt_counters": ("repair_debt_counters.json", False, "state"),
+    "store_access_evidence": ("store_access_evidence.json", False, "state"),
+}
+
+#: (module, constant) that names each catalog file in the writing code today.
+SOURCE_CONSTANTS = {
+    "spend_ledger": ("spend", "LEDGER_FILENAME"),
+    "batch_reservations": ("spend", "RESERVATION_LEDGER_FILENAME"),
+    "batch_reconcile": ("batch_state", "RECONCILE_LEDGER_FILENAME"),
+    "run_summary": ("run_summary_log", "RUN_SUMMARY_LEDGER_FILENAME"),
+    "hook_degradation": ("hook_status", "_DEGRADATION_FILENAME"),
+    "witness_hook_errors": ("witness_readout", "HOOK_ERROR_FILENAME"),
+    "pending_batches": ("batch_state", "_STORE_NAME"),
+    "decision_notify_state": ("decision_notify", "STATE_FILENAME"),
+    "push_failure_state": ("push_state", "STATE_NAME"),
+    "zero_yield_state": ("zero_yield", "STATE_NAME"),
+    "recovery_yield_state": ("recovery_yield", "STATE_NAME"),
+    "import_memory_state": ("_cmd_import_memory", "STATE_FILENAME"),
+    "full_rebuild_marker": ("index_rebuild_marker", "MARKER_NAME"),
+    "full_compile_stamp": ("librarian", "FULL_COMPILE_STAMP_NAME"),
+    "ingest_manifest": ("librarian", "INGEST_MANIFEST_NAME"),
+    "reasoning_trigger_stamp": ("librarian", "REASONING_TRIGGER_STAMP_NAME"),
+    "fts5_manifest": ("search", "_FTS5_MANIFEST"),
+    "vector_manifest": ("search", "_VECTOR_MANIFEST"),
+    "spend_limit_notice": ("_cmd_index", "SPEND_LIMIT_NOTICE_STAMP_NAME"),
+    "repair_debt_counters": ("unfold", "REPAIR_DEBT_COUNTERS_NAME"),
+    "store_access_evidence": ("store_access_evidence", "STATE_NAME"),
+}
+
+#: Files that look machine-local but are deliberately not kinds, and why.
+OUT_OF_SCOPE = {
+    "bridge.sock": "AF_UNIX socket in a private mkdtemp dir; never under the cache root",
+    "replay.jsonl": "spend backtest scratch file in a tempfile directory",
+    "tools.json": "provider scratch file in a tempfile directory",
+    "mcp.json": "provider scratch file in a tempfile directory",
+    "schedule-run.log": "under the home directory, outside the cache root",
+    "athenaeum-run.log": "under the home directory, outside the cache root",
+    "registry.json": "store-side",
+    "registry-body-emails.json": "store-side",
+    "compiled-exempt.json": "store-side",
+    "athenaeum-sync.lock": "store-side lease",
+    "recovery-state.json": "operator-named path beside the manifest",
+    "coverage-audit-worksheet.json": "operator output in the working directory",
+    "score-report.json": "derived push_used_scoring report",
+    "sample-for-labelling.jsonl": "derived push_used_scoring report",
+    "config.json": "model directory file, not athenaeum state",
+    "maya_config.json": "model directory file, not athenaeum state",
+    "settings.json": "Claude Code settings read by doctor",
+    # conformance-suite fixture names
+    "ledger.jsonl": "conformance fixture",
+    "log.jsonl": "conformance fixture",
+    "ledger.log": "conformance fixture",
+    "busy.log": "conformance fixture",
+    "many.log": "conformance fixture",
+    "raw.log": "conformance fixture",
+}
+
+
+def test_catalog_kinds_are_registered_with_the_right_path_private_flag_and_api():
+    for name, (relpath, private, api) in CATALOG.items():
+        k = local.kind(name)
+        assert (k.relpath, k.private, k.apis) == (relpath, private, frozenset({api})), name
+        assert k.shape == "file" and k.anchor == "cache", name
+
+
+def test_catalog_paths_match_the_constants_the_writing_code_uses():
+    import importlib
+
+    for name, (module, attr) in SOURCE_CONSTANTS.items():
+        value = getattr(importlib.import_module(f"athenaeum.{module}"), attr)
+        assert value == CATALOG[name][0], (name, module, attr)
+
+
+def test_witness_hook_errors_is_written_private(cache):
+    local.ledger("witness_hook_errors", cache_dir=cache).append({"e": "prompt fragment"})
+    assert mode(cache / "witness_hook_errors.jsonl") == 0o600
+
+
+def test_non_private_catalog_kinds_are_not_narrowed_by_their_writing_code():
+    # search.py also writes the private vector lock, so its manifests are pinned above instead.
+    for name, (module, _attr) in SOURCE_CONSTANTS.items():
+        if local.kind(name).private or module == "search":
+            continue
+        source = (SRC / f"{module}.py").read_text(encoding="utf-8")
+        assert "0o600" not in source, f"{module} now narrows {name}; register it private"
+
+
+def test_catalog_kinds_resolve_under_the_cache_root_and_write_with_their_mode(cache, monkeypatch):
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
+    for name, (relpath, private, api) in CATALOG.items():
+        if api == "ledger":
+            local.ledger(name, cache_dir=cache).append({"k": name})
+        else:
+            local.state(name, cache_dir=cache).put({"k": name}, expect=ANY)
+        path = cache / relpath
+        assert path.exists(), name
+        if private:
+            assert mode(path) == 0o600, name
+
+
+def _cache_side_filename_literals() -> dict[str, set[str]]:
+    """String literals in the source that name a machine-local-looking file.
+
+    Underscore-prefixed names are the store's own ledgers by convention, and
+    ``storage/local.py`` is the catalog itself, so both are left out.
+    """
+    suffixes = (".json", ".jsonl", ".log", ".sock", ".lock", ".db", ".sqlite")
+    found: dict[str, set[str]] = {}
+    for path in SRC.rglob("*.py"):
+        if path == SRC / "storage" / "local.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value.endswith(suffixes)
+                and "/" not in node.value
+                and not node.value.startswith(("_", "."))
+                and " " not in node.value
+                and not any(ch in node.value for ch in "*{}")
+            ):
+                found.setdefault(node.value, set()).add(path.name)
+    return found
+
+
+def test_every_cache_side_filename_in_the_source_is_a_kind_or_listed_out_of_scope():
+    registered = {Path(k.relpath).name for k in local.kinds().values() if k.anchor == "cache"}
+    unaccounted = {
+        name: sorted(files)
+        for name, files in _cache_side_filename_literals().items()
+        if name not in registered and name not in OUT_OF_SCOPE
+    }
+    assert not unaccounted, (
+        "a machine-local file has no storage.local kind: register one, or add it to "
+        f"OUT_OF_SCOPE with the reason: {unaccounted}"
+    )
+
+
+def test_out_of_scope_entries_are_not_also_kinds_and_still_exist_in_the_source():
+    registered = {Path(k.relpath).name for k in local.kinds().values() if k.anchor == "cache"}
+    literals = _cache_side_filename_literals()
+    for name in OUT_OF_SCOPE:
+        assert name not in registered, name
+        assert name in literals, f"{name} is no longer in the source; drop it from OUT_OF_SCOPE"
+
+
+def test_socket_is_exempt_not_a_kind():
+    assert "socket" not in local.APIS
+    assert "bridge.sock" in OUT_OF_SCOPE
