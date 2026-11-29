@@ -471,7 +471,7 @@ unchanged.
 1. `athenaeum.config.resolve_reasoning_tier_auditing_enabled(config)` — reads
    env `ATHENAEUM_REASONING_TIER_AUDITING_ENABLED` first, else
    `config["librarian"]["reasoning_tier_auditing_enabled"]` (bool only), else
-   `False`. `athenaeum.config.load_config` reloads the yaml fresh on every call
+   `False`. `athenaeum.storage.load_config` reloads the yaml fresh on every call
    (no caching), so a stale cached config is not a live explanation.
 2. `athenaeum.merge.merge_clusters_to_wiki` resolves this ONCE per run into
    `reasoning_t1_enabled` and threads it, together with the `reasoning_t1`
@@ -651,7 +651,7 @@ ls -la ~/knowledge/wiki/_reasoning_tier_decisions.jsonl ~/.cache/athenaeum/
 git -C ~/local-deploys/athenaeum reflog -3 --date=iso
 
 # runtime flag resolution
-"$PY" -c 'from pathlib import Path; from athenaeum.config import load_config, resolve_reasoning_tier_auditing_enabled as t1, resolve_reasoning_tier_t2_auto_apply_enabled as t2; c=load_config(Path.home()/"knowledge"); print(t1(c), t2(c))'
+"$PY" -c 'from pathlib import Path; from athenaeum.storage import load_config; from athenaeum.config import resolve_reasoning_tier_auditing_enabled as t1, resolve_reasoning_tier_t2_auto_apply_enabled as t2; c=load_config(Path.home()/"knowledge"); print(t1(c), t2(c))'
 
 # T1 census per run (PR athenaeum#1633)
 "$PY" -c 'import json,os; [print(r["ts"], r["phases"]["t1-screen"]) for r in map(json.loads, open(os.path.expanduser("~/.cache/athenaeum/run_summary.jsonl"))) if "t1-screen" in r.get("phases", {})]'

@@ -2,8 +2,9 @@
 """The storage package (storage epic athenaeum#3221).
 
 Every name that ``athenaeum.storage`` exported when it was one module now lives
-in :mod:`athenaeum.storage.routing`. This ``__init__`` imports nothing at
-module scope: a name resolves on first access, so importing a later storage
+in :mod:`athenaeum.storage.routing`; :func:`load_config`, :func:`load_entity_index`
+and :class:`PageLocator` live in :mod:`athenaeum.storage.loading`. This ``__init__``
+imports nothing at module scope: a name resolves on first access, so importing a later storage
 submodule (such as ``athenaeum.storage.local``) never pulls in
 :mod:`athenaeum.config`.
 
@@ -28,6 +29,7 @@ __all__ = [
     "IndexedSurface",
     "IndexedSurfaceError",
     "PREVIOUS_READ_MAPPING",
+    "PageLocator",
     "REMOVED_ROUTING_KEYS",
     "RemovedRoutingKeysError",
     "RouteDecision",
@@ -64,6 +66,8 @@ __all__ = [
     "is_recallable",
     "is_sensitive",
     "known_backing_stores",
+    "load_config",
+    "load_entity_index",
     "location_for_class",
     "note_discard",
     "note_vault_page",
@@ -113,9 +117,15 @@ __all__ = [
 ]
 
 
+_LOADING_NAMES = frozenset({"PageLocator", "load_config", "load_entity_index"})
+
+
 def __getattr__(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name in _LOADING_NAMES:
+        loading = importlib.import_module("athenaeum.storage.loading")
+        return getattr(loading, name)
     routing = importlib.import_module("athenaeum.storage.routing")
     try:
         return getattr(routing, name)

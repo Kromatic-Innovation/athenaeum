@@ -789,12 +789,28 @@ if cfg_path and os.path.isfile(cfg_path):
     # this branch could never return a config at all.
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    load_config = mod.load_config
+    parse_config = getattr(mod, 'parse_config', None)
+    legacy_load_config = getattr(mod, 'load_config', None)
     resolve_recall_cap_ceiling = mod.resolve_recall_cap_ceiling
     resolve_search_backend = mod.resolve_search_backend
 else:
-    from athenaeum.config import load_config
+    import athenaeum.config as _acfg
+    parse_config = getattr(_acfg, 'parse_config', None)
+    legacy_load_config = getattr(_acfg, 'load_config', None)
     from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
+# athenaeum#3233: the file read moved out of config.py into athenaeum.storage,
+# which this fast path deliberately does not import; read the yaml here and hand
+# the text to the pure parse_config.
+def load_config(root):
+    if parse_config is None:
+        return legacy_load_config(root)
+    root = root if root is not None else Path.home() / 'knowledge'
+    text = None
+    try:
+        text = (root / 'athenaeum.yaml').read_text(encoding='utf-8')
+    except OSError:
+        pass
+    return parse_config(text, root)
 # Issue athenaeum#2458: load_config takes a Path, and \`knowledge_root /
 # 'athenaeum.yaml'\` raises TypeError on the bare argv string -- so this whole
 # python branch used to abort before writing a single line and the shell

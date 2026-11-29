@@ -18,9 +18,9 @@ import pytest
 
 from athenaeum import pii
 from athenaeum.corrections import process_correction_record
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity_routing import SensitivityRoutingError, _vault_root_for_class
-from athenaeum.storage import EXCLUDED, StorageConfigError
+from athenaeum.storage import EXCLUDED, StorageConfigError, load_entity_index
 
 UID = "person-alex"
 
@@ -191,7 +191,7 @@ def _apply(root: Path, cfg: dict[str, Any]) -> Any:
     return process_correction_record(
         record,
         envelope,
-        index=EntityIndex(root / "wiki"),
+        index=load_entity_index(root / "wiki"),
         knowledge_root=root,
         registry_entities=registry,
         config=cfg,

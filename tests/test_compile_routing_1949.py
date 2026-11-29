@@ -50,7 +50,8 @@ from athenaeum.compile_routing import (
     resolved_correspondent_uid,
 )
 from athenaeum.librarian import process_one
-from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile, TokenUsage
+from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -306,7 +307,7 @@ def _compile(
 
     result = process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,
@@ -505,7 +506,7 @@ class TestFailOpen:
         assert (
             resolved_correspondent_uid(
                 raw,
-                index=EntityIndex(wiki),
+                index=load_entity_index(wiki),
                 wiki_root=wiki,
                 config=dict(EXCLUDED_CONFIG),
             )

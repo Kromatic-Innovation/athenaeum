@@ -27,6 +27,7 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,
     PERSON_HINT_OWNER_CLASSIFY_PROMPT,
@@ -79,7 +80,7 @@ def _corpus(tmp_path: Path) -> tuple[Path, Path, EntityIndex, PersonRegistry]:
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     owner_page = _write_person(wiki, OWNER_UID, "Riley Quill", "The owner.\n")
-    return wiki, owner_page, EntityIndex(wiki), PersonRegistry(wiki)
+    return wiki, owner_page, load_entity_index(wiki), PersonRegistry(wiki)
 
 
 def _ops(text: str) -> str:
@@ -100,7 +101,7 @@ class TestCandidateHelper:
         names = [f"Person Number{chr(97 + i)}x" for i in range(PERSON_HINT_MAX_CANDIDATES + 3)]
         for i, n in enumerate(names):
             _write_person(wiki, f"p{i:07d}", n)
-        index, registry = EntityIndex(wiki), PersonRegistry(wiki)
+        index, registry = load_entity_index(wiki), PersonRegistry(wiki)
         raw = _raw(tmp_path / "raw" / "s" / "a.md", "Met " + ", ".join(names) + ".")
         hs = build_person_hints(raw, wiki, index, registry, CONFIG)
         assert len(hs.candidates) == PERSON_HINT_MAX_CANDIDATES + 1
@@ -128,7 +129,7 @@ class TestCandidateHelper:
         wiki, owner_page, _, _ = _corpus(tmp_path)
         owner_page.unlink()
         raw = _raw(tmp_path / "raw" / "s" / "a.md", "I prefer short emails.")
-        hs = build_person_hints(raw, wiki, EntityIndex(wiki), PersonRegistry(wiki), CONFIG)
+        hs = build_person_hints(raw, wiki, load_entity_index(wiki), PersonRegistry(wiki), CONFIG)
         assert hs.candidates == []
 
     def test_works_without_a_registry(self, tmp_path: Path) -> None:
@@ -218,7 +219,7 @@ class TestPromptText:
 def _run_sync(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry):
     return process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         client,
         VALID_TYPES,
@@ -233,7 +234,7 @@ def _run_sync(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, re
 def _run_batch(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry):
     return process_batch_run(
         [raw],
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         client,
         VALID_TYPES,

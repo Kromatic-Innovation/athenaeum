@@ -29,8 +29,9 @@ import pytest
 from athenaeum import pii, pii_attribution
 from athenaeum._cmd_attribution import _AS_FORMS
 from athenaeum.cli import main
-from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter
+from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
+from athenaeum.storage import load_entity_index
 from tests.conftest import init_git_repo
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
@@ -507,7 +508,7 @@ class TestSuspectReCheck:
         context = pii_attribution.build_attribution_context(
             knowledge_root,
             _CONFIG,
-            entity_index=EntityIndex(knowledge_root / "wiki"),
+            entity_index=load_entity_index(knowledge_root / "wiki"),
         )
         return pii_attribution.check_contact_attribution(
             _VALUE,

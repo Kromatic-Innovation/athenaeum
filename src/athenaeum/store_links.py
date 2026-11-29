@@ -5,7 +5,7 @@ The operator's rule: a link from a page on a more widely shared surface to a
 page on a more private one is refused; the other direction is allowed (see
 :mod:`athenaeum.store_boundary` for the rank/predicate). This module finds a
 page's links, resolves each target's surface through the multi-surface
-:class:`~athenaeum.models.EntityIndex` / :class:`~athenaeum.models.PageLocator`
+:class:`~athenaeum.models.EntityIndex` / :class:`~athenaeum.storage.PageLocator`
 (athenaeum#2617), and applies the rule in two places:
 
 * :func:`guard_entity_store_links` -- the page write boundary, called next to
@@ -39,9 +39,15 @@ from typing import Any
 
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
-from athenaeum.config import load_config
-from athenaeum.models import EntityIndex, PageLocator, parse_frontmatter
-from athenaeum.storage import resolve_locator_surfaces, surface_visibility, vault_page_roots
+from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.storage import (
+    PageLocator,
+    load_config,
+    load_entity_index,
+    resolve_locator_surfaces,
+    surface_visibility,
+    vault_page_roots,
+)
 from athenaeum.store import append_line_durable
 from athenaeum.store_boundary import (
     StoreBoundaryLinkError,
@@ -289,7 +295,7 @@ def _vault_link_violations(
     for name, root in vault_roots.items():
         if not refs or not root.is_dir():
             continue
-        index = EntityIndex(root)
+        index = load_entity_index(root)
         for kind, ref in refs:
             target = index.get_by_uid(ref)
             if target is None:
@@ -362,7 +368,7 @@ def admit_page_write(
     if surface_visibility(surface_name_of(locator, page_path), cfg) <= 0:
         return True
     if surfaces is None:
-        index = EntityIndex(wiki_root, specs)
+        index = load_entity_index(wiki_root, specs)
     assert index is not None
     previous: str | None = None
     if page_path.is_file():
@@ -401,7 +407,7 @@ def _scan(
     involving: set[Path] | None = None,
 ) -> StoreLinkReport:
     wiki_root = knowledge_root / "wiki"
-    index = EntityIndex(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    index = load_entity_index(wiki_root, resolve_locator_surfaces(knowledge_root, config))
     resolver = _TargetResolver(index)
     override = {_resolved(p): s for p, s in (surface_override or {}).items()}
     scanned = 0

@@ -38,7 +38,8 @@ from athenaeum.calibration import (
     triage_confirmed_wrong_count,
     triage_confirmed_wrong_threshold_breached,
 )
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import load_config
 from athenaeum.triage import run_triage
 
 

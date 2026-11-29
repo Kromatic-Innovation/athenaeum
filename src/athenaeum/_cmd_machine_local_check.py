@@ -25,7 +25,7 @@ EXIT_TRACKED_FOUND = 2
 def _repos(args: argparse.Namespace) -> list[Path]:
     if args.repo is not None:
         return [args.repo]
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
     from athenaeum.sync_integrate import plan_repo_syncs
 
     root = _resolve_knowledge_root(args)

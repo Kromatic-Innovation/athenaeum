@@ -70,10 +70,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.config import (  # StorageConfigError is defined in config, re-exported here
+from athenaeum.config import (
     HISTORY_VALUES,
     StorageConfigError,
-    load_config,
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
@@ -81,6 +80,7 @@ from athenaeum.config import (  # StorageConfigError is defined in config, re-ex
     resolve_storage_mapping,
     resolve_storage_routes,
 )
+from athenaeum.storage import load_config
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 
 # One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
@@ -522,7 +522,7 @@ def resolve_adapter_for_class(
 def surface_visibility(name: str, config: dict[str, Any] | None) -> int:
     """The visibility rank of the surface called *name* (athenaeum#2619).
 
-    *name* is a surface name as :class:`~athenaeum.models.PageLocator` reports
+    *name* is a surface name as :class:`~athenaeum.storage.PageLocator` reports
     it: ``"wiki"`` for the default surface (an alias of
     :data:`DEFAULT_ADAPTER_NAME`) or an adapter name. The built-in wiki surface
     is rank 0, the most private. An adapter that declares no ``visibility``,
@@ -2319,7 +2319,7 @@ def resolve_indexed_surfaces(
 def resolve_locator_surfaces(
     knowledge_root: Path, config: dict[str, Any] | None = None
 ) -> list[IndexedSurface]:
-    """The extra surfaces :class:`~athenaeum.models.PageLocator` reads pages from (athenaeum#2617).
+    """The extra surfaces :class:`~athenaeum.storage.PageLocator` reads pages from (athenaeum#2617).
 
     The configured storage surfaces :func:`resolve_indexed_surfaces` includes
     (``embedded: true``, outside ``wiki/``), with its exclusion guards. Bare

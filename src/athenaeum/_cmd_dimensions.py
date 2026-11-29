@@ -20,7 +20,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config, resolve_dimensions
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_dimensions
+from athenaeum.storage import load_config
 
 
 def _read_meta(path: Path) -> dict[str, object] | None:

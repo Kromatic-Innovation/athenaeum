@@ -43,7 +43,8 @@ import pytest
 
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import process_one
-from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
+from athenaeum.models import TokenUsage, parse_frontmatter
+from athenaeum.storage import load_entity_index
 from tests.evals.corpus import (
     Observation,
     Page,
@@ -179,7 +180,7 @@ def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path) -> N
             f"discovered raw file not traceable to an observation: {raw.path}"
         )
         state["observation"] = observation
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         process_one(
             raw,
             index,

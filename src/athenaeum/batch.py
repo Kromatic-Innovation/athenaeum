@@ -1327,7 +1327,8 @@ def process_batch_run(
     reservation = _SpendReservation(
         wiki_root=wiki_root, config=config, cache_dir=effective_cache_dir
     )
-    from athenaeum.config import load_config, resolve_owner
+    from athenaeum.config import resolve_owner
+    from athenaeum.storage import load_config
 
     owner = resolve_owner(config)
     result = BatchRunResult()

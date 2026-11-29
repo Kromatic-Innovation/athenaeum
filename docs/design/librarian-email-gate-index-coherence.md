@@ -196,7 +196,7 @@ This is the shape the analysis above supports, not a coin flip:
 - It costs nothing extra: no new disk cache file, no new `cache_dir`
   plumbing, and `AC2` ("at most one full index build") falls out for free,
   because the "one full index build" already happens once per run
-  regardless of this change (`EntityIndex(ctx.wiki_root)` at the top of the
+  regardless of this change (`load_entity_index(ctx.wiki_root)` at the top of the
   compile run) — the gate now reuses it instead of building its own.
 
 **Ruled out: `cache_dir` at this call site.** Not because the persisted

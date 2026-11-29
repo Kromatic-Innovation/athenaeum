@@ -238,6 +238,7 @@ from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
+    load_entity_index,
     note_vault_page,
     open_store,
     refuse_read_only_write,
@@ -2422,7 +2423,7 @@ def write_apply(
                 uid=plan.uid,
             )
 
-    index = EntityIndex(wiki_root, resolve_locator_surfaces(wiki_root.parent, config))
+    index = load_entity_index(wiki_root, resolve_locator_surfaces(wiki_root.parent, config))
     page_path = index.get_by_uid(plan.uid)
     if page_path is None:
         return ApplyOutcome(

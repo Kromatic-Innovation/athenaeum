@@ -83,8 +83,8 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         1 - errors encountered (apply without git, unreadable pages, ...).
         2 - dry-run found pages that WOULD be archived (CI / sign-off signal).
     """
-    from athenaeum.config import load_config
     from athenaeum.decay_sweep import apply_sweep, build_sweep_report
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

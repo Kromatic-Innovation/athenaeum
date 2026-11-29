@@ -40,7 +40,8 @@ def _no_history_declared(knowledge_root: Path, command: str) -> bool:
     A command that reads history to restore a snapshot has nothing to read under
     a declared ``none``: it reports that and the caller exits 0.
     """
-    from athenaeum.config import StorageConfigError, load_config, resolve_storage_history
+    from athenaeum.config import StorageConfigError, resolve_storage_history
+    from athenaeum.storage import load_config
 
     try:
         declared = resolve_storage_history(load_config(knowledge_root))
@@ -377,8 +378,8 @@ def refresh_index_after_run(
     no embedding work. A failure here is reported on stderr but never changes
     the compile's exit code: the compile succeeded or failed on its own terms.
     """
-    from athenaeum.config import load_config
     from athenaeum.librarian import _reindex_would_change, reindex
+    from athenaeum.storage import load_config
 
     try:
         config = load_config(knowledge_root)

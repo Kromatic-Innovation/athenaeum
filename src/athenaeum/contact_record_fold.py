@@ -838,7 +838,7 @@ def fold_contact_records_after_merge(
         return ContactFoldSummary()
     try:
         if config is None:
-            from athenaeum.config import load_config
+            from athenaeum.storage import load_config
 
             config = load_config(knowledge_root)
         if absorbed_page_types is not None:
@@ -1002,7 +1002,7 @@ def settle_removed_uid_records_after_removal(
         return SettleSummary()
     try:
         if config is None:
-            from athenaeum.config import load_config
+            from athenaeum.storage import load_config
 
             config = load_config(knowledge_root)
         root = resolve_contacts_root(Path(knowledge_root), config)

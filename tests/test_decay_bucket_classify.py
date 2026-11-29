@@ -573,7 +573,7 @@ class TestAC5PhaseOrdering:
 
 
 def _phase_ctx(librarian, knowledge_root: Path, wiki_root: Path, client):
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     ctx = librarian.RunContext(
         raw_root=knowledge_root / "raw",

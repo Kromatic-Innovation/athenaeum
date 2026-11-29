@@ -387,7 +387,7 @@ class TestCompileDoesNotRevertRenamedName:
 
     def test_uid_resolved_seed_does_not_revert_name(self, tmp_path: Path) -> None:
         from athenaeum.librarian import tier0_handle_upsert
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = self._renamed_page(tmp_path)
         page_path = wiki / "company-x-acme.md"
@@ -401,7 +401,7 @@ class TestCompileDoesNotRevertRenamedName:
             "---\nuid: company-x\ntype: company\nname: acme\n"
             "domains:\n  - acme.example\n---\n\n# acme\n\nseed\n",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         out = tier0_handle_upsert(raw, index, wiki, ["company"])
         assert out is not None
         entity, changed = out
@@ -417,7 +417,7 @@ class TestCompileDoesNotRevertRenamedName:
         `index.lookup("acme")`, which only succeeds because the rename
         itself recorded "acme" as an alias of the renamed page."""
         from athenaeum.librarian import tier0_handle_upsert
-        from athenaeum.models import EntityIndex
+        from athenaeum.storage import load_entity_index
 
         wiki = self._renamed_page(tmp_path)
         page_path = wiki / "company-x-acme.md"
@@ -427,7 +427,7 @@ class TestCompileDoesNotRevertRenamedName:
             "---\ntype: company\nname: acme\n"
             "domains:\n  - acme.example\n---\n\n# acme\n\nseed\n",
         )
-        index = EntityIndex(wiki)
+        index = load_entity_index(wiki)
         assert index.lookup("acme") is not None  # sanity: resolves via the new alias
 
         out = tier0_handle_upsert(raw, index, wiki, ["company"])

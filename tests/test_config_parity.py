@@ -33,9 +33,10 @@ import athenaeum.reasoning_tiers as reasoning_tiers_mod
 import athenaeum.resolutions as resolutions_mod
 import athenaeum.tiers as tiers_mod
 from athenaeum.cli import main
-from athenaeum.config import _DEFAULTS, load_config
+from athenaeum.config import _DEFAULTS
 from athenaeum.librarian import DEFAULT_MAX_FILES, librarian_max_files, run
 from athenaeum.models import AutoMemoryFile, RawFile
+from athenaeum.storage import load_config
 
 # ---------------------------------------------------------------------------
 # librarian_max_files resolver (env > yaml > default)
@@ -478,7 +479,7 @@ class TestModelPlumbing:
 
         monkeypatch.setattr("athenaeum.query_topics.extract_topics", fake_extract)
         monkeypatch.setattr(
-            "athenaeum.config.load_config",
+            "athenaeum.storage.loading.load_config",
             lambda knowledge_root=None: {"models": {"topic": "cfg-model"}},
         )
         rc = main(["query-topics", "hello world prompt"])

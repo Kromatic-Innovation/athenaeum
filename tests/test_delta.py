@@ -213,8 +213,8 @@ def test_d5_live_client_delta_eligible_by_default(
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
     p = _write_am(root, "alpha", "project_x.md", "content")
-    from athenaeum.config import load_config
     from athenaeum.librarian import discover_auto_memory_files
+    from athenaeum.storage import load_config
 
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config)
@@ -269,8 +269,8 @@ def test_d5_live_client_full_compile_due_forces_whole_corpus(
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
     p = _write_am(root, "alpha", "project_x.md", "content")
-    from athenaeum.config import load_config
     from athenaeum.librarian import discover_auto_memory_files
+    from athenaeum.storage import load_config
 
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config)
@@ -304,8 +304,8 @@ def test_delta_live_client_key_removed_no_longer_forces_whole_corpus(
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
     p = _write_am(root, "alpha", "project_x.md", "content")
-    from athenaeum.config import load_config
     from athenaeum.librarian import discover_auto_memory_files
+    from athenaeum.storage import load_config
 
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config)
@@ -362,8 +362,8 @@ def test_delta_enabled_key_removed_no_longer_forces_whole_corpus(
     )
     (root / "wiki").mkdir(parents=True, exist_ok=True)
     p = _write_am(root, "alpha", "project_x.md", "content")
-    from athenaeum.config import load_config
     from athenaeum.librarian import discover_auto_memory_files
+    from athenaeum.storage import load_config
 
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config)
@@ -411,8 +411,8 @@ def test_delta_engages_on_client_none(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path
     _config(root)
     p = _write_am(root, "alpha", "project_x.md", "content")
-    from athenaeum.config import load_config
     from athenaeum.librarian import discover_auto_memory_files
+    from athenaeum.storage import load_config
 
     config = load_config(root)
     files = discover_auto_memory_files(root, config=config)

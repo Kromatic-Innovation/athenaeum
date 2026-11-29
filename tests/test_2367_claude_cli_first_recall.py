@@ -97,8 +97,9 @@ class TestDefaultProviderSelectionOnFreshRoot:
     def test_no_key_and_usable_claude_binary_selects_claude_cli(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.config import load_config, write_default_config
+        from athenaeum.config import write_default_config
         from athenaeum.provider import resolve_provider
+        from athenaeum.storage import load_config
 
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod
@@ -113,8 +114,9 @@ class TestDefaultProviderSelectionOnFreshRoot:
     def test_key_set_keeps_existing_api_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.config import load_config, write_default_config
+        from athenaeum.config import write_default_config
         from athenaeum.provider import resolve_provider
+        from athenaeum.storage import load_config
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
         import athenaeum.provider as provider_mod
@@ -131,8 +133,9 @@ class TestDefaultProviderSelectionOnFreshRoot:
     def test_neither_key_nor_binary_keeps_api_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.config import load_config, write_default_config
+        from athenaeum.config import write_default_config
         from athenaeum.provider import resolve_provider
+        from athenaeum.storage import load_config
 
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod

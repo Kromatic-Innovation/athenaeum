@@ -29,7 +29,8 @@ from athenaeum.drops import (
     safe_excerpt,
 )
 from athenaeum.librarian import process_one
-from athenaeum.models import EntityIndex, RawFile
+from athenaeum.models import RawFile
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # safe_excerpt: PII/excluded-field routing reuse
@@ -360,7 +361,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["company"],
@@ -390,7 +391,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -427,7 +428,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -467,7 +468,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            EntityIndex(wiki),
+            load_entity_index(wiki),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -623,7 +624,7 @@ class TestEntityLoopIntegration:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         cfg = load_config(root)
         assert resolve_drop_action(cfg) == "quarantine"

@@ -415,18 +415,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
     complete no-op for an ordinary query: the tab-separated output below is
     unaffected by this branch existing.
     """
-    from athenaeum.config import (
-        load_config,
-        resolve_audience,
-        resolve_search_backend,
-    )
+    from athenaeum.config import resolve_audience, resolve_search_backend
     from athenaeum.models import (
         is_inactive_memory,
         is_page_authorized,
         parse_frontmatter,
     )
     from athenaeum.search import get_backend
-    from athenaeum.storage import is_recallable, storage_policy_configured
+    from athenaeum.storage import is_recallable, load_config, storage_policy_configured
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"
@@ -859,8 +855,8 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     """
     import getpass
 
-    from athenaeum.config import load_config
     from athenaeum.entity_rename import apply_rename, build_rename_preview
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"
@@ -940,8 +936,8 @@ def _read_entity_to_stdout(
     only per-caller difference — the noun in the not-found message, which is
     presentation, never behaviour.
     """
-    from athenaeum.config import load_config
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
+    from athenaeum.storage import load_config
 
     knowledge_root = path.expanduser().resolve()
     config = load_config(knowledge_root)
@@ -1004,8 +1000,8 @@ def cmd_stopwords(_args: argparse.Namespace) -> int:
 
 def cmd_query_topics(args: argparse.Namespace) -> int:
     """Print extracted topics, one per line. Empty output = fall back."""
-    from athenaeum.config import load_config
     from athenaeum.query_topics import extract_topics
+    from athenaeum.storage import load_config
 
     # Issue athenaeum#232: load the operator's yaml so ``models.topic`` reaches the
     # call. --knowledge-root covers non-default roots; when omitted,

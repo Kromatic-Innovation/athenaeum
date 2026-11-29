@@ -137,7 +137,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, load_config
+from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.entity_schema import declared_entity_classes
 from athenaeum.mcp_server import (
     READ_ENTITY_TOOL_INPUT_SCHEMA,
@@ -153,6 +153,7 @@ from athenaeum.provider import response_text as provider_response_text
 from athenaeum.push_metrics import estimate_tokens
 from athenaeum.search import _DB_NAME as _HOOK_FTS5_DB_NAME
 from athenaeum.search import fts5_index_available, get_backend
+from athenaeum.storage import load_config
 
 # Issue athenaeum#2310: the markdown-heading section splitter PUSH_SECTIONS_PULL
 # reuses rather than re-implementing (see build_push_sections_context) --

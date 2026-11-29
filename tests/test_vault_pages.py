@@ -13,10 +13,11 @@ from athenaeum import pii
 from athenaeum.intake_destination import destination_for_entity, vault_page_exists
 from athenaeum.librarian import _apply_tier3_results
 from athenaeum.mcp_server import entity_read
-from athenaeum.models import EntityIndex, ProcessingResult, RawFile, WikiEntity
+from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage import (
     SurfaceNotIndexedError,
+    load_entity_index,
     note_vault_page,
     page_write_root_for_class,
     reset_vault_page_counts,
@@ -82,7 +83,7 @@ def _entity(etype: str = "reference", name: str = "Locker Combination", uid: str
 def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None):
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = EntityIndex(wiki)
+    index = load_entity_index(wiki)
     result = ProcessingResult(raw_file=_raw(tmp_path))
     _apply_tier3_results(
         result,
@@ -160,7 +161,7 @@ class TestCompileWrite:
         assert vault_page_exists(dest, "Shared Name") is False  # main page, not the vault's
         _compile(tmp_path, [_entity(name="Vault Only")], _cfg())
         assert vault_page_exists(dest, "Vault Only") is True
-        assert EntityIndex(tmp_path / "wiki").lookup("Vault Only") is None
+        assert load_entity_index(tmp_path / "wiki").lookup("Vault Only") is None
         plain = destination_for_entity("concept", _cfg(), tmp_path)
         assert vault_page_exists(plain, "Vault Only") is False
 
@@ -218,7 +219,7 @@ class TestNotInAnyIndex:
         cache = tmp_path / "cache"
         FTS5Backend().build_index(tmp_path / "wiki", cache, extra_roots=roots, config=cfg)
         assert query_fts5_index(MARKER, cache) == []
-        assert EntityIndex(tmp_path / "wiki").get_by_uid("ref-0001") is None
+        assert load_entity_index(tmp_path / "wiki").get_by_uid("ref-0001") is None
         found = discover_wiki_dedupe_candidates(tmp_path / "wiki", config=cfg)
         assert all(MARKER not in c.path.read_text() for c in found)
 

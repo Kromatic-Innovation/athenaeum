@@ -52,7 +52,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
     # module uses. A dry-run never reaches this branch.
     lock: "RunLock | int | None" = None
     if should_write:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
         lock = _acquire_or_exit(knowledge_root, args, config)

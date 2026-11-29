@@ -1438,7 +1438,7 @@ def run_checks(
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
     Strictly read-only (AC5): every argument is resolved exactly the way the
-    hooks/MCP server already resolve it (:func:`athenaeum.config.load_config`,
+    hooks/MCP server already resolve it (:func:`athenaeum.storage.load_config`,
     :func:`athenaeum.config.resolve_cache_dir`, :func:`default_claude_config_dir`),
     and no check below writes anything. ``home`` (issue athenaeum#2304) is the
     same injection :func:`athenaeum.schedule.status` takes, defaulting to the
@@ -1446,7 +1446,8 @@ def run_checks(
     also search the home-level ``.claude.json`` real Claude Code versions
     write the user-scope registration to.
     """
-    from athenaeum.config import load_config, resolve_cache_dir
+    from athenaeum.config import resolve_cache_dir
+    from athenaeum.storage import load_config
 
     resolved_cache_dir = resolve_cache_dir(cache_dir).resolve()
     resolved_claude_dir = (

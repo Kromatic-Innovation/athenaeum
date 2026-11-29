@@ -889,7 +889,7 @@ def resolve_cluster_output_path(
 ) -> Path:
     """Resolve the cluster report path from config, relative to *knowledge_root*."""
     if config is None:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
     librarian_cfg = config.get("librarian")
@@ -908,7 +908,7 @@ def resolve_cluster_threshold(
 ) -> float:
     """Resolve the cluster threshold from config; fall back to default."""
     if config is None:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
     librarian_cfg = config.get("librarian")
@@ -945,7 +945,7 @@ def resolve_rotation_retention(
             pass
 
     if config is None:
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
     librarian_cfg = config.get("librarian")

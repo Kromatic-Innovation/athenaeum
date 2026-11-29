@@ -142,7 +142,6 @@ from athenaeum.config import (
 from athenaeum.config import (
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
-    load_config,
     preflight_model_rates,
     resolve_attribution_escalate,
     resolve_attribution_max_escalations_per_run,
@@ -327,6 +326,8 @@ from athenaeum.storage import (
     apply_to_targets,
     discard_counts,
     discarded_page_types,
+    load_config,
+    load_entity_index,
     note_discard,
     note_vault_page,
     open_store,
@@ -9193,7 +9194,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
             and time.monotonic() >= corrections_deadline
         )
 
-    index = EntityIndex(ctx.wiki_root)
+    index = load_entity_index(ctx.wiki_root)
     _corrections_calls_before = ctx.usage.api_calls
     summary = run_correction_phase(
         raw_root=ctx.raw_root,
@@ -9842,7 +9843,9 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     from athenaeum.batch import collect_pending_batches
 
     valid_types, valid_tags, valid_access = _resolve_schema_lists(ctx.wiki_root)
-    index = EntityIndex(ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config))
+    index = load_entity_index(
+        ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
+    )
     assert ctx.max_api_calls is not None
     outcome = collect_pending_batches(
         index,
@@ -10161,7 +10164,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # athenaeum#2617: the index also covers the indexed surfaces outside
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
-            index = EntityIndex(
+            index = load_entity_index(
                 ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
             )
             log.info("Loaded %d wiki entries into index", len(index))
@@ -11987,7 +11990,7 @@ def _bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
             raw_root=ctx.raw_root,
-            index=EntityIndex(
+            index=load_entity_index(
                 ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
             ),
             person_registry=PersonRegistry(

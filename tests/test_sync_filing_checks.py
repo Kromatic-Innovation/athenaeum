@@ -394,13 +394,14 @@ def test_an_install_without_compile_files_nothing_and_still_reports_the_findings
 def test_pages_are_read_at_the_pushed_revision_and_no_index_is_consulted(
     h: TwoCloneHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum import models, pii_attribution
+    from athenaeum import pii_attribution
+    from athenaeum.storage import loading
 
     def forbidden(*a: Any, **k: Any) -> None:
         raise AssertionError("an index was consulted")
 
     monkeypatch.setattr(pii_attribution, "build_attribution_context", forbidden)
-    monkeypatch.setattr(models.EntityIndex, "__init__", forbidden)
+    monkeypatch.setattr(loading, "_read_page_records", forbidden)
     mine = {
         "wiki/jordan.md": page(
             "person-jordan-reyes", "Jordan Reyes", sections=contact("Email: pr@example.org")

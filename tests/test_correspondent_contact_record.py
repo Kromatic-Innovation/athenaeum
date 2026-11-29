@@ -54,7 +54,8 @@ from athenaeum import pii, pii_attribution
 from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
-from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile, TokenUsage
+from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -350,7 +351,7 @@ def _compile(
 
     result = process_one(
         raw,
-        EntityIndex(wiki),
+        load_entity_index(wiki),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,
@@ -587,7 +588,7 @@ class TestLaterCorrectionResolves:
 
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS}},
-            index=EntityIndex(knowledge / "wiki"),
+            index=load_entity_index(knowledge / "wiki"),
             registry_entities={},
             knowledge_root=knowledge,
             config=dict(EXCLUDED_CONFIG),
@@ -603,7 +604,7 @@ class TestLaterCorrectionResolves:
         page_path = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS.upper()}},
-            index=EntityIndex(knowledge / "wiki"),
+            index=load_entity_index(knowledge / "wiki"),
             registry_entities={},
             knowledge_root=knowledge,
             config=dict(EXCLUDED_CONFIG),

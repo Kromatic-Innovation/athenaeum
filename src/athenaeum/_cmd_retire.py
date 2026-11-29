@@ -182,7 +182,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         2 - dry-run found information that WOULD be retired (CI / sign-off
             signal).
     """
-    from athenaeum.config import load_config, resolve_cache_dir
+    from athenaeum.config import resolve_cache_dir
     from athenaeum.retire_targets import (
         STORE_CONTACT,
         STORE_OFF_CORPUS,
@@ -192,6 +192,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         plan_retirement,
         preview_pages,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

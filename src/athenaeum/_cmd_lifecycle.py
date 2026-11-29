@@ -284,10 +284,11 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    from athenaeum.config import load_config, resolve_cache_dir
+    from athenaeum.config import resolve_cache_dir
     from athenaeum.doctor import check_key_mode
     from athenaeum.init import copy_example_rules, copy_templates, init_knowledge_dir
     from athenaeum.provider import ProviderConfigError, resolve_provider
+    from athenaeum.storage import load_config
 
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
@@ -515,7 +516,8 @@ def cmd_spend(args: argparse.Namespace) -> int:
 
     from athenaeum import spend
     from athenaeum.clock import now_iso
-    from athenaeum.config import load_config, resolve_cache_dir
+    from athenaeum.config import resolve_cache_dir
+    from athenaeum.storage import load_config
 
     target = args.path.expanduser().resolve()
     config = load_config(target) if target.exists() else None

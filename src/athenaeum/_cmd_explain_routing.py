@@ -41,7 +41,8 @@ import argparse
 import json
 from pathlib import Path
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import load_config
 
 
 def add_explain_routing_subparser(subparsers: argparse._SubParsersAction) -> None:

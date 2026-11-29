@@ -724,7 +724,7 @@ def _get_model(config: dict[str, Any] | None = None) -> str:
 
     The legacy ``resolve.model`` yaml key (pre-athenaeum#232) was removed in
     athenaeum#2463 -- a config that still sets it loads fine and gets a
-    removed-key notice from :func:`athenaeum.config.load_config`, but this
+    removed-key notice from :func:`athenaeum.storage.load_config`, but this
     function no longer reads it.
     """
     return _resolve_model_knob(

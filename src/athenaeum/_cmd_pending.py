@@ -445,9 +445,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     function.
     """
     from athenaeum.answers import IngestAnswersReport, ingest_answers
-    from athenaeum.config import load_config
     from athenaeum.decision_answers import apply_decision_answers
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.storage import load_config
 
     target = args.path.expanduser().resolve()
     if not target.exists():
@@ -675,7 +675,7 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
 
     merges_path = target / "wiki" / "_pending_merges.md"
 
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     lock = _acquire_or_exit(target, args, load_config(target))  # issue athenaeum#309
     if isinstance(lock, int):
@@ -704,7 +704,6 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     ``None`` when the api backend has no key, where offline is a no-op), and
     delegates to :func:`athenaeum.tiers.reresolve_open_questions`.
     """
-    from athenaeum.config import load_config
     from athenaeum.decision_provider import (
         DecisionProviderConfigError,
         build_decision_client,
@@ -712,6 +711,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
         resolve_decision_provider,
     )
     from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.storage import load_config
     from athenaeum.tiers import reresolve_open_questions
 
     target = args.path.expanduser().resolve()

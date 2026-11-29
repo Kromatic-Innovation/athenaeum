@@ -75,7 +75,6 @@ from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, cast
 
 from athenaeum.config import (
-    load_config,
     resolve_cache_dir,
     resolve_drop_log,
     resolve_oversize_hard_ceiling_chars,
@@ -96,6 +95,7 @@ from athenaeum.page_recompile import (
     sort_candidates,
 )
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
+from athenaeum.storage import load_config
 from athenaeum.stuck_ledger import (
     held_stuck_summary,
     latest_failure,

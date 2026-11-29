@@ -90,7 +90,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
             return 1
         uids = _read_uids_file(uids_path)
 
-    from athenaeum.config import DEFAULT_CLASSIFY_MODEL, load_config, resolve_model
+    from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+    from athenaeum.storage import load_config
 
     config = load_config(knowledge_root)
     model = args.model or resolve_model(
@@ -174,7 +175,8 @@ def _cmd_audit_stale(args: argparse.Namespace, wiki_root: Path) -> int:
     never touches ``--apply``/``--batch``/``--sample``/``--seed``/``--uids``.
     """
     from athenaeum.audit_queue import compute_stale_pages, render_stale_table
-    from athenaeum.config import load_config, resolve_audit_stale_after_days
+    from athenaeum.config import resolve_audit_stale_after_days
+    from athenaeum.storage import load_config
 
     config = load_config(_resolve_knowledge_root(args))
     stale_after_days = resolve_audit_stale_after_days(config)

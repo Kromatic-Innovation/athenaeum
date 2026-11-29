@@ -138,7 +138,6 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
         75 - the run lock is held (``EXIT_LOCK_HELD``). --apply only;
              a dry run never takes the lock because it never writes.
     """
-    from athenaeum.config import load_config
     from athenaeum.page_decompose import (
         DecomposeError,
         apply_report,
@@ -146,6 +145,7 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
         load_resolutions,
         write_report,
     )
+    from athenaeum.storage import load_config
 
     knowledge_root = args.path.expanduser().resolve()
     wiki_root = knowledge_root / "wiki"

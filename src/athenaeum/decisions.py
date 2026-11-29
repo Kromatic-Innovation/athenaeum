@@ -1435,8 +1435,8 @@ def _resolve_value_refs(
     stored queue and presentations only ever hold the reference. The per-vault
     check (athenaeum#3220) is therefore asked only about values on that page.
     """
-    from athenaeum.config import load_config
     from athenaeum.corrections import description_value_views
+    from athenaeum.storage import load_config
 
     knowledge_root = wiki_root.parent
     config = None
@@ -1628,7 +1628,8 @@ def collect_unframed_decisions(
 
 def _store_decisions(knowledge_root: Path) -> list[dict]:
     """Items of every other store the owner may answer for (fail-soft read)."""
-    from athenaeum.config import load_config, resolve_owner_asserter
+    from athenaeum.config import resolve_owner_asserter
+    from athenaeum.storage import load_config
 
     try:
         config = load_config(knowledge_root)

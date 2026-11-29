@@ -17,12 +17,11 @@ import pytest
 
 from athenaeum import pii_attribution
 from athenaeum.cli import main
-from athenaeum.config import load_config
 from athenaeum.librarian import reindex
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import PiiAllowlistEntry, is_service_address
 from athenaeum.search import query_fts5_index
-from athenaeum.storage import surface_root_for_class
+from athenaeum.storage import load_config, surface_root_for_class
 from athenaeum.storage_migrate import (
     INLINE_REDACTION_MARKER,
     apply_name_email_rename,

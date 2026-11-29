@@ -17,9 +17,9 @@ import pytest
 import yaml
 
 from athenaeum import raw_screening, sensitivity
-from athenaeum.config import StorageConfigError, load_config, resolve_hold_unscreened_raw
+from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
-from athenaeum.storage import open_store
+from athenaeum.storage import load_config, open_store
 from tests.conftest import copy_git_tree, disable_git_background_work
 
 ROUTED = "zz-routed-3178@example.invalid"

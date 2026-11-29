@@ -48,9 +48,10 @@ import json
 from pathlib import Path
 
 from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config, resolve_cache_dir
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.recovery_yield import STATE_NAME, evaluate, load_state, resolve_threshold
+from athenaeum.storage import load_config
 
 
 def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None:

@@ -61,7 +61,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from athenaeum.clock import now_iso
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.quiesce import (
     QuiesceDurationExceeded,
     QuiesceHeldByAnother,
@@ -70,6 +70,7 @@ from athenaeum.quiesce import (
     release_quiesce,
     write_quiesce,
 )
+from athenaeum.storage import load_config
 
 
 def _parse_duration(value: str) -> timedelta:

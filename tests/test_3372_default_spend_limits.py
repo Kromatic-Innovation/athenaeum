@@ -19,7 +19,6 @@ from athenaeum import doctor, spend
 from athenaeum.config import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
     DEFAULT_SPEND_MAX_USD_PER_RUN,
-    load_config,
     resolve_spend_max_usd_per_day,
     resolve_spend_max_usd_per_run,
     spend_usd_per_day_limit,
@@ -28,6 +27,7 @@ from athenaeum.config import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.status import format_status, status
+from athenaeum.storage import load_config
 
 _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 

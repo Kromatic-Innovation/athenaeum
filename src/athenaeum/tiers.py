@@ -7037,7 +7037,7 @@ DEFAULT_OVERSIZE_PAGE_ACTION = "review"
 #: retirement -- "review" -- for the honest reason (the disposition is
 #: gone) rather than the dishonest one (the value looks like a typo). The
 #: one-per-run deprecation warning naming ``librarian.page_recompile.mode``
-#: fires in :func:`athenaeum.config.load_config`, not here -- this
+#: fires in :func:`athenaeum.storage.load_config`, not here -- this
 #: function is called once per oversized page, ``load_config`` once per
 #: run.
 _RETIRED_OVERSIZE_PAGE_ACTION_SPLIT = "split"
@@ -7270,7 +7270,7 @@ def check_page_size_gate(
     docstring used to describe here: ``librarian.oversize_page_action:
     split`` now resolves to ``"review"`` (see
     :func:`resolve_oversize_page_action`), with one deprecation warning per
-    run (:func:`athenaeum.config.load_config`) naming
+    run (:func:`athenaeum.storage.load_config`) naming
     ``librarian.page_recompile.mode`` -- the unattended nightly
     page-recompile pass, and the ``athenaeum recompile`` operator surface,
     are the replacement. ``_split_into_atomic_sections`` (the heading
@@ -9097,7 +9097,7 @@ def _reresolve_open_questions_impl(
         return 0
 
     knowledge_root = knowledge_root_from_pending(pending_path)
-    from athenaeum.config import load_config
+    from athenaeum.storage import load_config
 
     # On-disk config (defaulted) drives intake-root DISCOVERY so member-file
     # resolution works even when the caller passes a sparse config dict (e.g.

@@ -44,8 +44,8 @@ def cmd_memory_class(args: argparse.Namespace) -> int:
     client: Any = None
     config: dict[str, Any] | None = None
     if args.classifier:
-        from athenaeum.config import load_config
         from athenaeum.provider import build_llm_client
+        from athenaeum.storage import load_config
 
         config = load_config(knowledge_root)
         # ``knob="classify"`` — the residual pass is entity classification's

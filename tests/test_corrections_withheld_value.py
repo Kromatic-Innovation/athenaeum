@@ -13,7 +13,8 @@ import pytest
 
 from athenaeum import corrections, pii
 from athenaeum.corrections import BatchOutcome, load_registry
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
+from athenaeum.storage import load_entity_index
 
 UID = "person-a"
 OTHER_UID = "person-b"
@@ -90,7 +91,7 @@ def _outcome(
     result = corrections.process_correction_record(
         raw,
         envelope,
-        index=EntityIndex(tmp_path / "wiki"),
+        index=load_entity_index(tmp_path / "wiki"),
         knowledge_root=tmp_path,
         registry_entities=load_registry(tmp_path),
         config=config,
@@ -113,7 +114,7 @@ def _store(tmp_path: Path, config: dict[str, Any], outcome: BatchOutcome) -> dic
         outcome,
         knowledge_root=tmp_path,
         config=config,
-        index=EntityIndex(tmp_path / "wiki"),
+        index=load_entity_index(tmp_path / "wiki"),
         registry_entities=load_registry(tmp_path),
     )
 

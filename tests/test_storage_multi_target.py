@@ -10,7 +10,7 @@ import pytest
 from athenaeum import corrections as corrections_mod
 from athenaeum import doctor
 from athenaeum.corrections import process_correction_record
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.retire_targets import RetireRunReport, _erase_secondary_targets
 from athenaeum.sensitivity_routing import SensitivityRoutingError, _route_one
 from athenaeum.status import format_status, status
@@ -18,6 +18,7 @@ from athenaeum.storage import (
     StorageConfigError,
     StorageTargetError,
     configured_routes,
+    load_entity_index,
     resolve_adapter_for_class,
     route_for,
     route_target_summary,
@@ -99,7 +100,7 @@ def _apply(
     return process_correction_record(
         record,
         envelope,
-        index=EntityIndex(root / "wiki"),
+        index=load_entity_index(root / "wiki"),
         knowledge_root=root,
         registry_entities={UID: {"type": "person", "handles": {}}},
         config=cfg,

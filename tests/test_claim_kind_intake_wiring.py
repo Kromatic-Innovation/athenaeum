@@ -46,8 +46,9 @@ from athenaeum.librarian import (
     discover_auto_memory_files,
     tier0_passthrough,
 )
-from athenaeum.models import EntityIndex, RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
+from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
+from athenaeum.storage import load_entity_index
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -248,7 +249,7 @@ class TestAC3RoundTripIntegration:
             timestamp="20260805T090000Z",
             uuid8="deadbeef",
         )
-        index = EntityIndex(wiki_root)
+        index = load_entity_index(wiki_root)
         entity = tier0_passthrough(rf_after_stamp, index, wiki_root, ["reference"])
         assert entity is not None
 
@@ -547,7 +548,7 @@ class TestRunAutoMemoryPhaseInvokesStamping:
             heartbeat=None,
             out_run_stats=None,
         )
-        from athenaeum.config import load_config
+        from athenaeum.storage import load_config
 
         ctx.config = load_config(knowledge_root)
         ctx.classify_client = client

@@ -51,6 +51,7 @@ from athenaeum.page_decompose import (
     validate_rewrite,
 )
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.storage import load_entity_index
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "page_decompose"
 SOURCE_UID = "src00001"
@@ -239,22 +240,22 @@ class TestSubjectExtraction:
 
 class TestResolutionOrder:
     def test_exact_lookup_wins_and_is_type_scoped(self, workspace: Path) -> None:
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         uid, page, _ = resolve_subject("Acme Corp", index, SOURCE_UID)
         assert (uid, page) == ("tgt00001", "tgt00001-acme-corp.md")
 
     def test_a_non_company_non_person_page_never_resolves(self, workspace: Path) -> None:
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         uid, _, note = resolve_subject("Pipeline Directory", index, SOURCE_UID)
         assert uid == ""
         assert "no company/person page" in note
 
     def test_the_source_page_never_resolves_to_itself(self, workspace: Path) -> None:
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         assert resolve_subject("Fixture Pipeline Tool", index, SOURCE_UID)[0] == ""
 
     def test_loose_match_resolves_only_when_unique(self, workspace: Path) -> None:
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         # "Acme Corp 🦁" differs from the indexed key only by a symbol, which
         # `normalize_name` strips — exactly one candidate, so it resolves.
         uid, _, _ = resolve_subject("Acme Corp \N{LION FACE}", index, SOURCE_UID)
@@ -266,7 +267,7 @@ class TestResolutionOrder:
             "---\nuid: tgt00099\ntype: company\n"
             "name: 'Acme Corp \N{BLACK STAR}'\n---\n\nTwin.\n"
         )
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         uid, _, note = resolve_subject("Acme Corp \N{LION FACE}", index, SOURCE_UID)
         assert uid == ""
         assert "loose candidates" in note
@@ -415,7 +416,7 @@ class TestApply:
         # already-decomposed page (its source now has zero bullets) must
         # not double-count the SAME resolutions-file "drop" rulings as new
         # drops. dropped must reflect only bullets present in THIS report.
-        index = EntityIndex(applied / "wiki")
+        index = load_entity_index(applied / "wiki")
         report2 = build_report(
             applied / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, index=index
         )
@@ -463,7 +464,7 @@ class TestApply:
     def test_source_is_rewritten_small_and_link_clean(self, applied: Path) -> None:
         meta, body = parse_frontmatter((applied / "wiki" / SOURCE_PAGE).read_text())
         assert len(body.encode("utf-8")) < 2048
-        index = EntityIndex(applied / "wiki")
+        index = load_entity_index(applied / "wiki")
         assert validate_rewrite(body, str(meta.get("description", "")), [], index) == []
 
     def test_no_fixture_subject_name_survives_anywhere_on_the_source(
@@ -560,7 +561,7 @@ class TestApplyAllOrNothing:
         meta, body = parse_frontmatter(target4.read_text(encoding="utf-8"))
         meta["field_sources"] = ["not-a-dict"]
         target4.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
-        assert EntityIndex(workspace / "wiki").get_by_uid("tgt00004") is not None
+        assert load_entity_index(workspace / "wiki").get_by_uid("tgt00004") is not None
 
         before = _digests(workspace / "wiki")
         rc = main(_apply_argv(workspace))
@@ -574,7 +575,7 @@ class TestApplyAllOrNothing:
 
 class TestRewriteValidation:
     def _index(self, workspace: Path) -> EntityIndex:
-        return EntityIndex(workspace / "wiki")
+        return load_entity_index(workspace / "wiki")
 
     def test_an_oversize_body_is_refused(self, workspace: Path) -> None:
         problems = validate_rewrite("x" * 3000, DESCRIPTION, [], self._index(workspace))
@@ -726,7 +727,7 @@ class TestDomainErrors:
         assert _digests(workspace / "wiki") == before
 
     def test_index_entry_without_a_type_never_resolves(self, workspace: Path) -> None:
-        index = EntityIndex(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki")
         index._by_name["typeless"] = IndexEntry("tgt00098", workspace / "wiki" / "x.md", None)
         assert resolve_subject("typeless", index, SOURCE_UID)[0] == ""
 
