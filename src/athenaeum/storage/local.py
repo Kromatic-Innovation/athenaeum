@@ -32,20 +32,25 @@ import json
 import logging
 import os
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from athenaeum.clock import now_iso
+from athenaeum.storage.backend import ANY
 
 __all__ = [
     "ANY",
     "HANDOFF_PATH",
     "REFUSED_TOOLS",
+    "APIS",
     "Area",
     "Export",
     "Kind",
@@ -67,11 +72,11 @@ __all__ = [
     "kinds",
     "ledger",
     "log",
+    "lock",
     "log_handler",
     "read_config",
     "register_kind",
     "register_store_location",
-    "reset_store_locations",
     "resource",
     "run",
     "secret",
@@ -112,23 +117,18 @@ class VersionConflict(Exception):
     """A compare-and-swap ``put`` saw a version other than the one expected."""
 
 
-class _Any:
-    """Marker type of :data:`ANY`."""
-
-    def __repr__(self) -> str:
-        return "ANY"
-
-
-#: ``expect=ANY`` overwrites whatever is there. ``expect=None`` is create-only
-#: and a version string is compare-and-swap.
-ANY = _Any()
-
-
 class _HandoffPath:
     """Marker type of :data:`HANDOFF_PATH`."""
 
     def __repr__(self) -> str:
         return "HANDOFF_PATH"
+
+    def _refuse(self, *_: object) -> Any:
+        raise TypeError(
+            "HANDOFF_PATH is a sentinel for handoff(kind).call(); it is not a path or a string"
+        )
+
+    __str__ = __format__ = __fspath__ = _refuse
 
 
 #: The sentinel :meth:`Handoff.call` replaces with the kind's directory.
@@ -152,9 +152,16 @@ class Kind:
     name: str
     private: bool
     relpath: str
+    apis: frozenset[str]
     shape: Literal["file", "dir"] = "file"
     anchor: Literal["cache", "root"] = "cache"
 
+
+#: The accessors a kind may be registered for. Each accessor refuses a kind
+#: that was not registered for it.
+APIS: frozenset[str] = frozenset(
+    {"state", "ledger", "log", "secret", "sqlite", "area", "handoff", "lock", "config"}
+)
 
 _KINDS: dict[str, Kind] = {}
 _STORE_LOCATIONS: list[Path] = []
@@ -165,23 +172,50 @@ def register_kind(
     *,
     private: bool,
     relpath: str,
+    apis: Sequence[str],
     shape: Literal["file", "dir"] = "file",
     anchor: Literal["cache", "root"] = "cache",
 ) -> Kind:
-    """Register a kind. Re-registering an identical kind is a no-op."""
+    """Register a kind. Re-registering an identical kind is a no-op.
+
+    *apis* names the accessors the kind may be used through (see :data:`APIS`).
+    A relpath may not equal, contain or sit inside another kind's relpath under
+    the same anchor.
+    """
     if not name or not name.replace("_", "").isalnum():
         raise KindError(f"kind name {name!r} must be letters, digits and underscores")
     if shape not in ("file", "dir") or anchor not in ("cache", "root"):
         raise KindError(f"kind {name!r}: shape/anchor not recognised")
     rel = Path(relpath)
-    if not relpath or rel.is_absolute() or ".." in rel.parts or "\x00" in relpath:
+    if not rel.parts or rel.is_absolute() or ".." in rel.parts or "\x00" in relpath:
         raise KindError(
             f"kind {name!r}: relpath {relpath!r} must be relative and stay inside its anchor"
         )
-    new = Kind(name=name, private=private, relpath=relpath, shape=shape, anchor=anchor)
+    api_set = frozenset(apis)
+    if not api_set or not api_set <= APIS:
+        raise KindError(f"kind {name!r}: apis must be a non-empty subset of {sorted(APIS)}")
+    new = Kind(
+        name=name,
+        private=private,
+        relpath=relpath,
+        apis=api_set,
+        shape=shape,
+        anchor=anchor,
+    )
     existing = _KINDS.get(name)
     if existing is not None and existing != new:
         raise KindError(f"kind {name!r} is already registered differently")
+    for other in _KINDS.values():
+        if other.name == name or other.anchor != anchor:
+            continue
+        theirs = Path(other.relpath).parts
+        ours = rel.parts
+        n = min(len(theirs), len(ours))
+        if theirs[:n] == ours[:n]:
+            raise KindError(
+                f"kind {name!r}: relpath {relpath!r} overlaps kind {other.name!r} "
+                f"({other.relpath!r}); one kind may not equal, contain or sit inside another"
+            )
     _KINDS[name] = new
     return new
 
@@ -199,17 +233,37 @@ def kinds() -> dict[str, Kind]:
     return dict(_KINDS)
 
 
-# Kinds that resolve to today's cache paths (no file moves).
-register_kind("audit_log", private=True, relpath="remote-audit.jsonl")
-register_kind("push_records", private=False, relpath="_push_records.jsonl")
-register_kind("push_references", private=False, relpath="_push_references.jsonl")
-register_kind("erasure_key", private=True, relpath="_erasure_hmac_key")
-register_kind("auto_memory_manifest", private=False, relpath="auto-memory-manifest.json")
-register_kind("wiki_index", private=False, relpath="wiki-index.db")
-register_kind("wiki_dedupe_embeddings", private=False, relpath="wiki-dedupe-embeddings.sqlite")
-register_kind("wiki_vectors", private=False, relpath="wiki-vectors", shape="dir")
-register_kind("contact_index", private=True, relpath="contact-index", shape="dir")
-register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root")
+# Kinds that resolve to today's cache paths (no file moves). Private flags follow
+# the mode the writing code gives the file today.
+register_kind("audit_log", private=True, relpath="remote-audit.jsonl", apis=("ledger",))
+register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
+register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
+register_kind("erasure_key", private=True, relpath="_erasure_hmac_key", apis=("secret",))
+register_kind("config_env", private=True, relpath="config.env", apis=("secret",))
+register_kind(
+    "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
+)
+register_kind("wiki_index", private=False, relpath="wiki-index.db", apis=("sqlite",))
+register_kind(
+    "wiki_dedupe_embeddings",
+    private=False,
+    relpath="wiki-dedupe-embeddings.sqlite",
+    apis=("sqlite",),
+)
+register_kind("wiki_vectors", private=False, relpath="wiki-vectors", shape="dir", apis=("handoff",))
+register_kind(
+    "contact_index", private=True, relpath="contact-index", shape="dir", apis=("area", "handoff")
+)
+register_kind(
+    "entity_index", private=True, relpath="entity-index", shape="dir", apis=("area", "handoff")
+)
+register_kind("vector_write_lock", private=True, relpath=".vector-write.lock", apis=("lock",))
+register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", apis=("config",))
+
+
+def _unregister_kind(name: str) -> None:
+    """Remove a registered kind (tests only)."""
+    _KINDS.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +297,8 @@ def store_locations() -> tuple[Path, ...]:
     return tuple(_STORE_LOCATIONS)
 
 
-def reset_store_locations() -> None:
-    """Forget every declared store location (tests)."""
+def _reset_store_locations() -> None:
+    """Forget every declared store location (tests only)."""
     _STORE_LOCATIONS.clear()
 
 
@@ -265,8 +319,10 @@ def _locate(k: Kind, cache_dir: Path | str | None = None, root: Path | str | Non
     return path
 
 
-def _need(name: str, *, shape: str, private: bool | None = None, what: str) -> Kind:
+def _need(name: str, api: str, *, shape: str, private: bool | None = None, what: str) -> Kind:
     k = kind(name)
+    if api not in k.apis:
+        raise KindError(f"kind {name!r} is not registered for {api}; it allows {sorted(k.apis)}")
     if k.anchor != "cache":
         raise KindError(f"kind {name!r} is not a cache kind; {what} cannot use it")
     if k.shape != shape:
@@ -309,12 +365,22 @@ def _prepare_file(k: Kind, path: Path, anchor: Path) -> None:
 
 
 def _write_atomic(path: Path, data: bytes, *, private: bool) -> None:
+    """Replace *path* atomically. A private file is ``0600``. A non-private file
+    keeps the mode it already has (as ``atomic_io`` does); a new one takes the umask."""
+    keep: int | None = None
+    if not private:
+        try:
+            keep = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            pass
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _file_mode(private))
     try:
         with os.fdopen(fd, "wb") as fh:
             if private:
                 os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
+            elif keep is not None:
+                os.fchmod(fh.fileno(), keep)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
@@ -395,16 +461,20 @@ class State:
             return None
         return StateValue(json.loads(data.decode("utf-8")), _version(data))
 
-    def put(self, value: Any, *, expect: str | None | _Any) -> str:
+    def put(self, value: Any, *, expect: str | None | Any) -> str:
         """Store *value*; return its new version.
 
         ``expect=None`` creates only, a version token swaps only if the stored
         version still matches, and :data:`ANY` overwrites.
         """
+        if not (expect is ANY or expect is None or isinstance(expect, str)):
+            raise TypeError(
+                f"expect must be ANY, None (create-only) or a version string, not {expect!r}"
+            )
         data = json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")
         _prepare_file(self._k, self._path, self._anchor)
         with _FileLock(self._path.with_name(self._path.name + ".lock"), self._k.private):
-            if not isinstance(expect, _Any):
+            if expect is not ANY:
                 try:
                     current: str | None = _version(self._path.read_bytes())
                 except FileNotFoundError:
@@ -433,7 +503,7 @@ class State:
 
 def state(name: str, *, cache_dir: Path | str | None = None) -> State:
     """JSON get/put with compare-and-swap for the file kind *name*."""
-    k = _need(name, shape="file", what="state")
+    k = _need(name, "state", shape="file", what="state")
     return State(k, _locate(k, cache_dir), cache_root(cache_dir))
 
 
@@ -478,7 +548,7 @@ def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
 
 def ledger(name: str, *, cache_dir: Path | str | None = None) -> Ledger:
     """Append-only JSON-lines ledger for the file kind *name*."""
-    k = _need(name, shape="file", what="ledger")
+    k = _need(name, "ledger", shape="file", what="ledger")
     return Ledger(k, _locate(k, cache_dir), cache_root(cache_dir))
 
 
@@ -504,7 +574,7 @@ class Log:
 
 def log(name: str, *, cache_dir: Path | str | None = None) -> Log:
     """Text log for the file kind *name*."""
-    k = _need(name, shape="file", what="log")
+    k = _need(name, "log", shape="file", what="log")
     return Log(k, _locate(k, cache_dir), cache_root(cache_dir))
 
 
@@ -513,7 +583,7 @@ def log_handler(name: str, *, cache_dir: Path | str | None = None) -> logging.Ha
 
     The file exists, with the kind's mode, before the handler opens it.
     """
-    k = _need(name, shape="file", what="log_handler")
+    k = _need(name, "log", shape="file", what="log_handler")
     path = _locate(k, cache_dir)
     _prepare_file(k, path, cache_root(cache_dir))
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _file_mode(k.private))
@@ -557,7 +627,7 @@ class Secret:
 
 def secret(name: str, *, cache_dir: Path | str | None = None) -> Secret:
     """Secret bytes for the private file kind *name*."""
-    k = _need(name, shape="file", private=True, what="secret")
+    k = _need(name, "secret", shape="file", private=True, what="secret")
     return Secret(k, _locate(k, cache_dir), cache_root(cache_dir))
 
 
@@ -568,7 +638,7 @@ def secret(name: str, *, cache_dir: Path | str | None = None) -> Secret:
 
 def sqlite(name: str, *, cache_dir: Path | str | None = None) -> sqlite3.Connection:
     """A connection to the SQLite file kind *name*, created with the kind's mode."""
-    k = _need(name, shape="file", what="sqlite")
+    k = _need(name, "sqlite", shape="file", what="sqlite")
     path = _locate(k, cache_dir)
     _prepare_file(k, path, cache_root(cache_dir))
     fd = os.open(path, os.O_RDWR | os.O_CREAT, _file_mode(k.private))
@@ -578,6 +648,22 @@ def sqlite(name: str, *, cache_dir: Path | str | None = None) -> sqlite3.Connect
     finally:
         os.close(fd)
     return sqlite3.connect(path)
+
+
+# ---------------------------------------------------------------------------
+# lock
+# ---------------------------------------------------------------------------
+
+
+def lock(name: str, *, cache_dir: Path | str | None = None) -> AbstractContextManager[object]:
+    """An exclusive, blocking ``flock`` on the file kind *name*, as a context manager.
+
+    The kernel drops the lock if the holder dies.
+    """
+    k = _need(name, "lock", shape="file", what="lock")
+    path = _locate(k, cache_dir)
+    _prepare_file(k, path, cache_root(cache_dir))
+    return _FileLock(path, k.private)
 
 
 # ---------------------------------------------------------------------------
@@ -620,7 +706,7 @@ class Area:
 
 def area(name: str, *, cache_dir: Path | str | None = None) -> Area:
     """A private directory of named objects for the directory kind *name*."""
-    k = _need(name, shape="dir", private=True, what="area")
+    k = _need(name, "area", shape="dir", private=True, what="area")
     return Area(k, _locate(k, cache_dir), cache_root(cache_dir))
 
 
@@ -680,9 +766,16 @@ def export(user_path: Path | str) -> Export:
     return Export(user_path)
 
 
+def _config_kind() -> Kind:
+    k = kind("config")
+    if "config" not in k.apis:
+        raise KindError("kind 'config' is not registered for config")
+    return k
+
+
 def read_config(root: Path | str) -> str | None:
     """The text of ``athenaeum.yaml`` at the store *root*, or ``None`` if absent."""
-    path = _locate(kind("config"), root=root)
+    path = _locate(_config_kind(), root=root)
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -691,7 +784,7 @@ def read_config(root: Path | str) -> str | None:
 
 def write_config(root: Path | str, text: str) -> None:
     """Write ``athenaeum.yaml`` at the store *root* atomically."""
-    path = _locate(kind("config"), root=root)
+    path = _locate(_config_kind(), root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(path, text.encode("utf-8"), private=False)
 
@@ -709,41 +802,60 @@ def resource(package: str, name: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+#: Shells and ``env`` run any command, so they would carry a refused tool past the check.
+_REFUSED_LAUNCHERS: frozenset[str] = frozenset({"sh", "bash", "zsh", "env"})
+
+
 def _tool_name(argument: object) -> str:
-    base = os.path.basename(os.fspath(argument)) if isinstance(argument, (str, os.PathLike)) else ""
-    return base.lower().removesuffix(".exe")
+    if isinstance(argument, bytes):
+        argument = os.fsdecode(argument)
+    if not isinstance(argument, (str, os.PathLike)):
+        return ""
+    return os.path.basename(os.fsdecode(os.fspath(argument))).lower().removesuffix(".exe")
 
 
 def run(argv: Sequence[str | os.PathLike[str]], **kw: Any) -> subprocess.CompletedProcess[Any]:
     """The one way to run a subprocess: :func:`subprocess.run` with a vetted argv.
 
-    Refuses ``shell=True``, a string in place of an argument list, and the file
-    tools ``git``, ``cp``, ``mv``, ``rm`` and ``tar``: files are reached through
-    the store or a kind.
+    Refuses ``shell=True``, a string in place of an argument list, an
+    ``argv[0]`` that is not a string or path, the file tools ``git``, ``cp``,
+    ``mv``, ``rm`` and ``tar`` (files are reached through the store or a kind),
+    and the launchers ``sh``, ``bash``, ``zsh`` and ``env``.
     """
     if kw.get("shell"):
         raise LocalRefusal("local.run refuses shell=True; pass an argument list")
     if isinstance(argv, (str, bytes)) or not argv:
         raise LocalRefusal("local.run takes a non-empty argument list, not a string")
+    if not isinstance(argv[0], (str, os.PathLike)):
+        raise LocalRefusal("local.run needs argv[0] to be a string or path")
     for candidate in (argv[0], kw.get("executable")):
         tool = _tool_name(candidate)
         if tool in REFUSED_TOOLS:
             raise LocalRefusal(
                 f"local.run refuses {tool!r}: files are reached through the store or a kind"
             )
+        if tool in _REFUSED_LAUNCHERS:
+            raise LocalRefusal(f"local.run refuses {tool!r}: it can run any command")
     kw.pop("shell", None)
     return subprocess.run(list(argv), **kw)
 
 
-def _substitute(value: Any, directory: Path) -> Any:
+def _substitute(value: Any, directory: Path, found: list[int]) -> Any:
     if value is HANDOFF_PATH:
+        found[0] += 1
         return directory
-    if isinstance(value, list):
-        return [_substitute(v, directory) for v in value]
     if isinstance(value, tuple):
-        return tuple(_substitute(v, directory) for v in value)
+        items = [_substitute(v, directory, found) for v in value]
+        return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
+    if isinstance(value, list):
+        return type(value)([_substitute(v, directory, found) for v in value])
+    if isinstance(value, defaultdict):
+        out = type(value)(value.default_factory)
+        for key, v in value.items():
+            out[key] = _substitute(v, directory, found)
+        return out
     if isinstance(value, dict):
-        return {key: _substitute(v, directory) for key, v in value.items()}
+        return type(value)((key, _substitute(v, directory, found)) for key, v in value.items())
     return value
 
 
@@ -759,17 +871,20 @@ class Handoff:
         """Call *target* with every :data:`HANDOFF_PATH` replaced by the kind's directory.
 
         The sentinel is replaced at the top level of the arguments and inside
-        any list, tuple or dict among them. The directory is a :class:`Path`
+        any list, tuple or dict among them (their types are kept), and refuses
+        when there is none. The directory is a :class:`Path`
         and exists, with the kind's mode, when *target* runs.
         """
+        found = [0]
+        new_args = [_substitute(a, self._path, found) for a in args]
+        new_kw = {key: _substitute(v, self._path, found) for key, v in kw.items()}
+        if not found[0]:
+            raise LocalRefusal("handoff.call needs HANDOFF_PATH in the arguments; none was found")
         _ensure_dir(self._path, private=self._k.private, root=self._anchor)
-        return target(
-            *[_substitute(a, self._path) for a in args],
-            **{key: _substitute(v, self._path) for key, v in kw.items()},
-        )
+        return target(*new_args, **new_kw)
 
 
 def handoff(name: str, *, cache_dir: Path | str | None = None) -> Handoff:
     """The only way a path reaches code: hand the directory kind *name* to a callable."""
-    k = _need(name, shape="dir", what="handoff")
+    k = _need(name, "handoff", shape="dir", what="handoff")
     return Handoff(k, _locate(k, cache_dir), cache_root(cache_dir))
