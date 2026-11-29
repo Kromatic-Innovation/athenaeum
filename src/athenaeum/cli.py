@@ -654,8 +654,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        # athenaeum#3237: a command runs as the install's command-line caller.
-        with acting_as(RequestContext.system("cli")):
+        # athenaeum#3237: a command runs as the install's command-line caller; the
+        # server loop runs as ``serve`` (never the owner), so only a tool call,
+        # which the MCP middleware re-labels with the request principal, acts for someone.
+        with acting_as(RequestContext.system("serve" if command == "serve" else "cli")):
             return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry

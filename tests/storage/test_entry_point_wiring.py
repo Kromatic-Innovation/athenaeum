@@ -82,3 +82,25 @@ def test_each_mcp_tool_call_runs_as_the_request_principal(tmp_path: Path) -> Non
     assert asyncio.run(middleware[0].on_call_tool(object(), call_next)) == "done"
     assert seen[0] is not None and seen[0].transport == "mcp"
     assert current_caller() is None
+
+
+def test_the_serve_command_loop_runs_as_the_non_owner_serve_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from athenaeum.storage.authz import SYSTEM_CALLERS, DefaultAuthorizer
+
+    seen: list[Any] = []
+
+    def func(args: argparse.Namespace) -> int:
+        seen.append(current_caller())
+        return 0
+
+    class Parser:
+        def parse_args(self, argv: list[str]) -> argparse.Namespace:
+            return argparse.Namespace(command="serve", func=func)
+
+    monkeypatch.setattr(cli, "_build_lazy_parser", lambda command: Parser())
+    assert cli.main(["serve"]) == 0
+    assert seen[0].system_name == "serve"
+    assert "serve" in SYSTEM_CALLERS
+    assert DefaultAuthorizer is not None

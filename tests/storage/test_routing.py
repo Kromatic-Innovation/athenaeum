@@ -71,10 +71,41 @@ def test_a_discard_rule_answers_with_discard() -> None:
     assert answer.rule
 
 
-def test_a_pinned_location_skips_routing() -> None:
-    assert routing.resolve(Ref("pages", "s.md", "secret", "vault2"), config=CONFIG) == [
+def test_a_pinned_location_without_a_page_type_is_used_as_given() -> None:
+    assert routing.resolve(Ref("pages", "s.md", None, "vault2"), config=CONFIG) == [
         ("vault2", Key("pages", "s.md"))
     ]
+    assert routing.resolve(Ref("raw", "a", None, "vault"), config=CONFIG) == [
+        ("vault", Key("raw", "a"))
+    ]
+
+
+def test_a_pinned_location_cannot_override_routing() -> None:
+    # vault routing: a "secret" page is stored in vault only
+    with pytest.raises(ValueError, match="cannot override routing"):
+        routing.resolve(Ref("pages", "s.md", "secret", DEFAULT_ADAPTER_NAME), config=CONFIG)
+    # a routed field
+    with pytest.raises(ValueError, match="cannot override routing"):
+        routing.resolve(
+            Ref("pages", "p.md", "person", DEFAULT_ADAPTER_NAME), "email", config=CONFIG
+        )
+    # the location routing chose is accepted
+    assert routing.resolve(Ref("pages", "s.md", "secret", "vault"), config=CONFIG) == [
+        ("vault", Key("pages", "s.md"))
+    ]
+    # a discard rule wins over a pin
+    answer = routing.resolve(Ref("pages", "j.md", "junk", DEFAULT_ADAPTER_NAME), config=CONFIG)
+    assert isinstance(answer, Discard)
+    with pytest.raises(ValueError):
+        routing.resolve(Ref("raw", "a", None, "vault"), "email", config=CONFIG)
+
+
+def test_the_facade_refuses_a_pinned_write_that_would_dodge_the_vault(tmp_path: Path) -> None:
+    store = facade(tmp_path, CONFIG)
+    with pytest.raises(ValueError, match="cannot override routing"):
+        store.pages.put("alice.md", b"SSN", page_type="secret", location=DEFAULT_ADAPTER_NAME)
+    assert store.pages.put("j.md", b"x", page_type="junk", location=DEFAULT_ADAPTER_NAME) == {}
+    assert list((tmp_path / "knowledge").rglob("alice.md")) == []
 
 
 def test_a_discarded_write_stores_nothing_and_counts(tmp_path: Path) -> None:
@@ -140,4 +171,4 @@ def test_the_backend_key_reaches_adapters_and_the_legacy_store_refuses_memory(
 def test_legacy_names_still_work_through_the_facade(tmp_path: Path) -> None:
     store = facade(tmp_path)
     assert store.legacy is store.legacy
-    assert store.read_only_surfaces() == frozenset()
+    assert store.legacy.read_only_surfaces() == frozenset()

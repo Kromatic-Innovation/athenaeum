@@ -1611,8 +1611,10 @@ class Ref:
     *namespace* is a backend namespace (``pages``, ``raw``, ``queue``, ``ledgers``,
     ``state``, ``config``, ``quarantine``); *name* the name in it. *page_type*
     (pages only) is what :func:`route_for` routes by. *location* pins the
-    location and skips routing; :func:`athenaeum.storage.facade.StorageFacade.ref_for_path`
-    sets it, because a path already says where it is.
+    location. With a *page_type* the location must be one routing chose (a pinned
+    location never overrides routing, vault routing or a discard rule); without
+    one it is used as given, which is how ``ref_for_path`` refs (a path already
+    says where it is) and non-routed namespaces work.
     """
 
     namespace: str
@@ -1642,14 +1644,21 @@ def resolve(
     from athenaeum.storage.backend import Key
 
     key = Key(ref.namespace, ref.name)
-    if ref.location is not None:
-        return [(ref.location, key)]
-    if ref.namespace != "pages" or ref.page_type is None:
-        return [(DEFAULT_ADAPTER_NAME, key)]
-    decision = route_for(ref.page_type, field, config=config)
+    routed = ref.namespace == "pages" and ref.page_type is not None
+    if not routed and field is not None and ref.location is not None:
+        raise ValueError("a field cannot be routed without a page type; drop the pinned location")
+    if not routed:
+        return [(ref.location or DEFAULT_ADAPTER_NAME, key)]
+    decision = route_for(cast(str, ref.page_type), field, config=config)
     if decision.discarded:
         return Discard(cast(str, decision.rule))
     targets = decision.targets or (DEFAULT_ADAPTER_NAME,)
+    if ref.location is not None and ref.location not in targets:
+        raise ValueError(
+            f"{ref.location!r} is not where a {ref.page_type!r} page"
+            f"{' field ' + repr(field) if field else ''} is stored (routing says "
+            f"{list(targets)}); a pinned location cannot override routing"
+        )
     return [(target, key) for target in targets]
 
 

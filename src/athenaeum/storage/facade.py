@@ -257,6 +257,17 @@ class Space:
     ) -> bytes:
         return self._facade.read(self.ref(name, page_type=page_type, location=location), field)
 
+    def read_many(
+        self,
+        names: Sequence[str],
+        *,
+        page_type: str | None = None,
+        location: str | None = None,
+    ) -> dict[str, bytes]:
+        refs = {n: self.ref(n, page_type=page_type, location=location) for n in names}
+        got = self._facade.read_many(list(refs.values()))
+        return {n: got[r] for n, r in refs.items() if r in got}
+
     def stat(
         self,
         name: str,
@@ -364,17 +375,16 @@ class StorageFacade:
 
     @property
     def legacy(self) -> Any:
-        """The legacy ``FilesystemStore`` for this configuration (until athenaeum#3225)."""
+        """The legacy ``FilesystemStore`` for this configuration (until athenaeum#3225).
+
+        UNGATED: it bypasses the authorizer and the audit. Nothing on the facade
+        forwards to it implicitly; reaching it is an explicit choice.
+        """
         if self._legacy is None:
             from athenaeum.storage.routing import open_store as legacy_open_store
 
             self._legacy = legacy_open_store(self._config, self._knowledge_root)
         return self._legacy
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self.legacy, name)
 
     # -- the caller, the check, the audit -----------------------------------------
 
@@ -458,6 +468,26 @@ class StorageFacade:
             raise NotFoundError(f"{ref.name} is discarded by routing and stored nowhere")
         location, key = plan[1][0]
         return self._locations[location].backend.read(key)
+
+    def read_many(self, refs: Sequence[Ref]) -> dict[Ref, bytes]:
+        """Read every ref that exists; a missing (or discarded) one is left out.
+
+        Every location of every ref is checked before any backend is called.
+        """
+        caller = self._caller()
+        plans: list[tuple[Ref, tuple[str, Key]]] = []
+        for ref in refs:
+            targets = self._resolve(ref, None)
+            if not isinstance(targets, Discard):
+                plans.append((ref, targets[0]))
+        self._gate(caller, "read", sorted({loc for _, (loc, _) in plans}))
+        out: dict[Ref, bytes] = {}
+        for ref, (location, key) in plans:
+            try:
+                out[ref] = self._locations[location].backend.read(key)
+            except NotFoundError:
+                continue
+        return out
 
     def stat(self, ref: Ref, field: str | None = None) -> Meta | None:
         plan = self._plan("read", ref, field)
@@ -717,9 +747,9 @@ class _HistoryAccess:
         )
         if op is None:
             raise AttributeError(f"history has no operation {name!r}")
-        caller = self._facade._caller()
 
         def call(*args: Any, **kwargs: Any) -> Any:
+            caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "history")
             return getattr(inner, name)(*args, **kwargs)
@@ -743,9 +773,9 @@ class _SyncAccess:
         op = "sync.fetch" if name in self._FETCH else "sync.push" if name in self._PUSH else None
         if op is None:
             raise AttributeError(f"sync has no operation {name!r}")
-        caller = self._facade._caller()
 
         def call(*args: Any, **kwargs: Any) -> Any:
+            caller = self._facade._caller()
             self._facade._gate(caller, op, [self._location])
             inner = self._facade._capability(self._location, "sync")
             return getattr(inner, name)(*args, **kwargs)

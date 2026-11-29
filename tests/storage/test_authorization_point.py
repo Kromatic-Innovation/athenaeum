@@ -328,3 +328,98 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
     stdlib_only = _imports(SRC / "request_context.py")
     assert not {i for i in stdlib_only if i.startswith("athenaeum")}
     assert request_context.Caller is RequestContext
+
+
+def test_a_history_wrapper_checks_the_live_caller_not_the_one_at_attribute_access(
+    tmp_path: Path,
+) -> None:
+    store = facade(tmp_path, {"storage": {"history": "git"}}, require_caller=True)
+    loc = "wiki-markdown-embedded"
+    with acting_as(Caller.system("cli")):
+        head = store.history(loc).head
+        push = store.sync(loc).push
+    with acting_as(None):
+        with pytest.raises(facade_mod.NoCallerError):
+            head()
+        with pytest.raises(facade_mod.NoCallerError):
+            push()
+    authz = RecordingAuthorizer()
+    seen = facade(tmp_path / "o", {"storage": {"history": "git"}}, authorizer=authz)
+    with acting_as(Caller(principal="first")):
+        wrapped = seen.history(loc).head
+    with acting_as(Caller(principal="second")):
+        wrapped()
+    assert authz.asked[-1][0].principal == "second"
+
+
+def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
+    """Every public attribute is gated (a deny-all authorizer reaches no backend) or listed."""
+    no_data = {
+        "locations",
+        "capabilities",
+        "location_for",
+        "policy",
+        "ref_for_path",
+        "register_index",
+        "register_cache_invalidator",
+        "sync_locations",
+        "legacy",
+        "pages",
+        "raw",
+        "queue",
+        "ledgers",
+        "state",
+        "config",
+        "quarantine",
+    }
+    gated = {
+        "read",
+        "stat",
+        "put",
+        "append",
+        "delete",
+        "list",
+        "move",
+        "erase",
+        "read_many",
+        "recall",
+        "history",
+        "sync",
+    }
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
+    public = {n for n in dir(store) if not n.startswith("_")}
+    assert public == no_data | gated, public ^ (no_data | gated)
+    calls: list[str] = []
+    _spy(store, calls)
+    ref = store.pages.ref("s.md", page_type="secret")
+    store.register_index(type("E", (), {"query": lambda *a, **k: calls.append("q") or []})())
+    attempts = [
+        lambda: store.read(ref),
+        lambda: store.stat(ref),
+        lambda: store.put(ref, b"x"),
+        lambda: store.append(store.ledgers.ref("_e.jsonl"), b"x"),
+        lambda: store.delete(ref),
+        lambda: store.move(store.pages.ref("a.md"), store.pages.ref("b.md")),
+        lambda: store.erase(ref),
+        lambda: store.read_many([ref]),
+        lambda: store.pages.read_many(["s.md"], page_type="secret"),
+        lambda: store.history("vault").head(),
+        lambda: store.sync("vault").fetch(),
+    ]
+    for attempt in attempts:
+        with pytest.raises((AccessDenied, facade_mod.CapabilityError)):
+            attempt()
+    assert store.list("pages") == []
+    assert store.recall("q") == []
+    assert calls == []
+    # an unknown name is not forwarded to the legacy store
+    with pytest.raises(AttributeError):
+        store.iter_records
+    with pytest.raises(AttributeError):
+        store.read_only_surfaces
+
+
+def test_read_many_leaves_out_missing_objects(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    store.pages.put("a.md", b"1")
+    assert store.pages.read_many(["a.md", "missing.md"]) == {"a.md": b"1"}

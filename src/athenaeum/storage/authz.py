@@ -63,8 +63,9 @@ OPERATIONS: frozenset[str] = READ_OPERATIONS | WRITE_OPERATIONS
 
 #: The names :class:`DefaultAuthorizer` resolves for ``Caller.system(name)``:
 #: ``cli`` and ``hook`` are the install's owner, ``scheduled`` is the system
-#: itself and ``unattributed`` is an anonymous caller. Any other name is refused.
-SYSTEM_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled", "unattributed"})
+#: itself, ``serve`` is a server process outside any one request (never the
+#: owner) and ``unattributed`` is an anonymous caller. Any other name is refused.
+SYSTEM_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled", "serve", "unattributed"})
 
 
 @dataclass(frozen=True)
