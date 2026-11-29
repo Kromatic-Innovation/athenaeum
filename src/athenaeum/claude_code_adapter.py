@@ -246,7 +246,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
     resolve_cache_dir,
@@ -254,6 +253,7 @@ from athenaeum.config import (
     resolve_recall_cap_ceiling,
     resolve_search_backend,
 )
+from athenaeum.request_context import RequestContext, acting_as
 
 #: Default periodic in-session anchor interval, in minutes (issue
 #: athenaeum#2156), read hook-time via ``ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES``

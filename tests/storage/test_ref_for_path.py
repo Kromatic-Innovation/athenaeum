@@ -36,7 +36,9 @@ def test_every_namespace_of_the_knowledge_root_maps(store, tmp_path: Path) -> No
         assert ref == Ref(namespace, name, None, DEFAULT_ADAPTER_NAME), relative
 
 
-def test_a_surface_root_inside_the_knowledge_root_wins_by_longest_match(store, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+def test_a_surface_root_inside_the_knowledge_root_wins_by_longest_match(
+    store, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
     ref = store.ref_for_path(tmp_path / "knowledge" / "excluded" / "p.md")
     assert ref == Ref("pages", "p.md", None, "excluded")
     # and the ref reaches that location, not the wiki
@@ -65,9 +67,7 @@ def test_a_path_that_maps_nowhere_is_refused(store, tmp_path: Path, bad: str) ->
         store.ref_for_path(bad.replace("KNOWLEDGE", os.fspath(tmp_path / "knowledge")))
 
 
-def test_it_never_touches_the_filesystem(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_it_never_touches_the_filesystem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = facade(tmp_path)
 
     def boom(*a: object, **k: object) -> None:

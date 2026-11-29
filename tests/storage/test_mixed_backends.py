@@ -19,10 +19,18 @@ MIXED: dict[str, Any] = {
     "storage": {
         "history": "none",
         "adapters": {
-            "vault": {"backend": "memory", "surface_root": "vault", "sensitive": True,
-                      "corpus_policy": {}},
-            "tracked": {"backend": "git", "surface_root": "tracked", "history": "git",
-                        "corpus_policy": {}},
+            "vault": {
+                "backend": "memory",
+                "surface_root": "vault",
+                "sensitive": True,
+                "corpus_policy": {},
+            },
+            "tracked": {
+                "backend": "git",
+                "surface_root": "tracked",
+                "history": "git",
+                "corpus_policy": {},
+            },
             "plain": {"backend": "files", "surface_root": "plain", "corpus_policy": {}},
         },
         "mapping": {"secret": "vault", "tracked_type": "tracked", "plain_type": "plain"},
@@ -98,8 +106,14 @@ def test_erase_refuses_a_non_purgeable_location(tmp_path: Path) -> None:
     config = {
         "storage": {
             "history": "none",
-            "adapters": {"keep": {"backend": "memory", "surface_root": "k", "purgeable": False,
-                                  "corpus_policy": {}}},
+            "adapters": {
+                "keep": {
+                    "backend": "memory",
+                    "surface_root": "k",
+                    "purgeable": False,
+                    "corpus_policy": {},
+                }
+            },
             "mapping": {"kept": "keep"},
         }
     }

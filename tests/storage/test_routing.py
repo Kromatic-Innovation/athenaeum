@@ -17,10 +17,18 @@ CONFIG: dict[str, Any] = {
     "storage": {
         "history": "none",
         "adapters": {
-            "vault": {"backend": "memory", "surface_root": "vault", "sensitive": True,
-                      "corpus_policy": {}},
-            "vault2": {"backend": "memory", "surface_root": "vault2", "sensitive": True,
-                       "corpus_policy": {}},
+            "vault": {
+                "backend": "memory",
+                "surface_root": "vault",
+                "sensitive": True,
+                "corpus_policy": {},
+            },
+            "vault2": {
+                "backend": "memory",
+                "surface_root": "vault2",
+                "sensitive": True,
+                "corpus_policy": {},
+            },
         },
         "mapping": {"secret": "vault"},
         "routes": [
@@ -84,9 +92,17 @@ def test_the_facade_answers_layout_questions(tmp_path: Path) -> None:
     assert store.location_for("note") == DEFAULT_ADAPTER_NAME
     note, secret = store.policy("note"), store.policy("secret")
     assert (note.embedded, note.recallable, note.merge_eligible, note.sensitive) == (
-        True, True, True, False)
+        True,
+        True,
+        True,
+        False,
+    )
     assert (secret.embedded, secret.recallable, secret.merge_eligible, secret.sensitive) == (
-        False, False, False, True)
+        False,
+        False,
+        False,
+        True,
+    )
     assert store.capabilities("vault").append
     assert store.capabilities(DEFAULT_ADAPTER_NAME).move
 

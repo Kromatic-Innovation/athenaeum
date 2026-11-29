@@ -17,9 +17,11 @@ CONFIG: dict[str, Any] = {
     "storage": {
         "history": "none",
         "adapters": {
-            "shared": {"backend": "memory", "surface_root": "shared",
-                       "corpus_policy": {"embedded": True, "recallable": True,
-                                         "merge_eligible": False}},
+            "shared": {
+                "backend": "memory",
+                "surface_root": "shared",
+                "corpus_policy": {"embedded": True, "recallable": True, "merge_eligible": False},
+            },
         },
     }
 }
@@ -31,10 +33,16 @@ class Engine:
     def __init__(self) -> None:
         self.seen: dict[str, Any] = {}
 
-    def query(self, query: str, *, locations: tuple[str, ...], index: Any, vectors: Any,
-              **options: Any) -> list[Any]:
-        self.seen = {"query": query, "locations": locations, "index": index,
-                     "vectors": vectors, "options": options}
+    def query(
+        self, query: str, *, locations: tuple[str, ...], index: Any, vectors: Any, **options: Any
+    ) -> list[Any]:
+        self.seen = {
+            "query": query,
+            "locations": locations,
+            "index": index,
+            "vectors": vectors,
+            "options": options,
+        }
         return [
             {"id": 1, "surface": "wiki"},
             {"id": 2, "surface": "shared"},

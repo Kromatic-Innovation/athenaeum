@@ -51,9 +51,7 @@ VAULT_CONFIG: dict[str, Any] = {
 }
 
 
-def facade(
-    tmp_path: Path, config: dict[str, Any] | None = None, **kw: Any
-) -> StorageFacade:
+def facade(tmp_path: Path, config: dict[str, Any] | None = None, **kw: Any) -> StorageFacade:
     root = tmp_path / "knowledge"
     cache = tmp_path / "cache"
     return open_store(

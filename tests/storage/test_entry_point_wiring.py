@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import cli, claude_code_adapter, codex_adapter
+from athenaeum import claude_code_adapter, cli, codex_adapter
 from athenaeum.request_context import acting_as, current_caller
 
 

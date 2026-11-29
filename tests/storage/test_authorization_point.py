@@ -15,8 +15,8 @@ from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import local
 from athenaeum.storage.authz import (
     AccessDenied,
-    DefaultAuthorizer,
     Decision,
+    DefaultAuthorizer,
     NoStamper,
 )
 from athenaeum.storage.backend import Key
@@ -79,8 +79,12 @@ def test_every_location_of_a_call_is_checked_before_the_first_write(tmp_path: Pa
         "storage": {
             "history": "none",
             "adapters": {
-                "vault": {"backend": "memory", "surface_root": "v", "sensitive": True,
-                          "corpus_policy": {}},
+                "vault": {
+                    "backend": "memory",
+                    "surface_root": "v",
+                    "sensitive": True,
+                    "corpus_policy": {},
+                },
             },
             "routes": [{"page_type": "person", "fields": ["email"], "to": ["vault"]}],
         }
@@ -232,8 +236,14 @@ def test_the_default_authorizer_refuses_a_write_to_a_read_only_location(tmp_path
     config = {
         "storage": {
             "history": "none",
-            "adapters": {"mount": {"backend": "memory", "surface_root": "m", "read_only": True,
-                                   "corpus_policy": {}}},
+            "adapters": {
+                "mount": {
+                    "backend": "memory",
+                    "surface_root": "m",
+                    "read_only": True,
+                    "corpus_policy": {},
+                }
+            },
             "mapping": {"shared": "mount"},
         }
     }
@@ -260,9 +270,7 @@ def test_the_default_authorizer_applies_the_declared_compile_gate(tmp_path: Path
 
     config = {"storage": {"history": "none"}}
     authz = DefaultAuthorizer(config, tmp_path)
-    with mock.patch(
-        "athenaeum.storage.authz.declared_compile_refusal", return_value="no compile"
-    ):
+    with mock.patch("athenaeum.storage.authz.declared_compile_refusal", return_value="no compile"):
         decision = authz.check(Caller(), "put", "wiki-markdown-embedded")
         assert decision == Decision.deny("no compile")
         assert authz.check(Caller(), "read", "wiki-markdown-embedded").allowed
@@ -312,7 +320,9 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
     }
     for relative in ("storage/authz.py", "storage/facade.py", "request_context.py"):
         imports = _imports(SRC / relative)
-        assert not {i for i in imports if any(i == m or i.startswith(m + ".") for m in access_modules)}, relative
+        assert not {
+            i for i in imports if any(i == m or i.startswith(m + ".") for m in access_modules)
+        }, relative
     assert "athenaeum.request_context" in _imports(SRC / "storage/authz.py")
     assert "athenaeum.request_context" in _imports(SRC / "storage/facade.py")
     stdlib_only = _imports(SRC / "request_context.py")

@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from athenaeum.request_context import (
     Caller,
@@ -120,6 +120,9 @@ class RecallEngine(Protocol):
     ) -> Iterable[Any]: ...
 
 
+_Hits = list[Any]
+
+
 @dataclass(frozen=True)
 class PagePolicy:
     """What a page type is allowed to be: the corpus policy plus sensitivity."""
@@ -170,8 +173,11 @@ def _build_location(
         root.mkdir(parents=True, exist_ok=True)
     built: Backend
     if kind == "git":
-        built = GitBackend.open(
-            root, layout, history="git", initialize=create, sensitive=adapter.sensitive
+        built = cast(
+            Backend,
+            GitBackend.open(
+                root, layout, history="git", initialize=create, sensitive=adapter.sensitive
+            ),
         )
     else:
         built = FilesBackend(root, layout, sensitive=adapter.sensitive)
@@ -491,9 +497,7 @@ class StorageFacade:
         for location, key in plan[1]:
             _backend.append(self._locations[location].backend, key, data)
 
-    def delete(
-        self, ref: Ref, *, expect: str | object = ANY, field: str | None = None
-    ) -> bool:
+    def delete(self, ref: Ref, *, expect: str | object = ANY, field: str | None = None) -> bool:
         plan = self._plan("delete", ref, field)
         if plan is None:
             return False
@@ -547,9 +551,7 @@ class StorageFacade:
         for location, _ in plan[1]:
             if not self._locations[location].adapter.purgeable:
                 raise ValueError(f"location {location!r} is declared non-purgeable; erase refused")
-        count = sum(
-            1 for location, key in plan[1] if self._locations[location].backend.delete(key)
-        )
+        count = sum(1 for location, key in plan[1] if self._locations[location].backend.delete(key))
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count
@@ -634,7 +636,7 @@ class StorageFacade:
         """Register the engine :meth:`recall` calls."""
         self._engine = engine
 
-    def recall(self, query: str, **options: Any) -> list[Any]:
+    def recall(self, query: str, **options: Any) -> _Hits:
         """Run *query* over the locations the caller may read; drop any other hit.
 
         The engine is told which locations to search and is given the local
@@ -668,7 +670,9 @@ class StorageFacade:
             index.close()
         kept: list[Any] = []
         for hit in hits:
-            surface = hit.get("surface") if isinstance(hit, Mapping) else getattr(hit, "surface", None)
+            surface = (
+                hit.get("surface") if isinstance(hit, Mapping) else getattr(hit, "surface", None)
+            )
             location = DEFAULT_ADAPTER_NAME if surface == "wiki" else surface
             if location in readable:
                 kept.append(hit)
@@ -683,8 +687,18 @@ def corpus_policy_for_class_of(adapter: StorageAdapter) -> Any:
 class _HistoryAccess:
     """``history`` of one location; each method passes the authorizer first."""
 
-    _READ = frozenset({"head", "read_at", "list_at", "changed", "content_id", "read_pinned",
-                       "uncommitted", "deletion_messages"})
+    _READ = frozenset(
+        {
+            "head",
+            "read_at",
+            "list_at",
+            "changed",
+            "content_id",
+            "read_pinned",
+            "uncommitted",
+            "deletion_messages",
+        }
+    )
     _COMMIT = frozenset({"snapshot", "commit", "restore", "pin", "initialize"})
 
     def __init__(self, facade: StorageFacade, location: str) -> None:
@@ -694,7 +708,13 @@ class _HistoryAccess:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        op = "history.read" if name in self._READ else "history.commit" if name in self._COMMIT else None
+        op = (
+            "history.read"
+            if name in self._READ
+            else "history.commit"
+            if name in self._COMMIT
+            else None
+        )
         if op is None:
             raise AttributeError(f"history has no operation {name!r}")
         caller = self._facade._caller()
