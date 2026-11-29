@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import importlib.util
 import json
 import logging
 import math
@@ -6918,6 +6919,18 @@ def write_default_config(knowledge_root: Path, *, history: str = "git") -> Path:
             content = content.replace(
                 "# llm:\n#   provider: api",
                 "llm:\n  provider: claude-cli",
+            )
+        if importlib.util.find_spec("chromadb") is None:
+            # athenaeum#3431: no `vector` extra, so write the backend that
+            # works rather than one whose first `session-end` logs a fallback
+            # warning. The yaml default (and an existing file) stay `vector`.
+            content = content.replace(
+                "\nsearch_backend: vector\n",
+                "\n# Written as fts5 because the `vector` extra (chromadb) was not installed\n"
+                "# when this file was created. After `pip install athenaeum[vector]`,\n"
+                "# change it to `vector` for semantic search.\n"
+                "search_backend: fts5\n",
+                1,
             )
         if history == "none":
             content = content.rstrip("\n") + "\n\nstorage:\n  history: none\n"
