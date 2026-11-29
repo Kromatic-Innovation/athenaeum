@@ -17,6 +17,7 @@ from athenaeum.storage.backend import (
     Key,
     LeaseLostError,
     Meta,
+    NotFoundError,
     list_all,
 )
 from athenaeum.storage.backends.memory import MemoryBackend
@@ -529,9 +530,9 @@ def test_the_sweep_refuses_and_deletes_nothing_when_a_page_cannot_be_read(env: E
     handle.release()
 
 
-def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_reference(
-    env: Env,
-) -> None:
+def test_a_commit_during_the_scan_is_not_blocked_and_its_version_is_kept(env: Env) -> None:
+    """The scan holds neither the barrier nor (in the facade) txn, so a commit runs while it
+    scans; the delete phase re-reads what changed since and keeps the version it now uses."""
     import threading
 
     data = b"entity-v1"
@@ -551,10 +552,6 @@ def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_referenc
         finished.set()
 
     thread = threading.Thread(target=writer)
-
-    def extract_then_race(body: bytes) -> list[str]:
-        return extract_hash(body)
-
     started: list[bool] = []
     original = txn._references
 
@@ -562,7 +559,7 @@ def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_referenc
         found = original(*a, **kw)  # type: ignore[arg-type]
         thread.start()  # the scan is done, the sweep has not deleted yet
         started.append(True)
-        assert not finished.wait(0.3), "the commit ran in the middle of the sweep"
+        assert finished.wait(10), "the commit was blocked by the scan"
         return found
 
     txn._references = spying  # type: ignore[assignment]
@@ -572,8 +569,8 @@ def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_referenc
         txn._references = original  # type: ignore[assignment]
     thread.join(timeout=10)
     assert finished.is_set() and started
-    assert removed == [txn.vault_name("person", "u1", data)]  # swept before the commit ran
-    assert_consistent(env)  # and the commit re-created it: p.md does not dangle
+    assert removed == []  # the page written during the scan references it
+    assert_consistent(env)
     assert txn.vault_name("person", "u1", data) in env.vault_names()
     handle.release()
 
@@ -900,3 +897,183 @@ def test_a_sweep_whose_txn_hold_ran_out_deletes_nothing_more(
     assert home.stat(key) is not None  # kept
     assert mine.lost
     taken[0].release()
+
+
+# -- deferred journals: counted, quarantined on a permanent error, reported by the doctor ----------
+
+
+def _deferral(env: Env, txn_id: str = "p") -> dict:  # type: ignore[type-arg]
+    import json
+
+    return json.loads(env.home.read(Key("journal", f"{txn.DEFERRED_PREFIX}{txn_id}")))
+
+
+def test_a_permanent_permission_error_quarantines_only_after_the_count_and_the_time(
+    env: Env,
+) -> None:
+    import json
+
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(PermissionError(13, "EACCES"))
+    # A flap: many failures in a moment never set a recoverable journal aside.
+    for attempt in range(1, txn.MAX_DEFERRALS + 3):
+        _acquire_with(env, backends).release()
+        assert env.journals() == ["txn/p"]
+        assert _deferral(env)["count"] == attempt
+    env.clock.t += txn.DEFERRED_REPORT_SECONDS  # the failure has persisted for the window
+    _acquire_with(env, backends).release()
+    assert env.journals() == []
+    note = json.loads(env.home.read(Key("journal", "quarantine/p")))
+    assert note["reason"].startswith(f"deferred {txn.MAX_DEFERRALS + 3} times over 1.0h")
+    assert note["reason"].endswith("on a permanent error: EACCES")
+    assert env.home.stat(Key("journal", f"{txn.DEFERRED_PREFIX}p")) is None  # record cleared
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionError("EACCES"), OSError(30, "EROFS"), OSError(1, "EPERM")]
+)
+def test_every_permanent_permission_flavour_counts(env: Env, error: Exception) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(error)
+    for _ in range(txn.MAX_DEFERRALS):
+        _acquire_with(env, backends).release()
+    assert _deferral(env)["count"] == txn.MAX_DEFERRALS
+    env.clock.t += txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
+    assert [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)] == [
+        "quarantine/p"
+    ]
+
+
+def test_a_transient_error_is_recorded_but_never_counted_or_quarantined(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(OSError(28, "ENOSPC"))
+    for _ in range(txn.MAX_DEFERRALS + 2):
+        _acquire_with(env, backends).release()
+    env.clock.t += 10 * txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
+    assert env.journals() == ["txn/p"]
+    assert _deferral(env)["count"] == 0  # only a permission error counts
+    _acquire_with(env, dict(env.backends)).release()  # the disk has room again
+    assert env.journals() == []
+    assert env.home.stat(Key("journal", f"{txn.DEFERRED_PREFIX}p")) is None
+
+
+def test_an_authorizer_refusal_is_not_a_permanent_error(env: Env) -> None:
+    """``AccessDenied`` is a ``PermissionError`` but means "this caller cannot"."""
+    from athenaeum.storage.authz import AccessDenied
+
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(AccessDenied("put", VAULT, "no"))
+    for _ in range(txn.MAX_DEFERRALS + 1):
+        _acquire_with(env, backends).release()
+    env.clock.t += 10 * txn.DEFERRED_REPORT_SECONDS
+    _acquire_with(env, backends).release()
+    assert env.journals() == ["txn/p"]
+    assert _deferral(env)["count"] == 0
+
+
+def test_a_quarantined_journal_can_be_requeued_and_replays(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(BackendKeyError("unknown namespace 'gone'"))
+    _acquire_with(env, backends).release()  # quarantined
+    assert env.journals() == []
+    handle = env.take()
+    txn.requeue_journal(env.home, handle, "p")
+    assert env.journals() == ["txn/p"]
+    assert list_all(env.home, "journal", txn.QUARANTINE_PREFIX) == []
+    with pytest.raises(NotFoundError):
+        txn.requeue_journal(env.home, handle, "p")
+    handle.release()
+    env.take().release()  # the location works again: replayed
+    assert env.journals() == []
+    assert "records/note/q/abc" in env.vault_names()
+
+
+def test_requeue_refuses_an_undecodable_journal_and_a_taken_id(env: Env) -> None:
+    import json
+
+    handle = env.take()
+    env.home.put(
+        Key("journal", "quarantine/bad"), json.dumps({"reason": "x"}).encode(), expect=None
+    )
+    with pytest.raises(ValueError, match="no original journal"):
+        txn.requeue_journal(env.home, handle, "bad")
+    inner = _journal_doc(VAULT)
+    import base64
+
+    env.home.put(
+        Key("journal", "quarantine/dup"),
+        json.dumps({"reason": "x", "journal": base64.b64encode(inner).decode()}).encode(),
+        expect=None,
+    )
+    env.home.put(Key("journal", "txn/dup"), inner, expect=None)
+    with pytest.raises(ValueError, match="already exists"):
+        txn.requeue_journal(env.home, handle, "dup")
+    handle.release()
+
+
+def test_a_stale_recoverer_writes_nothing_into_quarantine(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), b"not json", expect=None)
+    stale = lease_mod.acquire(
+        env.home, "txn", scope=env.scope, clock=env.clock, renew=False, ttl=60.0
+    )
+    env.clock.t += 120
+    env.take("txn", holder="proc-B", scope="B")  # a takeover (its own recovery quarantines p)
+    # Put an undecodable journal back, as the new holder could not have seen it yet.
+    env.home.put(Key("journal", "txn/q"), b"also not json", expect=None)
+    with pytest.raises(LeaseLostError):
+        txn.recover(env.home, env.resolve, stale)
+    assert [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)] == [
+        "quarantine/p"
+    ]  # only the new holder's own
+
+
+def test_a_journal_a_restricted_caller_cannot_reach_is_never_counted(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    only_home = {HOME: env.home}
+    for _ in range(txn.MAX_DEFERRALS + 2):
+        _acquire_with(env, only_home).release()  # the vault is out of reach: not an error
+    assert env.journals() == ["txn/p"]
+    assert env.home.stat(Key("journal", f"{txn.DEFERRED_PREFIX}p")) is None
+    _acquire_with(env, dict(env.backends)).release()  # a privileged caller replays it
+    assert env.journals() == []
+
+
+def test_the_deferral_record_holds_no_page_bytes_and_is_not_a_journal(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(PermissionError(13, "EACCES"))
+    _acquire_with(env, backends).release()
+    raw = env.home.read(Key("journal", f"{txn.DEFERRED_PREFIX}p"))
+    assert set(__import__("json").loads(raw)) == {"count", "first", "last", "error"}
+    assert txn.pending_targets(env.home) == {(VAULT, Key("pages", "records/note/q/abc"))}
+
+
+def test_the_doctor_reports_journals_pending_longer_than_the_threshold(tmp_path: Path) -> None:
+    from athenaeum import doctor
+
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    assert doctor.check_deferred_journals(root).status == "ok"
+    backend = lease_mod.backend_for_root(root)
+    backend.put(Key("journal", "txn/old1"), _journal_doc(VAULT), expect=None)
+    assert doctor.check_deferred_journals(root).status == "ok"  # a commit in flight is young
+    later = time.time() + 2 * txn.DEFERRED_REPORT_SECONDS
+    result = doctor.check_deferred_journals(root, now=later)
+    assert result.status == "warn"
+    assert "1 transaction journal(s)" in result.detail and "old1" in result.detail
+    assert "2.0h" in result.detail
+    # The first recorded deferral dates the journal when it is older than the file.
+    backend.put(
+        Key("journal", f"{txn.DEFERRED_PREFIX}old1"),
+        b'{"count": 4, "first": 1.0, "last": 2.0, "error": "EACCES"}',
+        expect=None,
+    )
+    detail = doctor.check_deferred_journals(root).detail
+    assert "old1" in detail and "4 deferral(s)" in detail

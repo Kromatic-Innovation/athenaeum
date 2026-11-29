@@ -31,7 +31,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, cast
 
 from athenaeum.request_context import (
@@ -1011,18 +1011,121 @@ class StorageFacade:
         self._require_destructive_ok(location, "move")
         _backend.move(self._locations[location].backend, a[0][1], b[0][1])
 
-    def erase(self, ref: Ref) -> int:
+    def erase(self, ref: Ref, *, uid: str | None = None) -> int:
         """Delete *ref* from every location that holds it, then tell every cache.
 
-        Refuses a location declared non-purgeable. Returns how many objects went.
+        Also deletes, at once and whatever their age (no sweep grace), every content-addressed
+        vault version ``records/<page_type>/<uid>/*`` of the page in every location that
+        holds pages, and scrubs the page's steps out of every pending and quarantined
+        transaction journal, so no recovery can write the value back (an erased uid's
+        steps are removed from a journal, which is deleted when nothing else remains;
+        its other steps still replay). *uid* defaults to the stem of the page name; a page
+        ref without a ``page_type`` must pass it (then every type's ``records/*/<uid>/``
+        goes).
+
+        Runs under the ``txn`` lease and the write barrier, taken as a storage-internal hold:
+        it needs ``erase`` on the page's locations and ``delete`` on every location that
+        holds a version, not ``put`` on the default location. Journal steps are scrubbed only
+        for the page's own ``(location, key)`` targets and for vault versions of the uid at
+        locations the caller may delete on; a pending write elsewhere is left alone, and the
+        scrub is audited. Refuses, before deleting anything, a location declared
+        non-purgeable, and a page ref with neither ``page_type`` nor ``uid=``. Every delete
+        is fenced by the lease. Bumps ``journal:erase-epoch``, so a transaction staged before
+        the erase raises :class:`TransactionConflict` when committed. Returns how many pages
+        and vault versions went.
+
+        Not covered: a version history (git) keeps what it already committed.
         """
         plan = self._plan("erase", ref, None)
         if plan is None:
             return 0
-        for location, _ in plan[1]:
+        caller, targets = plan
+        for location, _ in targets:
             if not self._locations[location].adapter.purgeable:
                 raise ValueError(f"location {location!r} is declared non-purgeable; erase refused")
-        count = sum(1 for location, key in plan[1] if self._locations[location].backend.delete(key))
+        if ref.namespace == "pages" and ref.page_type is None and uid is None:
+            raise ValueError(
+                "erase of a page needs its page_type (the vault versions are filed under it) "
+                "or an explicit uid=; refusing to report success after deleting nothing"
+            )
+        if uid is None and ref.namespace == "pages":
+            uid = PurePosixPath(ref.name).stem
+        page_type = ref.page_type if ref.namespace == "pages" else None
+        sources = [
+            name
+            for name, loc in self._locations.items()
+            if loc.layout is None or "pages" in loc.layout
+        ]
+        version_prefix = (
+            None
+            if uid is None
+            else (f"records/{page_type}/{uid}/" if page_type is not None else "records/")
+        )
+
+        def is_version(name: str) -> bool:
+            parts = name.split("/")
+            return (
+                uid is not None
+                and len(parts) >= 4
+                and parts[0] == "records"
+                and parts[2] == uid
+                and (page_type is None or parts[1] == page_type)
+            )
+
+        target_pairs = {(location, key) for location, key in targets}
+        held = self._take_lease(caller, TXN_LEASE)  # a fresh hold replays orphaned journals first
+        try:
+            with _txn.write_barrier():
+                held.renew()
+                versions: list[tuple[str, Key]] = []
+                if version_prefix is not None:
+                    for name in sources:
+                        for meta in _backend.list_all(
+                            self._locations[name].backend, "pages", version_prefix
+                        ):
+                            if is_version(meta.key.name):
+                                versions.append((name, meta.key))
+                # Every refusal comes before the first delete.
+                self._gate(caller, "delete", sorted({name for name, _ in versions}))
+                for name, _ in versions:
+                    if not self._locations[name].adapter.purgeable:
+                        raise ValueError(
+                            f"location {name!r} is declared non-purgeable; erase refused"
+                        )
+                # A journal step is scrubbed only where this caller may delete: the page's
+                # own targets, and vault versions of the uid at a location it may delete on.
+                # A pending write to anywhere else is left for someone who can touch it.
+                deletable = set(self._gate(caller, "delete", sources, drop_denied=True))
+                # Journals first: a recovery must not write the page or a version back.
+                markers = [f'"{key.name}"'.encode() for _, key in targets]
+                if uid is not None and page_type is not None:
+                    markers.append(f"records/{page_type}/{uid}/".encode())
+                scrubbed = _txn.scrub_journals(
+                    self._journal_backend(),
+                    held,
+                    match=lambda step: (
+                        (step.location, step.key) in target_pairs
+                        or (
+                            step.location in deletable
+                            and step.key.namespace == "pages"
+                            and is_version(step.key.name)
+                        )
+                    ),
+                    markers=markers,
+                )
+                if scrubbed:  # journals live in the default location: record that they were edited
+                    self._audit(caller, "erase", DEFAULT_ADAPTER_NAME, Decision.allow())
+                # Whatever was staged before now must not commit: it may carry the bytes.
+                _txn.bump_erase_epoch(self._journal_backend(), held)
+                count = 0
+                for location, key in targets:
+                    held.verify()
+                    count += int(self._locations[location].backend.delete(key))
+                for name, key in versions:
+                    held.verify()
+                    count += int(self._locations[name].backend.delete(key))
+        finally:
+            held.release()
         for invalidate in list(self._invalidators):
             invalidate(ref)
         return count
@@ -1079,6 +1182,20 @@ class StorageFacade:
         """
         caller = self._caller()
         self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        return self._take_lease(caller, name, ttl=ttl, wait=wait, clock=clock)
+
+    def _take_lease(
+        self,
+        caller: RequestContext,
+        name: str,
+        *,
+        ttl: float | None = None,
+        wait: float | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> _lease.LeaseHandle:
+        """:meth:`lease` without asking the authorizer about a ``put`` on the default
+        location: a storage-internal hold for an action the caller was already authorized
+        for (erase, requeue), whose lease object is bookkeeping, not a wiki write."""
         home = self._journal_home()
         journal = self._journal_backend()
         scope = (
@@ -1100,7 +1217,6 @@ class StorageFacade:
                 journal,
                 lambda loc, op: self._reachable(caller, loc, op),
                 handle,
-                fenced=home.backend,
             )
 
         is_txn = name == TXN_LEASE
@@ -1114,6 +1230,17 @@ class StorageFacade:
             recover=recover,
             **extra,
         )
+
+    def requeue_journal(self, txn_id: str) -> None:
+        """Move a quarantined journal back so the next ``txn`` acquisition replays it.
+
+        For one set aside for a reason since fixed (``athenaeum doctor`` lists them and
+        says why). Needs ``put`` on the default location, where journals live.
+        """
+        caller = self._caller()
+        self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        with self._take_lease(caller, TXN_LEASE) as held, _txn.write_barrier():
+            _txn.requeue_journal(self._journal_backend(), held, txn_id)
 
     def transaction(
         self,
@@ -1156,8 +1283,9 @@ class StorageFacade:
         The sweep scans the pages of every location itself; *extract* maps a page's
         bytes to the content hashes it references. It needs permission to list and
         read every location holding pages (a refusal raises ``AccessDenied`` before
-        anything is deleted), and the ``txn`` lease (taken here when *lease* is not
-        given).
+        anything is deleted). The scan runs without the ``txn`` lease; the deletes run in
+        batches, each under a ``txn`` lease taken and released here (with a *lease* given,
+        the whole sweep runs inside the caller's hold). See :func:`athenaeum.storage.txn.sweep`.
         """
         caller = self._caller()
         sources = [
@@ -1168,22 +1296,16 @@ class StorageFacade:
         self._gate(caller, "delete", [location])
         self._gate(caller, "list", sources)
         self._gate(caller, "read", sources)
-        own = lease is None
-        held = lease if lease is not None else self.lease(TXN_LEASE)
-        try:
-            return _txn.sweep(
-                self._locations[location].backend,
-                location,
-                held,
-                page_sources={name: self._locations[name].backend for name in sources},
-                extract=extract,
-                home=self._journal_backend(),
-                grace=grace,
-                now=now,
-            )
-        finally:
-            if own:
-                held.release()
+        return _txn.sweep(
+            self._locations[location].backend,
+            location,
+            lease if lease is not None else (lambda: self.lease(TXN_LEASE)),
+            page_sources={name: self._locations[name].backend for name in sources},
+            extract=extract,
+            home=self._journal_backend(),
+            grace=grace,
+            now=now,
+        )
 
     # -- history and sync -----------------------------------------------------------
 
