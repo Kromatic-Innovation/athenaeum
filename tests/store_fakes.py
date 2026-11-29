@@ -18,12 +18,26 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from typing import Any
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage.backend import (
+    ANY,
+    ConflictError,
+    Key,
+    Meta,
+    NotFoundError,
+    Page,
+    check_data,
+    check_delete_expect,
+    check_put_expect,
+    page_names,
+)
 from athenaeum.store import (
     OPERATIONAL_SCOPES,
     PERSISTENCE_CLASSES,
@@ -44,8 +58,52 @@ class _Object:
     version: str
 
 
+class _Conflict(StoreConflictError, ConflictError):
+    """A refused precondition, catchable as the old protocol's
+    :class:`~athenaeum.store.StoreConflictError` or the new protocol's
+    :class:`~athenaeum.storage.backend.ConflictError`."""
+
+
+class _Missing(NotFoundError):
+    """A missing key: a ``KeyError`` and a ``FileNotFoundError`` at once, which is
+    what both protocols' callers catch."""
+
+
+#: The default of ``put``/``delete``'s ``expect``: "the caller did not say". The
+#: old protocol reads that as ``None`` (``put`` creates only; ``delete`` removes
+#: unconditionally), the new one as ``ANY`` (overwrite).
+_UNSET: Any = object()
+
+
+@dataclass(frozen=True)
+class DualCapabilities(StoreCapabilities):
+    """:class:`~athenaeum.store.StoreCapabilities` plus the optional-capability
+    flags :class:`~athenaeum.storage.backend.Capabilities` declares, so one
+    ``capabilities`` attribute serves both protocols. ``append`` is already a
+    field of the old class and means the same thing."""
+
+    read_many: bool = True
+    read_stream: bool = False
+    move: bool = True
+    lease: bool = False
+    fenced_writes: bool = False
+    changes: bool = False
+
+
 class InMemoryStore:
     """A ``dict``-backed :class:`~athenaeum.store.Store` fake — no filesystem at all.
+
+    **Dual protocol** (athenaeum#3234): the same instance also implements
+    :class:`~athenaeum.storage.backend.Backend`. A method takes either key type
+    and dispatches on it: ``StoreKey(surface, key)`` follows the old protocol,
+    ``Key(namespace, name)`` the new one, and both address the same objects
+    (surface = namespace, key = name). The two differ only in defaults: an
+    omitted ``expect`` means create-only for a ``StoreKey`` ``put`` and
+    ``ANY`` (overwrite) for a ``Key`` one; ``delete(StoreKey, expect=None)``
+    removes unconditionally while ``delete(Key, expect=None)`` is a
+    ``TypeError``. ``ANY`` is accepted for either. Declares ``read_many``,
+    ``append`` and ``move`` as fast paths; everything else is emulated by the
+    helpers in ``athenaeum.storage.backend``.
 
     Declares the same capability profile as
     :class:`~athenaeum.store.FilesystemStore` for everything but ``versioned``
@@ -72,7 +130,8 @@ class InMemoryStore:
     def __init__(self) -> None:
         self._objects: dict[StoreKey, _Object] = {}
         self._leases: dict[str, tuple[str, float]] = {}
-        self.capabilities = StoreCapabilities(
+        self._lock = threading.RLock()
+        self.capabilities: StoreCapabilities = DualCapabilities(
             classes=PERSISTENCE_CLASSES,
             operational_scopes=OPERATIONAL_SCOPES,
             versioned=False,
@@ -90,18 +149,62 @@ class InMemoryStore:
     def _version_for(data: bytes) -> str:
         return hashlib.sha256(data).hexdigest()
 
+    # -- key mapping (one dict serves both protocols) ----------------------
+
+    @staticmethod
+    def _sk(key: StoreKey | Key) -> StoreKey:
+        if isinstance(key, Key):
+            return StoreKey(surface=key.namespace, key=key.name)
+        return key
+
+    @staticmethod
+    def _label(key: StoreKey | Key) -> str:
+        return str(key) if isinstance(key, Key) else f"{key.surface}:{key.key}"
+
     # -- reads ------------------------------------------------------------
 
-    def read(self, key: StoreKey) -> bytes:
-        return self._objects[key].data
+    def read(self, key: StoreKey | Key) -> bytes:
+        with self._lock:
+            obj = self._objects.get(self._sk(key))
+        if obj is None:
+            raise _Missing(f"{self._label(key)} does not exist")
+        return obj.data
 
-    def read_many(self, keys: Sequence[StoreKey]) -> Mapping[StoreKey, bytes]:
-        out: dict[StoreKey, bytes] = {}
-        for key in keys:
-            obj = self._objects.get(key)
-            if obj is not None:
-                out[key] = obj.data
+    def read_many(self, keys: Sequence[Any]) -> dict[Any, bytes]:
+        out: dict[Any, bytes] = {}
+        with self._lock:
+            for key in keys:
+                obj = self._objects.get(self._sk(key))
+                if obj is not None:
+                    out[key] = obj.data
         return out
+
+    def stat(self, key: StoreKey | Key) -> Meta | None:
+        with self._lock:
+            obj = self._objects.get(self._sk(key))
+        if obj is None:
+            return None
+        sk = self._sk(key)
+        return Meta(
+            key=Key(sk.surface, sk.key), version=obj.version, size=len(obj.data), modified=None
+        )
+
+    def list(
+        self, namespace: str, prefix: str = "", *, after: str | None = None, limit: int = 1000
+    ) -> Page:
+        with self._lock:
+            names = [k.key for k in self._objects if k.surface == namespace]
+            page, nxt = page_names(names, prefix, after, limit)
+            items = tuple(
+                Meta(
+                    key=Key(namespace, name),
+                    version=self._objects[StoreKey(namespace, name)].version,
+                    size=len(self._objects[StoreKey(namespace, name)].data),
+                    modified=None,
+                )
+                for name in page
+            )
+        return Page(items=items, next=nxt)
 
     def iter_meta(self, surface: str, prefix: str = "") -> Iterator[ObjectMeta]:
         for key, obj in sorted(self._objects.items(), key=lambda kv: (kv[0].surface, kv[0].key)):
@@ -116,52 +219,71 @@ class InMemoryStore:
 
     # -- writes -------------------------------------------------------------
 
-    def put(self, key: StoreKey, data: bytes, *, expect: str | None = None) -> str:
-        current = self._objects.get(key)
-        current_version = current.version if current is not None else None
-        if expect is None:
-            if current is not None:
-                raise StoreConflictError(
-                    f"put({key.surface}:{key.key}, expect=None) refused: object "
-                    "already exists (expect=None is exclusive create)"
+    def put(self, key: StoreKey | Key, data: bytes, *, expect: Any = _UNSET) -> str:
+        """Old protocol (``StoreKey``): ``None``/omitted creates only, a version
+        is compare-and-swap. New protocol (``Key``): omitted is ``ANY``."""
+        if expect is _UNSET:
+            expect = ANY if isinstance(key, Key) else None
+        check_put_expect(expect)
+        payload = check_data(data)
+        sk = self._sk(key)
+        label = self._label(key)
+        with self._lock:
+            current = self._objects.get(sk)
+            if expect is None:
+                if current is not None:
+                    raise _Conflict(
+                        f"put({label}, expect=None) refused: object "
+                        "already exists (expect=None is exclusive create)"
+                    )
+            elif expect is not ANY and (current is None or current.version != expect):
+                have = None if current is None else current.version
+                raise _Conflict(
+                    f"put({label}, expect={expect!r}) refused: current version is {have!r}"
                 )
-        elif current_version != expect:
-            raise StoreConflictError(
-                f"put({key.surface}:{key.key}, expect={expect!r}) refused: "
-                f"current version is {current_version!r}"
-            )
-        version = self._version_for(data)
-        self._objects[key] = _Object(data=data, version=version)
-        return version
+            version = self._version_for(payload)
+            self._objects[sk] = _Object(data=payload, version=version)
+            return version
 
-    def append(self, key: StoreKey, line: bytes) -> None:
-        current = self._objects.get(key)
-        data = (current.data if current is not None else b"") + line
-        self._objects[key] = _Object(data=data, version=self._version_for(data))
+    def append(self, key: StoreKey | Key, line: bytes) -> None:
+        sk = self._sk(key)
+        with self._lock:
+            current = self._objects.get(sk)
+            data = (current.data if current is not None else b"") + check_data(line)
+            self._objects[sk] = _Object(data=data, version=self._version_for(data))
 
-    def delete(self, key: StoreKey, *, expect: str | None = None) -> bool:
-        current = self._objects.get(key)
-        if current is None:
-            if expect is not None:
-                raise StoreConflictError(
-                    f"delete({key.surface}:{key.key}, expect={expect!r}) refused: "
-                    "object does not exist"
+    def delete(self, key: StoreKey | Key, *, expect: Any = _UNSET) -> bool:
+        """Old protocol: ``None``/omitted deletes unconditionally. New protocol:
+        omitted or ``ANY`` does; ``None`` is a ``TypeError``."""
+        if expect is _UNSET or (expect is None and not isinstance(key, Key)):
+            expect = ANY
+        check_delete_expect(expect)
+        sk = self._sk(key)
+        label = self._label(key)
+        with self._lock:
+            current = self._objects.get(sk)
+            if current is None:
+                if expect is not ANY:
+                    raise _Conflict(
+                        f"delete({label}, expect={expect!r}) refused: object does not exist"
+                    )
+                return False
+            if expect is not ANY and current.version != expect:
+                raise _Conflict(
+                    f"delete({label}, expect={expect!r}) refused: "
+                    f"current version is {current.version!r}"
                 )
-            return False
-        if expect is not None and current.version != expect:
-            raise StoreConflictError(
-                f"delete({key.surface}:{key.key}, expect={expect!r}) refused: "
-                f"current version is {current.version!r}"
-            )
-        del self._objects[key]
-        return True
+            del self._objects[sk]
+            return True
 
-    def move(self, src: StoreKey, dst: StoreKey) -> None:
-        if src not in self._objects:
-            raise FileNotFoundError(f"move source {src.surface}:{src.key} does not exist")
-        if dst in self._objects:
-            raise StoreConflictError(f"move destination {dst.surface}:{dst.key} already exists")
-        self._objects[dst] = self._objects.pop(src)
+    def move(self, src: StoreKey | Key, dst: StoreKey | Key) -> None:
+        s, d = self._sk(src), self._sk(dst)
+        with self._lock:
+            if s not in self._objects:
+                raise _Missing(f"move source {self._label(src)} does not exist")
+            if d in self._objects:
+                raise _Conflict(f"move destination {self._label(dst)} already exists")
+            self._objects[d] = self._objects.pop(s)
 
     # -- recoverability / concurrency / lifecycle ------------------------
 

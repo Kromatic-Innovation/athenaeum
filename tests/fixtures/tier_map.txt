@@ -305,6 +305,11 @@ signal_mining 6 routines
 spend 3 provider
 status 7 orchestration
 storage 3 storage
+storage.backend 0 foundation
+storage.backends 3 storage
+storage.backends.files 0 foundation
+storage.backends.memory 0 foundation
+storage.conformance 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
 storage.routing 3 storage

@@ -8,6 +8,11 @@ imports nothing at module scope: a name resolves on first access, so importing a
 submodule (such as ``athenaeum.storage.local``) never pulls in
 :mod:`athenaeum.config`. ``storage.local`` itself is served the same way.
 
+The backend protocol, :class:`MemoryBackend` and :class:`FilesBackend`
+(athenaeum#3234) are served the same way, each from its own tier-0 module; the
+helpers that emulate an optional capability (``append``, ``move``, ``changes``
+and the rest) are reached as ``athenaeum.storage.backend.<helper>``.
+
 ``from athenaeum.storage import X`` and ``storage.X`` keep working for every
 name the old module had, private names included. The lookup is not cached on
 the package, so a test that patches a name on :mod:`athenaeum.storage.routing`
@@ -21,6 +26,7 @@ import importlib
 from typing import Any
 
 __all__ = [
+    "ANY",
     "BUILTIN_BACKING_STORES",
     "CorpusPolicy",
     "DEFAULT_ADAPTER_NAME",
@@ -115,10 +121,61 @@ __all__ = [
     "vault_route_for_page_type",
     "write_raw_intake",
     "write_raw_intake_screened",
+    "Backend",
+    "BackendError",
+    "BackendKeyError",
+    "Capabilities",
+    "Change",
+    "ChangeSet",
+    "ConflictError",
+    "FilesBackend",
+    "InvalidCursorError",
+    "KNOWLEDGE_ROOT_LAYOUT",
+    "Key",
+    "Lease",
+    "LeaseHeldError",
+    "LeaseLostError",
+    "MemoryBackend",
+    "Meta",
+    "NamespaceLayout",
+    "NotFoundError",
+    "Page",
+    "SURFACE_LAYOUT",
 ]
 
 
 _LOADING_NAMES = frozenset({"PageLocator", "load_config", "load_entity_index"})
+
+#: Names served from the backend modules (athenaeum#3234), each from its own
+#: module so that asking for one never imports ``routing`` (and so ``config``).
+_BACKEND_MODULES: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "ANY",
+            "Backend",
+            "BackendError",
+            "BackendKeyError",
+            "Capabilities",
+            "Change",
+            "ChangeSet",
+            "ConflictError",
+            "InvalidCursorError",
+            "Key",
+            "Lease",
+            "LeaseHeldError",
+            "LeaseLostError",
+            "Meta",
+            "NotFoundError",
+            "Page",
+        ),
+        "athenaeum.storage.backend",
+    ),
+    **dict.fromkeys(
+        ("FilesBackend", "KNOWLEDGE_ROOT_LAYOUT", "NamespaceLayout", "SURFACE_LAYOUT"),
+        "athenaeum.storage.backends.files",
+    ),
+    "MemoryBackend": "athenaeum.storage.backends.memory",
+}
 
 
 def __getattr__(name: str) -> Any:
@@ -126,6 +183,8 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     if name == "local":
         return importlib.import_module("athenaeum.storage.local")
+    if name in _BACKEND_MODULES:
+        return getattr(importlib.import_module(_BACKEND_MODULES[name]), name)
     if name in _LOADING_NAMES:
         loading = importlib.import_module("athenaeum.storage.loading")
         return getattr(loading, name)
