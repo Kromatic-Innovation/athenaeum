@@ -188,6 +188,19 @@ def _add_lock_args(
     )
 
 
+def command_name(args: argparse.Namespace, default: str = "") -> str:
+    """The full subcommand path, e.g. ``decisions recompare`` (not just ``decisions``).
+
+    A group parser records its subcommand under ``<group>_target``; absent
+    that (or a bare ``Namespace`` from a direct call) fall back to *default*.
+    """
+    top = getattr(args, "command", None)
+    if not top:
+        return default
+    sub = getattr(args, f"{str(top).replace('-', '_')}_target", None)
+    return f"{top} {sub}" if sub else str(top)
+
+
 def disabled_noop(command: str, cache_dir: Path | None = None) -> int:
     """Print the kill-switch no-op line for *command* and return exit code 0.
 
@@ -224,20 +237,24 @@ _Command = Callable[[argparse.Namespace], int]
 def exit_when_compile_disabled(command: str) -> Callable[[_Command], _Command]:
     """Decorate a command entry point: a disabled compile aspect exits like ``run``.
 
-    Catches :class:`athenaeum.killswitch.DisabledError` raised by a model-client
-    builder anywhere beneath the command and returns :func:`disabled_noop`'s
-    exit code, so the command spends nothing and reports why.
+    Checks the compile aspect up front, before any lock or work, so a switch
+    that is already off is never raced by non-model work. The builder-level
+    :class:`athenaeum.killswitch.DisabledError` stays as the backstop (a switch
+    flipped mid-command); it is caught here too. Both return
+    :func:`disabled_noop`'s exit code.
     """
 
     def decorate(fn: _Command) -> _Command:
         @functools.wraps(fn)
         def wrapper(args: argparse.Namespace) -> int:
-            from athenaeum.killswitch import DisabledError
+            from athenaeum.killswitch import DisabledError, is_disabled
 
+            if is_disabled("compile"):
+                return disabled_noop(command_name(args, command))
             try:
                 return fn(args)
             except DisabledError:
-                return disabled_noop(command)
+                return disabled_noop(command_name(args, command))
 
         return wrapper
 

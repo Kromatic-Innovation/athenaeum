@@ -88,32 +88,53 @@ def _argv(root: Path) -> dict[str, list[str]]:
     }
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "ingest",
-        "ingest --if-triggered",
-        "drain",
-        "dedupe",
-        "recompile",
-        "audit",
-        "description",
-        "decisions recompare",
-    ],
-)
+_NAMES = [
+    "ingest",
+    "ingest --if-triggered",
+    "drain",
+    "dedupe",
+    "recompile",
+    "audit",
+    "description",
+    "decisions recompare",
+]
+
+#: What the no-op line names: the full subcommand path, not just the group.
+_REPORTED = {
+    "ingest --if-triggered": "ingest",
+    "dedupe": "dedupe wiki-pages",
+    "recompile": "recompile plan",
+    "description": "description backfill",
+}
+
+
+def _dispatch(argv: list[str], direct: bool) -> int:
+    """Run through ``main`` (with its backstop) or straight at the command function."""
+    if not direct:
+        return main(argv)
+    from athenaeum.cli import build_parser
+
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["main", "direct"])
+@pytest.mark.parametrize("name", _NAMES)
 def test_compile_command_exits_without_building_a_client(
     name: str,
+    direct: bool,
     root: Path,
     constructed: list[str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """``direct`` bypasses ``cli.main``, so only the command's own guard can pass."""
     monkeypatch.setenv("ATHENAEUM_DISABLED", "compile")
     argv = _argv(root)[name]
     if name == "drain":
         monkeypatch.setattr("athenaeum.drain.check_api_key", lambda: None)
 
-    rc = main(argv)
+    rc = _dispatch(argv, direct)
 
     captured = capsys.readouterr()
     out = captured.out.strip().splitlines()
@@ -121,12 +142,30 @@ def test_compile_command_exits_without_building_a_client(
     assert rc == 0, captured
     payload = json.loads(out[-1])
     assert payload == {
-        "command": argv[0] if name != "decisions recompare" else "decisions recompare",
+        "command": _REPORTED.get(name, name),
         "noop": True,
         "reason": "disabled",
         "scope": "compile",
         "source": "env",
     }
+
+
+def test_up_front_check_beats_a_swallowing_builder_caller(
+    root: Path,
+    constructed: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A command whose body would swallow DisabledError still exits as a no-op, lock-free."""
+    from athenaeum import runlock
+
+    monkeypatch.setenv("ATHENAEUM_DISABLED", "compile")
+    acquired: list[int] = []
+    monkeypatch.setattr(runlock.RunLock, "acquire", lambda *a, **k: acquired.append(1))
+    rc = _dispatch(_argv(root)["ingest"], direct=True)
+    assert rc == 0
+    assert acquired == []
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["noop"] is True
 
 
 def test_recall_still_builds_its_client_with_only_compile_disabled(
