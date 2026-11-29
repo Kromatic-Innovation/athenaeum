@@ -197,7 +197,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -695,7 +695,14 @@ class SensitivityClassifier:
     def __init__(self, config: dict[str, Any] | None) -> None:
         self._config = config
 
-    def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]:
+    def classify(
+        self,
+        text: str,
+        *,
+        page_type: str | None,
+        source: str | None,
+        frontmatter: Mapping[str, Any] | None = None,
+    ) -> list[Span]:
         try:
             routing_cfg = resolve_sensitivity_routing(self._config)
         except ValueError as exc:
@@ -704,12 +711,17 @@ class SensitivityClassifier:
             ) from exc
         if not routing_cfg.get("enabled", False):
             return []
+        # As :func:`route_sensitive_values` does, before any scan: a class value routing
+        # would route but no rule places is refused whether or not this text matches it.
+        refuse_unrouted_value_classes(self._config)
+        # The frontmatter the legacy screen hands every recogniser: the note's own
+        # metadata. The declared page type is added when the caller knows one the
+        # metadata does not carry.
+        meta: dict[str, Any] | None = dict(frontmatter) if frontmatter else None
+        if page_type and (meta is None or not meta.get("type")):
+            meta = {**(meta or {}), "type": page_type}
         try:
-            matches = classify(
-                text=text,
-                frontmatter={"type": page_type} if page_type else None,
-                config=self._config,
-            )
+            matches = classify(text=text, frontmatter=meta, config=self._config)
         except SensitivityConfigError as exc:
             raise SensitivityRoutingError(
                 f"sensitivity classification config is invalid: {exc}"
@@ -1041,6 +1053,30 @@ def _value_from_vault_body(body: str) -> str | None:
     return value_section
 
 
+def class_read_authorized(
+    sensitivity_class: str,
+    config: dict[str, Any] | None,
+    caller_audience: set[str] | None,
+) -> bool:
+    """Whether a caller pinned to *caller_audience* may read values of *sensitivity_class*.
+
+    The class-level gate of :func:`resolve_sensitive_record`, on its own so the
+    storage facade's vault join applies exactly the same decision: the class's
+    resolved ``read_policy`` through :func:`athenaeum.models.is_page_authorized`
+    (``None`` is the owner). A class the configuration does not define, or a
+    configuration that cannot be resolved, is refused.
+    """
+    try:
+        sensitivity_class_obj = available_classes(config).get(sensitivity_class)
+    except SensitivityConfigError:
+        return False
+    if sensitivity_class_obj is None:
+        return False
+    policy = sensitivity_class_obj.read_policy
+    policy_meta: dict[str, Any] = {"access": policy.access, "audience": list(policy.audience)}
+    return is_page_authorized(policy_meta, caller_audience)
+
+
 def resolve_sensitive_record(
     sensitivity_class: str,
     record_id: str,
@@ -1146,19 +1182,7 @@ def resolve_sensitive_record(
         # unauthorized caller never causes this function to read (or even
         # stat) the record file it was refused. Resolving `available_classes`
         # itself does no I/O beyond the already-in-hand `config` dict.
-        try:
-            classes = available_classes(config)
-        except SensitivityConfigError:
-            return None
-        sensitivity_class_obj = classes.get(wanted_class)
-        if sensitivity_class_obj is None:
-            return None
-        policy = sensitivity_class_obj.read_policy
-        policy_meta: dict[str, Any] = {
-            "access": policy.access,
-            "audience": list(policy.audience),
-        }
-        if not is_page_authorized(policy_meta, caller_audience):
+        if not class_read_authorized(wanted_class, config, caller_audience):
             return None
 
         # athenaeum#3176: a served process asks whether this request's
