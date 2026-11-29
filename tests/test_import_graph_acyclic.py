@@ -104,11 +104,21 @@ class ImportScan:
     edges: list[ImportEdge] = field(default_factory=list)
     libraries: list[tuple[str, str, str, int, str]] = field(default_factory=list)
     computed: list[ComputedImport] = field(default_factory=list)
+    #: ``from athenaeum import X`` where X is neither a submodule nor
+    #: ``__version__``: (importer, name, path, line, kind).
+    root_names: list[tuple[str, str, str, int, str]] = field(default_factory=list)
 
 
 #: Third-party or standard-library imports the tier test assigns to a tier
 #: group. Matched on the dotted name or its prefix.
-TRACKED_LIBRARIES: tuple[str, ...] = ("anthropic", "fastmcp", "mcp", "urllib.request")
+TRACKED_LIBRARIES: tuple[str, ...] = (
+    "anthropic",
+    "chromadb",
+    "fastmcp",
+    "mcp",
+    "onnxruntime",
+    "urllib.request",
+)
 
 
 def module_name(path: Path, src: Path = SRC) -> str:
@@ -228,10 +238,15 @@ class _Scanner(ast.NodeVisitor):
             return
         kind = self._kind()
         if node.module == "athenaeum":
-            # ``from athenaeum import X`` -- X may be a submodule.
+            # ``from athenaeum import X`` -- X is a submodule (an ordinary
+            # edge) or ``__version__``. Any other name is recorded.
             for alias in node.names:
                 if alias.name in self.scan.modules:
                     self._edge(alias.name, node.lineno, kind)
+                elif alias.name != "__version__":
+                    self.scan.root_names.append(
+                        (self.importer, alias.name, self.path, node.lineno, kind)
+                    )
             return
         if node.module.startswith("athenaeum."):
             base = node.module[len("athenaeum.") :]

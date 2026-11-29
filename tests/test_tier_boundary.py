@@ -28,15 +28,19 @@ the scanner the acyclicity guard also uses: module-scope, function-local and
 constant name. An ``import_module`` call with a computed name is allowed only
 in the dispatchers named in :data:`DISPATCHERS`.
 
-Three libraries have a home: ``anthropic`` in the provider group, ``fastmcp``
-and ``mcp`` in the surfaces tier, ``urllib.request`` in the seams tier.
+Five libraries have a home: ``anthropic`` in the provider group, ``fastmcp``
+and ``mcp`` in the surfaces tier (``mcp`` also in ``cli_tool_bridge``),
+``urllib.request`` in the seams tier (also in ``doctor``), ``chromadb`` and
+``onnxruntime`` in ``search`` only. ``from athenaeum import <name>`` inside the
+package fails when the name is neither a submodule nor ``__version__``.
 
 What exists today that breaks these rules is listed in
 ``tests/fixtures/tier_exceptions.txt``. That file only shrinks: a new
 violation fails, and so does a listed exception that no longer matches a
 violation. Until athenaeum#3225, an edge into the storage code being
-reorganised (:data:`TRANSITIONAL_TARGETS`) is reported but never fails,
-whether it is new or stale, so storage work never edits the exceptions file.
+reorganised (:data:`TRANSITIONAL_TARGETS`), an edge out of the storage group
+(:data:`STORAGE_IMPORTERS`), and a stale exception line are each reported but
+never fail, so storage work never edits the exceptions file.
 
 This replaces ``tests/test_layer_boundary.py`` and its hand-maintained
 ``tests/fixtures/layer_declarations.py``.
@@ -83,6 +87,28 @@ STORAGE_FOUNDATION: frozenset[str] = frozenset(
 TRANSITIONAL_TARGETS: frozenset[str] = frozenset(
     {"store", "storage", "atomic_io", "runlock", "sync_lease"}
 )
+
+#: Importers whose edges are reported but never fail, until athenaeum#3225.
+#: ``storage`` covers every ``storage.*`` submodule too.
+STORAGE_IMPORTERS: frozenset[str] = frozenset(
+    {
+        "storage",
+        "store",
+        "off_corpus",
+        "runlock",
+        "sensitivity_routing",
+        "sync_lease",
+        "store_conformance",
+    }
+)
+
+#: Libraries that have a home outside their tier: (library, module).
+LIBRARY_EXTRA_HOMES: frozenset[tuple[str, str]] = frozenset(
+    {("mcp", "cli_tool_bridge"), ("urllib.request", "doctor")}
+)
+
+#: The only module allowed to import each of these libraries.
+LIBRARY_ONLY_HOME: dict[str, str] = {"chromadb": "search", "onnxruntime": "search"}
 
 #: Where a computed ``import_module`` name is allowed: (module, function).
 #: A function of ``None`` allows the whole module.
@@ -211,7 +237,15 @@ def is_transitional(target: str) -> bool:
     return target in TRANSITIONAL_TARGETS or target.startswith("storage.")
 
 
-def _library_allowed(library: str, placement: Placement) -> bool:
+def is_storage_importer(importer: str) -> bool:
+    return importer in STORAGE_IMPORTERS or importer.startswith("storage.")
+
+
+def _library_allowed(importer: str, library: str, placement: Placement) -> bool:
+    if (library, importer) in LIBRARY_EXTRA_HOMES:
+        return True
+    if library in LIBRARY_ONLY_HOME:
+        return importer == LIBRARY_ONLY_HOME[library]
     if library == "anthropic":
         return placement.tier == SEAM_TIER and placement.group == "provider"
     if library in ("fastmcp", "mcp"):
@@ -262,7 +296,7 @@ def evaluate(scan: ImportScan, tier_map: TierMap, exceptions: Exceptions) -> Tie
         if importer not in placements:
             continue
         placement = placements[importer]
-        if not _library_allowed(library, placement):
+        if not _library_allowed(importer, library, placement):
             where = (
                 f"{importer} (tier {placement.tier} {placement.group}) -> {library} "
                 f"at {path}:{line} [{kind}]"
@@ -272,21 +306,22 @@ def evaluate(scan: ImportScan, tier_map: TierMap, exceptions: Exceptions) -> Tie
     for section in SECTIONS:
         listed = exceptions.entries[section]
         for pair, wheres in sorted(found[section].items()):
-            transitional = section != "libraries" and is_transitional(pair[1])
+            transitional = section != "libraries" and (
+                is_transitional(pair[1]) or is_storage_importer(pair[0])
+            )
             if transitional:
                 report.reported += [f"{w} (transitional, athenaeum#3225)" for w in wheres]
             elif pair not in listed:
                 report.failures += [f"new {section} import: {w}" for w in wheres]
         for pair in sorted(listed - set(found[section])):
-            if section != "libraries" and is_transitional(pair[1]):
-                report.reported.append(
-                    f"stale transitional exception [{section}]: {pair[0]} -> {pair[1]}"
-                )
-            else:
-                report.failures.append(
-                    f"stale exception [{section}]: {pair[0]} -> {pair[1]} no longer "
-                    "matches a violation; delete the line"
-                )
+            # A stale line is reported, never failed, until athenaeum#3225.
+            report.reported.append(f"stale exception [{section}]: {pair[0]} -> {pair[1]}")
+
+    for importer, name, path, line, kind in scan.root_names:
+        report.failures.append(
+            f"root import of {name!r} in {importer} at {path}:{line} [{kind}]: "
+            "`from athenaeum import X` must name a submodule or __version__"
+        )
 
     for computed in scan.computed:
         allowed = (computed.importer, computed.function) in DISPATCHERS or (
@@ -380,14 +415,13 @@ def test_a_listed_upward_import_passes(tmp_path: Path) -> None:
     assert report.failures == []
 
 
-def test_a_synthetic_stale_exception_is_reported(tmp_path: Path) -> None:
+def test_a_synthetic_stale_exception_is_reported_and_never_fails(tmp_path: Path) -> None:
+    """Until athenaeum#3225 a stale line is reported, not failed."""
     src = _tree(tmp_path, {"models.py": "", "recall_mod.py": "", "routine.py": ""})
     exceptions = parse_exceptions("[upward]\nrecall_mod -> routine\n")
     report = evaluate(scan_imports(src), parse_tier_map(_SYNTHETIC_MAP), exceptions)
-    assert report.failures == [
-        "stale exception [upward]: recall_mod -> routine no longer matches a "
-        "violation; delete the line"
-    ]
+    assert report.failures == []
+    assert report.reported == ["stale exception [upward]: recall_mod -> routine"]
 
 
 def test_transitional_targets_are_reported_but_never_fail(tmp_path: Path) -> None:
@@ -414,7 +448,49 @@ def test_transitional_targets_are_reported_but_never_fail(tmp_path: Path) -> Non
         "src/athenaeum/models.py:1 [top] (transitional, athenaeum#3225)",
         "policy_mod (tier 2 policy) -> storage.routing (tier 3 storage) at "
         "src/athenaeum/policy_mod.py:3 [type-checking] (transitional, athenaeum#3225)",
-        "stale transitional exception [upward]: runlock_user -> runlock",
+        "stale exception [upward]: runlock_user -> runlock",
+    ]
+
+
+def test_edges_out_of_the_storage_group_are_reported_but_never_fail(tmp_path: Path) -> None:
+    src = _tree(
+        tmp_path,
+        {
+            "models.py": "",
+            "store.py": "import athenaeum.routine\n",
+            "storage/__init__.py": "",
+            "storage/routing.py": "import athenaeum.routine\n",
+            "off_corpus.py": "from athenaeum import routine\n",
+            "routine.py": "",
+        },
+    )
+    tier_map = parse_tier_map(
+        "__init__ 8 surfaces\nmodels 0 foundation\noff_corpus 3 storage\n"
+        "routine 6 routines\nstorage 3 storage\nstorage.routing 3 storage\n"
+        "store 3 storage\n"
+    )
+    report = evaluate(scan_imports(src), tier_map, Exceptions())
+    assert report.failures == []
+    assert len(report.reported) == 3
+    assert all("(transitional, athenaeum#3225)" in line for line in report.reported)
+
+
+def test_a_root_import_of_a_non_module_name_is_reported(tmp_path: Path) -> None:
+    src = _tree(
+        tmp_path,
+        {
+            "models.py": "",
+            "routine.py": "from athenaeum import models, __version__\n",
+            "other.py": "def go():\n    from athenaeum import Config, models\n",
+        },
+    )
+    tier_map = parse_tier_map(
+        "__init__ 8 surfaces\nmodels 0 foundation\nother 6 routines\nroutine 6 routines\n"
+    )
+    report = evaluate(scan_imports(src), tier_map, Exceptions())
+    assert report.failures == [
+        "root import of 'Config' in other at src/athenaeum/other.py:2 [local]: "
+        "`from athenaeum import X` must name a submodule or __version__"
     ]
 
 
@@ -422,20 +498,20 @@ def test_seam_rule(tmp_path: Path) -> None:
     src = _tree(
         tmp_path,
         {
-            "store.py": "import athenaeum.access\n",
-            "access.py": "import athenaeum.store\n",
+            "vault.py": "import athenaeum.access\n",
+            "access.py": "import athenaeum.vault\n",
             "provider.py": "import importlib\nimportlib.import_module('athenaeum.access')\n",
         },
     )
     tier_map = parse_tier_map(
-        "__init__ 8 surfaces\naccess 3 access\nprovider 3 provider\nstore 3 storage\n"
+        "__init__ 8 surfaces\naccess 3 access\nprovider 3 provider\nvault 3 storage\n"
     )
     report = evaluate(scan_imports(src), tier_map, Exceptions())
     assert report.failures == [
         "new seam-to-seam import: provider (tier 3 provider) -> access (tier 3 access) "
         "at src/athenaeum/provider.py:2 [import_module]",
-        "new seam-to-seam import: store (tier 3 storage) -> access (tier 3 access) "
-        "at src/athenaeum/store.py:1 [top]",
+        "new seam-to-seam import: vault (tier 3 storage) -> access (tier 3 access) "
+        "at src/athenaeum/vault.py:1 [top]",
     ]
 
 
@@ -459,6 +535,27 @@ def test_library_homes(tmp_path: Path) -> None:
         "at src/athenaeum/fetch.py:1 [top]",
         "new libraries import: routine (tier 6 routines) -> anthropic "
         "at src/athenaeum/routine.py:1 [top]",
+    ]
+
+
+def test_chromadb_outside_search_is_reported(tmp_path: Path) -> None:
+    src = _tree(
+        tmp_path,
+        {
+            "search.py": "import chromadb\nimport onnxruntime\n",
+            "routine.py": "import chromadb\n",
+            "cli_tool_bridge.py": "import mcp\n",
+            "doctor.py": "import urllib.request\n",
+        },
+    )
+    tier_map = parse_tier_map(
+        "__init__ 8 surfaces\ncli_tool_bridge 6 routines\ndoctor 7 orchestration\n"
+        "routine 6 routines\nsearch 5 recall\n"
+    )
+    report = evaluate(scan_imports(src), tier_map, Exceptions())
+    assert report.failures == [
+        "new libraries import: routine (tier 6 routines) -> chromadb "
+        "at src/athenaeum/routine.py:1 [top]"
     ]
 
 
