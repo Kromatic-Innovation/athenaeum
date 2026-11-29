@@ -64,10 +64,6 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
-### Added
-
-- Tests that pin the wiki-dedupe embedding cache (athenaeum#3430). Each behaviour the 0.32.0 entry lists (the hash key, scoping to the knowledge root, invalidation on an embedder or chunking change, removal of entries for deleted pages, no caching of fallback vectors, rebuild of a corrupt file, no write under `--dry-run`) is asserted in `tests/test_incremental_compile_cost_3399.py::TestWikiEmbeddingCache`, and each fails when its behaviour is broken. Two new tests close gaps: a chunking-parameter change re-embeds every page end to end, and a dry run leaves an already-populated cache file byte-identical.
-
 ### Removed
 
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
@@ -83,6 +79,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
   choosing a provider no longer sends unredacted text on its own. To keep the
   old behaviour, set `redact_outbound: false` explicitly. What redaction removes
   is unchanged.
+
+### Added
+
+- Tests that pin the wiki-dedupe embedding cache (athenaeum#3430). Each behaviour the 0.32.0 entry lists (the hash key, scoping to the knowledge root, invalidation on an embedder or chunking change, removal of entries for deleted pages, no caching of fallback vectors, rebuild of a corrupt file, no write under `--dry-run`) is asserted in `tests/test_incremental_compile_cost_3399.py::TestWikiEmbeddingCache`, and each fails when its behaviour is broken. Two new tests close gaps: a chunking-parameter change re-embeds every page end to end, and a dry run leaves an already-populated cache file byte-identical.
 
 ### Fixed
 
