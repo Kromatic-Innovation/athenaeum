@@ -4655,24 +4655,36 @@ def create_server(
     _identity_provider_name = startup_provider_name(resource_server=serve_auth is not None)
     _identity_provider = get_identity_provider(_identity_provider_name)
 
-    def _current_principal() -> tuple[str, ...] | None:
-        """The identity key of the request being served, or ``None``."""
+    def _resolve_principal() -> tuple[str, ...] | None:
         from fastmcp.server.dependencies import get_access_token
 
         access = get_access_token() if serve_auth is not None else None
         return request_principal(_identity_provider, access, config=config)
 
-    # Issue athenaeum#3237: every request runs as the principal of that request,
-    # so the storage facade knows who is asking. Set per request, here, not
-    # around the server loop.
+    def _current_principal() -> tuple[str, ...] | None:
+        """The identity key of the request being served, or ``None``.
+
+        Resolved once per tool call (by the middleware below) and reused, so the
+        identity provider is asked once however many readers want it.
+        """
+        ambient = _current_caller()
+        if ambient is not None and ambient.transport == "mcp":
+            principal = ambient.principal
+            return principal if isinstance(principal, tuple) else None
+        return _resolve_principal()
+
+    # Issue athenaeum#3237: every tool call runs as the principal of that request,
+    # so the storage facade knows who is asking. Set per tool call, here,
+    # not around the server loop.
     from fastmcp.server.middleware import Middleware as _FastMCPMiddleware
 
     from athenaeum.request_context import RequestContext as _RequestContext
     from athenaeum.request_context import acting_as as _acting_as
+    from athenaeum.request_context import current_caller as _current_caller
 
     class _ActingAsRequestPrincipal(_FastMCPMiddleware):
-        async def on_request(self, context: Any, call_next: Any) -> Any:
-            with _acting_as(_RequestContext(principal=_current_principal(), transport="mcp")):
+        async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+            with _acting_as(_RequestContext(principal=_resolve_principal(), transport="mcp")):
                 return await call_next(context)
 
     mcp.add_middleware(_ActingAsRequestPrincipal())

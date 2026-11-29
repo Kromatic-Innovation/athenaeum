@@ -64,7 +64,7 @@ def test_the_codex_refresh_runs_as_system_hook() -> None:
     )
 
 
-def test_each_mcp_request_runs_as_the_request_principal(tmp_path: Path) -> None:
+def test_each_mcp_tool_call_runs_as_the_request_principal(tmp_path: Path) -> None:
     from athenaeum.mcp_server import create_server
 
     raw, wiki = tmp_path / "raw", tmp_path / "wiki"
@@ -79,6 +79,6 @@ def test_each_mcp_request_runs_as_the_request_principal(tmp_path: Path) -> None:
         seen.append(current_caller())
         return "done"
 
-    assert asyncio.run(middleware[0].on_request(object(), call_next)) == "done"
+    assert asyncio.run(middleware[0].on_call_tool(object(), call_next)) == "done"
     assert seen[0] is not None and seen[0].transport == "mcp"
     assert current_caller() is None
