@@ -97,6 +97,10 @@ class MigrateReport:
 
     scanned: int = 0
     outcomes: list[PageOutcome] = field(default_factory=list)
+    #: The directory :func:`build_migrate_report` scanned. Pages are read and
+    #: written through one view of it, so a page that is a symlink into a
+    #: sibling directory resolves as it did when it was listed (athenaeum#3474).
+    wiki_root: Path | None = None
 
     def record(self, outcome: PageOutcome) -> None:
         self.outcomes.append(outcome)
@@ -137,14 +141,25 @@ def discover_wiki_pages(wiki_root: Path) -> list[Path]:
     )
 
 
-def _read(path: Path) -> str | None:
+def _page(path: Path, wiki_root: Path | None) -> tuple[storage.WikiView, str]:
+    """The view and page name for *path*: under *wiki_root* when it holds the page."""
+    if wiki_root is not None:
+        try:
+            return storage.wiki_view(wiki_root), path.relative_to(wiki_root).as_posix()
+        except ValueError:
+            pass
+    return storage.wiki_view(path.parent), path.name
+
+
+def _read(path: Path, wiki_root: Path | None = None) -> str | None:
     try:
-        data = storage.wiki_view(path.parent).pages.read(path.name)
+        view, name = _page(path, wiki_root)
+        data = view.pages.read(name)
         if data is None:
             return None
         # ``Path.read_text`` semantics: UTF-8, universal newlines.
         return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
+    except (OSError, UnicodeDecodeError, storage.BackendKeyError) as exc:
         log.warning("schema migrate: unreadable page %s: %s", path, exc)
         return None
 
@@ -185,9 +200,9 @@ def build_migrate_report(wiki_root: Path) -> MigrateReport:
     is written here; :func:`apply_migrations` is the only writer, so
     ``--dry-run``/the default is this function called alone.
     """
-    report = MigrateReport()
+    report = MigrateReport(wiki_root=wiki_root)
     for path in discover_wiki_pages(wiki_root):
-        text = _read(path)
+        text = _read(path, wiki_root)
         if text is None:
             continue
         report.scanned += 1
@@ -263,7 +278,7 @@ def apply_migrations(report: MigrateReport, knowledge_root: Path | None = None) 
     changed = 0
     for outcome in report.migrations:
         assert outcome.to_version is not None  # report.migrations already filters this
-        text = _read(outcome.path)
+        text = _read(outcome.path, report.wiki_root)
         if text is None:
             continue
         meta, _body = parse_frontmatter(text)
@@ -272,9 +287,8 @@ def apply_migrations(report: MigrateReport, knowledge_root: Path | None = None) 
         updated = insert_schema_fields(text, outcome.to_version, outcome.fields)
         if updated is None or updated == text:
             continue
-        storage.wiki_view(outcome.path.parent).pages.put(
-            outcome.path.name, updated.encode("utf-8")
-        )
+        view, name = _page(outcome.path, report.wiki_root)
+        view.pages.put(name, updated.encode("utf-8"))
         changed += 1
     return changed
 
