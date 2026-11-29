@@ -318,3 +318,50 @@ def test_the_destructive_refusal_comes_after_the_authorizer(tmp_path: Path) -> N
         store.pages.put("a.md", b"x", page_type="scratch")
     with acting_as(Caller.system("mystery")), pytest.raises(AccessDenied):
         store.pages.delete("a.md", page_type="scratch")
+
+
+def _keep_config() -> dict[str, Any]:
+    return {
+        "storage": {
+            "history": "git",
+            "adapters": {
+                "keep": {
+                    "backing_store": "markdown",
+                    "surface_root": "keep",
+                    "purgeable": False,
+                    "corpus_policy": {},
+                }
+            },
+            "mapping": {"keep": "keep"},
+        }
+    }
+
+
+def _open_without_create(root: Path, cache: Path) -> Any:
+    (root / "keep").mkdir(parents=True)
+    return open_store(_keep_config(), root, create=False, cache_dir=cache)
+
+
+def test_a_surface_inside_the_knowledge_repo_counts_as_versioned(tmp_path: Path) -> None:
+    """The legacy rule: a surface under the knowledge root's own repo is versioned,
+    even though it has no ``.git`` of its own (and so uses the files backend)."""
+    import subprocess
+
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    store = _open_without_create(root, tmp_path / "cache")
+    with acting_as(Caller.system("cli")):
+        store.pages.put("a.md", b"x", page_type="keep")
+        assert store.pages.delete("a.md", page_type="keep") is True
+
+
+def test_a_repo_above_an_unversioned_knowledge_root_does_not_count(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    store = _open_without_create(tmp_path / "knowledge", tmp_path / "cache")
+    with acting_as(Caller.system("cli")):
+        store.pages.put("a.md", b"x", page_type="keep")
+        with pytest.raises(StoreCapabilityError, match="neither versioned"):
+            store.pages.delete("a.md", page_type="keep")

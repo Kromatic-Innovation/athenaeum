@@ -149,9 +149,8 @@ class _Location:
     backend: Backend
     root: str | None
     layout: Mapping[str, NamespaceLayout] | None
-    #: The declared history (``git`` or ``none``) and whether the backend is a git one.
+    #: The declared history of the location: ``git`` or ``none``.
     history: str = "git"
-    versioned: bool = False
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -173,7 +172,7 @@ def _build_location(
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
-        return _Location(name, adapter, MemoryBackend(), None, None, declared, False)
+        return _Location(name, adapter, MemoryBackend(), None, None, declared)
     if create:
         root.mkdir(parents=True, exist_ok=True)
     built: Backend
@@ -186,7 +185,7 @@ def _build_location(
         )
     else:
         built = FilesBackend(root, layout, sensitive=adapter.sensitive)
-    return _Location(name, adapter, built, os.fspath(root), layout, declared, kind == "git")
+    return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
 def open_store(
@@ -451,6 +450,25 @@ class StorageFacade:
                     raise AccessDenied(op, name, decision.reason)
         return allowed
 
+    def _in_git_tree(self, loc: _Location) -> bool:
+        """Whether *loc*'s root sits in a git working tree: the legacy ``_surface_repo`` rule.
+
+        Walks up from the root (or its nearest existing ancestor) to the first
+        ``.git``. A repository that is a strict ancestor of the knowledge root
+        while the knowledge root is not itself one is ignored, so an unrelated
+        repository higher up is never taken for this store's. A memory location
+        has no root and is never versioned.
+        """
+        if loc.root is None:
+            return False
+        probe = Path(loc.root)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        found = next((c for c in (probe, *probe.parents) if (c / ".git").exists()), None)
+        if found is None:
+            return False
+        return found == self._knowledge_root or found not in self._knowledge_root.parents
+
     def _require_destructive_ok(self, location: str, op: str) -> None:
         """Refuse *op* on a location that is neither versioned nor purgeable.
 
@@ -460,7 +478,7 @@ class StorageFacade:
         unrecoverable. A declared ``history: none`` is accepted, as there.
         """
         loc = self._locations[location]
-        if loc.history == "none" or loc.versioned or loc.adapter.purgeable:
+        if loc.history == "none" or loc.adapter.purgeable or self._in_git_tree(loc):
             return
         from athenaeum.store import StoreCapabilityError
 
