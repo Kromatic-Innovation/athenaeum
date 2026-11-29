@@ -989,6 +989,7 @@ def test_export_read_is_bounded_by_max_bytes(tmp_path):
     target.write_bytes(b"0123456789")
     assert local.export(target).read(max_bytes=4) == b"0123"
     assert local.export(target).read() == b"0123456789"
+    assert local.export(target).size() == 10
 
 
 def test_log_handler_refuses_emits_once_a_store_is_registered(kinds, cache):

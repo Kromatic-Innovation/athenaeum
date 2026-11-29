@@ -952,6 +952,10 @@ class Export:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(self._path, payload, private=False)
 
+    def size(self) -> int:
+        """The file's size in bytes, from ``stat``; the file is not read."""
+        return self._path.stat().st_size
+
     def read(self, max_bytes: int | None = None) -> bytes:
         """The file's bytes; with *max_bytes*, at most that many (a bounded read)."""
         if max_bytes is None:

@@ -1683,7 +1683,7 @@ class RawFile:
             if limit is not None:
                 # Refuse on ``stat`` before any read (athenaeum#898, athenaeum#3482); an
                 # unreadable or vanished file raises its own OSError here.
-                size = path.stat().st_size
+                size = _local.export(path).size()
                 if size > limit:
                     raise RawFileTooLargeError(self.ref, size, limit)
                 # A file that grew since the stat is still never read whole.
