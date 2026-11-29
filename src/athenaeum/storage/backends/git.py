@@ -518,14 +518,24 @@ def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
         _git_out(repo, "update-ref", f"refs/heads/{branch}", new, old)
 
 
+def _dirty_outside(repo: Path, exclude: Collection[str]) -> bool:
+    """Whether *repo* has a change at a path not named in *exclude*."""
+    held = set(exclude)
+    return any(entry[3:] not in held for entry in _git_z(repo, *_STATUS_ARGV))
+
+
 def write_merge_commit(
     repo: Path,
     branch: str,
     remote_rev: str,
     changes: Mapping[str, bytes | None],
     message: str,
+    exclude: Collection[str] = (),
 ) -> str:
     """Integrate *remote_rev* into local *branch* as one two-parent merge commit.
+
+    Paths named in *exclude* (athenaeum#3235, the screening hold) do not count
+    as uncommitted changes: they were never staged and stay as they are.
 
     *changes* is the merged tree expressed against the branch's current tree: the
     path -> merged bytes (``None`` deletes) for every path whose merged content
@@ -543,7 +553,11 @@ def write_merge_commit(
     head = subprocess.run(
         ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
     )
-    if head.stdout.strip() == f"refs/heads/{branch}" and not repo_is_clean(repo):
+    if (
+        head.stdout.strip() == f"refs/heads/{branch}"
+        and not repo_is_clean(repo)
+        and _dirty_outside(repo, exclude)
+    ):
         raise WorkingTreeNotCleanError(
             f"refusing to merge into checked-out branch {branch!r}: uncommitted changes"
         )
@@ -943,7 +957,7 @@ class GitSync:
                 raise ConflictError(f"integrate refused: {base} is not an ancestor of {tip_rev}")
         held = set(exclude)
         merged = {path: data for path, data in changes.items() if path not in held}
-        return write_merge_commit(self._repo, branch, remote, merged, message)
+        return write_merge_commit(self._repo, branch, remote, merged, message, exclude=held)
 
     def push(self, exclude: Collection[str] = ()) -> PushResult:
         """Push the branch without force.

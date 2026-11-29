@@ -18,6 +18,7 @@ from athenaeum.storage.backends.git import (
     GitBackend,
     HistoryMismatchError,
     PushFailureReason,
+    WorkingTreeNotCleanError,
 )
 from athenaeum.storage.conformance import BackendConformanceTests, RequiredOnly
 from tests.storage.test_backend_conformance import FILES_VOCAB
@@ -597,3 +598,35 @@ def test_keys_and_repository_paths_round_trip_through_every_mount(backend: GitBa
         "wiki/_schema/person.yaml"
     )
     assert backend.key_for("stray.txt") is None
+
+
+def test_integrate_goes_ahead_while_an_excluded_file_is_uncommitted(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(BOB, b"b")
+    two.history.snapshot("two")
+    two.sync.push()
+    one.put(Key("pages", "one.md"), b"1")
+    local = one.history.snapshot("one").rev  # type: ignore[union-attr]
+    one.put(HELD, b"held, never committed")
+    tip = one.sync.fetch()
+    base = git(one.history._repo, "merge-base", local, tip)
+
+    with pytest.raises(WorkingTreeNotCleanError):
+        one.sync.integrate(base, local, tip, {"wiki/people/bob.md": b"b"})
+    merged = one.sync.integrate(
+        base, local, tip, {"wiki/people/bob.md": b"b"}, exclude={HELD_REL}
+    )
+    assert merged == one.history.head()
+    assert one.read(HELD) == b"held, never committed"
+    assert HELD_REL not in git(one.history._repo, "ls-tree", "-r", "--name-only", merged)
+
+
+def test_list_at_takes_a_string_prefix_not_only_a_directory(backend: GitBackend) -> None:
+    backend.put(ADA, b"a")
+    backend.put(Key("pages", "people/adam.md"), b"a")
+    backend.put(BOB, b"b")
+    rev = backend.history.snapshot("s").rev  # type: ignore[union-attr]
+    assert [k.name for k in backend.history.list_at("pages", "people/ad", rev)] == [
+        "people/ada.md",
+        "people/adam.md",
+    ]
