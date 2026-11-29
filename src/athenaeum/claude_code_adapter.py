@@ -246,6 +246,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
     resolve_cache_dir,
@@ -834,7 +835,13 @@ def _record_declared_skip(cache_dir: Path, session_id: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point. Always returns 0 — see the module docstring's
+    """Entry point: run the hook as the system caller ``hook`` (athenaeum#3237)."""
+    with acting_as(RequestContext.system("hook")):
+        return _run_hook(argv)
+
+
+def _run_hook(argv: list[str] | None = None) -> int:
+    """The hook itself. Always returns 0 — see the module docstring's
     fail-safe axis. ``argv`` is accepted (and ignored) only so this
     matches the zero-argument console-script calling convention; the hook
     input is read from stdin, per the ``UserPromptSubmit`` contract.

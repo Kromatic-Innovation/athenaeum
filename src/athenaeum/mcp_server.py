@@ -4662,6 +4662,21 @@ def create_server(
         access = get_access_token() if serve_auth is not None else None
         return request_principal(_identity_provider, access, config=config)
 
+    # Issue athenaeum#3237: every request runs as the principal of that request,
+    # so the storage facade knows who is asking. Set per request, here, not
+    # around the server loop.
+    from fastmcp.server.middleware import Middleware as _FastMCPMiddleware
+
+    from athenaeum.request_context import RequestContext as _RequestContext
+    from athenaeum.request_context import acting_as as _acting_as
+
+    class _ActingAsRequestPrincipal(_FastMCPMiddleware):
+        async def on_request(self, context: Any, call_next: Any) -> Any:
+            with _acting_as(_RequestContext(principal=_current_principal(), transport="mcp")):
+                return await call_next(context)
+
+    mcp.add_middleware(_ActingAsRequestPrincipal())
+
     def _new_vault_gate(tool_name: str) -> "VaultReadGate | None":
         """The per-vault read check for one tool call, or ``None`` when ungated."""
         if serve_auth is None:

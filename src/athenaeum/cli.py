@@ -74,6 +74,7 @@ from athenaeum._cli_shared import (
     lock_held_exit,
 )
 from athenaeum.killswitch import DisabledError
+from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.store import register_known_commands
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
@@ -653,7 +654,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        return args.func(args)
+        # athenaeum#3237: a command runs as the install's command-line caller.
+        with acting_as(RequestContext.system("cli")):
+            return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry
         # point guard of its own: the kill switch is a no-op exit, not a crash.
