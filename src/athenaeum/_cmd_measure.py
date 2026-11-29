@@ -360,8 +360,8 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
         # constructs its own client instance so the detector and comparator
         # lanes stay independently stubbable/swappable, matching
         # run_shadow_parity's own two-argument contract.
-        detector_client = build_llm_client(None)
-        comparator_client = build_llm_client(None)
+        detector_client = build_llm_client(None, aspect="compile")
+        comparator_client = build_llm_client(None, aspect="compile")
 
         report = shadow_parity.run_shadow_parity(
             cases,

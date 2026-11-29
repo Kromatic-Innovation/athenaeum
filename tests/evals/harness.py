@@ -705,7 +705,7 @@ def build_live_client(*, cli_tool_passthrough: bool = False) -> Any:
     """
     from athenaeum.provider import ClaudeCliClient, build_llm_client
 
-    client = build_llm_client(None)
+    client = build_llm_client(None, aspect="compile")
     if client is None:
         raise RuntimeError(
             "no LLM backend available — set ANTHROPIC_API_KEY (api backend) "

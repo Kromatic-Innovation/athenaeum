@@ -364,6 +364,24 @@ which is why the originals stay reachable through that commit — but it
 reverts the page wholesale, so any later edit to the page is reverted with
 it. That is the trade the finer-grained command exists to avoid.
 
+## I want to stop athenaeum spending money on compilation
+
+```bash
+athenaeum disable --compile   # compilation off, per-turn recall stays on
+athenaeum disable             # everything off
+athenaeum enable              # back to normal
+```
+
+With compilation disabled, every command that would call a model to compile
+exits straight away with code 0 and a one-line JSON `noop` summary naming
+`"reason": "disabled"`, and no model client is built. That covers `run`,
+`session-end`, `ingest` (including the scheduled `ingest --if-triggered`),
+`drain`, `dedupe wiki-pages`, `recompile plan` and `recompile apply`, `audit`,
+`description backfill` and `decisions recompare`. Per-turn recall keeps its
+own model client under `--compile`; only a full `athenaeum disable` stops it.
+`ATHENAEUM_DISABLED=compile` in the environment has the same effect as the
+command.
+
 ## See also
 
 - Guides — [Answering pending decisions](decisions.md) · [Upgrading](upgrading.md) · [Troubleshooting](troubleshooting.md)

@@ -26,7 +26,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _iso_date
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _iso_date,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
 
@@ -705,6 +710,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         lock.release()
 
 
+@exit_when_compile_disabled("ingest")
 def cmd_ingest(args: argparse.Namespace) -> int:
     """On-demand compile of new/changed raw intake (issue athenaeum#349).
 
@@ -729,6 +735,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
     from athenaeum._cli_shared import refresh_index_after_run
     from athenaeum.config import load_config
+    from athenaeum.killswitch import DisabledError
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
         RawTargetError,
@@ -898,6 +905,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     except LockHeld:
         # athenaeum#3362: a refused lock is "retry later" (75, converted in
         # cli.main), never the generic exit 1 below.
+        raise
+    except DisabledError:
+        # athenaeum#3374: the kill switch is a no-op exit, not a failure;
+        # `exit_when_compile_disabled` on this command turns it into one.
         raise
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
