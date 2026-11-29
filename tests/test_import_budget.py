@@ -64,7 +64,13 @@ PINNED_IMPORTS: dict[str, frozenset[str]] = {
             "athenaeum.models",
             "athenaeum.pii",
             "athenaeum.search",
+            # athenaeum#3235: `store` re-exports the git operations from the git
+            # backend. Standard library only; the package `__init__` is lazy.
             "athenaeum.storage",
+            "athenaeum.storage.backend",
+            "athenaeum.storage.backends",
+            "athenaeum.storage.backends.files",
+            "athenaeum.storage.backends.git",
             "athenaeum.storage.loading",
             "athenaeum.storage.routing",
             "athenaeum.store",
@@ -80,6 +86,13 @@ PINNED_IMPORTS: dict[str, frozenset[str]] = {
             "athenaeum.config",
             "athenaeum.models",
             "athenaeum.push_metrics",
+            # athenaeum#3235: `store` re-exports the git operations from the git
+            # backend. Standard library only; the package `__init__` is lazy.
+            "athenaeum.storage",
+            "athenaeum.storage.backend",
+            "athenaeum.storage.backends",
+            "athenaeum.storage.backends.files",
+            "athenaeum.storage.backends.git",
             "athenaeum.store",
             # issue athenaeum#1585: the content signal behind the `used`
             # column. Pure text arithmetic over `re` — no I/O, no config, no

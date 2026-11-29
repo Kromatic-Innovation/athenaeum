@@ -308,6 +308,7 @@ storage 3 storage
 storage.backend 0 foundation
 storage.backends 3 storage
 storage.backends.files 0 foundation
+storage.backends.git 3 storage
 storage.backends.memory 0 foundation
 storage.conformance 3 storage
 storage.loading 3 storage
