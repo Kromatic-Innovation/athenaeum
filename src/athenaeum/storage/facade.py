@@ -145,6 +145,11 @@ class RecallEngine(Protocol):
 _Hits = list[Any]
 _Names = list[str]
 
+#: Maps a caller to the role set a class ``read_policy`` is checked against; ``None`` is the owner.
+CallerAudience = Callable[[RequestContext], "set[str] | None"]
+#: System callers that are the install's owner: trusted for every class, as the command line is.
+_OWNER_SYSTEM_CALLERS = frozenset({"cli", "hook", "scheduled"})
+
 
 @dataclass(frozen=True)
 class PagePolicy:
@@ -230,6 +235,7 @@ def open_store(
     cache_dir: Path | str | None = None,
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
+    caller_audience: CallerAudience | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -242,7 +248,12 @@ def open_store(
     ``(caller, location) -> bool``). *classifier* finds the spans of free text a
     rule acts on before a raw, queue, quarantine or page object is written; it
     defaults to :class:`athenaeum.sensitivity_routing.SensitivityClassifier` over
-    *config* when value routing is on (athenaeum#3239).
+    *config* when value routing is on (athenaeum#3239). *caller_audience* maps a
+    caller to the role set the vault join's class ``read_policy`` is checked against
+    (``None``: the owner, authorized for every class); the default is ``None`` for the
+    install's owner (``system:cli`` / ``hook`` / ``scheduled``) and the empty set for
+    anyone else, who then reads only a class marked ``access: open``
+    (athenaeum#3457).
     """
     from athenaeum.config import resolve_storage_history
 
@@ -273,6 +284,7 @@ def open_store(
         require_caller=require_caller,
         cache_dir=cache_dir,
         classifier=classifier,
+        caller_audience=caller_audience,
     )
     if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
         # Whole-directory commits made behind the facade's back (the legacy store, a
@@ -422,8 +434,9 @@ class VaultSpace:
     ) -> str | None:
         """The value of one record, or ``None``.
 
-        *authorized* is the class-level ``read_policy`` check (``class -> bool``)
-        the caller owns; it runs before any location is asked.
+        The class's ``read_policy`` is always applied, for the caller's audience
+        (see ``open_store(caller_audience=...)``), then any *authorized* check
+        (``class -> bool``) the caller adds; both run before any location is asked.
         """
         facade = self._facade
         if not isinstance(record_id, str) or not isinstance(sensitivity_class, str):
@@ -433,13 +446,18 @@ class VaultSpace:
             sensitivity_class
         ):
             return None
+        caller = facade._caller()
+        # The class's own ``read_policy`` runs first, before any location is asked or
+        # audited (the legacy read's order), and is not optional: *authorized* can only
+        # narrow it further.
+        if not facade._class_read_allowed(caller, sensitivity_class):
+            return None
         if authorized is not None and not authorized(sensitivity_class):
             return None
         targets = self.locations(sensitivity_class)
         if not targets or targets[0] not in facade._locations:
             return None
         location = targets[0]
-        caller = facade._caller()
         try:
             facade._gate(caller, "read", [location])
         except AccessDenied:
@@ -490,9 +508,11 @@ class StorageFacade:
         require_caller: bool | None,
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
+        caller_audience: CallerAudience | None = None,
     ) -> None:
         self._config = config
         self._classifier = classifier
+        self._caller_audience = caller_audience
         self._rules = _screen.rules_configured(config)
         self._screening = RawScreening(config, knowledge_root, cache_dir=cache_dir)
         self._knowledge_root = knowledge_root
@@ -554,6 +574,25 @@ class StorageFacade:
                 "(a refusal once athenaeum#3225 lands)"
             )
         return RequestContext.system("unattributed")
+
+    def _class_read_allowed(self, caller: RequestContext, sensitivity_class: str) -> bool:
+        """Whether *caller* may read values of *sensitivity_class* by its ``read_policy``.
+
+        The same decision the legacy read makes
+        (:func:`athenaeum.sensitivity_routing.class_read_authorized`). The install's
+        owner (``system:cli`` / ``hook`` / ``scheduled``) is trusted for every class;
+        any other caller holds the audience ``caller_audience`` gives it, which is
+        none by default, so it reads only an ``access: open`` class. Fails closed.
+        """
+        audience: set[str] | None
+        if self._caller_audience is not None:
+            audience = self._caller_audience(caller)
+        elif caller.transport == "system" and caller.system_name in _OWNER_SYSTEM_CALLERS:
+            audience = None
+        else:
+            audience = set()
+        routing = importlib.import_module("athenaeum.sensitivity_routing")
+        return bool(routing.class_read_authorized(sensitivity_class, self._config, audience))
 
     def _sensitive(self, location: str) -> bool:
         return self._locations[location].adapter.sensitive
@@ -714,6 +753,7 @@ class StorageFacade:
         if job is not None:
             self._gate(caller, "put", list(job.vault_locations))
             data = job.apply(self._store_vault_record).encode("utf-8")
+        data = self._screen_ledger(caller, ref.namespace, ref.name, data)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
         written = {
@@ -755,6 +795,33 @@ class StorageFacade:
             source=ref.name.split("/", 1)[0] if namespace == "raw" and "/" in ref.name else None,
             fields=fields,
         )
+
+    def _screen_ledger(
+        self, caller: RequestContext, namespace: str, name: str, data: bytes
+    ) -> bytes:
+        """Screen the rows written to a ledger (a no-op for any other namespace).
+
+        The fields the ledger declares as free text are screened; a private value in any
+        other field refuses the write (:func:`athenaeum.storage.screen.screen_ledger`).
+        """
+        if namespace != "ledgers" or self._classifier is None:
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ScreeningError(
+                f"ledgers:{name} is not UTF-8 text, so it cannot be screened"
+            ) from exc
+        return _screen.screen_ledger(
+            text,
+            name=name,
+            config=self._config,
+            classifier=self._classifier,
+            adapters={n: loc.adapter for n, loc in self._locations.items()},
+            locations=frozenset(self._locations),
+            authorize=lambda vaults: self._gate(caller, "put", list(vaults)),
+            store=self._store_vault_record,
+        ).encode("utf-8")
 
     def _store_vault_record(
         self,
@@ -961,12 +1028,20 @@ class StorageFacade:
             self._gate(caller, "append", locs)
             self._append_screened(caller, ref, data, targets)
             return
+        if ref.namespace == "raw" and (self._classifier is not None or self._rules):
+            # The same for a raw file, which must also stay listed: the whole file is
+            # screened, so it is adopted by the append (athenaeum#3457).
+            self._gate(caller, "append", locs)
+            self._append_raw_screened(caller, ref, data, targets)
+            return
         job = self._screen_job(ref, data, locs)
         self._gate(caller, "append", locs)
         if job is not None:
             # An appended chunk is screened like a put: records first, then the bytes.
             self._gate(caller, "put", list(job.vault_locations))
             data = job.apply(self._store_vault_record).encode("utf-8")
+        # Each ledger append is whole rows, so the chunk is screened row by row.
+        data = self._screen_ledger(caller, ref.namespace, ref.name, data)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
         for location, key in targets:
@@ -985,6 +1060,61 @@ class StorageFacade:
                 self._gate(caller, "put", list(job.vault_locations))
                 whole = job.apply(self._store_vault_record).encode("utf-8")
             backend.put(key, whole, expect=None if meta is None else meta.version)
+
+    def _append_raw_screened(
+        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+    ) -> None:
+        """Append to a raw file by screening the whole resulting file and swapping it in.
+
+        A value can be split across two appends, so the chunk alone is never the unit.
+        The file is read with its version, the whole screened (vault records first), only
+        the bytes the screen or the append added are stamped (all of them when the file
+        was dropped by an outside program and is being adopted by this write), and the
+        result replaces it by compare-and-swap. The file is then recorded as screened, so
+        it stays in ``raw.list`` and is not held back from history. A dropped file that
+        adoption would refuse (too large, not text, needs processing) refuses the append
+        and stays held.
+        """
+        for location, key in targets:
+            backend = self._locations[location].backend
+            meta = backend.stat(key)
+            current = b"" if meta is None else backend.read(key)
+            home = location == DEFAULT_ADAPTER_NAME
+            adopting = (
+                meta is not None
+                and home
+                and self._screening.active
+                and self._screening.is_unadopted(key.name, current)
+            )
+            if adopting:
+                self._require_adoptable(key.name, current)
+            whole = current + data
+            job = self._screen_job(ref, whole, [location])
+            screened = whole
+            if job is not None:
+                self._gate(caller, "put", list(job.vault_locations))
+                screened = job.apply(self._store_vault_record).encode("utf-8")
+            kept = 0 if adopting else len(os.path.commonprefix([current, screened]))
+            out = screened[:kept] + self._stamper.stamp(caller, ref, screened[kept:])
+            backend.put(key, out, expect=None if meta is None else meta.version)
+            if home:
+                self._mark_adopted(Ref("raw", key.name, None, location), [location], out)
+
+    def _require_adoptable(self, name: str, data: bytes) -> None:
+        """Raise :class:`ScreeningError` for a raw file adoption would leave unadopted."""
+        from athenaeum.models import parse_frontmatter
+
+        screening = self._screening
+        if screening.max_bytes and len(data) > screening.max_bytes:
+            raise ScreeningError(f"raw:{name} is over the size limit; it stays unadopted")
+        try:
+            meta = parse_frontmatter(data.decode("utf-8"))[0]
+        except UnicodeDecodeError as exc:
+            raise ScreeningError(f"raw:{name} is not UTF-8 text; it stays unadopted") from exc
+        if _screen.needs_processing(meta, screening.whole):
+            raise ScreeningError(
+                f"raw:{name} cannot be screened without being processed; it stays unadopted"
+            )
 
     def delete(self, ref: Ref, *, expect: str | object = ANY, field: str | None = None) -> bool:
         plan = self._plan("delete", ref, field)
@@ -1037,7 +1167,7 @@ class StorageFacade:
         src_key, dst_key = a[0][1], b[0][1]
         text_ns = _SCREENED_NAMESPACES - {"raw"}  # pages, queue, quarantine: one screen
         crossing = src_key.namespace != dst_key.namespace
-        if crossing and dst_key.namespace in _SCREENED_NAMESPACES and not (
+        if crossing and dst_key.namespace in _SCREENED_NAMESPACES | {"ledgers"} and not (
             src_key.namespace in text_ns and dst_key.namespace in text_ns
         ):
             # A rename into a screened namespace from one that is not screened the same
@@ -1336,6 +1466,7 @@ class StorageFacade:
         if job is not None:
             self._gate(caller, "put", list(job.vault_locations))
             data = job.apply(self._store_vault_record).encode("utf-8")
+        data = self._screen_ledger(caller, key.namespace, key.name, data)
         if key.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
         return data
