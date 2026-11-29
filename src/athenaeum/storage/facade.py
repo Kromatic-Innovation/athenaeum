@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +39,9 @@ from athenaeum.request_context import (
     current_caller,
 )
 from athenaeum.storage import backend as _backend
+from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
+from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
     AccessDenied,
     Authorizer,
@@ -121,6 +123,7 @@ class RecallEngine(Protocol):
 
 
 _Hits = list[Any]
+_Names = list[str]
 
 
 @dataclass(frozen=True)
@@ -180,7 +183,9 @@ def _build_location(
             ),
         )
     else:
-        built = FilesBackend(root, layout, sensitive=adapter.sensitive)
+        # Only the default location keeps the journal (leases and transaction journals).
+        files_layout = _lease.with_journal(layout) if name == DEFAULT_ADAPTER_NAME else layout
+        built = FilesBackend(root, files_layout, sensitive=adapter.sensitive)
     return _Location(name, adapter, built, os.fspath(root), layout)
 
 
@@ -589,6 +594,110 @@ class StorageFacade:
     def register_cache_invalidator(self, fn: Callable[[Ref], None]) -> None:
         """Call *fn(ref)* after every :meth:`erase`."""
         self._invalidators.append(fn)
+
+    # -- leases, transactions and the sweep ---------------------------------------------
+
+    def _journal_home(self) -> _Location:
+        return self._locations[DEFAULT_ADAPTER_NAME]
+
+    def _reachable(self, caller: RequestContext, location: str) -> Backend | None:
+        """The backend of *location* when the caller may write it, else ``None``."""
+        if location not in self._locations:
+            return None
+        try:
+            self._gate(caller, "put", [location])
+        except AccessDenied:
+            return None
+        return self._locations[location].backend
+
+    def lease(
+        self,
+        name: str,
+        *,
+        ttl: float = _lease.DEFAULT_TTL_SECONDS,
+        clock: Callable[[], float] | None = None,
+    ) -> _lease.LeaseHandle:
+        """Take (or, in this process, join) the lease *name*; a context manager.
+
+        Taking a lease writes its object, so the authorizer is asked for a ``put`` on
+        the default location. A fresh acquisition first replays the transaction
+        journals whose owner no longer holds its lease. The lease is held by the
+        process, so a ``RunLock`` on the same root and this call are one hold.
+        """
+        caller = self._caller()
+        self._gate(caller, "put", [DEFAULT_ADAPTER_NAME])
+        home = self._journal_home()
+        scope = (
+            _lease.scope_for_root(home.root)
+            if home.root is not None
+            else f"memory:{id(home.backend)}"
+        )
+
+        def recover(handle: _lease.LeaseHandle) -> None:
+            _txn.recover(home.backend, lambda loc: self._reachable(caller, loc), handle)
+
+        extra: dict[str, Any] = {} if clock is None else {"clock": clock}
+        return _lease.acquire(
+            home.backend, name, scope=scope, ttl=ttl, recover=recover, **extra
+        )
+
+    def transaction(
+        self,
+        lease: _lease.LeaseHandle | None = None,
+        *,
+        on_step: _txn.StepHook | None = None,
+    ) -> _txn.Transaction:
+        """Stage compare-and-swap steps across locations; ``commit`` journals and applies them.
+
+        Every step is checked with the authorizer (``put`` or ``delete`` on its
+        location) before any backend is touched. Without *lease* the commit takes
+        the ``run`` lease for its length.
+        """
+        caller = self._caller()
+
+        def gate(op: str, location: str) -> None:
+            self._gate(caller, op, [location])
+
+        return _txn.Transaction(
+            home=DEFAULT_ADAPTER_NAME,
+            backends={name: loc.backend for name, loc in self._locations.items()},
+            acquire_lease=lambda: self.lease("run"),
+            lease=lease,
+            gate=gate,
+            on_step=on_step,
+        )
+
+    def sweep_vault(
+        self,
+        location: str,
+        referenced: Collection[str],
+        *,
+        lease: _lease.LeaseHandle | None = None,
+        grace: float = _txn.GRACE_SECONDS,
+        now: float | None = None,
+    ) -> _Names:
+        """Delete vault versions of *location* no page references, past the grace period.
+
+        Needs the ``run`` lease (taken here when *lease* is not given). *referenced*
+        is every vault name a page stores.
+        """
+        caller = self._caller()
+        self._gate(caller, "delete", [location])
+        own = lease is None
+        held = lease if lease is not None else self.lease("run")
+        try:
+            return _txn.sweep(
+                self._locations[location].backend,
+                location,
+                held,
+                referenced=referenced,
+                home=self._journal_home().backend,
+                grace=grace,
+                now=now,
+            )
+        finally:
+            if own:
+                held.release()
 
     # -- history and sync -----------------------------------------------------------
 

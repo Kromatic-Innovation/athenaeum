@@ -352,6 +352,12 @@ def test_a_history_wrapper_checks_the_live_caller_not_the_one_at_attribute_acces
     assert authz.asked[-1][0].principal == "second"
 
 
+def _commit_one_step(store: Any) -> None:
+    txn = store.transaction()
+    txn.put("wiki-markdown-embedded", Key("pages", "a.md"), b"x", expect=None)
+    txn.commit()
+
+
 def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     """Every public attribute is gated (a deny-all authorizer reaches no backend) or listed."""
     no_data = {
@@ -385,6 +391,9 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "recall",
         "history",
         "sync",
+        "lease",
+        "transaction",
+        "sweep_vault",
     }
     store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
     public = {n for n in dir(store) if not n.startswith("_")}
@@ -405,6 +414,9 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.pages.read_many(["s.md"], page_type="secret"),
         lambda: store.history("vault").head(),
         lambda: store.sync("vault").fetch(),
+        lambda: store.lease("run"),
+        lambda: store.sweep_vault("vault", []),
+        lambda: _commit_one_step(store),
     ]
     for attempt in attempts:
         with pytest.raises((AccessDenied, facade_mod.CapabilityError)):

@@ -1,0 +1,353 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Leases: fences, re-entry through RunLock and sync_lease, the facade (athenaeum#3238).
+
+The two-process cases are deterministic: a child takes the hold, prints a line when it
+has it, and lets go when its stdin closes (or is killed); the parent waits for the line.
+"""
+
+from __future__ import annotations
+
+import signal
+import subprocess
+import sys
+import textwrap
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from athenaeum.runlock import LockHeld, RunLock
+from athenaeum.storage import backend as b
+from athenaeum.storage import lease as lease_mod
+from athenaeum.storage.authz import AccessDenied
+from athenaeum.storage.backend import Key, LeaseHeldError, LeaseLostError
+from athenaeum.storage.backends.memory import MemoryBackend
+from athenaeum.storage.facade import open_store
+from athenaeum.sync_lease import (
+    LEASE_HELD,
+    LEASE_TAKEN,
+    acquire_repo_lease,
+    release_all_leases,
+    release_repo_lease,
+)
+from tests.storage.facade_support import (  # noqa: F401
+    RecordingAuthorizer,
+    _store_locations,
+    facade,
+)
+from tests.storage.txn_support import (  # noqa: F401
+    HOME,
+    KINDS,
+    Env,
+    FakeClock,
+    SimulatedCrash,
+    _clean_lease_table,
+    assert_complete,
+    crash_at,
+    make_env,
+    seed,
+    stage,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_sync_leases_left() -> Iterator[None]:
+    yield
+    release_all_leases()
+
+
+@pytest.fixture(params=KINDS)
+def env(request: pytest.FixtureRequest, tmp_path: Path) -> Env:
+    return make_env(request.param, tmp_path)
+
+
+# -- fences ----------------------------------------------------------------------------
+
+
+def test_the_memory_backend_declares_fenced_writes_and_refuses_a_stale_fence() -> None:
+    backend = MemoryBackend()
+    assert backend.capabilities.lease and backend.capabilities.fenced_writes
+    key, target = Key("journal", "lease/run"), Key("pages", "p.md")
+    old = b.acquire_lease(backend, key, "alice", 10, now=100.0)
+    b.fenced_put(backend, old, target, b"alice-1", now=101.0)
+    new = b.acquire_lease(backend, key, "bob", 10, now=200.0)
+    assert new.fence == old.fence + 1
+    with pytest.raises(LeaseLostError):
+        b.fenced_put(backend, old, target, b"alice-2", now=201.0)
+    assert backend.read(target) == b"alice-1"
+    b.fenced_put(backend, new, target, b"bob-1", now=201.0)
+    assert backend.read(target) == b"bob-1"
+
+
+def test_a_handle_refuses_a_stale_fence_on_every_backend(env: Env) -> None:
+    stale = env.take(holder="proc-A", scope="A")
+    env.clock.t += 120
+    fresh = env.take(holder="proc-B", scope="B")
+    with pytest.raises(LeaseLostError):
+        stale.fenced_put(env.home, Key("pages", "x.md"), b"x", expect=None)
+    assert "x.md" not in env.pages()
+    fresh.fenced_put(env.home, Key("pages", "x.md"), b"x", expect=None)
+    assert env.pages() == {"x.md": b"x"}
+    with pytest.raises(LeaseLostError):
+        stale.renew()
+
+
+def test_the_fence_never_goes_back_after_a_release(env: Env) -> None:
+    fences = []
+    for _ in range(3):
+        handle = env.take()
+        fences.append(handle.fence)
+        handle.release()
+    assert fences == sorted(set(fences)) and len(fences) == 3
+    other = env.take(holder="someone-else", scope="elsewhere")
+    assert other.fence > fences[-1]
+
+
+def test_a_lease_is_held_until_it_runs_out_or_is_released(env: Env) -> None:
+    env.take(holder="proc-A", scope="A", ttl=60)
+    with pytest.raises(LeaseHeldError):
+        env.take(holder="proc-B", scope="B")
+    env.clock.t += 61
+    assert env.take(holder="proc-B", scope="B").holder == "proc-B"
+
+
+def test_a_lease_asked_twice_in_one_process_is_one_hold(env: Env) -> None:
+    outer = env.take()
+    inner = env.take()
+    assert inner.fence == outer.fence
+    inner.release()
+    assert lease_mod.peek(env.scope, "run") == "lease"  # still held by the outer one
+    outer.release()
+    assert lease_mod.peek(env.scope, "run") is None
+
+
+# -- the facade -------------------------------------------------------------------------
+
+
+def test_the_facade_lease_and_the_authorizer(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    with store.lease("run") as handle:
+        assert handle.fence == 1
+        record = tmp_path / "knowledge" / ".athenaeum" / "journal" / "lease" / "run"
+        assert record.is_file()
+        with store.lease("run") as again:
+            assert again.fence == 1
+    denied = facade(tmp_path / "denied", authorizer=RecordingAuthorizer(deny_all=True))
+    with pytest.raises(AccessDenied):
+        denied.lease("run")
+    assert not (tmp_path / "denied" / "knowledge" / ".athenaeum").exists()
+
+
+def test_a_git_location_keeps_its_lease_inside_the_git_directory(tmp_path: Path) -> None:
+    repo = tmp_path / "knowledge"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    store = open_store({"storage": {"history": "git"}}, repo, cache_dir=tmp_path / "cache")
+    with store.lease("run"):
+        assert (repo / ".git" / "athenaeum" / "journal" / "lease" / "run").is_file()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    assert status.stdout == ""
+
+
+def test_a_facade_lease_acquisition_recovers_a_crashed_transaction(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    home = "wiki-markdown-embedded"
+    with store.lease("run") as handle:
+        t = store.transaction(handle, on_step=crash_at("step:0"))
+        t.put(home, Key("pages", "a.md"), b"a", expect=None)
+        t.put(home, Key("pages", "b.md"), b"b", expect=None)
+        with pytest.raises(SimulatedCrash):
+            t.commit()
+        assert [x.meta.key.name for x in store.list("pages")] == ["a.md"]
+    with store.lease("run"):
+        assert sorted(x.meta.key.name for x in store.list("pages")) == ["a.md", "b.md"]
+
+
+def test_a_transaction_asks_the_authorizer_before_any_backend(tmp_path: Path) -> None:
+    authz = RecordingAuthorizer(deny={("put", "wiki-markdown-embedded")})
+    store = facade(tmp_path, authorizer=authz)
+    t = store.transaction(None)
+    t.put("wiki-markdown-embedded", Key("pages", "a.md"), b"a", expect=None)
+    with pytest.raises(AccessDenied):
+        t.commit()
+    assert ("put", "wiki-markdown-embedded") in [(op, loc) for _, op, loc in authz.asked]
+    assert not (tmp_path / "knowledge" / "wiki" / "a.md").exists()
+    assert not (tmp_path / "knowledge" / ".athenaeum").exists()
+
+
+# -- RunLock and the run lease ------------------------------------------------------------
+
+
+def test_a_runlock_inside_a_run_lease_is_re_entrant(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with store.lease("run"):
+        lock = RunLock(root)
+        lock.acquire()  # no LockHeld: the same process already holds the run lease
+        assert lock.acquired
+        lock.release()
+        assert lease_mod.peek(lease_mod.scope_for_root(root), "run") == "lease"
+    assert lease_mod.peek(lease_mod.scope_for_root(root), "run") is None
+    with RunLock(root):  # and nothing is left held
+        pass
+
+
+def test_a_run_lease_inside_a_runlock_is_re_entrant(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with RunLock(root):
+        with store.lease("run") as handle:
+            assert handle.fence >= 1
+            with pytest.raises(LockHeld):
+                RunLock(root).acquire()  # still excludes another RunLock
+        with pytest.raises(LockHeld):
+            RunLock(root).acquire()
+    with RunLock(root):
+        pass
+
+
+def test_the_runlock_shares_the_fence_with_the_run_lease(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with RunLock(root):
+        with store.lease("run") as inside:
+            first = inside.fence
+    with store.lease("run") as plain:
+        assert plain.fence == first + 1
+    with RunLock(root):
+        with store.lease("run") as inside:
+            assert inside.fence == first + 2
+
+
+_RUNLOCK_CHILD = textwrap.dedent(
+    """
+    import sys
+    from athenaeum.runlock import RunLock
+    RunLock(sys.argv[1]).acquire()
+    print("held", flush=True)
+    sys.stdin.read()
+    """
+)
+_LEASE_CHILD = textwrap.dedent(
+    """
+    import sys
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage.facade import open_store
+    store = open_store({"storage": {"history": "none"}}, sys.argv[1], cache_dir=sys.argv[2])
+    with acting_as(Caller.system("cli")):
+        store.lease("run")
+        print("held", flush=True)
+        sys.stdin.read()
+    """
+)
+
+
+@contextmanager
+def child_holding(script: str, *args: str) -> Iterator[subprocess.Popen[str]]:
+    child = subprocess.Popen(
+        [sys.executable, "-c", script, *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "held"
+        yield child
+    finally:
+        if child.poll() is None:
+            assert child.stdin is not None
+            child.stdin.close()
+            child.wait(timeout=30)
+
+
+def test_a_run_lease_is_refused_while_another_process_holds_the_runlock(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with child_holding(_RUNLOCK_CHILD, str(root)):
+        with pytest.raises(LeaseHeldError):
+            store.lease("run")
+    with store.lease("run"):  # the child let go
+        pass
+
+
+def test_a_runlock_is_refused_while_another_process_holds_a_run_lease(tmp_path: Path) -> None:
+    facade(tmp_path)  # creates the root
+    root = tmp_path / "knowledge"
+    with child_holding(_LEASE_CHILD, str(root), str(tmp_path / "cache")):
+        with pytest.raises(LockHeld):
+            RunLock(root).acquire()
+    with RunLock(root):
+        pass
+
+
+def test_a_killed_runlock_holder_never_blocks_its_successor(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    root = tmp_path / "knowledge"
+    with child_holding(_RUNLOCK_CHILD, str(root)) as child:
+        child.send_signal(signal.SIGKILL)
+        child.wait(timeout=30)
+    # The kernel dropped the flock; the record is still unexpired and guarded.
+    lock = RunLock(root)
+    lock.acquire()  # takes the record over: no wait for the TTL
+    lock.release()
+    with store.lease("run") as handle:
+        assert handle.fence >= 3
+
+
+# -- sync_lease ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    path = tmp_path / "knowledge"
+    path.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+    return path
+
+
+def _git_store(repo: Path, tmp_path: Path):  # type: ignore[no-untyped-def]
+    return open_store({"storage": {"history": "git"}}, repo, cache_dir=tmp_path / "cache")
+
+
+def test_a_sync_lease_and_the_facade_sync_lease_are_one_hold(repo: Path, tmp_path: Path) -> None:
+    store = _git_store(repo, tmp_path)
+    assert acquire_repo_lease(repo)[0] == LEASE_TAKEN
+    with store.lease("sync"):  # joins the hold this process already has
+        pass
+    assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") == "sync"
+    release_repo_lease(repo)
+    assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") is None
+    with store.lease("sync"):
+        assert acquire_repo_lease(repo)[0] == LEASE_TAKEN  # joined, no second kernel lock
+    release_repo_lease(repo)
+    assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") is None
+    assert acquire_repo_lease(repo)[0] == LEASE_TAKEN  # free again
+    release_repo_lease(repo)
+
+
+_SYNC_CHILD = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from athenaeum.sync_lease import acquire_repo_lease
+    acquire_repo_lease(Path(sys.argv[1]))
+    print("held", flush=True)
+    sys.stdin.read()
+    """
+)
+
+
+def test_a_facade_sync_lease_is_refused_while_another_process_holds_the_repo_lease(
+    repo: Path, tmp_path: Path
+) -> None:
+    store = _git_store(repo, tmp_path)
+    with child_holding(_SYNC_CHILD, str(repo)):
+        with pytest.raises(LeaseHeldError):
+            store.lease("sync")
+        assert acquire_repo_lease(repo)[0] == LEASE_HELD
+    with store.lease("sync"):
+        pass

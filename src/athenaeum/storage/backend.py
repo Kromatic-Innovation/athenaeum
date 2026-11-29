@@ -66,6 +66,10 @@ __all__ = [
     "check_delete_expect",
     "check_limit",
     "check_put_expect",
+    "emulate_acquire_lease",
+    "emulate_fenced_put",
+    "emulate_release_lease",
+    "emulate_renew_lease",
     "fenced_put",
     "list_all",
     "logical_name",
@@ -543,6 +547,17 @@ def acquire_lease(
     """
     if _has(backend, "lease"):
         return backend.acquire_lease(key, holder, ttl_seconds, now=now)  # type: ignore[attr-defined]
+    return emulate_acquire_lease(backend, key, holder, ttl_seconds, now=now)
+
+
+def emulate_acquire_lease(
+    backend: Backend, key: Key, holder: str, ttl_seconds: float, *, now: float | None = None
+) -> Lease:
+    """:func:`acquire_lease` over the required methods only.
+
+    A backend that declares ``lease`` calls this under its own lock, so the
+    read-then-write below is atomic there.
+    """
     when = now_epoch() if now is None else now
     for _ in range(16):
         found = _read_lease(backend, key)
@@ -593,6 +608,13 @@ def renew_lease(
     """
     if _has(backend, "lease"):
         return backend.renew_lease(lease, ttl_seconds, now=now)  # type: ignore[attr-defined]
+    return emulate_renew_lease(backend, lease, ttl_seconds, now=now)
+
+
+def emulate_renew_lease(
+    backend: Backend, lease: Lease, ttl_seconds: float, *, now: float | None = None
+) -> Lease:
+    """:func:`renew_lease` over the required methods only."""
     when = now_epoch() if now is None else now
     version = _check_lease(backend, lease, when)
     try:
@@ -607,20 +629,30 @@ def renew_lease(
 
 
 def release_lease(backend: Backend, lease: Lease) -> bool:
-    """Give the lease up. ``False`` when it is not (or no longer) this holder's."""
+    """Give the lease up. ``False`` when it is not (or no longer) this holder's.
+
+    The lease object is kept, expired, rather than deleted: its fence survives, so
+    the next holder's fence is higher than this one's and stays monotonic.
+    """
     if _has(backend, "lease"):
         return bool(backend.release_lease(lease))  # type: ignore[attr-defined]
+    return emulate_release_lease(backend, lease)
+
+
+def emulate_release_lease(backend: Backend, lease: Lease) -> bool:
+    """:func:`release_lease` over the required methods only."""
     found = _read_lease(backend, lease.key)
     if found is None:
         return False
     version, record = found
-    holder, fence, _ = _lease_fields(record)
-    if holder != lease.holder or fence != lease.fence:
+    holder, fence, expires = _lease_fields(record)
+    if holder != lease.holder or fence != lease.fence or expires == 0.0:
         return False
     try:
-        return backend.delete(lease.key, expect=version)
+        backend.put(lease.key, _lease_body(holder, fence, 0.0), expect=version)
     except ConflictError:
         return False
+    return True
 
 
 def fenced_put(
@@ -642,6 +674,19 @@ def fenced_put(
     """
     if _has(backend, "fenced_writes"):
         return backend.put_fenced(lease, key, data, expect=expect, now=now)  # type: ignore[attr-defined]
+    return emulate_fenced_put(backend, lease, key, data, expect=expect, now=now)
+
+
+def emulate_fenced_put(
+    backend: Backend,
+    lease: Lease,
+    key: Key,
+    data: bytes,
+    *,
+    expect: str | None | object = ANY,
+    now: float | None = None,
+) -> str:
+    """:func:`fenced_put` as check-then-write; atomic only under the caller's own lock."""
     _check_lease(backend, lease, now_epoch() if now is None else now)
     return backend.put(key, data, expect=expect)
 
