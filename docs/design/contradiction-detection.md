@@ -85,7 +85,7 @@ partial-order authority treatment and rate limits, evidence-artifact fold
 proposals, the `compatible` TTL re-check, sibling-scope widening probes) are
 **built and tested**, behind the single master switch
 `librarian.comparator_enabled` (default `false`) — see
-[`docs/reference/configuration.md`](../reference/configuration.md#five-verdict-comparator-athenaeum715--off-by-default).
+[`docs/reference/configuration.md`](../reference/configuration.md#resolve_comparator_enabled).
 
 **Both split paths athenaeum#715 set out to remove are now gone from the live
 pipeline** — not partially, as earlier revisions of this section said:
@@ -436,7 +436,7 @@ yaml key, and code default for this pipeline (`models.classify`,
 `models.resolve`, `contradiction.cross_scope_mode`, `cluster_size_cap`,
 `similarity_threshold`, `resolve_max_per_run`,
 `ATHENAEUM_PQ_SNOOZE_HOURS`, and the auto-apply lane) — lives in
-[`docs/reference/configuration.md`](../reference/configuration.md#contradiction-detection-and-resolver).
+[`docs/reference/configuration.md`](../reference/configuration.md#models).
 
 Notes:
 

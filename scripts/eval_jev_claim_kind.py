@@ -631,7 +631,7 @@ def _build_anthropic_backend(config: dict[str, Any] | None) -> ClassifyBackend:
     """
     from athenaeum.provider import build_llm_client
 
-    client = build_llm_client(config, knob="classify")
+    client = build_llm_client(config, aspect="compile", knob="classify")
     if client is None:
         raise RuntimeError(
             "build_llm_client(knob='classify') returned None -- no "

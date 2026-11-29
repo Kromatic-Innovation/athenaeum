@@ -2040,6 +2040,86 @@ def ceiling_tripped(
     return None
 
 
+def per_day_limit_reached(
+    *,
+    provider: str,
+    config: dict[str, Any] | None = None,
+    ledger_path: Path | None = None,
+    cache_dir: Path | None = None,
+    wiki_root: Path | None = None,
+    now: datetime | None = None,
+) -> str | None:
+    """Return a reason when today's spend ALREADY meets a per-day limit, else None.
+
+    The per-day half of :func:`ceiling_tripped` evaluated with no spend of this
+    run's own, and silent: it logs nothing, because ``athenaeum ingest
+    --if-triggered`` asks it on every scheduled tick, before taking the run
+    lock, and a tick that cannot do any work must not warn each time
+    (athenaeum#3406). Nothing a run does can lower the figure before the
+    accounting day rolls, so a ``reason`` means no run started now can compile
+    a file. Same inputs, same limits and the same comparison as the per-day
+    branches of :func:`ceiling_tripped`, so the two agree on when a limit has
+    been reached; ``tests/test_3406_triggered_ingest_spend_limit.py`` holds
+    them to it.
+    """
+    from athenaeum.config import (
+        resolve_spend_max_pct_per_day,
+        resolve_spend_max_tokens_per_day,
+        resolve_spend_weekly_token_limit,
+        spend_usd_per_day_limit,
+    )
+
+    target = ledger_path or resolve_ledger_path(config, cache_dir=cache_dir)
+    if ledger_provider(provider) == PROVIDER_CLAUDE_CLI:
+        day_cap = resolve_spend_max_tokens_per_day(config)
+        weekly_limit = resolve_spend_weekly_token_limit(config)
+        max_pct = resolve_spend_max_pct_per_day(config)
+        if day_cap is None and (weekly_limit is None or max_pct is None):
+            return None
+        prior = spend_today(target, config=config, now=now)["subscription_tokens"]
+        if day_cap is not None and prior >= day_cap:
+            return (
+                f"per-day subscription token ceiling reached "
+                f"({int(prior):,}/{day_cap:,} tokens today)"
+            )
+        if weekly_limit is not None and max_pct is not None:
+            effective_day_cap = weekly_limit / 7 * (max_pct / 100)
+            if prior >= effective_day_cap:
+                return (
+                    f"per-day subscription percent-of-weekly ceiling reached "
+                    f"({int(prior):,}/{effective_day_cap:,.0f} tokens today, "
+                    f"{max_pct:g}% of weekly limit {weekly_limit:,} tokens)"
+                )
+        return None
+
+    day_limit = spend_usd_per_day_limit(config)
+    day_cap_usd = day_limit.value
+    if day_cap_usd is None:
+        return None
+    outstanding_usd = 0.0
+    if wiki_root is not None:
+        try:
+            outstanding_usd = outstanding_reservation_usd(
+                wiki_root, cache_dir=cache_dir
+            )
+        except Exception as exc:  # noqa: BLE001 — never break the caller it informs
+            log.debug(
+                "outstanding batch reservations unreadable (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+    day_total = spend_today(target, config=config, now=now)["api_usd"] + outstanding_usd
+    if day_total < day_cap_usd:
+        return None
+    return (
+        f"per-day API dollar ceiling reached "
+        f"(${day_total:.2f}/${day_cap_usd:.2f} today)"
+        + _default_limit_hint(
+            day_limit, "max_usd_per_day", "ATHENAEUM_SPEND_MAX_USD_PER_DAY"
+        )
+    )
+
+
 def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
     """Suffix for a dollar-limit trip message (issue athenaeum#3372).
 

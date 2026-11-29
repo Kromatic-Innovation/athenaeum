@@ -203,7 +203,7 @@ def _tier_reach_check(tier: str, config: dict | None) -> dict[str, object]:
             "detail": preflight_error,
         }
     try:
-        client = build_llm_client(config, knob=knob)
+        client = build_llm_client(config, aspect="compile", knob=knob)
         error = None
     except Exception as exc:  # noqa: BLE001 - a probe must never crash the summary
         client, error = None, f"{type(exc).__name__}: {exc}"

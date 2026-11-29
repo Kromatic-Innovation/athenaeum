@@ -308,7 +308,7 @@ class TestBuildLLMClient:
     def test_api_without_key_returns_none(self, monkeypatch):
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        assert build_llm_client(None) is None
+        assert build_llm_client(None, aspect="compile") is None
 
     def test_api_with_key_builds_sdk_client(self, monkeypatch):
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
@@ -321,7 +321,7 @@ class TestBuildLLMClient:
         import anthropic
 
         monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
-        client = build_llm_client(None, api_key="k-123", max_retries=3)
+        client = build_llm_client(None, aspect="compile", api_key="k-123", max_retries=3)
         assert isinstance(client, FakeAnthropic)
         assert captured == {"api_key": "k-123", "max_retries": 3}
 
@@ -336,12 +336,12 @@ class TestBuildLLMClient:
         import anthropic
 
         monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
-        build_llm_client(None, api_key="k")
+        build_llm_client(None, aspect="compile", api_key="k")
         assert "max_retries" not in captured
 
     def test_claude_cli_returns_adapter(self, monkeypatch):
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
-        client = build_llm_client(None)
+        client = build_llm_client(None, aspect="compile")
         assert isinstance(client, ClaudeCliClient)
         # No SDK client, no ``.messages.batches`` (batch mode is API-only).
         assert not hasattr(client.messages, "batches")
@@ -353,14 +353,14 @@ class TestBuildLLMClient:
         config = {
             "llm": {"provider": "api", "providers": {"write": "claude-cli"}}
         }
-        client = build_llm_client(config, knob="write")
+        client = build_llm_client(config, aspect="compile", knob="write")
         assert isinstance(client, ClaudeCliClient)
 
     def test_knob_with_no_override_matches_pre_786_global_call(self, monkeypatch):
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
-        assert isinstance(build_llm_client(config, knob="write"), ClaudeCliClient)
-        assert isinstance(build_llm_client(config), ClaudeCliClient)
+        assert isinstance(build_llm_client(config, aspect="compile", knob="write"), ClaudeCliClient)
+        assert isinstance(build_llm_client(config, aspect="compile"), ClaudeCliClient)
 
 
 # ---------------------------------------------------------------------------
@@ -374,8 +374,8 @@ class TestLLMClientCache:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
         cache = LLMClientCache()
-        classify_client = build_llm_client(config, knob="classify", cache=cache)
-        write_client = build_llm_client(config, knob="write", cache=cache)
+        classify_client = build_llm_client(config, aspect="compile", knob="classify", cache=cache)
+        write_client = build_llm_client(config, aspect="compile", knob="write", cache=cache)
         assert classify_client is write_client
 
     def test_two_knobs_different_providers_get_different_clients(self, monkeypatch):
@@ -385,9 +385,9 @@ class TestLLMClientCache:
         }
         cache = LLMClientCache()
         classify_client = build_llm_client(
-            config, knob="classify", api_key="k-1", cache=cache
+            config, aspect="compile", knob="classify", api_key="k-1", cache=cache
         )
-        write_client = build_llm_client(config, knob="write", cache=cache)
+        write_client = build_llm_client(config, aspect="compile", knob="write", cache=cache)
         assert isinstance(write_client, ClaudeCliClient)
         assert not isinstance(classify_client, ClaudeCliClient)
         assert classify_client is not write_client
@@ -396,8 +396,8 @@ class TestLLMClientCache:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
         cache = LLMClientCache()
-        first = build_llm_client(config, knob="topic", cache=cache)
-        second = build_llm_client(config, knob="topic", cache=cache)
+        first = build_llm_client(config, aspect="compile", knob="topic", cache=cache)
+        second = build_llm_client(config, aspect="compile", knob="topic", cache=cache)
         assert first is second
 
     def test_does_not_leak_across_differing_timeout(self, monkeypatch):
@@ -406,9 +406,9 @@ class TestLLMClientCache:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
         cache = LLMClientCache()
-        default_timeout = build_llm_client(config, knob="write", cache=cache)
+        default_timeout = build_llm_client(config, aspect="compile", knob="write", cache=cache)
         short_timeout = build_llm_client(
-            config, knob="topic", timeout=3.0, cache=cache
+            config, aspect="compile", knob="topic", timeout=3.0, cache=cache
         )
         assert default_timeout is not short_timeout
         assert short_timeout.timeout == 3.0
@@ -431,10 +431,16 @@ class TestLLMClientCache:
         config = {"llm": {"provider": "api"}}
         cache = LLMClientCache()
         librarian_client = build_llm_client(
-            config, knob="write", api_key="k", max_retries=3, cache=cache
+            config, aspect="compile", knob="write", api_key="k", max_retries=3, cache=cache
         )
         topic_client = build_llm_client(
-            config, knob="topic", api_key="k", max_retries=0, timeout=3.0, cache=cache
+            config,
+            aspect="compile",
+            knob="topic",
+            api_key="k",
+            max_retries=0,
+            timeout=3.0,
+            cache=cache,
         )
         assert librarian_client is not topic_client
         assert len(captured_kwargs) == 2
@@ -446,16 +452,16 @@ class TestLLMClientCache:
         # fresh client per call, exactly as before this issue.
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
-        first = build_llm_client(config)
-        second = build_llm_client(config)
+        first = build_llm_client(config, aspect="compile")
+        second = build_llm_client(config, aspect="compile")
         assert first is not second
 
     def test_get_or_build_method_equivalent_to_module_function(self, monkeypatch):
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         config = {"llm": {"provider": "claude-cli"}}
         cache = LLMClientCache()
-        via_method = cache.get_or_build(config, knob="write")
-        via_function = build_llm_client(config, knob="write", cache=cache)
+        via_method = cache.get_or_build(config, aspect="compile", knob="write")
+        via_function = build_llm_client(config, aspect="compile", knob="write", cache=cache)
         assert via_method is via_function
 
 
@@ -990,7 +996,7 @@ class TestLLMBackendContract:
 
     def test_build_llm_client_claude_cli_satisfies_contract(self, monkeypatch):
         monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "claude-cli")
-        client = build_llm_client(None)
+        client = build_llm_client(None, aspect="compile")
         assert isinstance(client, LLMBackend)
 
     def test_cli_response_shapes_satisfy_the_declared_protocols(self):

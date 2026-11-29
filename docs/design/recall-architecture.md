@@ -870,7 +870,7 @@ only. Off-corpus federation lives in the Python `recall` MCP tool
 explicitly, not the hook: `athenaeum.off_corpus.query_off_corpus` queries a
 second, independent index shard (its own FTS5 db + vector collection, under
 `<cache_dir>/off-corpus/`, never git-tracked — see
-[`docs/reference/configuration.md`](../reference/configuration.md#off-corpus-store-athenaeum984--off-by-default))
+[`docs/reference/configuration.md`](../reference/configuration.md#resolve_off_corpus_enabled))
 with the SAME `backend_name` the primary corpus query just used, and
 `athenaeum.off_corpus.merge_ranked_hits` sorts the two hit lists together by
 score before the existing render pipeline (Layer C authorization, the
@@ -895,7 +895,7 @@ deletes the content key and incrementally rebuilds both off-corpus index
 shards in the same call, so a call to this primitive followed by `recall`
 would observe the record gone from BOTH content and the federated result
 set — though nothing in the CLI or MCP tool surface calls this primitive
-today; see [`docs/design/security-posture.md`](security-posture.md#off-corpus-erasure-boundary-athenaeum984)
+today; see [`docs/design/security-posture.md`](security-posture.md#25-off-corpus-erasure-boundary-athenaeum984)
 for the full erasure-boundary account, including that it is not yet a
 user-facing operation.
 

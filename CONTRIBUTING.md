@@ -342,6 +342,14 @@ A reader comparing two published versions should look at the MINOR digit to
 ask "could this break me?". How to pin a version in production is in
 [Running athenaeum in production](docs/guides/stability.md#running-athenaeum-in-production).
 
+**A tag with no GitHub Release.** `release.yml` creates the Release for every new
+tag. If a `v*` tag ever lacks one (the early tags predate that job), maintainers
+run `python scripts/backfill_github_releases.py`. It prints a plan by default and
+creates nothing; `--apply` creates the missing Releases from the changelog
+(`CHANGELOG.md`, then `CHANGELOG-archive.md`, then the annotated tag message),
+never marks them Latest, and skips any tag that already has one, so a rerun
+changes nothing.
+
 ### Changelog rules
 
 `CHANGELOG.md` is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
