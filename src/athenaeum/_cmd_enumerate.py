@@ -146,7 +146,8 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
         dest="with_pii",
         action="store_true",
         help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and is removed in the next minor release.",
+        "prints a notice, and "
+        "will be removed in a future minor release.",
     )
     parser.add_argument(
         "--include-split",
