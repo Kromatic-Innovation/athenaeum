@@ -659,3 +659,23 @@ def test_a_forked_child_inherits_no_holds(tmp_path: Path) -> None:
     assert os.WEXITSTATUS(status) == 0
     assert handle.held and lease_mod._TABLE  # the parent still holds
     handle.release()
+
+
+def test_the_facade_refuses_a_transaction_under_any_lease_but_txn(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    with store.lease("run") as running:
+        with pytest.raises(ValueError, match="txn"):
+            store.transaction(running)
+
+
+def test_acquiring_another_lease_recovers_orphaned_journals_under_txn(tmp_path: Path) -> None:
+    store = facade(tmp_path)
+    home = "wiki-markdown-embedded"
+    with store.lease("txn") as handle:
+        t = store.transaction(handle, on_step=crash_at("step:0"))
+        t.put(home, Key("pages", "a.md"), b"a", expect=None)
+        t.put(home, Key("pages", "b.md"), b"b", expect=None)
+        with pytest.raises(SimulatedCrash):
+            t.commit()
+    with store.lease("run"):  # not txn: the hook takes txn itself, which replays the journal
+        assert sorted(x.meta.key.name for x in store.list("pages")) == ["a.md", "b.md"]

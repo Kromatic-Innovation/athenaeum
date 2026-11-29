@@ -185,6 +185,7 @@ class _Hold:
     guard: Any
     depth: int = 1
     lost: bool = False
+    last_renewed: float = field(default_factory=time.monotonic)
     joiners: dict[str, int] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
 
@@ -240,9 +241,18 @@ class LeaseHandle:
     def now(self) -> float:
         return self._hold.clock()
 
+    def verify(self) -> None:
+        """Raise :class:`LeaseLostError` unless this hold is still the live holder, now."""
+        hold = self._hold
+        if hold.lost:
+            raise LeaseLostError(f"lease {hold.name} was lost while held")
+        _b._check_lease(hold.backend, hold.lease, hold.clock())
+
     def renew(self, ttl_seconds: float | None = None) -> None:
         """Push the expiry out. Raises :class:`LeaseLostError` when it was taken over."""
         hold = self._hold
+        if hold.lost:
+            raise LeaseLostError(f"lease {hold.name} was lost while held")
         with _TABLE_LOCK:
             hold.lease = _b.renew_lease(
                 hold.backend, hold.lease, ttl_seconds or hold.ttl, now=hold.clock()
@@ -263,6 +273,8 @@ class LeaseHandle:
         write follows (a window the compare-and-swap *expect* still closes).
         """
         hold = self._hold
+        if hold.lost:
+            raise LeaseLostError(f"lease {hold.name} was lost while held")
         if backend is hold.backend:
             return _b.fenced_put(backend, hold.lease, key, data, expect=expect, now=self.now())
         _b._check_lease(hold.backend, hold.lease, self.now())
@@ -444,8 +456,13 @@ def _renew_loop(hold: _Hold) -> None:
             hold.lost = True
             log.warning("lease %s: LOST while held (taken over); no longer renewing", hold.name)
             return
-        except Exception as exc:  # noqa: BLE001 - try again next interval
+        except Exception as exc:  # noqa: BLE001 - try again next interval, until it ran out
             log.warning("lease %s: could not renew: %s", hold.name, type(exc).__name__)
+            if time.monotonic() - hold.last_renewed >= hold.ttl:
+                # No renewal succeeded for a whole TTL: another holder may have it now.
+                hold.lost = True
+                log.warning("lease %s: LOST (no renewal within its TTL)", hold.name)
+                return
 
 
 def _release_keeping_guard(handle: LeaseHandle) -> None:

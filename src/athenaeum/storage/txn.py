@@ -82,6 +82,7 @@ from athenaeum.storage.lease import (
 
 __all__ = [
     "GRACE_SECONDS",
+    "TXN_LEASE",
     "JOURNAL_PREFIX",
     "QUARANTINE_PREFIX",
     "Resolver",
@@ -103,6 +104,8 @@ log = logging.getLogger(__name__)
 
 #: A transaction ``<id>`` is the object ``journal:txn/<id>``.
 JOURNAL_PREFIX = "txn/"
+#: The lease every commit, recovery and sweep runs under.
+TXN_LEASE = "txn"
 #: A journal that cannot be replayed is moved to ``journal:quarantine/<id>``.
 QUARANTINE_PREFIX = "quarantine/"
 #: A vault version no page references is deleted once it is this old (seconds).
@@ -329,6 +332,10 @@ class Transaction:
         gate: Callable[[str, str], None] | None = None,
         on_step: StepHook | None = None,
     ) -> None:
+        if lease is not None and lease.name != TXN_LEASE:
+            raise ValueError(
+                f"a transaction commits under the {TXN_LEASE} lease, not {lease.name!r}"
+            )
         self._home = home
         self._backends = dict(backends)
         self._journal = journal
@@ -493,6 +500,8 @@ def recover(
     journal that cannot be read is reported and left. Each replayed journal is
     deleted once every step has been applied or skipped.
     """
+    if lease.name != TXN_LEASE:
+        raise ValueError(f"recovery runs only under the {TXN_LEASE} lease, not {lease.name!r}")
     with _WRITE_BARRIER:
         return _recover_locked(home, backends, lease, now, on_step, fenced)
 
@@ -671,15 +680,16 @@ def sweep(
     processes wait for it) and takes the process's write barrier, which the sweep holds
     throughout, so nothing re-references a version between the scan and its delete.
     """
-    if lease.name != "txn":
-        raise ValueError(f"sweep needs the txn lease, not {lease.name!r}")
+    if lease.name != TXN_LEASE:
+        raise ValueError(f"sweep needs the {TXN_LEASE} lease, not {lease.name!r}")
     with _WRITE_BARRIER:
         lease.renew()
         when = lease.now() if now is None else now
+        # Journals first: a commit that journals after this point needs the txn lease,
+        # which we hold; one journaled before it is read here and again before deleting.
+        pending = _pending_names(home, location)
         hashes = _references(page_sources, extract, (vault, namespace, prefix))
-        pending: set[str] = set()
-        if home is not None:
-            pending = {key.name for loc, key in pending_targets(home) if loc == location}
+        pending |= _pending_names(home, location)
         removed: list[str] = []
         for meta in _b.list_all(vault, namespace, prefix):
             name = meta.key.name
@@ -690,9 +700,16 @@ def sweep(
                 continue
             if when - current.modified.timestamp() < grace:
                 continue
+            lease.verify()  # still the holder, right now: else nothing more is deleted
             try:
                 if vault.delete(meta.key, expect=current.version):
                     removed.append(name)
             except ConflictError:
                 continue
         return removed
+
+
+def _pending_names(home: Backend | None, location: str) -> set[str]:
+    if home is None:
+        return set()
+    return {key.name for loc, key in pending_targets(home) if loc == location}

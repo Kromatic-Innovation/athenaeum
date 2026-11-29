@@ -51,7 +51,15 @@ from athenaeum.storage.authz import (
     SourceStamper,
     VaultReadCheck,
 )
-from athenaeum.storage.backend import ANY, Backend, Capabilities, Key, Meta, NotFoundError
+from athenaeum.storage.backend import (
+    ANY,
+    Backend,
+    Capabilities,
+    Key,
+    LeaseHeldError,
+    Meta,
+    NotFoundError,
+)
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
     SURFACE_LAYOUT,
@@ -699,6 +707,14 @@ class StorageFacade:
         )
 
         def recover(handle: _lease.LeaseHandle) -> None:
+            if handle.name != TXN_LEASE:
+                # Recovery runs only under the txn lease: take it (bounded wait), which
+                # replays orphaned journals as it is acquired, and let it go again.
+                try:
+                    self.lease(TXN_LEASE).release()
+                except LeaseHeldError:
+                    pass  # someone else holds txn and will recover
+                return
             _txn.recover(
                 journal,
                 lambda loc, op: self._reachable(caller, loc, op),

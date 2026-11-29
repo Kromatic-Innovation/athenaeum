@@ -233,26 +233,49 @@ def test_recovery_counts_a_step_that_already_wrote_its_bytes_as_done(env: Env) -
 
 
 def test_recovery_runs_only_for_journals_whose_owner_lease_is_not_held(env: Env) -> None:
-    versions = seed(env)
-    owner = env.take(holder="proc-A", scope="A")
-    t = env.transaction(owner, crash_at("journaled"))
-    stage(t, versions)
-    with pytest.raises(SimulatedCrash):
-        t.commit()
-    (journal,) = env.journals()
-    # Another process takes a different lease while A still holds "txn".
-    other = env.take("other", holder="proc-B", scope="B")
-    report = txn.recover(env.home, env.resolve, other)
-    assert report.held == (journal.removeprefix(txn.JOURNAL_PREFIX),)
-    assert report.replayed == ()
-    assert env.journals() == [journal]  # untouched
+    import base64
+    import json
+
+    owner = env.take("other", holder="proc-A", scope="A")  # a journal owned by another lease
+    doc = {
+        "id": "j",
+        "owner": {"lease": "other", "holder": owner.holder, "fence": owner.fence},
+        "steps": [
+            {
+                "kind": "put",
+                "location": HOME,
+                "namespace": "pages",
+                "name": "b.md",
+                "expect": None,
+                "data": base64.b64encode(b"b").decode(),
+                "phase": 1,
+            }
+        ],
+    }
+    env.home.put(Key("journal", "txn/j"), json.dumps(doc).encode(), expect=None)
+    taker = env.take("txn", holder="proc-B", scope="B")  # recovery runs on this acquisition
+    assert env.journals() == ["txn/j"]  # untouched: its owner still holds "other"
     assert "b.md" not in env.pages()
-    # A's lease runs out; B takes "txn" and now the journal is orphaned.
+    report = txn.recover(env.home, env.resolve, taker)
+    assert report.held == ("j",) and report.replayed == ()
+    # The owner's lease runs out; the next recovery replays it.
     env.clock.t += 120
-    taken = env.take("txn", holder="proc-B", scope="B")
-    assert_complete(env)
-    assert taken.fence == owner.fence + 1
-    taken.release()
+    taker.release()
+    env.take("txn", holder="proc-C", scope="C").release()
+    assert env.pages() == {"b.md": b"b"}
+    assert env.journals() == []
+
+
+def test_recovery_and_commits_refuse_a_lease_that_is_not_txn(env: Env) -> None:
+    other = env.take("other")
+    with pytest.raises(ValueError, match="txn"):
+        txn.recover(env.home, env.resolve, other)
+    with pytest.raises(ValueError, match="txn"):
+        env.transaction(other)
+    running = env.take("run", holder="a-run", scope="R")
+    with pytest.raises(ValueError, match="txn"):
+        env.transaction(running)  # a commit under the run lease is refused outright
+    running.release()
     other.release()
 
 
@@ -266,7 +289,7 @@ def test_a_journal_that_touches_an_unreachable_location_is_deferred_not_dropped(
     with pytest.raises(SimulatedCrash):
         t.commit()
     handle.release()
-    other = lease_mod.acquire(env.home, "other", scope=env.scope, clock=env.clock)
+    other = lease_mod.acquire(env.home, "txn", scope=env.scope, clock=env.clock, renew=False)
     home_only = txn.recover(env.home, lambda loc, op: env.home if loc == HOME else None, other)
     assert len(home_only.deferred) == 1
     assert len(env.journals()) == 1  # kept for a caller that can reach the vault
@@ -779,3 +802,101 @@ def test_doctor_lists_quarantined_journals(tmp_path: Path) -> None:
     result = doctor.check_quarantined_journals(root)
     assert result.status == "warn"
     assert "2 transaction journal(s)" in result.detail and "p1" in result.detail
+
+
+# -- the sweep re-checks pending journals and its own hold ------------------------------------
+
+
+def test_the_sweep_reads_pending_journals_again_before_it_deletes(env: Env) -> None:
+    import base64
+    import json
+
+    orphan = b"orphan"
+    key = vault_key("note", "s", orphan)
+    env.vault.put(key, orphan, expect=None)
+    handle = env.take()
+
+    def extract_then_journal(body: bytes) -> list[str]:
+        # A journal naming the orphan appears while the sweep is scanning pages.
+        doc = {
+            "id": "late",
+            "owner": {"lease": "txn", "holder": "lease:h:1:t", "fence": 1},
+            "steps": [
+                {
+                    "kind": "put",
+                    "location": VAULT,
+                    "namespace": "pages",
+                    "name": key.name,
+                    "expect": None,
+                    "data": base64.b64encode(orphan).decode(),
+                    "phase": 0,
+                }
+            ],
+        }
+        if not env.journals():
+            env.home.put(Key("journal", "txn/late"), json.dumps(doc).encode(), expect=None)
+        return extract_hash(body)
+
+    env.home.put(Key("pages", "p.md"), b"not a reference", expect=None)
+    removed = txn.sweep(
+        env.vault,
+        VAULT,
+        handle,
+        page_sources={HOME: env.home, VAULT: env.vault},
+        extract=extract_then_journal,
+        home=env.home,
+        now=time.time() + txn.GRACE_SECONDS + 10,
+    )
+    assert removed == []
+    assert key.name in env.vault_names()
+    handle.release()
+
+
+def test_a_sweep_whose_txn_hold_ran_out_deletes_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review probe: renewal fails with EIO, the TTL passes, another holder takes txn
+    and commits, and the sweep must abort rather than delete a now-referenced version."""
+    import threading
+
+    from athenaeum.storage import backend as b
+
+    home = MemoryBackend()
+    orphan = b"old"
+    key = vault_key("person", "u", orphan)
+    home.put(key, orphan, expect=None)
+    home.put(Key("pages", "p.md"), b"x", expect=None)
+    real_renew = b.renew_lease
+
+    def flaky_renew(backend, lease, ttl, now=None):  # type: ignore[no-untyped-def]
+        if threading.current_thread().name.startswith("athenaeum-lease"):
+            raise OSError(5, "EIO")
+        return real_renew(backend, lease, ttl, now=now)
+
+    monkeypatch.setattr(b, "renew_lease", flaky_renew)
+    mine = lease_mod.acquire(
+        home, "txn", scope="A", ttl=0.5, holder="lease:otherhost:1:a"
+    )  # its renewal thread fails every time
+    taken: list[lease_mod.LeaseHandle] = []
+
+    def slow_extract(body: bytes) -> list[str]:
+        time.sleep(1.2)  # the TTL passes while the sweep scans
+        if not taken:
+            taken.append(
+                lease_mod.acquire(home, "txn", scope="B", holder="lease:otherhost:9:o", renew=False)
+            )  # another process commits now: it may reference the old version
+        return []
+
+    with pytest.raises(LeaseLostError):
+        txn.sweep(
+            home,
+            "home",
+            mine,
+            page_sources={"home": home},
+            extract=slow_extract,
+            home=home,
+            now=time.time() + txn.GRACE_SECONDS + 10,
+        )
+    assert home.stat(key) is not None  # kept
+    assert mine.lost
+    taken[0].release()

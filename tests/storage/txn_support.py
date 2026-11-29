@@ -74,7 +74,7 @@ class Env:
             scope=scope or self.scope,
             ttl=ttl,
             clock=self.clock,
-            recover=recover,
+            recover=recover if name == txn.TXN_LEASE else None,
             holder=holder,
             renew=False,
         )
