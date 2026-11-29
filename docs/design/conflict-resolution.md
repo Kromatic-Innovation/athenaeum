@@ -813,12 +813,19 @@ receipt's `channel` to `"witnessed"` and stamps `witness_tag`/`witness_ref`/
 `chain-broken`, `transcript-origin-not-human`,
 `transcript-promptsource:<value>`, `sidechain`, `flag-off`,
 `witness-unavailable`). `witness-unavailable` means the `promptwitness`
-package could not be imported (athenaeum#3306); like `flag-off`, no check
-ran, so it is not a provenance incident.
+package could not be imported while attestation was on (athenaeum#3306).
 
 **Misses are incidents, not a tolerated rate (operator ruling 10).** Every
-miss other than `flag-off` is logged at WARNING naming the reason and the
-`witness_ref`/session only — never claim text, never a digest. A miss that
+miss other than `flag-off` is an incident. Every miss other than `flag-off`
+and `witness-unavailable` is logged at WARNING naming the reason and the
+`witness_ref`/session only — never claim text, never a digest;
+`witness-unavailable` is logged once per process instead of once per claim.
+The readout counts a `witness-unavailable` receipt as an incident whenever
+`promptwitness` imports in the process building it. Only while the package
+is still missing there does it report `witness_available: false` and leave
+those receipts out of the incident set, so `attest-readout` exits 0 on a host
+that lacks the package; once the install is repaired, the outage shows up as
+incidents. A miss that
 otherwise looks human-and-interactive (`transcript_origin == "human"` and
 the witness line's own recorded entrypoint is `"cli"`) is logged as a
 PROVENANCE INCIDENT, still exactly one log record.

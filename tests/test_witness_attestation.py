@@ -1455,6 +1455,72 @@ print(json.dumps({
         assert len(result["warnings"]) == 1
         assert "promptwitness is not installed" in result["warnings"][0]
 
+    def test_flag_on_receipt_run_and_corrections_never_witness(self, tmp_path: Path) -> None:
+        """The real callers, not just ``attest()``: a flag-on ``ReceiptRun``
+        attests through ``attest_user_stated_records`` and misses, and the
+        corrections decision-time path computes ``chain_intact=False``."""
+        src = Path(__file__).resolve().parents[1] / "src"
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        result = run_without_promptwitness(
+            f"""
+import json
+import athenaeum
+from athenaeum import corrections, trust_graph
+from athenaeum.transcript_receipts import ReceiptRun, attest_user_stated_records
+
+run = ReceiptRun({str(wiki)!r}, config={{"librarian": {{"witness_attestation_enabled": True}}}})
+record = {{
+    "type": "user",
+    "promptId": "p1",
+    "origin": {{"kind": "human"}},
+    "promptSource": "typed",
+    "message": {{"role": "user", "content": "the user said: the winning claim"}},
+}}
+outcome, _digest, _origin = attest_user_stated_records(
+    [record], origin_session_id="s1", claim="the winning claim", index=run.attestation_index
+)
+
+# Decision-time path: a receipt that WOULD outrank if its chain were intact.
+corrections._lookup_receipt_by_witness_ref = lambda wiki_root, ref: {{
+    "witness_strength_verified": "os-keystore",
+    "witness_anchor_source": "opentimestamps",
+}}
+seen = []
+_real = corrections.attestation_for
+def _spy(meta):
+    seen.append(None if meta is None else meta.get("chain_intact"))
+    return _real(meta)
+corrections.attestation_for = _spy
+claim = corrections._claim_attestation(
+    "user",
+    {{"source": "user", "witness_ref": "pw-0123456789abcdef:1"}},
+    wiki_root={str(wiki)!r},
+    config={{"librarian": {{"witness_attestation_enabled": True}}}},
+)
+
+print(json.dumps({{
+    "athenaeum_file": athenaeum.__file__,
+    "flag_on": run.witness_attestation_enabled,
+    "index_available": run.attestation_index.available,
+    "hit": outcome.hit,
+    "reason": outcome.miss_reason,
+    "tag": outcome.witness_tag,
+    "chain_intact_seen": seen,
+    "no_attestation": claim == trust_graph.NO_ATTESTATION,
+}}))
+""",
+            tmp_path,
+        )
+        assert Path(result["athenaeum_file"]).resolve().is_relative_to(src.resolve())
+        assert result["flag_on"] is True
+        assert result["index_available"] is False
+        assert result["hit"] is False
+        assert result["reason"] == "witness-unavailable"
+        assert result["tag"] is None
+        assert result["chain_intact_seen"] == [False]
+        assert result["no_attestation"] is True
+
     def test_unavailable_index_answers_unwitnessed_in_process(self) -> None:
         index = AttestationIndex.unavailable()
         outcome = attest(index, **_good_attest_kwargs())  # type: ignore[arg-type]

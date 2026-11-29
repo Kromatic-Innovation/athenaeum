@@ -30,7 +30,9 @@ run appears in either rendering.
    ``:``-suffixed value (``kind-not-human:<kind>``,
    ``channel-not-interactive:<ch>``, ``transcript-promptsource:<value>``)
    and an unbucketed breakdown would have unboundedly many keys;
-4. provenance incidents — every MISS other than ``flag-off``, each with its
+4. provenance incidents — every MISS other than ``flag-off`` (and other than
+   ``witness-unavailable`` while ``promptwitness`` itself cannot be imported
+   here, issue athenaeum#3306), each with its
    full reason, its session and its ``witness_ref``. A miss whose receipt
    carries ``transcript_origin == "human"`` and
    ``transcript_entrypoint == "cli"`` is flagged ``likely_false_negative``:
@@ -215,12 +217,18 @@ INCIDENT_CLASSES: tuple[str, ...] = (
 #: the DIRECTORY is resolved, never hardcoded.
 HOOK_ERROR_FILENAME = "witness_hook_errors.jsonl"
 
-#: The miss reasons that are explicitly NOT incidents: attestation was
-#: turned off (``flag-off``), or the ``promptwitness`` package was not
-#: installed (``witness-unavailable``, issue athenaeum#3306), so there was
-#: never a check to miss. The latter is reported once per process at load
-#: time and as ``witness_available`` on the summary instead.
-_NOT_AN_INCIDENT = frozenset({"flag-off", "witness-unavailable"})
+#: The miss reason that is explicitly NOT an incident: attestation was
+#: turned off, so there was never a check to miss.
+_NOT_AN_INCIDENT = "flag-off"
+
+#: The ``promptwitness`` package could not be imported while attestation was
+#: ON (issue athenaeum#3306). Like any other miss it is a provenance incident
+#: -- EXCEPT while the package is still missing in the process building this
+#: readout: then the readout reports ``witness_available=False`` instead and
+#: does not count these receipts as incidents, so ``attest-readout`` exits 0
+#: on a host that simply lacks the package. Once the install is repaired the
+#: receipts written during the outage surface as incidents.
+_WITNESS_UNAVAILABLE = "witness-unavailable"
 
 
 #: Prompt kinds the witness design deliberately NEVER attests, so a turn
@@ -473,9 +481,12 @@ def _current_receipts(
 
 
 def _receipt_side(
-    wiki_root: Path, since: str | None
+    wiki_root: Path, since: str | None, *, witness_available: bool = True
 ) -> tuple[int, int, dict[str, int], dict[str, int], list[Incident], int]:
     """Receipt-ledger half: totals, tag split, miss breakdown, incidents.
+
+    *witness_available* is whether ``promptwitness`` imports in THIS process;
+    see :data:`_WITNESS_UNAVAILABLE` for the one reason it changes.
 
     Counts the CURRENT receipt per memory, never every historical line —
     otherwise a miss that has since been resolved to a ``witnessed`` hit
@@ -517,7 +528,9 @@ def _receipt_side(
             )
             continue
         miss_counts[bucket] = miss_counts.get(bucket, 0) + 1
-        if bucket in _NOT_AN_INCIDENT:
+        if bucket == _NOT_AN_INCIDENT:
+            continue
+        if bucket == _WITNESS_UNAVAILABLE and not witness_available:
             continue
         incidents.append(
             Incident(
@@ -660,12 +673,12 @@ def build_readout(
     )
     resolved_cache = cache_dir if cache_dir is not None else resolve_cache_dir(None)
 
-    user_stated, witnessed, by_tag, miss_counts, incidents, superseded = _receipt_side(
-        wiki_root, since
-    )
     # Issue athenaeum#3306: without promptwitness there is no witness index
     # to read; report that instead of raising.
     witness_available = witness_attestation.promptwitness_available()
+    user_stated, witnessed, by_tag, miss_counts, incidents, superseded = _receipt_side(
+        wiki_root, since, witness_available=witness_available
+    )
     (
         unsigned,
         total,

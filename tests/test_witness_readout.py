@@ -353,15 +353,16 @@ class TestEveryMissReason:
         }
         assert sum(summary.miss_counts.values()) == 12
 
-        # Ten provenance-miss incidents: every reason except `flag-off` and
-        # `witness-unavailable` (neither is an incident, issue athenaeum#3306)
+        # Eleven provenance-miss incidents: every reason except `flag-off`
+        # (not an incident) and `witness-strength-mismatch` (its own class).
+        # `witness-unavailable` IS one here: promptwitness imports in this
+        # process (issue athenaeum#3306).
         # (not an incident) and `witness-strength-mismatch` (its own class).
         provenance = [i for i in summary.incidents if i.incident_class == INCIDENT_PROVENANCE_MISS]
-        assert len(provenance) == 10
+        assert len(provenance) == 11
         assert {i.reason for i in provenance} == set(EVERY_REASON) - {
             "flag-off",
             "witness-strength-mismatch:os-keystore",
-            "witness-unavailable",
         }
         assert "flag-off" not in {i.reason for i in summary.incidents}
 
@@ -386,10 +387,10 @@ class TestEveryMissReason:
         assert payload["miss_counts"] == {
             bucket: 1 for bucket in MISS_REASONS if bucket != INCIDENT_STRENGTH_MISMATCH
         }
-        # 11 total incidents: 10 provenance-miss + 1 strength-mismatch.
-        assert len(payload["incidents"]) == 11
+        # 12 total incidents: 11 provenance-miss + 1 strength-mismatch.
+        assert len(payload["incidents"]) == 12
         assert payload["incident_class_counts"] == {
-            INCIDENT_PROVENANCE_MISS: 10,
+            INCIDENT_PROVENANCE_MISS: 11,
             INCIDENT_STRENGTH_MISMATCH: 1,
         }
         assert payload["ok"] is False
@@ -397,9 +398,9 @@ class TestEveryMissReason:
         assert "user-stated:      13" in text
         assert "witnessed:        2" in text
         assert "misses:           12" in text
-        assert "incidents: 11" in text
+        assert "incidents: 12" in text
         for reason in EVERY_REASON:
-            if reason in ("flag-off", "witness-unavailable"):
+            if reason == "flag-off":
                 continue
             assert f"reason={reason}" in text
         # And every MISS bucket's own count line is present in the
@@ -421,13 +422,13 @@ class TestEveryMissReason:
         assert rc == INCIDENT_EXIT
         payload = json.loads(capsys.readouterr().out)
         assert payload["user_stated_total"] == 13
-        assert len(payload["incidents"]) == 11
+        assert len(payload["incidents"]) == 12
 
         rc = main(["receipts", "attest-readout", "--path", str(world["knowledge"])])
         assert rc == INCIDENT_EXIT
         text = capsys.readouterr().out
         assert "user-stated:      13" in text
-        assert "incidents: 11" in text
+        assert "incidents: 12" in text
 
 
 # ---------------------------------------------------------------------------
@@ -1302,19 +1303,56 @@ print(json.dumps({{
         # ImportError on access, never at module import.
         assert result["kinds_error"] == "ImportError"
 
-    def test_witness_unavailable_receipt_is_not_an_incident(
+    def test_witness_unavailable_receipt_is_not_an_incident_while_package_absent(
         self, world: dict[str, Path]
     ) -> None:
+        """A NON-empty ledger: a ``witness-unavailable`` receipt read while
+        the package is still missing does not fail the command (AC3)."""
+        from tests.test_witness_attestation import run_without_promptwitness
+
+        _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
+        result = run_without_promptwitness(
+            f"""
+import contextlib, io, json
+from athenaeum.cli import main
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    rc = main(["receipts", "attest-readout", "--path", {str(world["knowledge"])!r}, "--json"])
+print(json.dumps({{"rc": rc, "payload": json.loads(out.getvalue())}}))
+""",
+            world["knowledge"].parent,
+        )
+        assert result["rc"] == 0
+        payload = result["payload"]
+        assert payload["user_stated_total"] == 1
+        assert payload["miss_counts"] == {"witness-unavailable": 1}
+        assert payload["incidents"] == []
+        assert payload["witness_available"] is False
+        assert payload["ok"] is True
+
+    def test_witness_unavailable_receipt_is_an_incident_once_package_present(
+        self, world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """After the install is repaired, receipts written during the outage
+        are provenance incidents, so the outage does not disappear."""
+        from athenaeum._cmd_receipts import INCIDENT_EXIT
+        from athenaeum.cli import main
+
         _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
         summary = build_readout(
             world["wiki"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
-        assert summary.miss_counts == {"witness-unavailable": 1}
-        assert summary.incidents == ()
-        assert summary.ok
         assert summary.witness_available is True
-        assert summary.to_dict()["witness_available"] is True
+        assert summary.miss_counts == {"witness-unavailable": 1}
+        assert [(i.incident_class, i.reason) for i in summary.incidents] == [
+            (INCIDENT_PROVENANCE_MISS, "witness-unavailable")
+        ]
+        assert summary.ok is False
         assert "not installed" not in render_text(summary)
+        rc = main(["receipts", "attest-readout", "--path", str(world["knowledge"])])
+        capsys.readouterr()
+        assert rc == INCIDENT_EXIT
 
     def test_never_witnessed_kinds_still_importable(self) -> None:
         kinds = witness_readout.NEVER_WITNESSED_KINDS

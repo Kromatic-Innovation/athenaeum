@@ -70,7 +70,7 @@ worth keeping: a reason that stopped occurring is a finding.
 | `transcript-promptsource` | `<n>` |
 | `sidechain` | `<n>` |
 | `flag-off` (not an incident) | `<n>` |
-| `witness-unavailable` (not an incident) | `<n>` |
+| `witness-unavailable` (an incident unless `witness_available` is false) | `<n>` |
 
 ## Witness index
 
@@ -97,7 +97,9 @@ count; the per-incident detail below comes from the CLI verb.
 
 ### `provenance-miss`
 
-Every miss other than `flag-off`, one row each. `likely false negative` means
+Every miss other than `flag-off`, one row each. A `witness-unavailable` miss
+is left out only while the readout itself runs without `promptwitness`
+(`witness_available: false`). `likely false negative` means
 the receipt carried `transcript_origin: human` and
 `transcript_entrypoint: cli` — it looked human-and-interactive and still did
 not attest, which is the shape most worth a human's attention.
