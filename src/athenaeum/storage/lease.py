@@ -36,17 +36,37 @@ root is a repository, so the two agree on one record).
   which replays journals whose owner no longer holds its lease
   (:func:`athenaeum.storage.txn.recover`).
 
-A holder whose process died on this machine is taken over at once (its pid is gone);
-one on another machine, or one that merely stopped, is held until its record expires.
+* **Threads.** A hold belongs to the *process* (and the location, and the lease name),
+  never to a thread: ``store.lease("x")`` from two threads of one process joins one hold,
+  with one fence, one record and one renewal thread, and the real release happens when the
+  last of them lets go. A thread that joins while another thread's *recover* hook is still
+  running does not wait for it; what keeps it from overlapping the replay is the process
+  write barrier (:func:`athenaeum.storage.txn.write_barrier`), which recovery, every commit
+  and every sweep take, so a joined thread's commit starts after the replay ends. Code that
+  needs mutual exclusion *between threads* takes its own :class:`threading.Lock`; a lease
+  excludes other processes (and other kinds of holder), not other threads.
+* **Dead holders.** A holder whose process died on this machine is taken over at once; one
+  on another machine, in another container, or that merely stopped, is held until its record
+  expires. "On this machine" means the holder name carries this host's *identity*
+  (:func:`local_identity`: the boot id and, on Linux, the pid namespace) as well as its
+  hostname and pid. Two containers sharing a hostname (host networking) and a bind-mounted
+  root have different pid namespaces, so neither can take the other's live pid for a dead
+  one; a holder written without an identity (an older version, or a platform that cannot
+  name one) is never proven gone and is held until its record expires.
 
 Layering: the storage seam (tier 3).
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import os
+import re
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import uuid
@@ -74,10 +94,12 @@ __all__ = [
     "JOURNAL",
     "LEASE_PREFIX",
     "LeaseHandle",
+    "JournalTransitionRefused",
     "acquire",
     "backend_for_git_dir",
     "backend_for_root",
     "lease_key",
+    "local_identity",
     "owner_still_holds",
     "peek",
     "scope_for_root",
@@ -141,8 +163,122 @@ def backend_for_root(root: Path | str) -> Backend:
     path = Path(root)
     git = _git_dir_of(path)
     if git is not None:
+        _adopt_legacy_journal(path, git)
         return FilesBackend(git, {JOURNAL: NamespaceLayout(_GIT_JOURNAL_DIRECTORY)})
     return FilesBackend(path, {JOURNAL: NamespaceLayout(_FILES_JOURNAL_DIRECTORY)})
+
+
+class JournalTransitionRefused(_b.BackendError):
+    """The journal of a root that became a git repository cannot be carried over yet."""
+
+
+_ADOPT_LOCK = threading.Lock()
+
+
+def _move_without_clobbering(source: Path, dest: Path, staging: Path) -> None:
+    """Move *source* to *dest* unless *dest* exists (it then stays and *source* is dropped).
+
+    Copied to *staging* first and linked into place, so a reader listing the journal never
+    sees a half-written object, and two processes moving the same file cannot both win.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    temp = staging / f"{os.getpid()}-{uuid.uuid4().hex}"
+    try:
+        shutil.copy2(source, temp)
+        try:
+            os.link(temp, dest)
+        except FileExistsError:
+            pass
+    finally:
+        temp.unlink(missing_ok=True)
+    source.unlink(missing_ok=True)
+
+
+def _adopt_legacy_journal(root: Path, git: Path) -> None:
+    """Carry the journal of a root that gained a git repository into the git directory.
+
+    Before ``git init`` the journal (leases, transaction journals, quarantine, deferral
+    records, the erase epoch) lives in ``<root>/.athenaeum/journal``; afterwards every
+    reader looks in ``<git dir>/athenaeum/journal`` only. Left alone, pending journals are
+    stranded (never replayed) and the lease fence restarts at 1. On the first
+    :func:`backend_for_root` after the transition each object moves across, once:
+
+    * transaction, quarantine and deferral records and the erase epoch keep their place and
+      are never overwritten (an object already at the new location stays);
+    * each lease record moves with its fence, and the higher fence of the two wins, so a
+      fence never goes back;
+    * a lease still *held* in the old location (a process started before ``git init`` and
+      still running) is not moved: :class:`JournalTransitionRefused` says so, and nothing
+      moves until it is released or has expired.
+
+    A filesystem error while moving is logged and leaves the rest for the next call.
+    """
+    legacy = root / _FILES_JOURNAL_DIRECTORY
+    target = git / _GIT_JOURNAL_DIRECTORY
+    if not legacy.is_dir() or legacy.resolve() == target.resolve():
+        return
+    with _ADOPT_LOCK:
+        try:
+            files = sorted(p for p in legacy.rglob("*") if p.is_file())
+            if not files:
+                return
+            when = now_epoch()
+            held = [
+                f
+                for f in files
+                if f.relative_to(legacy).parts[0] == "lease" and _lease_file_expires(f) > when
+            ]
+            if held:
+                raise JournalTransitionRefused(
+                    f"{root} became a git repository while a lease ({held[0].name!r}) is "
+                    f"still held under {legacy}; stop the running athenaeum process or wait "
+                    "for the lease to expire, and its journal then moves to "
+                    f"{target} on the next run"
+                )
+            staging = git / "athenaeum" / "migrating"
+            for source in files:
+                rel = source.relative_to(legacy)
+                dest = target / rel
+                if rel.parts[0] == "lease" and dest.is_file():
+                    if _lease_file_fence(source) > _lease_file_fence(dest) and (
+                        _lease_file_expires(dest) <= when
+                    ):
+                        dest.unlink(missing_ok=True)  # the lower fence is not live: replace it
+                    else:
+                        source.unlink(missing_ok=True)
+                        continue
+                _move_without_clobbering(source, dest, staging)
+            for directory in sorted((d for d in legacy.rglob("*") if d.is_dir()), reverse=True):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            try:
+                legacy.rmdir()
+            except OSError:
+                pass
+        except OSError as exc:
+            log.warning("journal transition for %s incomplete: %s", root, type(exc).__name__)
+
+
+def _lease_file_fields(path: Path) -> tuple[int, float]:
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return 0, 0.0
+    if not isinstance(record, dict):
+        return 0, 0.0
+    _, fence, expires = _b._lease_fields(record)
+    return fence, expires
+
+
+def _lease_file_fence(path: Path) -> int:
+    return _lease_file_fields(path)[0]
+
+
+def _lease_file_expires(path: Path) -> float:
+    return _lease_file_fields(path)[1]
 
 
 def backend_for_git_dir(git_dir: Path | str) -> Backend:
@@ -150,14 +286,57 @@ def backend_for_git_dir(git_dir: Path | str) -> Backend:
     return FilesBackend(Path(git_dir), {JOURNAL: NamespaceLayout(_GIT_JOURNAL_DIRECTORY)})
 
 
-def _holder_is_dead(holder: str) -> bool:
-    """Whether *holder* names a process on this machine that no longer exists.
+@functools.lru_cache(maxsize=1)
+def local_identity() -> str | None:
+    """A name for this host *and* pid namespace, or ``None`` when none can be read.
 
-    A holder written by this module reads ``<kind>:<host>:<pid>:<token>``. Only a
-    process on this host can be proven gone; anything else counts as alive until its
-    record runs out.
+    The boot id (``/proc/sys/kernel/random/boot_id`` on Linux, ``kern.bootsessionuuid`` or
+    ``kern.boottime`` from ``sysctl`` on macOS) tells two machines, and two boots of one
+    machine, apart even when their hostnames and pids coincide; on Linux the pid namespace
+    inode (``/proc/self/ns/pid``) additionally tells two containers of one kernel apart. A pid
+    proves nothing across any of those boundaries.
     """
-    parts = holder.split(":")
+    boot = None
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        for name in ("kern.bootsessionuuid", "kern.boottime"):
+            try:
+                out = subprocess.run(
+                    ["sysctl", "-n", name],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=True,
+                ).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if out:
+                boot = out
+                break
+    if not boot:
+        return None
+    namespace = ""
+    try:
+        namespace = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        pass
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", f"{boot}.{namespace}".strip("."))
+
+
+def _holder_is_dead(holder: str) -> bool:
+    """Whether *holder* names a process on this host and pid namespace that no longer exists.
+
+    A holder written by this module reads ``<kind>:<host>:<pid>:<token>@<identity>``
+    (:func:`local_identity`). Only a process whose identity equals ours, on our hostname, can
+    be proven gone; anything else (another machine, another container, a holder written
+    without an identity) counts as alive until its record runs out.
+    """
+    base, at, identity = holder.rpartition("@")
+    mine = local_identity()
+    if not at or mine is None or identity != mine:
+        return False
+    parts = base.split(":")
     if len(parts) < 4 or parts[-3] != socket.gethostname() or not parts[-2].isdigit():
         return False
     try:
@@ -170,7 +349,9 @@ def _holder_is_dead(holder: str) -> bool:
 
 
 def _holder_id(prefix: str) -> str:
-    return f"{prefix}:{socket.gethostname()}:{os.getpid()}:{_PROCESS_TOKEN}"
+    base = f"{prefix}:{socket.gethostname()}:{os.getpid()}:{_PROCESS_TOKEN}"
+    identity = local_identity()
+    return base if identity is None else f"{base}@{identity}"
 
 
 @dataclass

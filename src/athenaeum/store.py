@@ -702,9 +702,12 @@ class FileLease:
     reaching into a private attribute.
     """
 
-    def __init__(self, lockfile: Path, *, force: bool = False) -> None:
+    def __init__(
+        self, lockfile: Path, *, force: bool = False, defer_metadata: bool = False
+    ) -> None:
         self._lockfile = lockfile
         self._force = force
+        self._defer_metadata = defer_metadata
         self._fd: int | None = None
         self._acquired_at: str | None = None
 
@@ -737,10 +740,22 @@ class FileLease:
         fd = lease_open_fd(self._lockfile)
         if lease_try_flock(fd) and lease_holds_current_inode(fd, self._lockfile):
             self._fd = fd
-            self._acquired_at = lease_write_metadata(fd)
+            if not self._defer_metadata:
+                self._acquired_at = lease_write_metadata(fd)
             return True
         os.close(fd)
         return False
+
+    def publish_metadata(self) -> None:
+        """Write this holder's diagnostics (``defer_metadata`` callers, once they own the lock).
+
+        A caller that needs more than the kernel lock to hold (``RunLock`` also takes the
+        shared run record) defers this until it has everything, so a waiter that then finds
+        the record held never overwrites the metadata :class:`LockHeld` reports. A no-op once
+        written or when not held.
+        """
+        if self._fd is not None and self._acquired_at is None:
+            self._acquired_at = lease_write_metadata(self._fd)
 
     def heartbeat(self) -> None:
         """Refresh the lockfile's ``heartbeat`` line. No-op when not held."""

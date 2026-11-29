@@ -46,6 +46,18 @@ location refuses for good (a namespace it no longer maps), is moved to
 :func:`sweep`. One that fails for a transient reason (``OSError``, any other backend
 error) stays in place and is deferred to the next acquisition.
 
+**``LeaseLostError`` mid-commit means "outcome unknown", never "rolled back".** The
+journal is written before the first step, so a holder whose ``txn`` hold is taken over after
+that raises :class:`LeaseLostError` from :meth:`Transaction.commit`, writes nothing more, and
+leaves its journal in place: the next ``txn`` holder rolls it *forward* (steps already applied
+count as done, steps whose object changed since are skipped). A caller that sees the error
+must re-read to learn what was applied and must not assume the transaction did not happen. A
+loss detected before the journal exists (the lease is already stale at the start) writes
+nothing and nothing is replayed. Losing the hold only at the very end, when every step has
+run, is not an error: the commit has succeeded, the final journal delete is skipped, and
+recovery counts the whole journal as already applied. For the same reason a failed journal
+delete after a successful commit is logged, not raised.
+
 **Fencing.** Every put of every step, on every location, goes through
 :meth:`LeaseHandle.fenced_put` (atomic where the backend holds the lease object and
 declares ``fenced_writes``, check-then-write elsewhere), and every delete is preceded by
@@ -522,7 +534,11 @@ class Transaction:
         Raises :class:`TransactionConflict` before writing anything when a page's
         expected version is already stale, and after the last step when a step lost a
         race (the others stay applied; the vault versions a lost page write created
-        are for :func:`sweep`).
+        are for :func:`sweep`). Raises :class:`LeaseLostError` when the ``txn`` hold was
+        taken over: the outcome is then unknown, not rolled back (see the module
+        docstring), and the next holder's recovery rolls the journal forward. Once every
+        step has run the commit has succeeded: a journal that then cannot be deleted is
+        left for recovery and never raised.
         """
         if self._done:
             raise RuntimeError("transaction already committed")
@@ -563,16 +579,44 @@ class Transaction:
         home = self._backends[self._home]
         journal = self._journal or home
         txn_id = uuid.uuid4().hex
-        lease.fenced_put(journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None)
+        journal_version = lease.fenced_put(
+            journal, _journal_key(txn_id), _encode(txn_id, lease, steps), expect=None
+        )
         if self._on_step is not None:
             self._on_step("journaled")
         outcomes = _run(steps, lambda loc, op: self._backends.get(loc), lease, self._on_step)
         assert outcomes is not None
-        journal.delete(_journal_key(txn_id))
+        _drop_journal(journal, lease, txn_id, journal_version)
         skipped = [s.label() for s, o in zip(steps, outcomes, strict=True) if o == SKIPPED]
         if skipped:
             raise TransactionConflict(skipped, applied=len(outcomes) - len(skipped))
         return Result(outcomes)
+
+
+def _drop_journal(journal: Backend, lease: LeaseHandle, txn_id: str, version: str) -> None:
+    """Delete the journal of a commit whose every step ran, never raising for it.
+
+    The commit has succeeded by now: a journal that cannot be dropped (the hold ran out,
+    the object changed or is gone, the backend failed) is logged and left for recovery,
+    which counts every one of its steps as already applied and then deletes it. The
+    delete is a compare-and-swap on the version this commit wrote, so it cannot remove a
+    journal rewritten by an erase (:func:`scrub_journals`) or already replayed by a
+    successor.
+    """
+    key = _journal_key(txn_id)
+    try:
+        lease.verify()
+        journal.delete(key, expect=version)
+    except LeaseLostError:
+        log.warning("transaction %s: hold lost before its journal was dropped", txn_id)
+    except ConflictError:
+        pass  # rewritten or already replayed and deleted by someone else: nothing is ours to drop
+    except (_b.BackendError, OSError) as exc:
+        log.warning(
+            "transaction %s committed but its journal was left for recovery: %s",
+            txn_id,
+            type(exc).__name__,
+        )
 
 
 # ---------------------------------------------------------------------------
