@@ -830,6 +830,50 @@ def _failure_reason(exc: subprocess.CalledProcessError) -> str:
     return f"{command} failed" + (f": {detail}" if detail else "")
 
 
+def _git_runner(repo: Path) -> Callable[..., None]:
+    git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+
+    def run(*argv: str) -> None:
+        subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+
+    return run
+
+
+def _seed_commit(repo: Path, message: str, *, allow_empty: bool) -> bool:
+    """Stage everything in *repo* and make the first commit; ``True`` when the identity
+    fallback was needed. Raises :class:`subprocess.CalledProcessError` /
+    :class:`FileNotFoundError` for the caller to translate."""
+    run = _git_runner(repo)
+    commit = ["commit", "-q", *(["--allow-empty"] if allow_empty else []), "-m"]
+    run("add", ".")
+    try:
+        run(*commit, message)
+    except subprocess.CalledProcessError as exc:
+        if not _is_identity_error(exc):
+            raise
+        for key, value in zip(("user.name", "user.email"), _FALLBACK_IDENTITY):
+            run("config", "--local", key, value)
+        try:
+            run(*commit, message)
+        except subprocess.CalledProcessError as retry:
+            retry.identity_fallback_tried = True  # type: ignore[attr-defined]
+            raise
+        return True
+    return False
+
+
+def _unavailable(exc: Exception, *, remove: Path | None) -> HistoryUnavailable:
+    if remove is not None:
+        shutil.rmtree(remove, ignore_errors=True)
+    if isinstance(exc, FileNotFoundError):
+        return HistoryUnavailable(GIT_MISSING_MESSAGE)
+    assert isinstance(exc, subprocess.CalledProcessError)
+    return HistoryUnavailable(
+        _failure_reason(exc),
+        identity_fallback_tried=getattr(exc, "identity_fallback_tried", False),
+    )
+
+
 def _create_repository(
     repo: Path, seed_message: str | None, *, allow_empty: bool = False
 ) -> InitResult:
@@ -840,32 +884,13 @@ def _create_repository(
     commit land on a tree with nothing in it (a fresh root). On any failure the
     ``.git`` this call made is removed and :class:`HistoryUnavailable` is raised.
     """
-    git = ["git", "-c", f"core.hooksPath={os.devnull}"]
-
-    def run(*argv: str) -> None:
-        subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
-
-    commit = ["commit", "-q", *(["--allow-empty"] if allow_empty else []), "-m"]
     fallback = False
     try:
-        run("init", "-q")
+        _git_runner(repo)("init", "-q")
         if seed_message is not None:
-            run("add", ".")
-            try:
-                run(*commit, seed_message)
-            except subprocess.CalledProcessError as exc:
-                if not _is_identity_error(exc):
-                    raise
-                for key, value in zip(("user.name", "user.email"), _FALLBACK_IDENTITY):
-                    run("config", "--local", key, value)
-                fallback = True
-                run(*commit, seed_message)
-    except FileNotFoundError as exc:
-        shutil.rmtree(repo / ".git", ignore_errors=True)
-        raise HistoryUnavailable(GIT_MISSING_MESSAGE) from exc
-    except subprocess.CalledProcessError as exc:
-        shutil.rmtree(repo / ".git", ignore_errors=True)
-        raise HistoryUnavailable(_failure_reason(exc), identity_fallback_tried=fallback) from exc
+            fallback = _seed_commit(repo, seed_message, allow_empty=allow_empty)
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        raise _unavailable(exc, remove=repo / ".git") from exc
     return InitResult(created=True, identity_fallback=fallback)
 
 
@@ -926,6 +951,38 @@ class GitHistory:
         if _has_repository(self._backend.root):
             return InitResult(created=False)
         return _create_repository(self._repo, seed_message)
+
+    def seed(self, message: str) -> InitResult | None:
+        """Make the first commit of everything in the tree, only when HEAD has no commit.
+
+        ``None`` (nothing touched) when the repository already has a commit. The
+        repository is not removed on failure: whether to remove it is the opener's
+        call (:meth:`discard_created_repository`). An empty tree gets an empty commit.
+        The commit runs with hooks off and falls back to a repo-local identity, as
+        :meth:`initialize` does; the result's ``created`` is ``True`` and
+        ``identity_fallback`` says whether the fallback was used. A failure raises
+        :class:`HistoryUnavailable`.
+        """
+        if self.head() is not None:
+            return None
+        try:
+            fallback = _seed_commit(self._repo, message, allow_empty=True)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise _unavailable(exc, remove=None) from exc
+        return InitResult(created=True, identity_fallback=fallback)
+
+    def discard_created_repository(self) -> bool:
+        """Remove the ``.git`` this backend's :meth:`GitBackend.open` created; else do nothing.
+
+        The rollback of an init: ``True`` only when ``open(initialize=True)`` made the
+        repository (``init_result`` is set and ``created``). A repository that was
+        there before is never removed. Nothing but ``.git`` is touched.
+        """
+        result = self._backend.init_result
+        if result is None or not result.created:
+            return False
+        shutil.rmtree(self._repo / ".git", ignore_errors=True)
+        return True
 
     def snapshot(self, label: str, exclude: Collection[str] = ()) -> RestorePoint | None:
         """Commit every change except *exclude*; ``None`` when there is nothing to commit."""

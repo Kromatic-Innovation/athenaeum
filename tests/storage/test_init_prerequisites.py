@@ -432,3 +432,113 @@ def test_the_default_mode_stays_0600_for_other_writers(tmp_path: Path) -> None:
 def test_namespace_modes_refuses_an_unknown_namespace(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown namespaces"):
         open_store(None, tmp_path / "kb", create=True, namespace_modes={"nope": 0o666})
+
+
+# -- seed() and the rollback ownership rule ------------------------------------------------
+
+
+def _identity(tmp_path: Path) -> None:
+    git(tmp_path, "config", "--global", "user.name", "T")
+    git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
+
+
+def test_seed_commits_the_scaffold_written_after_an_unseeded_open(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    _identity(tmp_path)
+    root = tmp_path / "kb"
+    with acting_as(Caller.system("cli")):
+        store = open_store(None, root, create=True, create_surfaces=False)
+        store.put(Ref("pages", "a.md"), b"x")
+        store.ensure_dir(Ref("raw", "sessions"))
+        result = store.history("wiki-markdown-embedded").seed("Initialize knowledge directory")
+    assert result == InitResult(created=True, identity_fallback=False)
+    assert _log(root) == ["Initialize knowledge directory"]  # one commit, scaffold included
+    assert "wiki/a.md" in git(root, "ls-files").splitlines()
+
+
+def test_seed_does_nothing_when_head_already_has_a_commit(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    _identity(tmp_path)
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    backend = GitBackend.open(kb, initialize=True, seed_message="first")
+    (kb / "later.md").write_text("x")
+    assert backend.history.seed("second") is None
+    assert _log(kb) == ["first"]
+    assert git(kb, "status", "--porcelain") == "?? later.md"
+
+
+def test_seed_without_an_identity_uses_the_fallback(tmp_path: Path, clean_git_env: Path) -> None:
+    git(tmp_path, "config", "--global", "user.useConfigOnly", "true")
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    backend = GitBackend.open(kb, initialize=True)
+    assert backend.history.seed("seed") == InitResult(created=True, identity_fallback=True)
+
+
+def test_a_failed_seed_raises_and_keeps_the_repository_for_the_opener_to_roll_back(
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    backend = GitBackend.open(kb, initialize=True)
+    _fail_git(tmp_path, monkeypatch, "add")
+    with pytest.raises(HistoryUnavailable) as raised:
+        backend.history.seed("seed")
+    assert raised.value.reason.startswith("git add . failed")
+    assert (kb / ".git").exists()
+    assert backend.history.discard_created_repository() is True
+    assert not (kb / ".git").exists()
+
+
+def test_rollback_removes_a_repository_this_open_created(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "keep.txt").write_text("mine")
+    backend = GitBackend.open(kb, initialize=True)
+    assert backend.init_result is not None
+    assert backend.history.discard_created_repository() is True
+    assert not (kb / ".git").exists()
+    assert (kb / "keep.txt").read_text() == "mine"
+
+
+def test_rollback_never_removes_a_repository_that_was_already_there(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    git(kb, "init", "-q")
+    (kb / ".git" / "marker").write_text("keep")
+    backend = GitBackend.open(kb, initialize=True)
+    assert backend.init_result is None
+    assert backend.history.discard_created_repository() is False
+    assert (kb / ".git" / "marker").read_text() == "keep"
+    plain = GitBackend.open(kb)
+    assert plain.history.discard_created_repository() is False
+    assert (kb / ".git").exists()
+
+
+def test_the_facade_gates_seed_and_rollback(tmp_path: Path, clean_git_env: Path) -> None:
+    _identity(tmp_path)
+    root = tmp_path / "kb"
+    allow = RecordingAuthorizer()
+    with acting_as(Caller.system("cli")):
+        store = open_store(None, root, create=True, create_surfaces=False, authorizer=allow)
+        store.history("wiki-markdown-embedded").seed("s")
+        store.history("wiki-markdown-embedded").discard_created_repository()
+    assert [op for _, op, _ in allow.asked] == ["history.commit", "history.commit"]
+    assert not (root / ".git").exists()
+
+    deny = RecordingAuthorizer(deny_all=True)
+    root2 = tmp_path / "kb2"
+    with acting_as(Caller.system("cli")):
+        store2 = open_store(None, root2, create=True, create_surfaces=False)
+    store2._authorizer = deny
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(AccessDenied):
+            store2.history("wiki-markdown-embedded").discard_created_repository()
+    assert (root2 / ".git").exists()

@@ -1804,7 +1804,17 @@ class _HistoryAccess:
             "deletion_messages",
         }
     )
-    _COMMIT = frozenset({"snapshot", "commit", "restore", "pin", "initialize"})
+    _COMMIT = frozenset(
+        {
+            "snapshot",
+            "commit",
+            "restore",
+            "pin",
+            "initialize",
+            "seed",
+            "discard_created_repository",
+        }
+    )
 
     def __init__(self, facade: StorageFacade, location: str) -> None:
         self._facade = facade
