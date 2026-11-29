@@ -73,8 +73,18 @@ One exception, additive (issue athenaeum#2333): ``witness-strength-mismatch``
 can be reported ALONGSIDE a hit rather than in place of one — see
 :class:`AttestationOutcome`'s own docstring.
 
+**``promptwitness`` is optional (issue athenaeum#3306).** Every
+``promptwitness`` import is function-local, so this module — and the core
+modules that import it at module scope (:mod:`athenaeum.transcript_receipts`,
+:mod:`athenaeum.corrections`) — loads without the package. When it cannot be
+imported, :meth:`AttestationIndex.load` returns an UNAVAILABLE index
+(``available is False``): every :func:`attest` call misses with
+``witness-unavailable``, the claim keeps its unwitnessed source type, nothing
+is ever reported witnessed or chain-intact, and one WARNING is logged per
+process (:func:`promptwitness_available`), not one per claim.
+
 Layering: L2. Imports :mod:`promptwitness` (``ledger``, ``canon``,
-``harness.claude_code``) and :mod:`athenaeum.config`, nothing heavier — no
+``harness.claude_code``, all lazily) and :mod:`athenaeum.config`, nothing heavier — no
 ``athenaeum.transcript_verify``, no ``athenaeum.models``. Callers hand this
 module plain strings/primitives already extracted from a transcript record
 (never a raw record ``dict``), which is what keeps that boundary real
@@ -121,11 +131,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from re import compile as _compile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import config as config_mod
-from promptwitness import canon, ledger
-from promptwitness.harness import claude_code
+
+if TYPE_CHECKING:
+    from promptwitness import ledger
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +146,7 @@ __all__ = [
     "AttestationOutcome",
     "AttestationIndex",
     "attest",
+    "promptwitness_available",
     "resolve_default_witness_dir",
 ]
 
@@ -158,6 +170,7 @@ MISS_REASONS: frozenset[str] = frozenset(
         "sidechain",
         "flag-off",
         "witness-strength-mismatch",
+        "witness-unavailable",
     }
 )
 
@@ -172,12 +185,51 @@ DEFAULT_HARNESS = "claude-code"
 _WITNESS_SUBJECT_RE = _compile(r"^witness:(?P<ledger_id>[^:]+):(?P<seq>\d+)$")
 
 
+#: Returned by :func:`resolve_default_witness_dir` when ``promptwitness``
+#: cannot be imported (issue athenaeum#3306). Never read: :meth:`AttestationIndex.
+#: load` checks availability first and returns an unavailable index without
+#: touching its argument. A placeholder rather than a copy of
+#: ``promptwitness.ledger.resolve_ledger_dir``'s precedence rules.
+_UNAVAILABLE_WITNESS_DIR = Path("promptwitness-unavailable")
+
+_unavailable_warned = False
+
+
+def promptwitness_available() -> bool:
+    """Whether the ``promptwitness`` modules this module uses import.
+
+    Logs ONE WARNING per process the first time the import fails (issue
+    athenaeum#3306), so an unavailable index costs one log line per run, not
+    one per claim.
+    """
+    global _unavailable_warned
+    try:
+        from promptwitness import canon, ledger  # noqa: F401
+        from promptwitness.harness import claude_code  # noqa: F401
+    except ImportError as exc:
+        if not _unavailable_warned:
+            _unavailable_warned = True
+            log.warning(
+                "witness_attestation: promptwitness is not installed (%s); witness "
+                "attestation is unavailable and every claim stays unwitnessed",
+                exc,
+            )
+        return False
+    return True
+
+
 def resolve_default_witness_dir() -> Path:
     """The witness ledger directory for :data:`DEFAULT_HARNESS`.
 
     Thin wrapper over :func:`promptwitness.ledger.resolve_ledger_dir` so
-    every athenaeum caller shares one harness-name literal.
+    every athenaeum caller shares one harness-name literal. Returns the
+    unread :data:`_UNAVAILABLE_WITNESS_DIR` placeholder when
+    ``promptwitness`` is not installed (issue athenaeum#3306).
     """
+    if not promptwitness_available():
+        return _UNAVAILABLE_WITNESS_DIR
+    from promptwitness import ledger
+
     return ledger.resolve_ledger_dir(DEFAULT_HARNESS)
 
 
@@ -261,7 +313,7 @@ class AttestationIndex:
     def __init__(
         self,
         *,
-        ledger_index: ledger.LedgerIndex,
+        ledger_index: ledger.LedgerIndex | None,
         ledger_present: bool,
         chain_ok: bool,
         first_break_seq: int | None,
@@ -271,7 +323,12 @@ class AttestationIndex:
         invalid_signature_seqs: frozenset[int] = frozenset(),
         anchor_records: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None,
         ledger_id: str | None = None,
+        available: bool = True,
     ) -> None:
+        #: ``False`` only for :meth:`unavailable` (``promptwitness`` not
+        #: installed, issue athenaeum#3306). Every query on such an index
+        #: answers in the unwitnessed direction.
+        self.available = available
         self._ledger_index = ledger_index
         self.ledger_present = ledger_present
         self.chain_ok = chain_ok
@@ -326,7 +383,14 @@ class AttestationIndex:
         verify_chain`'s own documented "no signature checking" default, so
         this is a strictly additive change: nothing about ``chain_ok``,
         ``first_break_seq`` or any EXISTING caller's behaviour moves.
+
+        Returns :meth:`unavailable` without reading *witness_dir* when
+        ``promptwitness`` cannot be imported (issue athenaeum#3306).
         """
+        if not promptwitness_available():
+            return cls.unavailable()
+        from promptwitness import ledger
+
         partitions = ledger.list_partitions(witness_dir)
         ledger_index = ledger.LedgerIndex.build(witness_dir)
         registered = config_mod.resolve_witness_keys(config)
@@ -365,16 +429,36 @@ class AttestationIndex:
             ledger_id=local_ledger_id,
         )
 
+    @classmethod
+    def unavailable(cls) -> AttestationIndex:
+        """The index used when ``promptwitness`` is not installed (issue
+        athenaeum#3306): no ledger, chain not ok, nothing anchored, every
+        lookup empty, and :meth:`chain_intact_through` always ``False``."""
+        return cls(
+            ledger_index=None,
+            ledger_present=False,
+            chain_ok=False,
+            first_break_seq=None,
+            anchored_through={},
+            available=False,
+        )
+
     def lookup(
         self, prompt_id: str | None, origin_session_id: str, utterance_digest_sha: str
     ) -> ledger.WitnessLine | None:
-        """Delegates to :meth:`promptwitness.ledger.LedgerIndex.resolve`."""
+        """Delegates to :meth:`promptwitness.ledger.LedgerIndex.resolve`;
+        ``None`` on an unavailable index."""
+        if self._ledger_index is None:
+            return None
         return self._ledger_index.resolve(prompt_id, origin_session_id, utterance_digest_sha)
 
     def chain_intact_through(self, seq: int) -> bool:
         """See hit-rule item 6 in the module docstring. A content edit to
         line N breaks the chain at N+1, so the line physically preceding
-        the first break is itself suspect, not just the break and after."""
+        the first break is itself suspect, not just the break and after.
+        Always ``False`` on an unavailable index: no chain was verified."""
+        if not self.available:
+            return False
         if self.first_break_seq is None:
             return True
         return seq < self.first_break_seq and seq != self.first_break_prev_seq
@@ -554,6 +638,10 @@ def attest(
     """
     if index is None:
         return AttestationOutcome(hit=False, miss_reason="flag-off")
+    if not index.available:
+        # Issue athenaeum#3306: no per-claim WARNING -- the import failure
+        # was already logged once for this process by promptwitness_available.
+        return AttestationOutcome(hit=False, miss_reason="witness-unavailable")
 
     def miss(
         reason: str, line: ledger.WitnessLine | None, entrypoint: str | None
@@ -605,6 +693,9 @@ def attest(
         # shipped producer's RAW digest, via the producer function itself
         # -- never a re-derived formula -- so this stays correct if the
         # producer's own formula ever changes.
+        from promptwitness import canon
+        from promptwitness.harness import claude_code
+
         record_segment = claude_code.slash_args_segment(matched_record_text)
         if record_segment is None:
             return miss("digest-mismatch", line, entrypoint)

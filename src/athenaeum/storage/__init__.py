@@ -159,6 +159,8 @@ __all__ = [
     "Classifier",
     "ScreeningError",
     "Span",
+    "WikiView",
+    "wiki_view",
 ]
 
 
@@ -215,6 +217,8 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "ScreeningError": ("athenaeum.storage.screen", "ScreeningError"),
     "Span": ("athenaeum.storage.screen", "Span"),
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
+    "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
+    "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),
 }
 
 
