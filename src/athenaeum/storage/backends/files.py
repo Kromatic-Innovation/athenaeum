@@ -55,10 +55,46 @@ target's parent directory, so two writers (threads or processes) cannot both
 pass the version check; no lock file appears on disk. A writer that bypasses
 this backend (a plain ``write_text``) is not serialized.
 
-Version token: ``mtime_ns:size:inode:<content hash>``. The hash is in every
-namespace's version, so an inode reused with the same size and a coarse mtime
-cannot make a stale compare-and-swap succeed. The cost is that ``stat``, ``list``
-and a CAS read each file they describe.
+Version tokens come in two forms, and compare-and-swap accepts both.
+
+*Strong*, from ``stat`` and ``put``: ``mtime_ns:size:inode:<content hash>``. The
+hash is in every namespace's version, so an inode reused with the same size and
+a coarse mtime cannot make a stale compare-and-swap succeed. ``stat`` reads the
+file to compute it.
+
+*Stat*, from ``list``: ``stat:mtime_ns:size:inode:ctime_ns``. ``list`` never
+opens a file to build it (athenaeum#3444: reading every listed file made a
+listing of a real corpus 30 to 90 times slower than a walk plus ``stat``).
+Without the hash, an in-place rewrite that keeps inode, size and mtime would
+pass a stale CAS, so the token carries ``ctime_ns`` as well: a process cannot
+set ctime, and a write advances it.
+
+That is not enough on its own. Default Linux filesystems stamp times from the
+kernel's coarse clock, which ticks every 1 to 4 ms, so two writes inside one
+tick get equal mtime and ctime: a same-size ``O_TRUNC`` rewrite, or an inode
+reused by a temp-file rename, can then reproduce the whole stat. ``list``
+therefore applies git's "racily clean" rule: a file whose mtime or ctime is
+within :data:`RACY_WINDOW_NS` of now (or in the future) is read and hashed, and
+reported with the strong token. A file older than the window cannot share a
+tick with a later write, so its stat token is exact. The window is far larger
+than any kernel tick. Residual risk: a clock that moves backwards by more than
+the window, or timestamps coarser than the window (some network and FAT-family
+mounts, 1 to 2 s).
+
+CAS-critical callers (leases, fences, anything that must not lose an update)
+take their token from ``stat()`` or ``put()``, which are always strong. A
+listed token is for "has this changed since I listed" and for CAS where a
+rare refusal is acceptable.
+
+Compare-and-swap (``put``/``delete`` with ``expect``) checks under the lock: a
+stat token compares the five-field stat and reads nothing; a strong token
+compares the stat triple first and refuses without reading on a mismatch, and
+hashes only when the triple matches. No cache is consulted. A token that is
+neither form is a conflict. A list token is stable while the object is
+untouched, apart from one flip from the strong to the stat form when a racy
+file ages out of the window (a ``changes`` cursor reports it once); ``chmod`` or
+a touch also advances ctime and counts as a change. A list version is not equal to
+the ``stat`` version of the same object; it is a token ``put`` and ``delete`` accept.
 
 Permissions: the same as today's. A new file is created ``0600`` with the umask
 applied (``NamespaceLayout.mode`` says otherwise per namespace); a rewrite keeps
@@ -77,14 +113,17 @@ Layering: tier 0 foundation. Standard library and
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import random
 import re
 import stat as stat_mod
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 
 try:  # pragma: no cover - non-POSIX
     import fcntl
@@ -114,18 +153,29 @@ __all__ = [
     "KNOWLEDGE_ROOT_LAYOUT",
     "Mount",
     "NamespaceLayout",
+    "RACY_WINDOW_NS",
     "SURFACE_LAYOUT",
     "wiki_class",
 ]
 
+_LOG = logging.getLogger(__name__)
+
 #: A leftover temp file, from this backend (``.<name>.<8 chars>.tmp``) or from
 #: ``atomic_write_text`` (``<name>.<8 chars>.tmp``).
 _TEMP_RE = re.compile(r"^.+\.[a-z0-9_]{8}\.tmp$")
+#: ``list`` hashes a file whose mtime or ctime is this close to now (git's "racily
+#: clean" rule). Ten times the coarse-clock tick of a default Linux filesystem.
+RACY_WINDOW_NS = 20_000_000
 _TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 _CHUNK = 65536
 
 #: ``list`` is shadowed by the ``list`` method inside the class body.
 _Names = list[str]
+
+
+def _now_ns() -> int:
+    """The wall clock ``list`` measures racy files against (a seam for tests)."""
+    return time.time_ns()
 
 
 def _replace(src: str, dst: str) -> None:
@@ -382,9 +432,14 @@ class FilesBackend:
         *,
         sensitive: bool = False,
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
+        redirects: Mapping[str, str | os.PathLike[str]] | None = None,
     ) -> None:
         self._root = os.fspath(root)
         self._layout = dict(layout)
+        # Mount directories that live at an absolute directory outside the
+        # location root (the git backend's journal). They are contained by
+        # themselves, and have no path relative to the root.
+        self._redirects = {d: os.fspath(target) for d, target in (redirects or {}).items()}
         self._sensitive = sensitive
         del hand_edited  # versions hash every namespace's content
         self.capabilities = Capabilities(read_many=True, read_stream=True, append=True, move=True)
@@ -395,6 +450,60 @@ class FilesBackend:
     def root(self) -> str:
         return self._root
 
+    def layout_for(self, namespace: str) -> NamespaceLayout:
+        """The layout of *namespace*; :class:`BackendKeyError` when this location has none."""
+        return self._layout_for(namespace)
+
+    def rel_path(self, key: Key) -> PurePosixPath:
+        """The path of *key* relative to the location root, as the backend writes it.
+
+        Mount-aware and pure (nothing is read from disk): the first mount of the
+        key's namespace that accepts the name decides. :class:`BackendKeyError`
+        when no mount accepts it, or when the mount is redirected outside the
+        root and so has no path under it.
+        """
+        for mount in self.layout_for(key.namespace).all_mounts:
+            if mount.accepts(key.name):
+                if mount.directory in self._redirects:
+                    raise BackendKeyError(f"{key} lives outside the location root")
+                relative = key.name[len(mount.strip) :]
+                return PurePosixPath(mount.directory, relative)
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    def key_for(self, rel_path: str | PurePosixPath) -> Key | None:
+        """The key that owns the root-relative path *rel_path*, or ``None``.
+
+        The inverse of :meth:`rel_path`, using the same per-mount classifier as
+        :meth:`list`. A path no namespace owns, an absolute path, one with a
+        ``..`` segment, and a path in a redirected mount are ``None``.
+        """
+        path = PurePosixPath(rel_path)
+        if path.is_absolute() or ".." in path.parts or path == PurePosixPath("."):
+            return None
+        rel = path.as_posix()
+        for namespace, layout in self._layout.items():
+            for mount in layout.all_mounts:
+                if mount.directory in self._redirects:
+                    continue
+                if not mount.directory:
+                    inner = rel
+                elif rel.startswith(mount.directory + "/"):
+                    inner = rel[len(mount.directory) + 1 :]
+                else:
+                    continue
+                name = mount.strip + inner
+                if mount.accepts(name):
+                    try:
+                        return Key(namespace, name)
+                    except BackendKeyError as exc:
+                        # A name a mount accepts but a Key cannot hold (a backslash or NUL
+                        # in a file name). It is outside the object model, as it is for
+                        # ``list``; say so rather than drop it silently from a caller
+                        # (``GitHistory.changed``) that would otherwise never learn of it.
+                        _LOG.warning("key_for: %r is not addressable: %s", rel, exc)
+                        return None
+        return None
+
     def _layout_for(self, namespace: str) -> NamespaceLayout:
         try:
             return self._layout[namespace]
@@ -404,14 +513,19 @@ class FilesBackend:
             ) from None
 
     def _mount_dir(self, mount: Mount) -> str:
+        if mount.directory in self._redirects:
+            return self._redirects[mount.directory]
         return (
             os.path.join(self._root, *mount.directory.split("/")) if mount.directory else self._root
         )
 
     def _inside(self, path: str) -> bool:
-        root = os.path.realpath(self._root)
         real = os.path.realpath(path)
-        return real == root or real.startswith(root + os.sep)
+        for base in (self._root, *self._redirects.values()):
+            resolved = os.path.realpath(base)
+            if real == resolved or real.startswith(resolved + os.sep):
+                return True
+        return False
 
     def _locate(self, key: Key) -> tuple[NamespaceLayout, str]:
         layout = self._layout_for(key.namespace)
@@ -445,9 +559,73 @@ class FilesBackend:
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return None
 
+    @staticmethod
+    def _stat_version(st: os.stat_result) -> str:
+        """The token ``list`` reports: stat fields only, no file is read."""
+        return f"stat:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{st.st_ctime_ns}"
+
+    def _listed_version(self, path: str, st: os.stat_result, now: int) -> str | None:
+        """The token ``list`` reports: stat-only, or strong for a racily clean file.
+
+        ``None`` when the file vanished while being read.
+        """
+        newest = max(st.st_mtime_ns, st.st_ctime_ns)
+        if now - newest >= RACY_WINDOW_NS:
+            return self._stat_version(st)
+        state = self._read_state(path)
+        return None if state is None else self._version(*state)
+
+    @staticmethod
+    def _stat_regular(path: str) -> os.stat_result | None:
+        """``stat`` (following symlinks, as ``open`` does) of a regular file, else ``None``."""
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return st if stat_mod.S_ISREG(st.st_mode) else None
+
     def _current_version(self, path: str) -> str | None:
         state = self._read_state(path)
         return None if state is None else self._version(*state)
+
+    def _describe(self, path: str) -> str | None:
+        """The current stat token, for an error message (reads no file)."""
+        st = self._stat_regular(path)
+        return None if st is None else self._stat_version(st)
+
+    def _exists(self, path: str) -> bool:
+        return self._stat_regular(path) is not None
+
+    def _matches(self, path: str, expect: str) -> bool:
+        """Whether the object at *path* is the one *expect* names (either token form).
+
+        A stat token is checked from ``stat`` alone. A strong token compares the
+        stat triple first and reads the file only when the triple matches, so a
+        stale token is refused without opening the file.
+        """
+        fields = expect.split(":")
+        try:
+            if fields[0] == "stat":
+                if len(fields) != 5:
+                    return False
+                want = tuple(int(f) for f in fields[1:])
+                st = self._stat_regular(path)
+                return st is not None and want == (
+                    st.st_mtime_ns,
+                    st.st_size,
+                    st.st_ino,
+                    st.st_ctime_ns,
+                )
+            if len(fields) != 4:
+                return False
+            triple = tuple(int(f) for f in fields[:3])
+        except ValueError:
+            return False
+        st = self._stat_regular(path)
+        if st is None or triple != (st.st_mtime_ns, st.st_size, st.st_ino):
+            return False
+        state = self._read_state(path)
+        return state is not None and self._version(*state) == expect
 
     # -- directory helpers ------------------------------------------------------
 
@@ -504,15 +682,24 @@ class FilesBackend:
         check_limit(limit)
         layout = self._layout_for(namespace)
         skipped: _Names = []
-        names: _Names = []
+        paths: dict[str, str] = {}
         for mount in layout.all_mounts:
-            names.extend(name for name, _ in self._walk(mount, prefix, skipped))
-        page, nxt = page_names(names, prefix, after, limit)
+            for name, path in self._walk(mount, prefix, skipped):
+                paths.setdefault(name, path)
+        page, nxt = page_names(list(paths), prefix, after, limit)
         items: list[Meta] = []
+        now = _now_ns()
         for name in page:
-            meta = self.stat(Key(namespace, name))
-            if meta is not None:  # removed since the walk
-                items.append(meta)
+            key = Key(namespace, name)
+            st = self._stat_regular(paths[name])  # the walk already placed it
+            if st is None:  # removed since the walk
+                continue
+            version = self._listed_version(paths[name], st, now)
+            if version is None:
+                continue
+            items.append(
+                Meta(key=key, version=version, size=st.st_size, modified=_utc(st.st_mtime))
+            )
         return Page(
             items=tuple(items),
             next=nxt,
@@ -563,12 +750,11 @@ class FilesBackend:
         parent = os.path.dirname(path)
         self._makedirs(parent)
         with self._locked(parent):
-            current = self._current_version(path)
-            if expect is None and current is not None:
+            if expect is None and self._exists(path):
                 raise ConflictError(f"put({key}, expect=None) refused: object already exists")
-            if isinstance(expect, str) and current != expect:
+            if isinstance(expect, str) and not self._matches(path, expect):
                 raise ConflictError(
-                    f"put({key}, expect={expect!r}) refused: current is {current!r}"
+                    f"put({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
                 )
             existing_mode = self._existing_mode(path)
             tmp = self._temp_path(parent, os.path.basename(path))
@@ -619,14 +805,13 @@ class FilesBackend:
                 raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
             return False
         with self._locked(parent):
-            current = self._current_version(path)
-            if current is None:
+            if not self._exists(path):
                 if isinstance(expect, str):
                     raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
                 return False
-            if isinstance(expect, str) and current != expect:
+            if isinstance(expect, str) and not self._matches(path, expect):
                 raise ConflictError(
-                    f"delete({key}, expect={expect!r}) refused: current is {current!r}"
+                    f"delete({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
                 )
             os.unlink(path)
             _fsync_dir(parent)
@@ -689,7 +874,7 @@ class FilesBackend:
         src_parent = os.path.dirname(src_path)
         self._makedirs(dst_parent)
         with self._locked_pair(src_parent, dst_parent):
-            if self._current_version(dst_path) is not None:
+            if self._exists(dst_path):
                 raise ConflictError(f"move destination {dst} already exists")
             if not os.path.isfile(src_path):
                 raise NotFoundError(f"move source {src} does not exist")

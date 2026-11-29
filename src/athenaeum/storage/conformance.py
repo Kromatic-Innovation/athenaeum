@@ -335,7 +335,33 @@ class BackendConformanceTests:
     def test_list_metas_match_stat(self) -> None:
         self._seed(["a.md", "d/b.md"])
         for meta in self.backend.list(self.ns).items:
-            assert self.backend.stat(meta.key) == meta
+            stat = self.backend.stat(meta.key)
+            assert stat is not None
+            # ``version`` may differ: a listing is allowed the cheaper token (athenaeum#3444).
+            assert (stat.key, stat.size, stat.modified) == (meta.key, meta.size, meta.modified)
+
+    def test_a_listed_version_is_accepted_by_put_and_delete(self) -> None:
+        self._seed(["a.md", "b.md"])
+        listed = {m.key: m.version for m in self.backend.list(self.ns).items}
+        self.backend.put(self.key("a.md"), b"new", expect=listed[self.key("a.md")])
+        assert self.backend.delete(self.key("b.md"), expect=listed[self.key("b.md")]) is True
+
+    def test_a_listed_version_is_refused_once_the_bytes_are_replaced(self) -> None:
+        for name, other in (("a.md", b"different length"), ("b.md", b"b.md".upper())):
+            self._seed([name])
+            listed = {m.key: m.version for m in self.backend.list(self.ns).items}[self.key(name)]
+            self.backend.put(self.key(name), other)
+            with _raises(ConflictError):
+                self.backend.put(self.key(name), b"stale", expect=listed)
+            with _raises(ConflictError):
+                self.backend.delete(self.key(name), expect=listed)
+            assert self.backend.read(self.key(name)) == other
+
+    def test_an_untouched_object_keeps_its_listed_version(self) -> None:
+        self._seed(["a.md", "d/b.md"])
+        first = {m.key: m.version for m in self.backend.list(self.ns).items}
+        again = {m.key: m.version for m in self.backend.list(self.ns).items}
+        assert first == again
 
     def test_namespaces_are_isolated(self) -> None:
         self.backend.put(self.key("same.md"), b"in-first")
@@ -577,10 +603,12 @@ class BackendConformanceTests:
             ("put", "new.md"),
         ]
         versions = {self.plain(c.key.name): c.version for c in later.changes}
-        assert versions["edit.md"] == self.backend.stat(self.key("edit.md")).version  # type: ignore[union-attr]
         assert versions["gone.md"] is None
         quiet = b.changes(self.backend, self.ns, later.cursor)
         assert quiet.changes == ()
+        # A listing may report a cheaper token than ``stat``; it must still be a version
+        # ``put`` accepts (athenaeum#3444).
+        self.backend.put(self.key("edit.md"), b"again", expect=versions["edit.md"])
 
     def test_changes_ignores_an_object_created_and_deleted_between_cursors(self) -> None:
         baseline = b.changes(self.backend, self.ns)

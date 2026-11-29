@@ -186,7 +186,24 @@ class Key:
 
 @dataclass(frozen=True)
 class Meta:
-    """What ``stat`` and ``list`` say about one object."""
+    """What ``stat`` and ``list`` say about one object.
+
+    ``version`` is opaque. A backend may report a cheaper token from ``list``
+    than from ``stat`` (the files backend does, so a listing reads no file), so
+    a version from ``list`` and one from ``stat`` for the same object are not
+    comparable. Two guarantees hold for any version a backend reports:
+
+    - ``put(expect=...)`` and ``delete(expect=...)`` accept it while the object
+      is unchanged and refuse it (``ConflictError``) once the object's bytes have
+      been replaced.
+    - Across repeated ``list`` calls an untouched object keeps the same version,
+      so diffing listings (the emulated ``changes``) reports only real changes.
+      A backend may change a token's form once as the object ages (the files
+      backend's racily-clean rule), and a cursor reports that as one change.
+
+    Callers that must not lose an update (leases, fenced writes) take the token
+    from ``stat`` or ``put``, which a backend makes as strong as it can.
+    """
 
     key: Key
     version: str
