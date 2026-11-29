@@ -154,7 +154,7 @@ resolve:
 
 When `auto_apply` is on and a proposal's confidence meets or exceeds `auto_apply_threshold`, the pending-question block is auto-flipped to answered with an `Auto-resolved: true` audit-trail tag. See [`../design/auto-resolve.md`](../design/auto-resolve.md) for the full lane, including how to disable, lower the threshold, or reverse an auto-resolution.
 
-**Alternative model gateways.** All model calls go through the Anthropic SDK, which honors `ANTHROPIC_BASE_URL` — so a LiteLLM proxy or any Anthropic-compatible gateway can serve alternative models with zero code change. Only Claude models are first-party tested; see [`configuration.md`](configuration.md#alternative-model-gateways-anthropic_base_url) for the details.
+**Alternative model gateways.** All model calls go through the Anthropic SDK, which honors `ANTHROPIC_BASE_URL` — so a LiteLLM proxy or any Anthropic-compatible gateway can serve alternative models with zero code change. Only Claude models are first-party tested.
 
 ## See also
 

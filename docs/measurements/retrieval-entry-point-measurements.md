@@ -7,7 +7,7 @@ wall-clock budget, measured `fork/exec → exit`?**
 Figures here are **measured**, never estimated. Every section records the exact
 command that produced it so a later agent with no session memory can reproduce a
 comparable number. The harness is committed at
-[`scripts/measure_retrieval_entry_point.py`](../scripts/measure_retrieval_entry_point.py).
+[`scripts/measure_retrieval_entry_point.py`](../../scripts/measure_retrieval_entry_point.py).
 
 **Why 127 ms.** It is the cost of today's *live* shell hook path with the LLM
 extractor disabled — the budget is "do not regress what the operator already

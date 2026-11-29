@@ -114,6 +114,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from athenaeum._retry import TransientAPIError, TransientError
 from athenaeum.cli_tool_bridge import ToolBridgeHost
+from athenaeum.killswitch import Aspect, require_enabled
 from athenaeum.models import adaptive_thinking_supported
 from athenaeum.outbound_pii import redact_outbound_text
 
@@ -1917,6 +1918,7 @@ class LLMClientCache:
         self,
         config: dict[str, Any] | None,
         *,
+        aspect: Aspect,
         knob: str | None = None,
         api_key: str | None = None,
         max_retries: int | None = None,
@@ -1930,6 +1932,7 @@ class LLMClientCache:
         """
         return build_llm_client(
             config,
+            aspect=aspect,
             knob=knob,
             api_key=api_key,
             max_retries=max_retries,
@@ -1941,6 +1944,7 @@ class LLMClientCache:
 def build_llm_client(
     config: dict[str, Any] | None,
     *,
+    aspect: Aspect,
     knob: str | None = None,
     api_key: str | None = None,
     max_retries: int | None = None,
@@ -1965,6 +1969,10 @@ def build_llm_client(
 
     Args:
         config: resolved athenaeum.yaml dict (or ``None``).
+        aspect: the kill-switch aspect the caller is acting under, ``"compile"``
+            or ``"recall"``. Required, so a new caller cannot omit it. A
+            disabled aspect raises :class:`athenaeum.killswitch.DisabledError`
+            before any client is built.
         knob: optional model-knob string (issue athenaeum#786) — e.g. ``"classify"``,
             ``"write"``, ``"topic"`` — routed to :func:`resolve_provider` so
             this call site's client is built for THAT knob's resolved
@@ -1986,6 +1994,7 @@ def build_llm_client(
 
     Returns the backend client, or ``None`` (api backend, no key).
     """
+    require_enabled(aspect)
     provider = resolve_provider(config, knob=knob)
 
     if cache is not None:

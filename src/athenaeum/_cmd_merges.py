@@ -57,7 +57,7 @@ import re
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
+from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root, exit_when_compile_disabled
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, load_config
 from athenaeum.provenance import read_merge_provenance
 
@@ -842,6 +842,7 @@ def _verdict_counts(result) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+@exit_when_compile_disabled("decisions recompare")
 def _cmd_recompare(args: argparse.Namespace) -> int:
     """``athenaeum decisions recompare [--apply]`` — issue athenaeum#715.
 
@@ -876,13 +877,16 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         )
         return 2
 
+    from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client
 
     client = None
     try:
         # Issue athenaeum#786: Gate 2 is routed through the ``classify`` knob,
         # exactly as :func:`athenaeum.comparator.content_relation` resolves it.
-        client = build_llm_client(config=config, knob="classify")
+        client = build_llm_client(config=config, aspect="compile", knob="classify")
+    except DisabledError:
+        raise  # the kill switch is not an offline degrade; the entry point exits
     except ProviderConfigError as exc:
         # Issue athenaeum#540 (M14): a provider MISCONFIGURATION is raised loudly
         # by build_llm_client precisely so it never silently falls back to a

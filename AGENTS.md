@@ -72,10 +72,8 @@ are seen by strangers who have no internal context.
 **Which releases get Zenodotus.** A MINOR or MAJOR release (`0.x` → `0.x+1.0`,
 or a major bump) runs the Zenodotus gate below. A PATCH release does not: it
 needs only an accurate CHANGELOG section for that version, and the tag is
-pushed on that (see "Who pushes the tag" below). A release is MINOR when its `[Unreleased]` block has an
-`### Added` heading, a `### Removed` heading or a `BREAKING` marker, meaning
-a significant consumer-visible addition or a removal; otherwise (only Changed,
-Fixed, Security or docs entries) it is a PATCH.
+pushed on that (see "Who pushes the tag" below). Whether a release is MINOR or PATCH is decided by the rule in
+[CONTRIBUTING.md](CONTRIBUTING.md#what-makes-a-release-minor).
 
 Before any MINOR or MAJOR release tag (`vX.Y.0`):
 

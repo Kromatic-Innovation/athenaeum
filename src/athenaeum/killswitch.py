@@ -27,9 +27,14 @@ mistake is harder to repeat). The checked set today:
 - The Codex Tier-2 context adapter (:mod:`athenaeum.codex_adapter`,
   ``aspect="recall"``).
 
-Other compile-class CLI commands — ``ingest``, ``drain``, ``reindex``,
-``curate`` — do **not** check it (tracked separately per
-issue athenaeum#2448's "Out of scope"; do not assume they are covered).
+- Every model client. :func:`athenaeum.provider.build_llm_client` and
+  :func:`athenaeum.decision_provider.build_decision_client` take a REQUIRED
+  ``aspect`` (``"compile"`` or ``"recall"``) and raise :class:`DisabledError`
+  when that aspect is off, so ``ingest`` (including ``--if-triggered``),
+  ``drain``, ``curate``, ``recompile``, ``audit``, ``description`` and
+  ``decisions recompare`` stop before spending anything. Each of those
+  commands catches the error at its entry point and exits as ``run`` does
+  (:func:`athenaeum._cli_shared.exit_when_compile_disabled`).
 
 Two scopes:
 
@@ -78,6 +83,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
@@ -85,6 +91,9 @@ from athenaeum.config import resolve_cache_dir
 SCOPE_ALL = "all"
 SCOPE_COMPILE = "compile"
 VALID_SCOPES = (SCOPE_ALL, SCOPE_COMPILE)
+
+#: The aspect a model-client builder's caller is acting under.
+Aspect = Literal["compile", "recall"]
 
 ENV_VAR = "ATHENAEUM_DISABLED"
 _ENV_ALL = frozenset({"1", "true", "yes", "on", "all"})
@@ -198,6 +207,20 @@ def is_disabled(aspect: str = "all", *, cache_dir: Path | None = None) -> bool:
     if aspect == "compile":
         return state.scope in (SCOPE_ALL, SCOPE_COMPILE)
     return state.scope == SCOPE_ALL
+
+
+class DisabledError(Exception):
+    """Raised by a model-client builder when its caller's *aspect* is disabled."""
+
+    def __init__(self, aspect: str) -> None:
+        super().__init__(f"athenaeum is disabled for aspect {aspect!r}; no model client built")
+        self.aspect = aspect
+
+
+def require_enabled(aspect: Aspect, *, cache_dir: Path | None = None) -> None:
+    """Raise :class:`DisabledError` when *aspect* is currently disabled."""
+    if is_disabled(aspect, cache_dir=cache_dir):
+        raise DisabledError(aspect)
 
 
 def disable(

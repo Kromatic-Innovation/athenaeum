@@ -69,8 +69,11 @@ import sys
 
 from athenaeum._cli_shared import (
     EXIT_LOCK_HELD,  # noqa: F401 — re-exported for `from athenaeum.cli import EXIT_LOCK_HELD`
+    command_name,
+    disabled_noop,
     lock_held_exit,
 )
+from athenaeum.killswitch import DisabledError
 from athenaeum.store import register_known_commands
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
@@ -651,6 +654,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return args.func(args)
+    except DisabledError:
+        # Backstop for a command that builds a model client but has no entry
+        # point guard of its own: the kill switch is a no-op exit, not a crash.
+        return disabled_noop(command_name(args))
     except RuntimeError as exc:
         # athenaeum#3170: a sensitive read on undeclared vault data raises a
         # typed error; print it as a refusal instead of a traceback. Imported

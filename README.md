@@ -74,15 +74,17 @@ Run it again once you have finished the quick start (through
 a `WARN` because the per-turn recall hook is optional and the quick start does
 not wire it (see [Passive recall via hooks](docs/guides/sidecar.md)).
 
-Once wired up, your agent has two tools: `remember` to write an observation, `recall` to search
-the compiled wiki. A round-trip looks like this:
+Once wired up, your agent can call many tools. The two you will use most are `remember`, to write an
+observation, and `recall`, to search the compiled wiki; the rest (reading a whole entity, listing
+and answering pending decisions, and so on) are there when you need them. A round-trip looks like this:
 
 > **You:** Jordan's partner is Priya; they met at Stanford GSB.
 >
 > *Claude calls `remember(...)`. A raw observation lands in
 > `~/knowledge/raw/claude-session/…md`.*
 
-Nothing is in the wiki yet — `remember` only appends. Compile it:
+Nothing is in the wiki yet — `remember` only appends. Compile it by hand now;
+once you run `athenaeum schedule install`, compilation runs nightly:
 
 ```bash
 athenaeum run                    # add --dry-run to inspect without writing
@@ -103,7 +105,7 @@ Two more commands you will use daily:
 
 ```bash
 athenaeum session-end   # make this session's memories recallable now, not tonight
-athenaeum decisions     # anything the pipeline refused to resolve on its own
+athenaeum decisions list   # anything the pipeline refused to resolve on its own
 ```
 
 → [Daily operation](docs/guides/daily-operation.md) ·
@@ -174,7 +176,7 @@ high-authority data. → [modules/conflicts](docs/modules/conflicts.md)
 **Unresolvable conflicts go to a human, not a coin flip.** A memory system that silently
 picks a side on every ambiguity will eventually pick the wrong one, and nobody will know to
 check. Conflicts the pipeline can't settle land in a durable decisions queue you can list,
-answer, and audit — `athenaeum decisions` is the one queue for every pending item (questions,
+answer, and audit — `athenaeum decisions list` shows the one queue for every pending item (questions,
 merge proposals, and more). → [guides/decisions](docs/guides/decisions.md)
 
 **Recall is scoped, and fails closed.** A scheduled agent that needs operational context
@@ -190,7 +192,7 @@ budget. API spending also has default limits of $10 per run and $20 per day; rai
 with `spend.max_usd_per_run` and `spend.max_usd_per_day` in `athenaeum.yaml`, or set a key
 to `null` (the word `none` or `null` in the matching environment variable) for no limit. → [modules/librarian](docs/modules/librarian.md)
 
-**Page recompile restructures oversized pages automatically, on by default.** It costs
+**Page recompile restructures oversized pages automatically, on by default.** Once scheduling is installed, it costs
 model calls every night; the cost, bounds and off switch are in
 [guides/nightly-cost](docs/guides/nightly-cost.md).
 
@@ -270,7 +272,7 @@ Stated plainly, because you will hit these:
   `claude` CLI. There is no OpenAI, local-model, or Ollama backend. But it's extensible and other providers can be added.
 - **Single-owner, not multi-tenant.** Audience scoping is a read filter the operator pins
   at serve time. It is not a multi-user ACL and there is no per-user memory isolation **yet**.
-- **The librarian is a batch job.** Compilation is nightly by default; `session-end` closes
+- **The librarian is a batch job.** Compilation runs nightly once scheduling is installed (`athenaeum schedule install`); `session-end` closes
   the same-day gap, but there is no streaming write path to the wiki.
 - **Storage is markdown on disk.** The storage-adapter seam exists, but no database-backed
   wiki ships in-tree today.
