@@ -2,9 +2,9 @@
 
 Athenaeum routes every LLM-serving call through three independently
 configurable axes: **provider** (`llm.providers.<knob>` / [LLM provider
-selection](../reference/configuration.md#llm-provider-selection-athenaeum330)), **model**
+selection](../reference/environment.md#the-common-knobs)), **model**
 (`models.<knob>` / [Models](../reference/configuration.md#models)), and **batch mode**
-(`librarian.batch.<knob>` / [Backlog drain](../reference/configuration.md#backlog-drain-athenaeum-drain-athenaeum470)
+(`librarian.batch.<knob>` / [Backlog drain](../reference/configuration.md#resolve_drain_warn_days)
 and the librarian-run section). Each axis is documented in full on
 [configuration.md](../reference/configuration.md), under its own `yaml` parent. **This
 page answers the one question none of those sections answers alone: what
@@ -56,7 +56,7 @@ overridden by the corresponding GLOBAL environment variable
 (`ATHENAEUM_LLM_PROVIDER`).** This is the opposite of the usual "env beats
 yaml" convention most operators bring from elsewhere, and it is easy to
 misread the general precedence statement at the top of
-[configuration.md](../reference/configuration.md#precedence) ("env override always beats
+[configuration.md](../reference/configuration.md#configuration-reference) ("env override always beats
 the yaml") as applying here — that statement is about a single knob's OWN
 env vs. its OWN yaml, not about a global env var vs. a *different* knob's
 yaml key.
@@ -112,7 +112,7 @@ llm:
 ```
 
 or `ATHENAEUM_LLM_PROVIDER=claude-cli` in the environment. See
-[claude-cli (subscription)](../reference/configuration.md#claude-cli-subscription) for
+[claude-cli (subscription)](#subscription-only-claude-cli-for-everything-install-recipe) for
 the backend's full constraints (no `cache_control`, `max_tokens` advisory,
 batch mode unavailable, etc.) — this section only adds the two holes below,
 which apply specifically to a **subscription-only** install and must not be

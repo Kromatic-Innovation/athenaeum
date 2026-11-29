@@ -17,13 +17,19 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum._cli_shared import (
+    _acquire_or_exit,
+    _add_lock_args,
+    _resolve_knowledge_root,
+    exit_when_compile_disabled,
+)
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
     from athenaeum.runlock import RunLock
 
 
+@exit_when_compile_disabled("description")
 def cmd_description(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum description backfill``."""
     if getattr(args, "description_target", None) != "backfill":
@@ -53,7 +59,7 @@ def cmd_description(args: argparse.Namespace) -> int:
         # ``knob="classify"`` — the describer is a Haiku-class sibling of the
         # Tier-2 classifier, so it inherits that knob's provider/model routing
         # instead of introducing a config key nothing else uses.
-        client = build_llm_client(config, knob="classify")
+        client = build_llm_client(config, aspect="compile", knob="classify")
         if client is None:
             print(
                 "error: no LLM client is configured for the 'classify' knob "

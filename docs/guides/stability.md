@@ -6,7 +6,8 @@ Athenaeum is pre-1.0 and follows semantic versioning loosely: a minor release
 (0.x) may make breaking changes, and breaking changes ship without a deprecation
 period. This page says which surfaces you can build on and which you cannot. For
 the release cadence and what "supported" means, see the
-[support policy](install.md#support-policy).
+[support policy](install.md#support-policy); for what makes a release a minor one, see
+[What makes a release MINOR](../../CONTRIBUTING.md#what-makes-a-release-minor).
 
 ## The compatibility promise
 

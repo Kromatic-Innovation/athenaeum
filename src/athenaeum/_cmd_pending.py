@@ -486,7 +486,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # the pre-athenaeum#786 global-only call (AC6).
     anthropic_client = None
     try:
-        anthropic_client = build_llm_client(cfg, knob="resolve")
+        anthropic_client = build_llm_client(cfg, aspect="compile", knob="resolve")
     except ProviderConfigError as exc:
         # Issue athenaeum#540 (M14): a provider MISCONFIGURATION (e.g. a typo in the
         # backend name) is raised loudly by build_llm_client precisely so it
@@ -512,7 +512,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # fail-open-to-None-on-missing-key posture as the block above.
     classify_client = None
     try:
-        classify_client = build_llm_client(cfg, knob="classify")
+        classify_client = build_llm_client(cfg, aspect="compile", knob="classify")
     except ProviderConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -737,7 +737,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     if decision_preflight_err:
         print(f"error: {decision_preflight_err}", file=sys.stderr)
         return 1
-    decision_backend = build_decision_client(decision_provider_cfg)
+    decision_backend = build_decision_client(decision_provider_cfg, aspect="compile")
 
     # Issue athenaeum#330: construct via the provider seam (api key -> SDK client;
     # claude-cli -> subscription CLI client; None when the api backend has no
@@ -748,7 +748,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     # key resolves identically to the pre-athenaeum#786 global-only call (AC6).
     anthropic_client = None
     try:
-        anthropic_client = build_llm_client(cfg, knob="resolve")
+        anthropic_client = build_llm_client(cfg, aspect="compile", knob="resolve")
     except ProviderConfigError as exc:
         # Issue athenaeum#540 (M14): a provider MISCONFIGURATION (e.g. a typo in the
         # backend name) is raised loudly by build_llm_client precisely so it

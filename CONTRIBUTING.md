@@ -306,56 +306,49 @@ Athenaeum uses a develop-first flow, matching the rest of the Kromatic repos:
 
 There is no `staging` branch — unlike our deploy-pipeline repos, athenaeum is a library, and PyPI releases are handled separately via [`release.yml`](.github/workflows/release.yml).
 
-The running MCP server records the commit it is on in `dist/.build-sha`, kept in sync via [`scripts/deploy-guard.sh`](scripts/deploy-guard.sh) (the automated path `hestia redeploy` runs against the main-pinned deploy worktree at `~/local-deploys/athenaeum`) or [`scripts/deploy-sync.sh`](scripts/deploy-sync.sh) (the manual, single-checkout equivalent), so cross-repo deploy-lag reporting can see how far behind `main` the deployed instance is — see [`docs/measurements/deploy-sha-stamp.md`](docs/measurements/deploy-sha-stamp.md). Both scripts also constrain that refresh under `requirements-ci.txt` when it is present in the deploy tree, for dependency parity with CI; after a fast-forward, run the [post-ship re-sync check](docs/measurements/deploy-sha-stamp.md#post-ship-re-sync-athenaeum1960) to confirm it landed.
+The running MCP server records the commit it is on in `dist/.build-sha`, kept in sync via [`scripts/deploy-guard.sh`](scripts/deploy-guard.sh) or [`scripts/deploy-sync.sh`](scripts/deploy-sync.sh), so a deployed instance can report how far behind `main` it is — see [`docs/measurements/deploy-sha-stamp.md`](docs/measurements/deploy-sha-stamp.md). Both scripts also constrain that refresh under `requirements-ci.txt` when it is present in the deploy tree, for dependency parity with CI; after a fast-forward, run the [post-ship re-sync check](docs/measurements/deploy-sha-stamp.md#post-ship-re-sync-athenaeum1960) to confirm it landed.
 
 ## Versioning and releases
 
-Athenaeum's version number is **not** a release count, and reading it as one is
-the single most common way to misread this project's history.
+The version number changes when a release is cut, and at no other time. There
+is no per-merge version bump: any number of pull requests can merge to
+`develop` between two releases while `version` in `pyproject.toml` stays where
+it was. A large gap between two versions therefore means a long span between
+releases, not a long list of them.
 
-- **PATCH is a build number.** Every merge to `develop` bumps the PATCH digit.
-  Most of those versions are never tagged and never published — `0.22.43`
-  means "the forty-third merge since the MINOR bump", not "the forty-third
-  release". Do not bump the version by hand in a PR, and do not read a large
-  PATCH digit as a long release history.
 - **Releases ship when their changes are ready**, on no fixed schedule, from
-  whatever `develop` reads at the time of the cut — sometimes several land
-  close together, and only the latest is supported. There is no separate
-  release-numbering step: the cut tags the version
-  already in `pyproject.toml`, and the tag is what publishes — pushing a `v*`
-  tag is the only trigger on
-  [`release.yml`](.github/workflows/release.yml), which builds from the tag and
-  publishes to PyPI with provenance attestations. A span with no merges
-  produces no cut.
-- **MINOR increments when the span being cut removed or broke public surface.**
-  Athenaeum is pre-1.0, so under semver a MINOR bump is the breaking-change
-  signal (`0.y.z` gives MAJOR no such role). The decision is derived from the
-  changelog content for the span, not from a judgement call at cut time: if the
-  span's entries contain a `### Removed` item or an entry marked breaking, the
-  cut bumps MINOR and resets PATCH; otherwise the PATCH number stands as-is.
+  whatever `develop` reads at the time of the cut. Sometimes several land
+  close together, and only the latest is supported. The cut sets `version` in
+  `pyproject.toml` and tags that commit; the tag is what publishes. Pushing a
+  `v*` tag is the only trigger on [`release.yml`](.github/workflows/release.yml),
+  which builds from the tag and publishes to PyPI with provenance
+  attestations. A span with no merges produces no cut.
 - **MAJOR is reserved for 1.0.** Until then it stays at `0`, and no change
   bumps it.
+- **Contributors leave `version` alone.** Write the changelog entry; the cut
+  reads your entry, not your version number.
 
-So a reader comparing two published versions should look at the MINOR digit to
-ask "could this break me?", and ignore the PATCH digit except as an ordering
-key. The same applies to the floor in a dependency pin: pin on MINOR, not on a
-PATCH you happened to install.
+### What makes a release MINOR
 
-**Where the bump happens, so you do not go looking for it here.** Only the
-publish half is in this repository — `release.yml`, triggered by the tag. The
-per-merge PATCH bump and the release cut are applied by the maintainer's merge
-and release tooling, which is shared across repositories and lives outside this
-one; there is deliberately no workflow or script here that does either. The
-practical consequence for a contributor is the same either way: leave
-`version` in `pyproject.toml` alone, and write the changelog entry — the cut
-reads your entry, not your version number.
+Athenaeum is pre-1.0, so under semver a MINOR bump is the signal for a
+significant consumer-visible addition or a removal (`0.y.z` gives MAJOR no such
+role). The decision is derived from the changelog content for the span, not
+from a judgement call at cut time: a release is MINOR when its `[Unreleased]`
+block has an `### Added` heading, a `### Removed` heading or a `BREAKING`
+marker, and the cut bumps MINOR and resets PATCH. Otherwise (only Changed,
+Fixed, Security or docs entries) it is a PATCH.
 
-**What the "bump version" commits are.** Between two releases the history
-carries one automated `chore: bump version to 0.y.z for this merge` commit
-per merge to `develop`. Each is that per-merge PATCH bump and nothing else:
-it changes only the `version` field in `pyproject.toml`, carries no feature
-or fix, and can be skipped when reading the history or bisecting. The changes themselves are in the merge commits and
-the changelog entries beside them.
+A reader comparing two published versions should look at the MINOR digit to
+ask "could this break me?". How to pin a version in production is in
+[Running athenaeum in production](docs/guides/stability.md#running-athenaeum-in-production).
+
+**A tag with no GitHub Release.** `release.yml` creates the Release for every new
+tag. If a `v*` tag ever lacks one (the early tags predate that job), maintainers
+run `python scripts/backfill_github_releases.py`. It prints a plan by default and
+creates nothing; `--apply` creates the missing Releases from the changelog
+(`CHANGELOG.md`, then `CHANGELOG-archive.md`, then the annotated tag message),
+never marks them Latest, and skips any tag that already has one, so a rerun
+changes nothing.
 
 ### Changelog rules
 
@@ -382,7 +375,7 @@ not add an `Upgrading from` or `Highlights` block to `[Unreleased]` — both are
 written at cut time, from the accumulated entries. If your change removes or
 breaks public surface, say so explicitly in a `### Removed` entry (or mark the
 `### Changed` entry as breaking), because that entry is what the cut reads to
-decide whether to bump MINOR. Tracker citations follow the
+decide whether the release is MINOR (see [What makes a release MINOR](#what-makes-a-release-minor)). Tracker citations follow the
 `athenaeum#NNN` rule above.
 
 ## Project continuity
