@@ -29,6 +29,12 @@ We aim to:
 - Confirm the vulnerability (or explain why it isn't one) within 10 business days
 - Ship a fix and public advisory within 30 business days of confirmation
 
+These are goals, not guarantees; see Continuity below.
+
+## Continuity
+
+Athenaeum is maintained on a best-effort basis by a single maintainer. Security fixes go to the latest release only. There is no guaranteed response or fix time, and the targets above may be missed. Athenaeum is MIT-licensed, so if maintenance stops you are free to fork it and carry on.
+
 ## Scope
 
 Athenaeum writes files to a user-controlled knowledge directory and makes authenticated calls to the Anthropic API. Security-relevant areas include:
@@ -47,7 +53,7 @@ The raw intake is intentionally append-only. Attacks that rely on overwriting tr
 
 ## chromadb advisories
 
-Four advisories are open against the `chromadb` version Athenaeum pins (the optional `[vector]` extra), and no chromadb release fixes them yet:
+Four advisories are open against every `chromadb` release in the range Athenaeum allows (`>=0.5.0,<2.0`, the optional `[vector]` extra), and no chromadb release fixes them yet. Last re-checked on 2026-11-29: the newest release, 1.5.9, is still affected by all four, and the advisories list no patched version:
 
 | Advisory | Severity | What it is |
 | --- | --- | --- |
