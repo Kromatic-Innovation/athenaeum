@@ -1,70 +1,6 @@
 name: Promote Main
 
-# ⚠️  CANONICAL STANDALONE TEMPLATE (openSource arm) — cwc#3071. DO NOT
-# HAND-EDIT PER REPO.
-#
-# This is the source of truth for `promote-main.yml` in every `family:
-# platform` + `promotionModel: develop-main` repo the registry ALSO marks
-# `openSource: true` (currently: athenaeum, zenodotus, tickle-stick, panelist,
-# ideate-core — `docs/project-registry.yaml`). It is synced by
-# `scripts/sync_promote_workflows.py` via `PROMOTE_MAIN_STANDALONE_SPEC`
-# (`select_promote_main_standalone_consumers`), the sibling of the ordinary
-# `templates/promote-main.yml` stub spec (`select_promote_main_consumers`).
-#
-# WHY A SEPARATE SHAPE EXISTS. Every OTHER platform/develop-main repo commits
-# the three-line `templates/promote-main.yml` stub, which `uses:` cwc's own
-# `.github/workflows/promote-main.yml` as a `workflow_call` reusable workflow
-# (cwc#2756). That call structurally CANNOT work for a repo the registry
-# marks `openSource: true`: cwc is `visibility: private`, and GitHub Actions
-# refuses a PUBLIC repository's workflow from calling a PRIVATE repository's
-# reusable workflow outright — no `Settings > Actions > Access` grant unblocks
-# it (`access_level: organization` only governs private-to-private/internal
-# sharing within the org). Dispatching the stub against a public consumer
-# 422s: "failed to parse workflow: error parsing called workflow \"\" ->
-# \"...@main\": workflow was not found." (reproduced live against athenaeum,
-# cwc#3071.) `select_promote_main_consumers` therefore excludes every
-# `openSource: true` project from the stub's recipient set, and
-# `select_promote_main_standalone_consumers` (this file's selector) picks
-# them up instead.
-#
-# So THIS file carries the promotion job's FULL body directly —
-# `workflow_dispatch` only, no `workflow_call` trigger, since an
-# `openSource: true` repo has nothing private of cwc's to expose as a
-# reusable workflow and nothing to gain from declaring one. Its `jobs:` block
-# is kept BYTE-IDENTICAL to cwc's own canonical
-# `.github/workflows/promote-main.yml` — same gate logic, same CI-evidence
-# resolution ladder, same `sha`-pin handling — the only structural difference
-# from that file is the absence of the `workflow_call:` trigger block under
-# `on:`.
-#
-# MAINTENANCE COST OF THE SPLIT: when cwc's canonical
-# `.github/workflows/promote-main.yml` `jobs:` block changes, hand-port the
-# same change here in the same PR — `scripts/check_fleet_drift.py` property 4
-# will otherwise report every openSource consumer as drifted against this
-# file, not against the edited canonical. This mirrors the existing
-# stub/canonical wiring cost (`check_stub_contract`), just for the standalone
-# arm instead of the reusable-workflow arm.
-#
-# HISTORY: athenaeum was fixed first, urgently, as a one-off per-repo
-# `driftGuard.templateDeviations` waiver on (athenaeum, promote-main) in
-# `docs/project-registry.yaml` (cwc#3071's "Fix applied"). This file is the
-# systemic follow-up that waiver's own tracking issue called for: with
-# `select_promote_main_consumers` now openSource-aware and this template
-# recognized by property 4 as its own conformant shape, athenaeum needs no
-# per-repo waiver to read as conformant — the waiver was REMOVED in the same
-# change that added this file (see `docs/project-registry.yaml`'s
-# `driftGuard` comment on athenaeum's entry for the removal note). Converting
-# zenodotus / tickle-stick / panelist / ideate-core to this shape is
-# deliberately OUT OF SCOPE here (cwc#3071's "Out of scope") — landing this
-# selector is what makes that conversion safe; performing it is separate
-# work.
-#
-# RE-SYNC PATH — same as the stub arm, scoped to this spec:
-#
-#     python3 scripts/sync_promote_workflows.py --workflow promote-main-standalone --check
-#     python3 scripts/sync_promote_workflows.py --workflow promote-main-standalone --apply
-#
-# Never hand-edit a consumer's committed copy — the next sync overwrites it.
+# Generated from an organization template; do not hand-edit (the next sync overwrites it).
 
 on:
   workflow_dispatch:
@@ -95,11 +31,11 @@ jobs:
   promote:
     name: Fast-forward Promote develop → main
     runs-on: ubuntu-latest
-    # cwc#2749: two concurrent promotions of the same target branch must never
-    # run the to_main gate in parallel — rung 3's adopt-or-dispatch protects
-    # against a second DISPATCH, but a second whole gate run racing the first
-    # is still a needless duplicate. `cancel-in-progress: false` because a
-    # promotion in flight must run to completion, never be cancelled mid-push.
+    # Two concurrent promotions of the same target branch must never run the
+    # to_main gate in parallel — rung 3's adopt-or-dispatch protects against a
+    # second DISPATCH, but a second whole gate run racing the first is still a
+    # needless duplicate. `cancel-in-progress: false` because a promotion in
+    # flight must run to completion, never be cancelled mid-push.
     concurrency:
       group: promote-main-${{ github.repository }}-${{ inputs.target_branch }}
       cancel-in-progress: false
@@ -108,11 +44,11 @@ jobs:
       actions: write
       statuses: read
       checks: read
-      # cwc#2627: the gate resolves the merged PR that produced the promoted
-      # SHA when the SHA itself carries no `CI Required` check-run.
-      # cwc#2749: `write` (widened from `read`) — rung 3 dispatches the
-      # consumer's CI workflow via `POST .../dispatches` when the resolved PR
-      # head's tree differs from the promoted tree.
+      # The gate resolves the merged PR that produced the promoted SHA when the
+      # SHA itself carries no `CI Required` check-run.
+      # `write` (widened from `read`) — rung 3 dispatches the consumer's CI
+      # workflow via `POST .../dispatches` when the resolved PR head's tree
+      # differs from the promoted tree.
       pull-requests: read
     outputs:
       promoted_sha: ${{ steps.set_promoted_sha.outputs.promoted_sha }}
@@ -136,20 +72,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          # cwc#2956: op://Infrastructure/kromatic-workflow-bot reads
-          # occasionally hit 1Password throttling (HTTP 429-class) for the
-          # Actions service account principal (observed 2026-09-02 on
-          # Kromatic-Innovation/hestia runs
-          # 33669084530/33669580061/33672200822/33672473970 — four
-          # consecutive promote-main failures over ~40 minutes, all from that
-          # same 1Password throttling response). Retry ONLY that response
+          # Reads of the workflow bot's credentials from 1Password occasionally
+          # hit 1Password throttling (HTTP 429-class) for the Actions service
+          # account principal, which once caused several consecutive
+          # promote-main failures over tens of minutes, all from that same
+          # 1Password throttling response. Retry ONLY that response
           # class with bounded exponential backoff; anything else (bad item
           # path, revoked token, network error) fails fast on the first
           # attempt so a real break still surfaces immediately. The runner
           # echoes this whole script into the job log on every run, so this
           # comment block deliberately avoids the literal match phrases —
           # see is_rate_limited() below for the actual (grep, not prose)
-          # signature, and hestia's classifier note further down.
+          # signature, and the note on downstream log classifiers further down.
           MAX_ATTEMPTS=5
           DELAYS=(10 20 40 80)  # seconds between the 4 retries; ~2.5min worst case
 
@@ -166,12 +100,11 @@ jobs:
           chmod 600 "$OP_ERR_FILE"
           trap 'rm -f "$OP_ERR_FILE"' EXIT
 
-          # read_secret's exit code is deliberately three-valued (cwc#2956
-          # review M2): 0 = success, 1 = failed fast on a NON-throttle error
+          # read_secret's exit code is deliberately three-valued: 0 = success, 1 = failed fast on a NON-throttle error
           # (bad item path, revoked token, network error — never described as
           # a throttle), 2 = exhausted $MAX_ATTEMPTS still being throttled by
           # 1Password. Only code 2 may carry throttle vocabulary in the
-          # caller's log, so hestia's classifier never mislabels a
+          # caller's log, so a downstream log classifier never mislabels a
           # revoked-token break as a transient 1Password throttle.
           read_secret() {
             local ref="$1" out="" err="" delay attempt=1
@@ -222,7 +155,7 @@ jobs:
           fi
 
           # Mask every PEM line individually BEFORE anything else touches the
-          # value (cwc#2956 review M1 — SECRET LEAK). A single
+          # value (secret-leak guard). A single
           # `::add-mask::` on the whole multi-line string only masks future
           # log lines that contain that exact multi-line string; a later
           # line-by-line echo of the same value is a DIFFERENT string per
@@ -237,7 +170,7 @@ jobs:
             echo "KROMATIC_WORKFLOW_BOT_APP_ID=${APP_ID}"
             echo "KROMATIC_WORKFLOW_BOT_PRIVATE_KEY<<CWC2956_PRIVATE_KEY_EOF"
             echo "${PRIVATE_KEY}"
-            # cwc#2956 review S2: `$(...)` strips op read's trailing newline,
+            # `$(...)` strips op read's trailing newline,
             # and GITHUB_ENV's multiline format itself strips exactly one
             # newline immediately before the closing delimiter line. Without
             # this blank line, KROMATIC_WORKFLOW_BOT_PRIVATE_KEY would end up
@@ -274,15 +207,15 @@ jobs:
           SOURCE_SHA="$(git rev-parse "origin/${SOURCE_BRANCH}")"
           TARGET_SHA="$(git rev-parse "origin/${TARGET_BRANCH}")"
 
-          # Optional pinned `sha` (cwc#1866 / hestia#1021): when supplied, promote
+          # Optional pinned `sha`: when supplied, promote
           # that EXACT commit instead of the branch tip resolved just above, so a
           # commit landing on ${SOURCE_BRANCH} mid-flight cannot divert the
           # promotion to a newer, still-building SHA. The pinned commit must be
           # reachable from ${SOURCE_BRANCH} (its tip, or an ancestor of it — the
-          # gated commit hestia read). When absent, this block is skipped and the
+          # gated commit the caller read). When absent, this block is skipped and the
           # source SHA stays the branch tip: behavior is unchanged.
           if [ -n "${PROMOTE_SHA:-}" ]; then
-            # cwc#3349: normalize and validate BEFORE any gate spends time.
+            # Normalize and validate BEFORE any gate spends time.
             # The refs API write at the end of this workflow requires a full
             # 40-character SHA and 422s on anything shorter — an abbreviated
             # SHA (a perfectly ordinary paste) used to sail through every
@@ -317,9 +250,9 @@ jobs:
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_ENV"
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_ENV"
 
-          # cwc#2283: a duplicate/racing promotion (e.g. `autoPromoteToMain`
-          # firing seconds after an orchestrator's own trigger already landed
-          # the same SHA) is NOT a promotion failure — it is a no-op that
+          # A duplicate/racing promotion (e.g. an automated promotion firing
+          # seconds after another trigger already landed the same SHA) is NOT a
+          # promotion failure — it is a no-op that
           # arrived late. Distinguish it from a genuine failure: exit 0 with a
           # clear "nothing to promote" notice and skip the CI-gate + push
           # steps below, rather than exiting 1 and reporting a red run for
@@ -349,18 +282,17 @@ jobs:
           # below): there must be at least one `CI Required` check-run AND every
           # one must have concluded 'success'.
           #
-          # cron-fleet#138 / cwc#1903: the prior `head -n 1` logic picked a
+          # An earlier `head -n 1` logic picked a
           # single conclusion nondeterministically, so two same-named check-runs
           # that DISAGREE (a stale success + a failed rerun) could resolve to
           # 'success' and promote a failed tree. The single-source-of-truth jq
           # filter below encodes "≥1 match and all success"; it is exercised
-          # verbatim (extracted, not reimplemented) by
-          # scripts/test_sync_promote_workflows.py against recorded check-run
-          # payloads. `length > 0` is required because jq's `all(empty; …)` is
+          # verbatim (extracted, not reimplemented) by the workflow's
+          # test suite against recorded check-run payloads. `length > 0` is required because jq's `all(empty; …)` is
           # vacuously true — an empty match must fail closed, not pass.
           CI_REQUIRED_JQ='[.check_runs[] | select(.name == "CI Required") | .conclusion] as $c | if ($c | length) > 0 and (all($c[]; . == "success")) then "success" else "blocked" end'
 
-          # cwc#2627: the promoted SHA is a develop merge commit, and only a
+          # The promoted SHA is a develop merge commit, and only a
           # `push: [develop]`-triggered CI run ever stamps it — `pull_request`
           # runs stamp the PR HEAD. Querying the promoted SHA alone therefore
           # made the duplicate post-merge push run load-bearing for promotion.
@@ -372,8 +304,8 @@ jobs:
           #      the green CI provably ran on the code being promoted.
           # A direct push with no PR, an ambiguous PR match, or a tree mismatch
           # yields no usable evidence and the gate stops the promotion.
-          # Rung 2's status — test-verified, never yet observed resolving in
-          # production — is recorded in this file's header (cwc#2771).
+          # Rung 2 is test-verified but has never yet been observed resolving in
+          # production.
           ci_required_verdict() {
             gh api "repos/${GITHUB_REPOSITORY}/commits/$1/check-runs" \
               --jq "$CI_REQUIRED_JQ"
@@ -408,7 +340,7 @@ jobs:
             if [ "$source_tree" != "$candidate_tree" ]; then
               echo "::warning::Refusing to reuse CI evidence from ${candidate}: its tree ${candidate_tree} differs from the promoted tree ${source_tree}. The required check must have run on the exact content being promoted. Attempting rung 3: producing fresh evidence for ${source_sha} itself."
 
-              # cwc#2749 — rung 3: this is evidence PRODUCTION, not a new evidence
+              # Rung 3: this is evidence PRODUCTION, not a new evidence
               # class. The acceptance predicate stays exactly rung 1's: a green
               # 'CI Required' check-run on the promoted SHA itself, re-queried
               # below via the SAME ci_required_verdict() used at the top of this
@@ -430,12 +362,12 @@ jobs:
               fi
 
               # Discover the consumer's CI workflow id from the candidate's own
-              # 'CI Required' check-run — never from per-repo config, because the
-              # drift guard byte-compares this template across every consumer.
+              # 'CI Required' check-run — never from per-repo config, because this
+              # file is kept byte-identical across every consumer.
               # Join check-runs -> check_suite.id -> actions/runs -> workflow_id.
               # Collect ALL suite ids carrying 'CI Required' (same-named
               # check-runs are NOT deduped across distinct suites — verified
-              # empirically, cwc#2749) and require them to resolve to exactly
+              # empirically) and require them to resolve to exactly
               # ONE workflow id; more than one is a genuine ambiguity.
               check_runs_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${candidate}/check-runs")
               suite_ids_json=$(printf '%s' "$check_runs_json" | jq -c '[.check_runs[] | select(.name == "CI Required") | .check_suite.id // empty] | unique')
@@ -452,7 +384,7 @@ jobs:
                 exit 1
               fi
 
-              # Adopt-or-dispatch is MANDATORY, not a nicety (cwc#2749): two
+              # Adopt-or-dispatch is MANDATORY, not a nicety: two
               # concurrent dispatches on the same ref cancel each other under a
               # consumer's `cancel-in-progress: true`, and a cancelled sibling
               # 'CI Required' check-run permanently poisons the sha (a single
@@ -460,7 +392,7 @@ jobs:
               # false forever — a poisoned sha cannot be un-poisoned; the only
               # remedy is a new commit on ${SOURCE_BRANCH}). So: adopt an
               # existing run at source_sha if ANY run for this workflow exists
-              # there — no status predicate at all (cwc#2762). `workflow_id` is
+              # there — no status predicate at all. `workflow_id` is
               # still matched; `status` is not compared to anything. Earlier
               # code allowlisted `queued`/`in_progress`/`completed`, but
               # `workflow_run.status` also takes `waiting` (environment
@@ -529,7 +461,7 @@ jobs:
         env:
           # App-minted token required because main's branch protection rejects
           # direct ref writes by the default GITHUB_TOKEN with HTTP 422. The
-          # kromatic-workflow-bot App has the bypass for promotion refs.
+          # workflow bot's GitHub App has the bypass for promotion refs.
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
