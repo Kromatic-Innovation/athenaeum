@@ -55,7 +55,8 @@ claude mcp add --scope user athenaeum -- athenaeum serve --path ~/knowledge
 ```
 
 > **Extras:** `[mcp]` is all a fresh install needs. `[vector]` adds semantic search;
-> without it search falls back to `fts5` with a one-time warning, never a failure.
+> without it `athenaeum init` writes `search_backend: fts5`, so the first `session-end`
+> logs no fallback warning. Change it to `vector` after you install the extra.
 > See [Install](docs/guides/install.md) for both extras.
 
 Then check the install (read-only):
@@ -70,7 +71,9 @@ On a fresh install, steps you have not done yet show as `WARN` with
 [sample output](docs/guides/install.md#i-want-to-check-what-is-set-up).
 
 Run it again once you have finished the quick start (through
-`athenaeum session-end`): `mcp` and `search_index` are then OK. `hooks` stays
+`athenaeum session-end`): `search_index` is then OK. `mcp` is OK only after you
+run the `claude mcp add` line above; `init`, `doctor`, `run` and `session-end`
+do not register the server, so it stays `WARN` until you do. `hooks` stays
 a `WARN` because the per-turn recall hook is optional and the quick start does
 not wire it (see [Passive recall via hooks](docs/guides/sidecar.md)).
 
