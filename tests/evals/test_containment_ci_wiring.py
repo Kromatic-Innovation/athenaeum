@@ -333,3 +333,22 @@ def test_evals_yml_calibration_job_selects_only_calibration_and_is_suite_gated()
             continue
         for line in _pytest_run_lines(text):
             assert "calibration" not in line, (job_id, line)
+
+
+# ---------------------------------------------------------------------------
+# The `storage_wave` tier (athenaeum#3241): the storage boundary worklist. Red
+# by design until the storage wave lands, so it must stay deselected by default
+# and no workflow may select it.
+# ---------------------------------------------------------------------------
+
+
+def test_storage_wave_marker_is_registered_and_deselected_by_default() -> None:
+    options = _pytest_ini_options()
+    assert any(str(m).startswith("storage_wave:") for m in options["markers"])  # type: ignore[union-attr]
+    assert "not storage_wave" in str(options["addopts"])
+
+
+def test_no_workflow_selects_the_storage_wave_marker() -> None:
+    for workflow in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        assert "storage_wave" not in text, workflow.name
