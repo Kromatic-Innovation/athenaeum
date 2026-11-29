@@ -80,3 +80,27 @@ def test_generated_configuration_reference_sections_are_known() -> None:
     sections = set(re.findall(r"^## `([a-z_]+)`", doc, re.M))
     assert sections, "no sections parsed from the configuration reference"
     assert sections <= KNOWN_CONFIG_SECTIONS, sections - KNOWN_CONFIG_SECTIONS
+
+
+#: ``config.get("<name>")`` with a literal name, where ``config`` is the
+#: top-level ``athenaeum.yaml`` mapping by convention across ``src/``.
+_TOP_LEVEL_GET = re.compile(r'\bconfig\.get\(\s*"([a-z_]+)"')
+
+
+def test_every_top_level_section_the_source_reads_is_known() -> None:
+    # The reference covers only `resolve_*` functions in config.py, so a section
+    # read elsewhere (`max_tokens`, read by `provider.resolve_max_tokens`) slipped
+    # past it and was reported as an unknown key (athenaeum#3460 follow-up).
+    # Every literal `config.get("<name>")` in src/ must name a known section.
+    src = _REPO / "src" / "athenaeum"
+    read: dict[str, str] = {}
+    for path in sorted(src.rglob("*.py")):
+        for name in _TOP_LEVEL_GET.findall(path.read_text(encoding="utf-8")):
+            read.setdefault(name, str(path.relative_to(_REPO)))
+    assert "max_tokens" in read, "scan found no `config.get(\"max_tokens\")`; regex broken?"
+    unknown = {name: where for name, where in read.items() if name not in KNOWN_CONFIG_SECTIONS}
+    assert not unknown, unknown
+
+
+def test_max_tokens_section_is_not_reported_unknown() -> None:
+    assert find_unknown_config_keys({"max_tokens": {"tier3": 8000}}) == []
