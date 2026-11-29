@@ -70,6 +70,11 @@ On a fresh install, steps you have not done yet show as `WARN` with
 `0`. Only something present but broken is a `FAIL` and exits non-zero. See
 [sample output](docs/guides/install.md#i-want-to-check-what-is-set-up).
 
+After an upgrade, `doctor` also checks `athenaeum.yaml` for removed and unknown
+keys: a removed key that would stop a stage is a `FAIL`, an ignored or misspelt
+one a `WARN`. See
+[Upgrading](docs/guides/upgrading.md#i-want-to-check-my-config-for-removed-or-unknown-keys-before-an-upgrade-takes-over).
+
 Run it again once you have finished the quick start (through
 `athenaeum session-end`): `search_index` is then OK. `mcp` is OK only after you
 run the `claude mcp add` line above; `init`, `doctor`, `run` and `session-end`

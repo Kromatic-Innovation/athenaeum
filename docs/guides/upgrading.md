@@ -2,6 +2,39 @@
 
 # Upgrading and data lifecycle
 
+## I want to check my config for removed or unknown keys before an upgrade takes over
+
+Run `athenaeum doctor` after upgrading and before the next scheduled run.
+Its `removed_config_keys` row reads your `athenaeum.yaml` against the current
+schema:
+
+- `[FAIL] removed_config_keys` (exit `1`): a removed key that stops or pauses a
+  stage is still set: `librarian.corrections.sensitive_fields`,
+  `storage.excluded_fields`, `storage.excluded_read_mapping` or
+  `serve.excluded_fields`. The `fix:` line says what to do.
+- `[WARN] removed_config_keys` (exit `0`): a removed key that is only ignored is
+  still set (for example `contradiction.resolved_similarity_threshold`), or a
+  top-level section is not one athenaeum reads (a typo such as `libarian:`, so
+  its settings do nothing). Only top-level names are checked; a misspelt key
+  inside a known section is not reported.
+- `[OK] removed_config_keys`: nothing to change.
+
+To clear either, delete the named key from `athenaeum.yaml`. For
+`librarian.corrections.sensitive_fields`, run `athenaeum corrections-trust-dryrun`
+first: it prints the `storage.routes` block that replaces it. Until the key is
+gone, a compile skips its field-correction phase (batches stay queued and nothing
+is applied), warns once, and carries on, so a stale key no longer stops
+the nightly run.
+
+A deployment driven by `scripts/deploy-guard.sh` gets the same check before the
+new code takes over: when the live `athenaeum.yaml` still sets a removed key that
+makes a stage refuse, the guard aborts with a message naming the key, leaves the
+checkout on the running code, and writes the abort line to its log. Remove the
+key and run the guard again. A check that cannot run (no config file, an old
+venv) only warns; it never blocks a deploy. Override the command with
+`ATHENAEUM_GUARD_CONFIG_CHECK_CMD`; run the check by hand with
+`python -m athenaeum.deploy_check --config-check`.
+
 ## I want to check before the first scheduled run whether an upgrade left vault data undeclared
 
 After upgrading to 0.32.0, an unattended `athenaeum run` refuses to start when

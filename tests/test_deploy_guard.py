@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1016,3 +1017,149 @@ def test_real_repo_resolves_an_interpreter_meeting_its_own_floor() -> None:
     want = tuple(int(p) for p in floor.split("."))
     got = tuple(int(p) for p in reported.split("."))
     assert got >= want, f"resolved {resolved} is {reported}, below requires-python >={floor}"
+
+
+# ---------------------------------------------------------------------------
+# Pre-cutover live-config check (athenaeum#3460) -- a removed config key that
+# makes a stage refuse must abort the redeploy BEFORE the new code takes over.
+# ---------------------------------------------------------------------------
+
+
+def _drift_env(repo: Path, extra: dict[str, str]) -> tuple[dict[str, str], str, str]:
+    """A forward-drift scenario (checkout BEHIND the ref) with side effects stubbed."""
+    c1 = _head(repo)
+    c2 = _new_commit(repo, "v2\n")
+    _git(repo, "reset", "--hard", c1)
+    env = {
+        "ATHENAEUM_DEPLOY_DIR": str(repo),
+        "ATHENAEUM_GUARD_REF_SHA": c2,
+        "ATHENAEUM_GUARD_RECONCILE_CMD": f'git -C "{repo}" reset --hard {c2}',
+        "ATHENAEUM_GUARD_INSTALL_CMD": "true",
+        "ATHENAEUM_GUARD_STAMP_CMD": "true",
+        "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+    }
+    env.update(extra)
+    return env, c1, c2
+
+
+def test_refusing_removed_key_aborts_before_cutover(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    logdir = tmp_path / "log"
+    cmd = (
+        "echo 'config-check: REFUSING key `librarian.corrections.sensitive_fields` "
+        "is set' >&2; exit 30"
+    )
+    env, c1, _c2 = _drift_env(
+        repo,
+        {"ATHENAEUM_GUARD_CONFIG_CHECK_CMD": cmd, "ATHENAEUM_GUARD_LOG_DIR": str(logdir)},
+    )
+    r = _run([], env)
+    assert r.returncode != 0
+    assert "ABORT" in r.stderr
+    assert "librarian.corrections.sensitive_fields" in r.stderr
+    assert "Recovery:" in r.stderr
+    assert "synced" not in r.stderr
+    # Blocked BEFORE the reconcile: the checkout still runs the old code.
+    assert _head(repo) == c1
+    # The existing JSONL abort-log mechanism carries it for a supervising job.
+    lines = [ln for f in logdir.glob("*.jsonl") for ln in f.read_text().splitlines()]
+    assert len(lines) == 1
+    assert '"outcome":"abort"' in lines[0]
+    assert "librarian.corrections.sensitive_fields" in lines[0]
+
+
+def test_clean_config_check_proceeds_to_cutover(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    env, _c1, c2 = _drift_env(repo, {"ATHENAEUM_GUARD_CONFIG_CHECK_CMD": "echo config-ok"})
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "synced" in r.stderr
+    assert _head(repo) == c2
+
+
+@pytest.mark.parametrize("rc", [2, 20, 127])
+def test_unrunnable_config_check_warns_and_does_not_block(tmp_path: Path, rc: int) -> None:
+    # A broken check (import error, no config file, missing venv) never blocks a deploy.
+    repo = _make_repo(tmp_path)
+    env, _c1, c2 = _drift_env(repo, {"ATHENAEUM_GUARD_CONFIG_CHECK_CMD": f"exit {rc}"})
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "WARN live-config check could not run" in r.stderr
+    assert _head(repo) == c2
+
+
+def test_config_check_not_run_when_in_sync(tmp_path: Path) -> None:
+    # In sync means the checkout already runs the ref's code: nothing to cut over to.
+    repo = _make_repo(tmp_path)
+    head = _head(repo)
+    _stamp(repo, head)
+    env = _insync_env(repo, head, {"ATHENAEUM_GUARD_CONFIG_CHECK_CMD": "exit 30"})
+    r = _run([], env)
+    assert r.returncode == 0, r.stderr
+    assert "in-sync" in r.stderr
+
+
+def test_default_config_check_cmd_runs_incoming_code_on_pythonpath() -> None:
+    out = _source_and_eval("_dg_default_config_check_cmd /tmp/export /tmp/deploy", {})
+    assert out == (
+        'PYTHONPATH="/tmp/export/src" "/tmp/deploy/.venv/bin/python" '
+        "-m athenaeum.deploy_check --config-check"
+    )
+
+
+def _deploy_repo_with_real_src(tmp_path: Path) -> tuple[Path, str]:
+    """A deploy checkout committing this repo's real ``src/`` plus a fake venv python."""
+    repo = _make_repo(tmp_path)
+    src = Path(__file__).resolve().parent.parent / "src"
+    shutil.copytree(src, repo / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "c2 with src")
+    c2 = _head(repo)
+    _git(repo, "reset", "--hard", "HEAD~1")
+    py = repo / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    # Stand-in for the deploy venv's python: the interpreter that has the deps.
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(0o755)
+    return repo, c2
+
+
+@pytest.mark.parametrize(
+    "yaml_text, aborts",
+    [
+        ("librarian:\n  corrections:\n    sensitive_fields:\n      emails: pii\n", True),
+        ("libarian:\n  retire: true\n", False),  # unknown key: warn only
+        ("contradiction:\n  resolved_similarity_threshold: 0.9\n", False),  # ignored key
+        ("search_backend: fts5\n", False),
+    ],
+)
+def test_default_config_check_reads_live_config_with_incoming_code(
+    tmp_path: Path, yaml_text: str, aborts: bool
+) -> None:
+    # End to end through the DEFAULT command: export the incoming ref's src/, run
+    # its deploy_check against the live ~/knowledge/athenaeum.yaml, block on 30.
+    repo, c2 = _deploy_repo_with_real_src(tmp_path)
+    home = tmp_path / "home"
+    (home / "knowledge").mkdir(parents=True)
+    (home / "knowledge" / "athenaeum.yaml").write_text(yaml_text)
+    c1 = _head(repo)
+    env = {
+        "ATHENAEUM_DEPLOY_DIR": str(repo),
+        "ATHENAEUM_GUARD_REF_SHA": c2,
+        "ATHENAEUM_GUARD_RECONCILE_CMD": f'git -C "{repo}" reset --hard {c2}',
+        "ATHENAEUM_GUARD_INSTALL_CMD": "true",
+        "ATHENAEUM_GUARD_STAMP_CMD": "true",
+        "ATHENAEUM_GUARD_VERSION_CHECK_CMD": "true",
+        "HOME": str(home),
+        "ATHENAEUM_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    r = _run([], env)
+    if aborts:
+        assert r.returncode != 0, r.stderr
+        assert "ABORT" in r.stderr
+        assert "librarian.corrections.sensitive_fields" in r.stderr
+        assert _head(repo) == c1
+    else:
+        assert r.returncode == 0, r.stderr
+        assert _head(repo) == c2
+        assert "ABORT" not in r.stderr

@@ -280,10 +280,11 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "removed in athenaeum#3162; a correction is now routed by the same "
         "storage settings as every other writer, so a field kept on a separate "
         "location is named once, under `storage.routes` (a `page_type` and its "
-        "`fields` sent `to` a location outside the corpus). A "
-        "run that processes corrections refuses to start while this key is "
-        "non-empty and prints the exact replacement; other commands only show "
-        "this notice"
+        "`fields` sent `to` a location outside the corpus). While "
+        "this key is non-empty a compile skips its correction phase (batches "
+        "stay queued, nothing is applied) and ratifying a field correction is "
+        "refused with the exact replacement; other commands only show this "
+        "notice"
     ),
     "storage.excluded_fields": (
         "removed in athenaeum#3173; name the page type and its fields in "
@@ -311,6 +312,94 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "key is no longer read and has no effect"
     ),
 }
+
+
+# The subset of :data:`_REMOVED_CONFIG_KEYS` whose presence makes a STAGE
+# refuse (or, for the compile's correction phase, skip) rather than just be
+# ignored, mapped to what each one stops. ``athenaeum doctor`` fails on these
+# (a warn would read as harmless) and ``scripts/deploy-guard.sh`` blocks the
+# cutover on them, so the operator learns at deploy/doctor time rather than
+# from the first scheduled run (athenaeum#3460). Every key here must also be a
+# key of :data:`_REMOVED_CONFIG_KEYS` (guarded by a test).
+_REFUSING_REMOVED_CONFIG_KEYS: dict[str, str] = {
+    "librarian.corrections.sensitive_fields": (
+        "every compile skips field corrections (batches stay queued) and "
+        "ratifying one is refused"
+    ),
+    "storage.excluded_fields": (
+        "the first command that reads or writes a routed field refuses to run"
+    ),
+    "storage.excluded_read_mapping": (
+        "the first command that reads or writes a routed field refuses to run"
+    ),
+    "serve.excluded_fields": "`athenaeum serve` refuses to start",
+}
+
+
+def find_refusing_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(dotted_key, what_it_stops)`` for each *refusing* removed key set in *config*.
+
+    A subset of :func:`find_removed_config_keys` (same presence rule): the
+    keys whose stale presence stops or pauses a stage instead of being
+    ignored. Reads nothing and logs nothing.
+    """
+    return [
+        (key, _REFUSING_REMOVED_CONFIG_KEYS[key])
+        for key, _reason in find_removed_config_keys(config)
+        if key in _REFUSING_REMOVED_CONFIG_KEYS
+    ]
+
+
+# Top-level sections of ``athenaeum.yaml`` the code reads (or that the shipped
+# default config / generated configuration reference names). A top-level key
+# outside this set is read by nothing, so it is almost always a typo
+# ("this setting does nothing"). Top-level only: nested keys are not checked.
+# ``tests/test_config_unknown_keys.py`` asserts the generated configuration
+# reference and the default config stay inside this set, so it cannot rot.
+KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
+    {
+        "audit",
+        "auto_recall",
+        "contradiction",
+        "decay",
+        "decisions",
+        "dedupe",
+        "dimensions",
+        "entity_resolution",
+        "erasure",
+        "librarian",
+        "llm",
+        "models",
+        "off_corpus",
+        "owner",
+        "person_registry",
+        "pii",
+        "pricing",
+        "push_budget",
+        "push_metrics",
+        "recall",
+        "resolve",
+        "scope",
+        "screening",
+        "search_backend",
+        "sensitivity",
+        "serve",
+        "spend",
+        "storage",
+        "thinking",
+        "vector",
+    }
+)
+
+
+def find_unknown_config_keys(config: dict[str, Any]) -> list[str]:
+    """Top-level keys of *config* that are not in :data:`KNOWN_CONFIG_SECTIONS`, sorted.
+
+    Reads nothing and logs nothing. Never raises.
+    """
+    if not isinstance(config, dict):
+        return []
+    return sorted(str(k) for k in config if k not in KNOWN_CONFIG_SECTIONS)
 
 
 def find_removed_config_keys(config: dict[str, Any]) -> list[tuple[str, str]]:
@@ -403,6 +492,19 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             removed_key,
             config_path,
             reason,
+        )
+
+    # athenaeum#3460: a top-level key nothing reads is almost always a typo.
+    # ONE warning naming them all, then carry on -- never raises. Computed
+    # from the user's own keys (defaults are all known sections).
+    unknown_keys = find_unknown_config_keys(config)
+    if unknown_keys:
+        logger.warning(
+            "Ignoring unknown top-level config key(s) %s in %s: no section by "
+            "that name is read, so these settings do nothing (typo?). Run "
+            "`athenaeum doctor` for details.",
+            ", ".join(unknown_keys),
+            config_path,
         )
 
     # Issue athenaeum#2550: `librarian.oversize_page_action: split` is

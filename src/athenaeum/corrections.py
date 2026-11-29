@@ -4255,12 +4255,31 @@ def run_correction_phase(
 
     Returns a summary dict: ``batches_processed``, ``batches_carried_over``,
     ``dispositions`` (disposition -> count, across every processed batch),
-    ``records_total``.
+    ``records_total``; plus ``skipped_reason`` (the removed config key's name)
+    only when the phase was skipped for a removed key.
     """
-    # athenaeum#3162: refuse a configuration still setting the removed
-    # `librarian.corrections.sensitive_fields` key BEFORE any batch is
-    # discovered or read (the parked-retry below writes too).
-    refuse_removed_sensitive_fields(config)
+    # athenaeum#3162 / athenaeum#3460: a configuration still setting the removed
+    # `librarian.corrections.sensitive_fields` key SKIPS this phase (no batch is
+    # discovered, read or written -- exactly as safe as the refusal it
+    # replaces, since no correction is applied either way) rather than raising
+    # and failing the whole unattended compile. Batches stay queued for a later
+    # run. Interactive surfaces (`run_trust_dryrun`, the ratified-answer apply
+    # path) still refuse.
+    removed_message = removed_sensitive_fields_message(config)
+    if removed_message is not None:
+        log.warning(
+            "corrections: phase skipped this run; %s is set in the configuration. "
+            "Correction batches stay queued until it is removed. %s",
+            REMOVED_SENSITIVE_FIELDS_KEY,
+            removed_message,
+        )
+        return {
+            "batches_processed": 0,
+            "batches_carried_over": 0,
+            "dispositions": {},
+            "records_total": 0,
+            "skipped_reason": REMOVED_SENSITIVE_FIELDS_KEY,
+        }
 
     max_batch_bytes = resolve_corrections_max_batch_bytes(config)
     max_records_per_batch = resolve_corrections_max_records_per_batch(config)
