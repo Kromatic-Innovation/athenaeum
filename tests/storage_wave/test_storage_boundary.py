@@ -16,19 +16,31 @@ deselected) then keeps them clean.
 
 Rules (``Hit.rule``):
 
-R1  file call: built-in, ``io`` and ``os`` ``open``; ``os.{fdopen,write,read,
-    replace,rename,remove,unlink,makedirs,mkdir,rmdir,walk,listdir,scandir,
-    stat,lstat,chmod,fchmod,fsync,utime,link,symlink}``; ``os.path.{exists,
+R1  file call: built-in, ``builtins``, ``io`` and ``os`` ``open``;
+    ``io.FileIO``; ``os.{fdopen,write,read,replace,rename,renames,remove,
+    removedirs,unlink,makedirs,mkdir,rmdir,walk,listdir,scandir,stat,lstat,
+    chmod,fchmod,chown,truncate,fsync,utime,link,symlink}``; ``os.path.{exists,
     isfile,isdir,islink,getmtime,getsize,realpath}``; ``shutil.*``, ``glob.*``,
-    ``tempfile.*``, ``fcntl.*``; ``sqlite3.connect``; ``logging.FileHandler``
-    and ``logging.handlers.*FileHandler``; ``bind`` on a socket in a module
-    that imports ``socket``.
+    ``tempfile.*``, ``fcntl.*``; ``sqlite3.connect``; ``gzip.{open,GzipFile}``,
+    ``tarfile.{open,TarFile}``, ``zipfile.ZipFile``, ``shelve.open``,
+    ``dbm.open`` and ``dbm.<backend>.open``; ``logging.FileHandler``,
+    ``logging.handlers.*FileHandler`` and ``logging.basicConfig(filename=...)``;
+    ``bind`` on a socket in a module that imports ``socket``; and
+    ``importlib.import_module`` or ``__import__`` of one of those modules by a
+    constant name.
 R2  Path method: ``read_text`` ... ``chmod``, and ``replace`` with one
-    positional argument and no keyword. Receivers that are a module (an
-    ``import x`` alias, or an athenaeum module) are skipped: those are module
-    functions, covered by R1.
-R3  process: any ``subprocess.*``, ``os.system``, ``os.exec*``, ``os.spawn*``,
-    ``pty.spawn``.
+    positional argument and no keyword. A receiver that is itself a module (an
+    ``import x`` alias, a dotted ``import x.y`` name, or an athenaeum module)
+    is skipped: those are module functions, covered by R1. An attribute of a
+    module is not a module, so ``config.WIKI_ROOT.read_text()`` is a hit.
+    Calls into ``athenaeum.storage.local`` are the sanctioned seam and are
+    exempt however it was imported.
+R3  process: any ``subprocess.*``, ``multiprocessing.*``, ``os.system``,
+    ``os.popen``, ``os.exec*``, ``os.spawn*``, ``os.posix_spawn*``,
+    ``pty.spawn``, ``asyncio.create_subprocess_{exec,shell}``;
+    ``importlib.import_module`` or ``__import__`` of ``subprocess``, ``pty`` or
+    ``multiprocessing`` by a constant name; and ``__import__`` of a name that
+    is not a constant.
 R4  a string constant ``".git"`` or ending ``/.git`` (docstrings excluded).
 R5  import of ``athenaeum.store``, ``atomic_io``, ``runlock``, ``sync_lease``,
     ``store_conformance``, a storage submodule other than ``storage.local``, or
@@ -63,11 +75,14 @@ RULES = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
 
 _OS_FILE_NAMES = frozenset(
     "open fdopen write read replace rename remove unlink makedirs mkdir rmdir walk listdir "
-    "scandir stat lstat chmod fchmod fsync utime link symlink".split()
+    "scandir stat lstat chmod fchmod fsync utime link symlink truncate chown renames "
+    "removedirs".split()
 )
 _OSPATH_FILE_NAMES = frozenset("exists isfile isdir islink getmtime getsize realpath".split())
 _R1_EXACT = (
-    {"open", "io.open", "sqlite3.connect", "logging.FileHandler"}
+    {"open", "builtins.open", "io.open", "io.FileIO", "sqlite3.connect", "logging.FileHandler"}
+    | {"gzip.open", "gzip.GzipFile", "tarfile.open", "tarfile.TarFile", "zipfile.ZipFile"}
+    | {"shelve.open", "dbm.open"}
     | {f"os.{name}" for name in _OS_FILE_NAMES}
     | {f"os.path.{name}" for name in _OSPATH_FILE_NAMES}
 )
@@ -77,8 +92,22 @@ _R2_METHODS = frozenset(
     "rglob iterdir walk exists is_file is_dir is_symlink stat lstat resolve symlink_to "
     "hardlink_to chmod replace".split()
 )
-_R3_PREFIXES = ("subprocess.", "os.exec", "os.spawn")
-_R3_EXACT = frozenset({"os.system", "pty.spawn"})
+_R3_PREFIXES = (
+    "subprocess.",
+    "multiprocessing.",
+    "os.exec",
+    "os.spawn",
+    "os.posix_spawn",
+    "asyncio.create_subprocess_",
+)
+_R3_EXACT = frozenset({"os.system", "os.popen", "pty.spawn"})
+#: Modules whose import by a constant name is itself a hit (dynamic import bypass).
+_R3_MODULES = frozenset({"subprocess", "pty", "multiprocessing"})
+_R1_MODULES = frozenset(
+    "builtins io os shutil glob tempfile fcntl sqlite3 gzip tarfile zipfile shelve dbm".split()
+)
+_DYNAMIC_IMPORTS = frozenset({"importlib.import_module", "__import__"})
+_SANCTIONED_SEAM = "athenaeum.storage.local."
 _R5_BANNED = frozenset({"store", "atomic_io", "runlock", "sync_lease", "store_conformance"})
 _R6_NAMES = _OS_FILE_NAMES | _OSPATH_FILE_NAMES | _R2_METHODS
 _ALLOWED_TIERS = frozenset({7, 8})
@@ -165,6 +194,7 @@ class _Scanner(ast.NodeVisitor):
         self.package = f"athenaeum.{module}" if is_package else "athenaeum"
         self.aliases: dict[str, str] = {}
         self.module_roots: set[str] = set()
+        self.imported_modules: set[str] = set()
         self.local_functions: set[str] = set()
         self.handoff_vars: set[str] = set()
         self.imports_socket = False
@@ -197,6 +227,11 @@ class _Scanner(ast.NodeVisitor):
                     local = alias.asname or alias.name.split(".")[0]
                     self.aliases[local] = alias.name if alias.asname else local
                     self.module_roots.add(local)
+                    if not alias.asname:
+                        parts = alias.name.split(".")
+                        self.imported_modules.update(
+                            ".".join(parts[:i]) for i in range(1, len(parts) + 1)
+                        )
                     if alias.name.split(".")[0] == "socket":
                         self.imports_socket = True
             elif isinstance(node, ast.ImportFrom):
@@ -239,16 +274,24 @@ class _Scanner(ast.NodeVisitor):
         if hit not in self.hits:
             self.hits.append(hit)
 
-    def _match_dotted(self, node: ast.AST, dotted: str) -> bool:
+    @staticmethod
+    def _io_rule(dotted: str) -> str | None:
+        """``R1`` or ``R3`` when *dotted* names a file or process call, else None."""
         if (
             dotted in _R1_EXACT
             or dotted.startswith(_R1_PREFIXES)
             or (dotted.startswith("logging.") and dotted.endswith("FileHandler"))
+            or (dotted.startswith("dbm.") and dotted.endswith(".open"))
         ):
-            self._add("R1", node, dotted)
-            return True
+            return "R1"
         if dotted in _R3_EXACT or dotted.startswith(_R3_PREFIXES):
-            self._add("R3", node, dotted)
+            return "R3"
+        return None
+
+    def _match_dotted(self, node: ast.AST, dotted: str) -> bool:
+        rule = self._io_rule(dotted)
+        if rule:
+            self._add(rule, node, dotted)
             return True
         tail = dotted.split(".")
         if dotted.startswith("athenaeum.") and (
@@ -261,9 +304,28 @@ class _Scanner(ast.NodeVisitor):
         return False
 
     def _receiver_is_module(self, node: ast.AST) -> bool:
+        """True when *node* is a module itself, not an attribute of one."""
+        if isinstance(node, ast.Name):
+            return node.id in self.module_roots
+        parts: list[str] = []
         while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
             node = node.value
-        return isinstance(node, ast.Name) and node.id in self.module_roots
+        if not isinstance(node, ast.Name):
+            return False
+        return ".".join([node.id, *reversed(parts)]) in self.imported_modules
+
+    def _check_dynamic_import(self, node: ast.Call, dotted: str) -> None:
+        arg = node.args[0] if node.args else None
+        if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+            if dotted == "__import__":
+                self._add("R3", node, "__import__ of a computed name")
+            return
+        root = arg.value.split(".")[0]
+        if root in _R3_MODULES or arg.value == "asyncio.subprocess":
+            self._add("R3", node, f"{dotted}({arg.value!r})")
+        elif root in _R1_MODULES:
+            self._add("R1", node, f"{dotted}({arg.value!r})")
 
     # -- visitors ----------------------------------------------------------
 
@@ -312,9 +374,20 @@ class _Scanner(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
-        if isinstance(func, ast.Attribute):
+        dotted = self._dotted(func)
+        if dotted in _DYNAMIC_IMPORTS:
+            self._check_dynamic_import(node, dotted)
+        elif dotted == "logging.basicConfig" and any(k.arg == "filename" for k in node.keywords):
+            self._add("R1", node, "logging.basicConfig(filename=...)")
+        if dotted and dotted.startswith(_SANCTIONED_SEAM):
+            pass
+        elif isinstance(func, ast.Attribute):
             method = func.attr
-            if method in _R2_METHODS and not self._receiver_is_module(func.value):
+            if (
+                method in _R2_METHODS
+                and not self._receiver_is_module(func.value)
+                and not (dotted and self._io_rule(dotted))
+            ):
                 if method != "replace" or (len(node.args) == 1 and not node.keywords):
                     self._add("R2", node, f".{method}()")
             if method == "bind" and self.imports_socket:
@@ -447,10 +520,38 @@ def _rules(source: str, **kwargs) -> list[str]:
         "import logging\nlogging.FileHandler('f')",
         "import logging.handlers\nlogging.handlers.RotatingFileHandler('f')",
         "import socket\ns = socket.socket()\ns.bind(('', 0))",
+        # athenaeum#3481: calls the first version of the lint missed.
+        "import builtins\nbuiltins.open('f')",
+        "from builtins import open as o\no('f')",
+        "import io\nio.FileIO('f')",
+        "import os\nos.truncate('f', 0)",
+        "import os\nos.chown('f', 0, 0)",
+        "import os\nos.renames('a', 'b')",
+        "import os\nos.removedirs('d')",
+        "import gzip\ngzip.open('f')",
+        "from gzip import GzipFile\nGzipFile('f')",
+        "import tarfile\ntarfile.open('f')",
+        "import zipfile\nzipfile.ZipFile('f')",
+        "import shelve\nshelve.open('f')",
+        "import dbm\ndbm.open('f')",
+        "import dbm.dumb\ndbm.dumb.open('f')",
+        "import logging\nlogging.basicConfig(filename='f')",
+        "import importlib\nimportlib.import_module('shutil')",
+        "__import__('os')",
     ],
 )
 def test_r1_fires(source: str) -> None:
     assert "R1" in _rules(source)
+
+
+def test_r1_basicconfig_without_a_filename_is_not_a_hit() -> None:
+    assert _rules("import logging\nlogging.basicConfig(level=10)") == []
+
+
+def test_r1_dynamic_import_of_an_unrelated_module_is_not_a_hit() -> None:
+    assert _rules("import importlib\nimportlib.import_module('json')") == []
+    assert _rules("import importlib\nimportlib.import_module(name)") == []
+    assert _rules("__import__('json')") == []
 
 
 @pytest.mark.parametrize(
@@ -480,6 +581,36 @@ def test_r2_skips_module_receivers() -> None:
     assert _rules("import ast\nast.walk(tree)") == []
     assert _rules("import webbrowser\nwebbrowser.open(u)") == []
     assert _rules("from athenaeum import config\nconfig.stat(x)", known_modules={"config"}) == []
+    assert _rules("import xml.etree\nxml.etree.walk(x)") == []
+
+
+def test_r2_fires_on_a_path_reached_through_a_module_attribute() -> None:
+    """athenaeum#3481: an attribute of a module is not a module."""
+    kw = {"known_modules": {"config"}}
+    assert _rules("from athenaeum import config\nconfig.WIKI_ROOT.read_text()", **kw) == ["R2"]
+    assert _rules("import athenaeum.config\nathenaeum.config.WIKI_ROOT.exists()") == ["R2"]
+    assert _rules("import os\nos.environ.HOME.read_text()") == ["R2"]
+
+
+def test_r2_does_not_double_count_an_r1_module_function() -> None:
+    assert _rules("import os\nos.path.exists('f')") == ["R1"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from athenaeum.storage import local\nlocal.read_text(x)",
+        "from athenaeum.storage import local as L\nL.write_text(x, 'y')",
+        "import athenaeum.storage.local\nathenaeum.storage.local.read_text(x)",
+        "import athenaeum.storage.local as L\nL.exists(x)",
+        "from athenaeum import storage\nstorage.local.read_text(x)",
+        "from athenaeum.storage.local import state\nstate.mkdir(x)",
+        "from .storage import local\nlocal.glob(x)",
+    ],
+)
+def test_r2_exempts_storage_local_whatever_the_import_style(source: str) -> None:
+    """athenaeum#3481: the sanctioned seam is not a hit however it is imported."""
+    assert _rules(source) == []
 
 
 @pytest.mark.parametrize(
@@ -491,6 +622,18 @@ def test_r2_skips_module_receivers() -> None:
         "import os\nos.execvp('x', [])",
         "import os\nos.spawnl(0, 'x')",
         "import pty\npty.spawn('x')",
+        # athenaeum#3481: calls the first version of the lint missed.
+        "import os\nos.popen('x')",
+        "import os\nos.posix_spawn('x', [], {})",
+        "import os\nos.posix_spawnp('x', [], {})",
+        "import asyncio\nasyncio.create_subprocess_exec('x')",
+        "import asyncio\nasyncio.create_subprocess_shell('x')",
+        "import importlib\nimportlib.import_module('subprocess')",
+        "from importlib import import_module\nimport_module('subprocess')",
+        "__import__('subprocess')",
+        "__import__(name)",
+        "import multiprocessing\nmultiprocessing.Process(target=f)",
+        "from multiprocessing import Pool\nPool(2)",
     ],
 )
 def test_r3_fires(source: str) -> None:

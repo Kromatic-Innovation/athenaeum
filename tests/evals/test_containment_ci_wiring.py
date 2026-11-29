@@ -348,7 +348,38 @@ def test_storage_wave_marker_is_registered_and_deselected_by_default() -> None:
     assert "not storage_wave" in str(options["addopts"])
 
 
+#: The lane scope check (athenaeum#3481) is the one non-comment mention a
+#: workflow may carry: it runs a script, it does not select the marker.
+_STORAGE_WAVE_SCOPE_SCRIPT = "scripts/storage_wave_check.py"
+
+
+def _storage_wave_selecting_lines(text: str) -> list[str]:
+    """Workflow lines that could select the ``storage_wave`` marker: any
+    pytest line naming it, and any other non-comment line naming it except
+    through the lane scope script."""
+    found = []
+    for line in text.splitlines():
+        if "storage_wave" not in line or line.lstrip().startswith("#"):
+            continue
+        if _pytest_run_lines(line) or "storage_wave" in line.replace(
+            _STORAGE_WAVE_SCOPE_SCRIPT, ""
+        ):
+            found.append(line.strip())
+    return found
+
+
 def test_no_workflow_selects_the_storage_wave_marker() -> None:
     for workflow in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
         text = workflow.read_text(encoding="utf-8")
-        assert "storage_wave" not in text, workflow.name
+        assert not _storage_wave_selecting_lines(text), workflow.name
+
+
+def test_the_storage_wave_guard_catches_a_marker_selection() -> None:
+    """Control: the narrowed guard still fails on what it exists to stop."""
+    assert _storage_wave_selecting_lines("run: pytest -m storage_wave tests/")
+    assert _storage_wave_selecting_lines('run: python -m pytest -m "storage_wave" tests/')
+    assert _storage_wave_selecting_lines("run: pytest tests/storage_wave/test_x.py")
+    assert _storage_wave_selecting_lines("PYTEST_ADDOPTS: -m storage_wave")
+    assert not _storage_wave_selecting_lines(
+        'run: python3 scripts/storage_wave_check.py "$LANE"\n  # storage_wave note'
+    )
