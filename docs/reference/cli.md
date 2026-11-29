@@ -1934,7 +1934,7 @@ Show knowledge base status
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory holding the kill-switch state (default: ~/.cache/athenaeum). Only affects the kill-switch line. |
-| `--json` | off (flag absent) | — | Emit the whole status snapshot as JSON on stdout instead of the human-readable report (the kill-switch line is suppressed so the output is parseable). |
+| `--json` | off (flag absent) | — | Emit the whole status snapshot as JSON on stdout instead of the human-readable report (the kill-switch line is suppressed so the output is parseable). The API dollar limits are under spend_limit_fields.per_run and.per_day, each with amount (dollars, null for no limit), source (environment, config, default, none or skipped) and is_default. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--verbose` | off (flag absent) | — | Also list the page names behind the page-recompile backlog counts. Without it the backlog block is counts only. |
 

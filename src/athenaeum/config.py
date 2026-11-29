@@ -4640,6 +4640,17 @@ SPEND_SOURCE_SKIPPED = "skipped"  # per-day default skipped: spend ledger off
 
 _SPEND_NO_LIMIT_WORDS = ("none", "null")
 
+#: The ``spend`` config keys the dollar and token resolvers read. Named once so
+#: messages that tell the operator which key to raise (the deferred-work
+#: manifest header, ``doctor``) use one spelling (issue athenaeum#3407). The
+#: resolvers keep the key as a literal (a generic parity test reads it from
+#: their source), so ``tests/test_3407_spend_limit_reporting.py`` pins each
+#: constant to the key its resolver actually reads.
+SPEND_KEY_MAX_USD_PER_RUN = "max_usd_per_run"
+SPEND_KEY_MAX_USD_PER_DAY = "max_usd_per_day"
+SPEND_KEY_MAX_TOKENS_PER_RUN = "max_tokens_per_run"
+SPEND_KEY_MAX_TOKENS_PER_DAY = "max_tokens_per_day"
+
 
 class SpendLimit(NamedTuple):
     """One resolved API dollar limit: its value (``None`` = no limit) and origin."""
@@ -4726,6 +4737,54 @@ def spend_usd_per_day_limit(config: dict[str, Any] | None) -> SpendLimit:
         DEFAULT_SPEND_MAX_USD_PER_DAY,
         needs_ledger=True,
     )
+
+
+def invalid_spend_usd_limit_values(
+    config: dict[str, Any] | None,
+) -> list[tuple[str, Any]]:
+    """Dollar-limit keys present in yaml with a value that is not a usable limit.
+
+    A usable value is a positive finite number, ``null``, or one of the
+    documented no-limit words (``none`` / ``null``, case-insensitive). Anything
+    else (a typo such as ``1O``, zero, a negative number, a boolean, ``.inf``)
+    does not set the limit the operator meant, so ``doctor`` warns on it
+    (issue athenaeum#3407). Returns ``(key, raw value)`` pairs, per-run first.
+    """
+    cfg = config.get("spend") if isinstance(config, dict) else None
+    if not isinstance(cfg, dict):
+        return []
+    bad: list[tuple[str, Any]] = []
+    for key in (SPEND_KEY_MAX_USD_PER_RUN, SPEND_KEY_MAX_USD_PER_DAY):
+        if key not in cfg:
+            continue
+        raw = cfg[key]
+        if raw is None:
+            continue
+        if isinstance(raw, str) and raw.strip().lower() in _SPEND_NO_LIMIT_WORDS:
+            continue
+        if not isinstance(raw, bool):
+            try:
+                if math.isfinite(float(raw)) and float(raw) > 0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        bad.append((key, raw))
+    return bad
+
+
+def spend_limit_fields(limit: SpendLimit) -> dict[str, Any]:
+    """Machine-readable form of one dollar limit (issue athenaeum#3407).
+
+    ``amount`` is dollars, or ``None`` for no limit; ``source`` is one of
+    ``environment``, ``config``, ``default``, ``none`` (explicitly disabled or
+    unusable value) or ``skipped`` (per-day default skipped, ledger off);
+    ``is_default`` is True when the shipped default applies.
+    """
+    return {
+        "amount": limit.value,
+        "source": limit.source,
+        "is_default": limit.is_default,
+    }
 
 
 _SPEND_SHIPPED_DEFAULTS = {

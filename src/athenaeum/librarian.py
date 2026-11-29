@@ -5700,6 +5700,21 @@ def _clear_stale_deferred_manifest(wiki_root: Path) -> None:
         stale.unlink()
 
 
+def _spend_ceiling_keys() -> list[str]:
+    """Config keys that raise the spend ceilings, from the resolvers' own constants."""
+    from athenaeum import config as _cfg
+
+    return [
+        f"spend.{k}"
+        for k in (
+            _cfg.SPEND_KEY_MAX_USD_PER_RUN,
+            _cfg.SPEND_KEY_MAX_USD_PER_DAY,
+            _cfg.SPEND_KEY_MAX_TOKENS_PER_RUN,
+            _cfg.SPEND_KEY_MAX_TOKENS_PER_DAY,
+        )
+    ]
+
+
 def _write_deferred_manifest(
     wiki_root: Path,
     deferred_refs: list[str],
@@ -5767,8 +5782,8 @@ def _write_deferred_manifest(
             "# Deferred work — librarian run spend ceiling exhausted",
             "",
             "The last librarian run stopped early because a metered-dollar or",
-            "subscription-token spend ceiling (librarian.spend_max_usd_per_*,",
-            "spend_max_tokens_per_*, issue athenaeum#378) was breached — distinct",
+            "subscription-token spend ceiling (" + ", ".join(_spend_ceiling_keys()) + ",",
+            "issue athenaeum#378) was breached — distinct",
             "from the plain API-call-COUNT budget below. The raw files below",
             "were NOT processed this run; they remain on disk and the next run",
             "picks them up automatically. This file is overwritten on every",
