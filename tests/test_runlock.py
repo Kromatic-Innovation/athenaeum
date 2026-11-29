@@ -448,7 +448,10 @@ class TestRunLockAutoBreakStaleHeartbeat:
         # auto-break must NOT fire. No monkeypatch of the age function; and the
         # holder PID is genuinely this (alive) process, so ``holder_alive`` is
         # really True — the break's other precondition is satisfied for real.
-        threshold = 0.3
+        # The margin is a full second: ``heartbeat()`` fsyncs, and a stall of 0.3s there
+        # on a loaded CI disk made the "fresh" heartbeat stale before the waiter read it
+        # (athenaeum#3452; reproduced on code from before the lease layer).
+        threshold = 1.0
         lock1 = RunLock(tmp_path)
         lock1.acquire()
         try:
