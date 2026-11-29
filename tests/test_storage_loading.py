@@ -216,3 +216,32 @@ class TestConfigAndModelsStayPure:
         )
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
+
+
+class TestLoadConfigParity:
+    """``config._load_config_from_disk`` is the in-module copy of ``storage.load_config``."""
+
+    def test_fixture_yaml(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path / "athenaeum.yaml", "recall:\n  extra_intake_roots: [x]\nauto_recall: false\n"
+        )
+        assert config_module._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
+
+    def test_missing_file(self, tmp_path: Path) -> None:
+        assert config_module._load_config_from_disk(tmp_path) == storage.load_config(tmp_path)
+
+    def test_no_root_falls_back_to_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write(tmp_path / "knowledge" / "athenaeum.yaml", "auto_recall: false\n")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        from_disk = config_module._load_config_from_disk(None)
+        assert from_disk == storage.load_config(None)
+        assert from_disk["auto_recall"] is False
+
+
+class TestEntityIndexRejectsNonLocator:
+    @pytest.mark.parametrize("bad", [(), [], None, "wiki"])
+    def test_positional_non_locator_raises(self, wiki: Path, bad: object) -> None:
+        with pytest.raises(TypeError, match="load_entity_index"):
+            EntityIndex(wiki, bad)  # type: ignore[arg-type]

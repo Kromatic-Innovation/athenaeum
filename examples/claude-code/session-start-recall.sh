@@ -789,16 +789,21 @@ if cfg_path and os.path.isfile(cfg_path):
     # this branch could never return a config at all.
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    parse_config = mod.parse_config
+    parse_config = getattr(mod, 'parse_config', None)
+    legacy_load_config = getattr(mod, 'load_config', None)
     resolve_recall_cap_ceiling = mod.resolve_recall_cap_ceiling
     resolve_search_backend = mod.resolve_search_backend
 else:
-    from athenaeum.config import parse_config
+    import athenaeum.config as _acfg
+    parse_config = getattr(_acfg, 'parse_config', None)
+    legacy_load_config = getattr(_acfg, 'load_config', None)
     from athenaeum.config import resolve_recall_cap_ceiling, resolve_search_backend
 # athenaeum#3233: the file read moved out of config.py into athenaeum.storage,
 # which this fast path deliberately does not import; read the yaml here and hand
 # the text to the pure parse_config.
 def load_config(root):
+    if parse_config is None:
+        return legacy_load_config(root)
     root = root if root is not None else Path.home() / 'knowledge'
     text = None
     try:
