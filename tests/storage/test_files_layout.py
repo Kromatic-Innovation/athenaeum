@@ -11,6 +11,7 @@ may move a file: the layout changes only with athenaeum#3227.
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from pathlib import Path
@@ -491,3 +492,88 @@ def test_rejected_pages_keep_the_names_the_primary_quarantine_has(
         "_type_rejected/a.md",
         "src/f.md",
     ]
+
+
+# -- case variants of reserved names ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "_Schema/types.md",
+        "_SCHEMA/types.md",
+        "_Verdicts/v.md",
+        "_Verdicts/2026-11.jsonl",
+        "_Quarantine/src/f.md",
+        "_INDEX.md",
+        "_Index.md",
+        "_Pending_Merges.md",
+        "_Type_Rejected/a.md",
+        "_Transcript_Receipts/x.jsonl",
+        "_Drops.jsonl",
+        "_Stuck_Files.json",
+        "_Fold_Evidence/p.md",
+        "_Store/access.yaml",
+        "_Store_Reviews/s.jsonl",
+        "_PII-allowlist.yml",
+        "_Retired_Names.yaml",
+        "_Attribution/suspects/x.md",
+        "_attribution/suspects/x.md",
+        "_attribution/_key",
+    ],
+)
+def test_a_case_variant_of_a_reserved_name_is_refused_by_every_namespace(
+    backend: FilesBackend, root: Path, name: str
+) -> None:
+    """On a case-insensitive filesystem these alias reserved files, so none may take them."""
+    for namespace in ("pages", "queue", "ledgers", "state", "config"):
+        with pytest.raises(BackendKeyError):
+            backend.put(Key(namespace, name), b"alias")
+        with pytest.raises(BackendKeyError):
+            backend.put(Key(namespace, f"wiki/{name}"), b"alias")
+    assert not root.exists() or _tree(root) == set()
+
+
+def test_a_case_variant_cannot_overwrite_a_config_file(backend: FilesBackend, root: Path) -> None:
+    backend.put(Key("config", "wiki/_schema/types.md"), b"policy")
+    for namespace in ("queue", "state", "ledgers", "pages"):
+        with pytest.raises(BackendKeyError):
+            backend.put(Key(namespace, "_Schema/types.md"), b"clobber")
+    assert (root / "wiki/_schema/types.md").read_bytes() == b"policy"
+
+
+def test_a_case_variant_of_a_rejected_dir_is_refused_in_quarantine(
+    backend: FilesBackend,
+) -> None:
+    with pytest.raises(BackendKeyError):
+        backend.put(Key("quarantine", "_Type_Rejected/a.md"), b"x")
+
+
+def test_the_ledgers_listing_walks_only_its_own_directories(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch, root: Path
+) -> None:
+    (root / "raw").mkdir(parents=True)
+    (root / "raw" / "x.md").write_text("x")
+    (root / "wiki" / "people").mkdir(parents=True)
+    backend.put(Key("ledgers", "_store_reviews/s1.jsonl"), b"{}\n")
+    scanned: list[str] = []
+    real = os.scandir
+
+    def spy(path: str):  # type: ignore[no-untyped-def]
+        scanned.append(os.path.relpath(path, root))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", spy)
+    backend.list("ledgers", "_store_reviews/")
+    assert "raw" not in scanned and "wiki/people" not in scanned
+    scanned.clear()
+    backend.list("ledgers")
+    assert "raw" not in scanned
+    assert "wiki/people" not in scanned
+
+
+def test_wiki_attribution_is_unowned() -> None:
+    from athenaeum.storage.backends.files import wiki_class
+
+    for name in ("_attribution/_key", "_attribution/suspects/x.md", "_attribution/log.jsonl"):
+        assert wiki_class(name) is None

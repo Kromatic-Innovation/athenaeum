@@ -34,7 +34,12 @@ raw          ``raw/**``
 ===========  =====================================================================
 
 Machine-local data (the cache directory, the spend ledger, the erasure key) and
-the operator-named preserved-log directory are not in this layout. A file under
+the operator-named preserved-log directory are not in this layout. Names are
+matched case-sensitively against lower-case reserved names, and a case variant
+of one (``_Schema/x.md``) is refused by every namespace, because on a
+case-insensitive filesystem it would overwrite the reserved file.
+``wiki/_attribution/`` is a contacts-surface artifact that must never be under
+``wiki/``; nothing owns it here. A file under
 ``wiki/`` that no rule claims (for example ``wiki/_notes.txt``) is not
 addressable; nothing in the current code writes one.
 
@@ -141,6 +146,7 @@ def _lock_fd(fd: int) -> None:
 _CONFIG_DIRS = frozenset({"_schema", "_store"})
 _CONFIG_FILES = frozenset({"_pii-allowlist.yml", "_pii-allowlist.yaml"})
 _LEDGER_DIRS = frozenset({"_verdicts", "_transcript_receipts", "_witness_anchors"})
+_UNOWNED_DIRS = frozenset({"_attribution"})
 _ROOT_LEDGER_DIRS = frozenset({"_store_reviews", "_store_decisions"})
 _ROOT_STATE_FILES = frozenset({"registry.json", "compiled-exempt.json"})
 _STATE_DIRS = frozenset({"_fold_evidence"})
@@ -172,6 +178,12 @@ def wiki_class(name: str) -> str | None:
         if any(s.startswith(("_", ".")) for s in segments) or not name.endswith(".md"):
             return None
         return "pages"
+    if first != first.casefold() or first in _UNOWNED_DIRS:
+        # Every reserved name is lower case. A case variant (``_Schema``,
+        # ``_INDEX.md``) names the same file on a case-insensitive filesystem,
+        # so no namespace may take it. ``_attribution/`` is a contacts-surface
+        # artifact that must never sit under wiki/, and nothing owns it here.
+        return None
     if first in _ROOT_LEDGER_DIRS:
         return None  # a knowledge-root directory, never under wiki/
     if first == "_quarantine" or first in _REJECTED_DIRS:
@@ -215,7 +227,9 @@ def _wiki(owner: str) -> Callable[[str], bool]:
 
 
 def _quarantine_primary(name: str) -> bool:
-    return logical_name(name).split("/", 1)[0] not in _REJECTED_DIRS
+    # A case variant of a rejected-page directory is refused here too: it would
+    # alias that directory on a case-insensitive filesystem.
+    return logical_name(name).split("/", 1)[0].casefold() not in _REJECTED_DIRS
 
 
 def _descend_non_hidden(directory: str) -> bool:
@@ -308,7 +322,13 @@ KNOWLEDGE_ROOT_LAYOUT: Mapping[str, NamespaceLayout] = {
         "wiki",
         _wiki("ledgers"),
         _descend_underscored,
-        mounts=(Mount("", _root_dirs(*_ROOT_LEDGER_DIRS)),),
+        mounts=(
+            Mount(
+                "",
+                _root_dirs(*_ROOT_LEDGER_DIRS),
+                lambda d: d.split("/", 1)[0] in _ROOT_LEDGER_DIRS,
+            ),
+        ),
     ),
     "state": NamespaceLayout(
         "wiki",
