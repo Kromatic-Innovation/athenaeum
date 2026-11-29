@@ -32,7 +32,7 @@ either — there is no floor to widen.
 **Proposal-only — approving only widens config, never bypasses in-flight
 decisions.** Approving a drafted proposal
 (:func:`approve_auto_apply_threshold_proposal`) appends an ``approve``
-record to this module's OWN ledger; :func:`athenaeum.config.
+record to this module's OWN ledger; :func:`athenaeum.calibration.
 auto_apply_threshold_ledger_override_for` reads that ledger back as a
 new, lower-precedence-than-explicit-config layer inside
 :func:`athenaeum.resolutions.resolve_auto_apply_threshold_for`.
@@ -47,7 +47,7 @@ on a later pass. For THAT gate, "decides at the moment a verdict is first
 produced" means the ledger override (issue athenaeum#2032) is only honored
 when the approval predates the block's own raise time — see that
 function's ``as_of`` threading and
-:func:`athenaeum.config.auto_apply_threshold_ledger_override_for`'s
+:func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`'s
 ``as_of`` contract for the mechanism. Net effect is the same guarantee
 either way: a decision already escalated to (and sitting in)
 ``_pending_questions.md``/``_pending_merges.md`` before a proposal was even
@@ -76,7 +76,7 @@ they exceed it. Approving either kind of proposal is handled by the SAME
 proposal's own ``action``/``proposed_threshold`` back, generic over which
 drafter wrote them); :func:`athenaeum.pii_attribution.threshold_for_class`
 reads the approved override back through
-:func:`athenaeum.config.auto_apply_threshold_ledger_override_for`, BELOW
+:func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`, BELOW
 its own explicit-config layer.
 
 Layering: L4 domain/pipeline module, a peer of
@@ -125,7 +125,7 @@ log = logging.getLogger(__name__)
 AUTO_APPLY_PROPOSALS_LEDGER_VERSION = 1
 
 #: Sidecar filename under ``wiki_root``. Consulted directly (as plain
-#: JSONL, not through this module) by :func:`athenaeum.config.
+#: JSONL, not through this module) by :func:`athenaeum.calibration.
 #: auto_apply_threshold_ledger_override_for` -- keep the literal in
 #: sync if this ever changes.
 AUTO_APPLY_PROPOSALS_LEDGER_FILENAME = "_auto_apply_proposals.jsonl"
@@ -707,7 +707,7 @@ def approve_auto_apply_threshold_proposal(
     **Widens config only — never bypasses in-flight decisions** (see
     module docstring). This appends an ``approve`` record carrying the
     proposal's own ``action``/``proposed_threshold``; that record is what
-    :func:`athenaeum.config.auto_apply_threshold_ledger_override_for`
+    :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`
     reads back as the new floor. It never touches
     ``_pending_questions.md``, ``_pending_merges.md``, or any ALREADY
     DECIDED verdict — those were finalized at the moment the verdict was

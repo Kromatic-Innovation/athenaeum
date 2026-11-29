@@ -52,6 +52,7 @@ bounce_divergence.compute_divergence(wiki_root: Path, contacts_root: Path, *, as
 class bounce_join.Deliverability(identifier: str, hard_bounced: bool, wiki_verdict: str | None, person_record: Path | None = None, wiki_page: Path | None = None)
 bounce_join.deliverability_for_page(page: Path, contacts_root: Path, *, as_of: date | None=None) -> list[Deliverability]
 bounce_join.join_identifier(contacts_root: Path, wiki_root: Path, identifier: str, *, as_of: date | None=None) -> BounceJoin
+calibration.auto_apply_threshold_ledger_override_for(action: str, *, wiki_root: Path | None, config: dict[str, Any] | None=None, as_of: str | None=None) -> float | None
 calibration.calibration_summary(wiki_root: Path, *, ledger_path: Path | None=None) -> dict[str, dict[str, Any]]
 calibration.default_acceptance_rubber_stamp_rate(wiki_root: Path, *, ledger_path: Path | None=None) -> dict[str, Any]
 calibration.list_pending_audit(wiki_root: Path, *, ledger_path: Path | None=None) -> list[dict[str, Any]]
@@ -85,7 +86,6 @@ compile_routing.resolve_correspondent_page(ref: CorrespondentRef, *, index: 'Ent
 compile_routing.resolved_correspondent_uid(raw: 'RawFile | None', *, index: 'EntityIndex', wiki_root: Path, config: dict[str, Any] | None, excluded_index: Any | None=None) -> str
 compiled_exempt.load_exempt(knowledge_root: Path) -> set[str]
 compiled_exempt.mark_exempt(knowledge_root: Path, refs: list[str] | set[str]) -> set[str]
-config.auto_apply_threshold_ledger_override_for(action: str, *, wiki_root: Path | None, config: dict[str, Any] | None=None, as_of: str | None=None) -> float | None
 config.parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]
 config.removed_config_keys_in_file(knowledge_root: Path | None=None) -> list[tuple[str, str]]
 config.resolve_authority_manifest_path(knowledge_root: Path, config: dict[str, Any] | None=None) -> Path

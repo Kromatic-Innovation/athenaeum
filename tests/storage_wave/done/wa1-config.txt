@@ -1,0 +1,2 @@
+# Storage wave lane WA1: modules with zero storage-boundary hits (athenaeum#3467).
+config

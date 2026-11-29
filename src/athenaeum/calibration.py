@@ -107,7 +107,7 @@ _WATCHED_VERDICT[ATTRIBUTION_TIER_NAME] = frozenset({"own", "other-known", "alia
 #: class"). Lives here, not in ``auto_apply_proposals.py`` (L4), because
 #: :mod:`athenaeum.pii_attribution` (L3) needs to name the SAME action id
 #: when reading a ledger override back through
-#: :func:`athenaeum.config.auto_apply_threshold_ledger_override_for`, and an
+#: :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`, and an
 #: L3 module importing an L4 one inverts the documented layer direction
 #: (``tests/test_layer_boundary.py``). ``calibration.py`` is the L3 module
 #: both already import.
@@ -969,7 +969,158 @@ def triage_confirmed_wrong_threshold_breached(
     )
 
 
+def _parse_auto_apply_ledger_timestamp(value: Any) -> datetime | None:
+    """Parse a ``created_at`` / ``raised_at`` UTC-ISO stamp (``athenaeum.store.now_iso``'s
+    ``"%Y-%m-%dT%H:%M:%SZ"`` rendering). ``None`` on anything else -- missing,
+    empty, or a format this parser does not recognize -- so a caller can fail
+    closed rather than guess (see :func:`auto_apply_threshold_ledger_override_for`'s
+    ``as_of`` contract).
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
+
+def auto_apply_threshold_ledger_override_for(
+    action: str,
+    *,
+    wiki_root: Path | None,
+    config: dict[str, Any] | None = None,
+    as_of: str | None = None,
+) -> float | None:
+    """A ledger-backed override for one resolver action's auto-apply floor
+    (issue athenaeum#2018, athenaeum#719 Plan step 6).
+
+    "Widening the threshold in config" (the issue AC's own phrase) has no
+    pre-existing operator-config WRITER anywhere in this codebase (grepped;
+    see this issue's PR body) -- :func:`athenaeum.resolutions.resolve_auto_apply_threshold_for`
+    only ever READS ``athenaeum.yaml`` / env, never writes it, and inventing
+    a YAML-rewriting mechanism here would be new, unreviewed surface for a
+    single proposal type. So "widen" is a ledger-backed override instead:
+    approving an auto-apply-threshold proposal
+    (:func:`athenaeum.auto_apply_proposals.approve_auto_apply_threshold_proposal`)
+    appends an ``approve`` record to ``wiki_root/_auto_apply_proposals.jsonl``
+    carrying the new, wider ``proposed_threshold``; this function reads that
+    ledger back for the MOST RECENT approved, not-yet-superseded record for
+    *action* and returns its value.
+
+    Returns ``None`` when *wiki_root* is ``None``, the ledger does not
+    exist, or no approved record names *action* -- the caller
+    (:func:`athenaeum.resolutions.resolve_auto_apply_threshold_for`) treats
+    ``None`` as "no override", falling through to its own lower-precedence
+    layers. Explicit per-action operator config
+    (``resolve.auto_apply_threshold_per_action.<action>`` in ``athenaeum.yaml``)
+    is consulted by the caller strictly BEFORE this layer, by design -- an
+    operator's own explicit per-action setting always wins over a proposal
+    the operator merely approved. The legacy scalar fallback
+    (``resolve.auto_apply_threshold`` / ``ATHENAEUM_RESOLVE_AUTO_APPLY_THRESHOLD``,
+    ``keep_a``/``keep_b`` only) is the OPPOSITE: it is a pre-athenaeum#170
+    compatibility knob, lower precedence than this ledger layer, and is only
+    consulted by the caller AFTER this function returns ``None`` -- do not
+    read the mention of "explicit operator config" above as covering the
+    legacy scalar too; the two are different layers with different rank
+    (issue athenaeum#2032).
+
+    *as_of* (issue athenaeum#2032): keyword-only, default ``None``. When a
+    caller is re-deciding a decision that was ALREADY RAISED/pending before
+    "now" (a proposal-less block :func:`athenaeum.tiers.reresolve_open_questions`
+    is re-verdicting), pass the item's own raise timestamp
+    (``athenaeum.answers.PendingQuestion.raised_at``, same
+    ``athenaeum.store.now_iso`` rendering) here. Only ``approve`` records
+    whose own ``created_at`` is at or before *as_of* are honored -- a
+    proposal approved AFTER the item was already raised must never
+    retroactively widen the floor that gates it (the athenaeum#2018 AC this
+    issue is closing: "approving an auto-apply-threshold proposal never
+    bypasses decisions already in flight"). An unparseable or empty *as_of*
+    fails CLOSED -- this function returns ``None`` (no ledger override at
+    all for this call) rather than guessing the item is older or newer than
+    every approval; callers that cannot resolve a reliable raise timestamp
+    for an item must not pass one at all (equivalent to omitting *as_of*,
+    which keeps the pre-athenaeum#2032 "trust the latest approval"
+    behavior for genuinely-fresh verdicts, e.g. :func:`athenaeum.tiers.
+    tier4_escalate`, which never re-decides an already-pending item and so
+    never passes *as_of*).
+
+    *config* is accepted for signature symmetry with every other
+    ``resolve_*`` function but is not consulted today -- there is no env
+    override for THIS function itself (the override source is the ledger,
+    not env/yaml); kept for forward compatibility with a future "disable
+    ledger overrides" knob.
+    """
+    del config  # unused today; see docstring
+    if wiki_root is None:
+        return None
+
+    as_of_dt: datetime | None = None
+    if as_of is not None:
+        as_of_dt = _parse_auto_apply_ledger_timestamp(as_of)
+        if as_of_dt is None:
+            # Fail closed: cannot establish when the item was raised, so no
+            # approval can be proven to predate it.
+            return None
+
+    ledger_path = Path(wiki_root) / "_auto_apply_proposals.jsonl"
+    if not ledger_path.is_file():
+        return None
+    try:
+        raw_text = ledger_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    approved: dict[str, float] = {}
+    resolved_ids: set[str] = set()
+    pending_by_id: dict[str, dict[str, Any]] = {}
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("kind")
+        rec_id = str(record.get("id"))
+        if kind == "proposal":
+            pending_by_id[rec_id] = record
+        elif kind == "approve":
+            resolved_ids.add(rec_id)
+            proposal = pending_by_id.get(rec_id)
+            if proposal and proposal.get("action") == action:
+                if as_of_dt is not None:
+                    approved_at = _parse_auto_apply_ledger_timestamp(
+                        record.get("created_at")
+                    )
+                    if approved_at is None or approved_at > as_of_dt:
+                        # Approved after the item was raised (or the approve
+                        # record itself has no readable timestamp) -- never
+                        # honor it for THIS item's as_of.
+                        continue
+                raw_threshold = proposal.get("proposed_threshold")
+                if raw_threshold is None:
+                    continue
+                try:
+                    approved[rec_id] = float(raw_threshold)
+                except (TypeError, ValueError):
+                    continue
+        elif kind == "reject":
+            resolved_ids.add(rec_id)
+
+    if not approved:
+        return None
+    # Most-recently-approved wins -- JSONL append order IS chronological
+    # order (durable append-only ledger, see athenaeum.store.append_line_durable),
+    # so the LAST matching approved record in file order is the latest.
+    last_id = list(approved.keys())[-1]
+    return approved[last_id]
+
+
 __all__ = [
+    "auto_apply_threshold_ledger_override_for",
     "CALIBRATION_LEDGER_VERSION",
     "CALIBRATION_LEDGER_FILENAME",
     "AUDIT_KIND",

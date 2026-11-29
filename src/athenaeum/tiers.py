@@ -9132,7 +9132,7 @@ def _reresolve_open_questions_impl(
         ``PendingQuestion.raised_at`` -- this block was ALREADY pending before
         "now", so the ledger-backed override (layer 3, issue athenaeum#2018) must
         only be honored if it was approved no later than that raise time (see
-        :func:`athenaeum.config.auto_apply_threshold_ledger_override_for`'s
+        :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`'s
         ``as_of`` contract). This is the one gate in this module that
         re-decides something already in flight; the fresh-verdict gate in
         :func:`tier4_escalate` never passes ``as_of``.
