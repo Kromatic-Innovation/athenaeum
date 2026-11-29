@@ -421,6 +421,18 @@ def _age_str(iso_ts: str | None) -> str:
 #: originally defined, so patching ``runlock.<name>`` still intercepts it.
 
 
+class JournalTransitionHeld(LockHeld):
+    """The run lock was not taken because the root's journal could not be moved into its
+    new git directory yet (athenaeum#3452); the message says why and what to do."""
+
+    def __init__(self, lockfile: Path, reason: str) -> None:
+        self.reason = reason
+        super().__init__(lockfile, None)
+
+    def _render(self) -> str:
+        return self.reason
+
+
 class RunLock:
     """Advisory single-machine run lock over ``<knowledge_root>/.athenaeum.lock``.
 
@@ -476,6 +488,8 @@ class RunLock:
         # The shared ``run`` lease (athenaeum#3238): the record that carries the fence
         # and makes a ``store.lease("run")`` in this process one hold with this lock.
         self._record: _lease_mod.LeaseHandle | None = None
+        #: The holder of the run record that refused the last attempt (a plain lease).
+        self._record_holder: str | None = None
         self._joined: _lease_mod.LeaseHandle | None = None
         self._heartbeat_write_lock = threading.Lock()
         self._heartbeat_thread: threading.Thread | None = None
@@ -545,14 +559,29 @@ class RunLock:
             try:
                 lease.__enter__()
             except LeaseHeldError:
+                self._record_holder = None
                 return None
             try:
                 self._record = self._take_record(lease, force=force)
-            except RecordHeldError:
+            except RecordHeldError as exc:
                 # A plain ``store.lease("run")`` holds the record: the kernel lock is
                 # free but the run lease is not, so this is contention like any other.
+                # The claim wrote our own pid and a fresh heartbeat while we held the
+                # kernel lock (so no contender broke us on the previous holder's stale
+                # one); the earlier content goes back, never ours (athenaeum#3452).
+                self._record_holder = exc.holder
+                lease.restore_metadata()
                 lease.__exit__(None, None, None)
                 return None
+            except _lease_mod.JournalTransitionRefused as exc:
+                lease.restore_metadata()
+                lease.__exit__(None, None, None)
+                raise JournalTransitionHeld(self.lockfile, str(exc)) from exc
+            except BaseException:
+                lease.restore_metadata()
+                lease.__exit__(None, None, None)
+                raise
+            self._record_holder = None
             return lease
 
         lease = _attempt(force=False)
@@ -597,14 +626,14 @@ class RunLock:
                 self._finish_acquire(lease)
                 return self
             # A live holder re-grabbed the fresh inode between unlink and open.
-            raise LockHeld(self.lockfile, read_holder(self.lockfile))
+            raise LockHeld(self.lockfile, self._holder_view())
 
         if self.wait > 0:
             deadline = self._monotonic() + self.wait
             log.warning(
                 "runlock: lock is held (%s); waiting up to %.0fs for it "
                 "(pass --wait 0 to fail fast instead)",
-                LockHeld(self.lockfile, read_holder(self.lockfile)).holder_summary(),
+                LockHeld(self.lockfile, self._holder_view()).holder_summary(),
                 self.wait,
             )
             next_progress = self._monotonic() + WAIT_PROGRESS_INTERVAL_SECONDS
@@ -615,7 +644,7 @@ class RunLock:
                     log.warning(
                         "runlock: still waiting for the lock (%.0fs left): %s",
                         max(0.0, deadline - self._monotonic()),
-                        LockHeld(self.lockfile, read_holder(self.lockfile)).holder_summary(),
+                        LockHeld(self.lockfile, self._holder_view()).holder_summary(),
                     )
                 # Issue athenaeum#526 (M6): each poll's ``_attempt`` opens a
                 # FRESH fd and verifies the inode it flocked is still the one
@@ -667,7 +696,7 @@ class RunLock:
                 self._finish_acquire(lease)
                 return self
             # A live holder re-grabbed the fresh inode between unlink and open.
-            raise LockHeld(self.lockfile, read_holder(self.lockfile))
+            raise LockHeld(self.lockfile, self._holder_view())
 
         # Option 2: even when auto-break is off or below threshold, loudly
         # warn that the holder looks wedged so an operator can --force it.
@@ -685,7 +714,25 @@ class RunLock:
                 holder_pid,
             )
 
-        raise LockHeld(self.lockfile, holder)
+        raise LockHeld(self.lockfile, self._holder_view() if self._record_holder else holder)
+
+    def _holder_view(self) -> dict[str, str] | None:
+        """Who holds the lock, for a :class:`LockHeld`.
+
+        When the last attempt found the kernel lock free but the run record held by a plain
+        lease, that lease's holder (``<kind>:<host>:<pid>:<token>[@<identity>]``) is the
+        answer; the lockfile only describes some earlier run. Otherwise the lockfile.
+        """
+        holder = self._record_holder
+        if holder:
+            parts = holder.rsplit("@", 1)[0].split(":")
+            view: dict[str, str] = {"label": "run lease"}
+            if len(parts) >= 4:
+                view["host"] = ":".join(parts[1:-2])
+                if parts[-2].isdigit():
+                    view["pid"] = parts[-2]
+            return view
+        return read_holder(self.lockfile)
 
     def _scope(self) -> str:
         return _lease_mod.scope_for_root(self.knowledge_root)
@@ -700,12 +747,15 @@ class RunLock:
         kind = _lease_mod.peek(scope, "run")
         if kind is None or kind == "runlock":
             return False
-        backend = _lease_mod.backend_for_root(self.knowledge_root)
+        try:
+            backend = _lease_mod.backend_for_root(self.knowledge_root)
+        except _lease_mod.JournalTransitionRefused as exc:
+            raise JournalTransitionHeld(self.lockfile, str(exc)) from exc
         try:
             self._joined = _lease_mod.acquire(backend, "run", scope=scope, kind="runlock")
         except RecordHeldError:
             # Another RunLock already joined this lease: two RunLocks exclude each other.
-            raise LockHeld(self.lockfile, read_holder(self.lockfile)) from None
+            raise LockHeld(self.lockfile, self._holder_view()) from None
         self._acquired = True
         return True
 
@@ -730,8 +780,8 @@ class RunLock:
                 guard=guard,
                 force=force,
             )
-        except RecordHeldError:
-            raise
+        except (RecordHeldError, _lease_mod.JournalTransitionRefused):
+            raise  # contention, or a journal that cannot move yet: both say so, loudly
         except Exception as exc:  # noqa: BLE001 - the kernel lock still guards the run
             log.warning("runlock: run lease record unavailable: %s", type(exc).__name__)
             return None
