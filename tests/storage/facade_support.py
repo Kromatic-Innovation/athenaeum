@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local
 from athenaeum.storage.authz import Decision
 from athenaeum.storage.facade import StorageFacade, open_store
@@ -18,6 +19,13 @@ def _store_locations() -> Any:
     local._reset_store_locations()
     yield
     local._reset_store_locations()
+
+
+@pytest.fixture
+def as_owner() -> Any:
+    """Run the test as the install's owner (``system:cli``), who may read vaults."""
+    with acting_as(Caller.system("cli")):
+        yield
 
 
 class RecordingAuthorizer:

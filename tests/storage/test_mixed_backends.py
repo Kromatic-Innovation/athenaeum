@@ -13,7 +13,14 @@ from athenaeum.storage.backends.files import FilesBackend
 from athenaeum.storage.backends.git import GitBackend
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, Ref
-from tests.storage.facade_support import VAULT_CONFIG, _store_locations, facade  # noqa: F401
+from tests.storage.facade_support import (  # noqa: F401
+    VAULT_CONFIG,
+    _store_locations,
+    as_owner,
+    facade,
+)
+
+pytestmark = pytest.mark.usefixtures("as_owner")
 
 MIXED: dict[str, Any] = {
     "storage": {

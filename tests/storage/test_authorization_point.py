@@ -172,6 +172,8 @@ def test_audit_is_written_before_a_sensitive_read_and_its_failure_fails_the_read
     store = facade(tmp_path, VAULT_CONFIG)
     store.pages.put("s.md", b"secret", page_type="secret")
     events: list[str] = []
+    owner = acting_as(Caller.system("cli"))
+    owner.__enter__()
     inner = store._locations["vault"].backend
     original_read = inner.read
 
@@ -208,6 +210,7 @@ def test_audit_is_written_before_a_sensitive_read_and_its_failure_fails_the_read
     with pytest.raises(OSError):
         store.pages.read("s.md", page_type="secret")
     assert events == []  # no backend read happened
+    owner.__exit__(None, None, None)
 
 
 def test_a_denied_sensitive_read_is_audited_too(tmp_path: Path) -> None:
@@ -219,16 +222,17 @@ def test_a_denied_sensitive_read_is_audited_too(tmp_path: Path) -> None:
 
 
 def test_the_default_authorizer_uses_the_vault_read_predicate(tmp_path: Path) -> None:
-    asked: list[str] = []
+    asked: list[tuple[Any, str]] = []
 
-    def gate(vault: str) -> bool:
-        asked.append(vault)
+    def gate(caller: RequestContext, vault: str) -> bool:
+        asked.append((caller, vault))
         return False
 
     store = facade(tmp_path, VAULT_CONFIG, vault_read_allowed=gate)
-    with pytest.raises(AccessDenied):
+    request = RequestContext(principal=("iss", "sub"), transport="mcp")
+    with acting_as(request), pytest.raises(AccessDenied):
         store.pages.read("s.md", page_type="secret")
-    assert asked == ["vault"]
+    assert asked == [(request, "vault")]
     store.pages.put("p.md", b"x")  # the wiki location asks nothing
 
 

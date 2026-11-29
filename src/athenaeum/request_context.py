@@ -6,6 +6,14 @@ Every field is optional. The storage facade takes its caller from a
 :mod:`contextvars` variable set with :func:`acting_as`, so a routine never
 passes a caller down its call chain and cannot forget to.
 
+The ambient caller lives in a :mod:`contextvars` variable, so it follows an
+``await``, ``asyncio.to_thread`` and ``contextvars.copy_context().run``, but NOT a
+plain ``threading.Thread`` or a ``concurrent.futures`` pool worker started inside
+the block: those begin with no caller, and the facade then acts as
+``system:unattributed`` (an anonymous caller that reads no vault). Hand work to
+such a thread with ``contextvars.copy_context().run`` to keep the caller
+(athenaeum#3449).
+
 ``RequestContext.system(name)`` names a routine started by an entry point
 (``cli``, ``hook``, ``scheduled``). What a system name means is decided by the
 authorizer, not here.
