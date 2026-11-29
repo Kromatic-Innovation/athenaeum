@@ -56,7 +56,7 @@ class Env:
 
     def take(
         self,
-        name: str = "run",
+        name: str = "txn",
         *,
         holder: str | None = None,
         scope: str | None = None,
@@ -139,20 +139,15 @@ C_VAULT = b"secret-c0"
 
 
 def stage(t: txn.Transaction, versions: dict[str, str]) -> None:
-    """Update ``a``, create ``b``, delete ``c`` and its vault version, added out of order."""
-    t.delete(
-        HOME,
-        Key("pages", "c.md"),
-        expect=versions["c"],
-        vault_versions=[(VAULT, vault_key("note", "c", C_VAULT))],
-    )
+    """Update ``a``, create ``b`` and delete ``c`` (its vault version is left for the sweep)."""
+    t.delete(HOME, Key("pages", "c.md"), expect=versions["c"])
     h2 = t.put_vault(VAULT, "note", "b", b"secret-b")
     t.put(HOME, Key("pages", "b.md"), ref_body(h2), expect=None)
     h1 = t.put_vault(VAULT, "note", "a", b"secret-a1")
     t.put(HOME, Key("pages", "a.md"), ref_body(h1), expect=versions["a"])
 
 
-STEP_COUNT = 6
+STEP_COUNT = 5
 LABELS = ["journaled"] + [f"step:{i}" for i in range(STEP_COUNT)]
 
 
@@ -177,7 +172,6 @@ def assert_complete(env: Env) -> None:
     assert sorted(pages) == ["a.md", "b.md"]
     assert referenced(pages["a.md"]) == txn.content_hash(b"secret-a1")
     assert referenced(pages["b.md"]) == txn.content_hash(b"secret-b")
-    assert txn.vault_name("note", "c", C_VAULT) not in env.vault_names()
     assert env.journals() == []
     assert_consistent(env)
 
@@ -207,9 +201,10 @@ def sweep_orphans(env: Env) -> list[str]:
 
 
 def settle(env: Env) -> None:
-    """After recovery the only thing that may be left is an orphaned vault version of the
-    deleted page (recovery never deletes a vault version on a parent it did not itself
-    delete); the sweep removes it, and then the outcome is complete."""
+    """A transaction never deletes a vault version, so the deleted page's version is left
+    behind; the sweep removes it, and then the outcome is complete."""
     assert_consistent(env)
+    assert txn.vault_name("note", "c", C_VAULT) in env.vault_names()  # orphaned, not deleted
     sweep_orphans(env)
+    assert txn.vault_name("note", "c", C_VAULT) not in env.vault_names()
     assert_complete(env)

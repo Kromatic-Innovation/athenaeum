@@ -504,6 +504,16 @@ class RunLock:
         """
         return self._acquired
 
+    @property
+    def lost(self) -> bool:
+        """True when the shared run record was taken over while this lock was held.
+
+        The kernel lock may still be ours; the record (and so the fence and the
+        exclusion against a plain ``store.lease("run")``) is not.
+        """
+        handle = self._record or self._joined
+        return bool(handle is not None and handle.lost)
+
     def acquire(self) -> RunLock:
         """Acquire the lock, honoring *wait* / *force*. Returns ``self``.
 

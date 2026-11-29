@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -144,3 +145,13 @@ def release_all_leases() -> None:
 
 
 atexit.register(release_all_leases)
+
+
+def _forget_after_fork() -> None:
+    """A forked child holds no lease its parent held."""
+    global _guard
+    _guard = threading.Lock()
+    _held.clear()
+
+
+os.register_at_fork(after_in_child=_forget_after_fork)

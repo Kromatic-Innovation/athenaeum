@@ -1427,6 +1427,27 @@ def check_raw_values_in_history(config: dict, knowledge_root: Path) -> CheckResu
     )
 
 
+def check_quarantined_journals(knowledge_root: Path) -> CheckResult:
+    """WARN with a count and the ids of transaction journals set aside (athenaeum#3238).
+
+    A journal is set aside when it cannot be decoded or can never be applied (a
+    namespace its location no longer maps). Each one keeps the original journal and
+    the reason; its page targets stay protected from the vault sweep. Read-only.
+    """
+    from athenaeum.storage import quarantined_journals
+
+    ids = quarantined_journals(knowledge_root)
+    if not ids:
+        return CheckResult("quarantined_journals", "ok", "no quarantined transaction journals")
+    return CheckResult(
+        "quarantined_journals",
+        "warn",
+        f"{len(ids)} transaction journal(s) set aside and not replayed: {', '.join(ids)}",
+        fix="read each journal:quarantine/<id> object (it holds the reason and the original "
+        "journal), settle the pages it names, then delete it",
+    )
+
+
 def run_checks(
     knowledge_root: Path,
     *,
@@ -1474,6 +1495,7 @@ def run_checks(
         check_storage_history(config, knowledge_root),
         check_multi_target_divergence(config, knowledge_root),
         check_raw_values_in_history(config, knowledge_root),
+        check_quarantined_journals(knowledge_root),
     ]
 
 

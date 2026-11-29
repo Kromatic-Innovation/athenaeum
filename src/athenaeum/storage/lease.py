@@ -24,6 +24,14 @@ root is a repository, so the two agree on one record).
   authority over a record left by another guarded holder, so a crashed holder never
   blocks its successor until the TTL runs out; it is never allowed to take a record
   held by a plain (unguarded) lease, so the two kinds still exclude each other.
+* **Two named leases, two meanings.** ``run`` means one run at a time (the
+  :class:`~athenaeum.runlock.RunLock`); ``txn`` is short and covers one transaction
+  commit, one journal recovery or one vault sweep, so a commit never needs ``run`` and
+  never fails because a run is in progress. ``store.lease(name, wait=...)`` retries a
+  held lease with backoff for a bounded time (``txn`` waits up to 30 seconds by
+  default). Every hold is renewed from a daemon thread until it is released, and a hold
+  whose renewal finds it taken over reports ``lost``. (Design decision of the
+  athenaeum#3238 review.)
 * **Recovery.** A lease acquired fresh (not joined) runs the *recover* hook it is given,
   which replays journals whose owner no longer holds its lease
   (:func:`athenaeum.storage.txn.recover`).
@@ -40,6 +48,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -175,6 +184,7 @@ class _Hold:
     clock: Callable[[], float]
     guard: Any
     depth: int = 1
+    lost: bool = False
     joiners: dict[str, int] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
 
@@ -221,6 +231,11 @@ class LeaseHandle:
     @property
     def held(self) -> bool:
         return not self._released
+
+    @property
+    def lost(self) -> bool:
+        """The renewal found the lease taken over: this hold no longer excludes anyone."""
+        return self._hold.lost
 
     def now(self) -> float:
         return self._hold.clock()
@@ -314,6 +329,8 @@ def acquire(
     recover: Callable[[LeaseHandle], None] | None = None,
     holder: str | None = None,
     renew: bool = True,
+    wait: float = 0.0,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> LeaseHandle:
     """Take, or join, the lease *name* of the location *scope*.
 
@@ -327,8 +344,37 @@ def acquire(
     (*renew*), so exclusion lasts as long as the holder lives and ends only some TTL
     after it dies. Of the plain holds, one ``"runlock"`` (and one ``"sync"``) may join,
     so two distinct ``RunLock`` objects still exclude each other inside a lease.
+    With *wait* > 0 a lease held by another holder is retried with backoff for up to
+    that many seconds before :class:`LeaseHeldError` is raised.
     Raises :class:`LeaseHeldError` while another holder keeps the record.
     """
+    deadline = time.monotonic() + wait
+    delay = 0.05
+    while True:
+        try:
+            return _acquire_once(
+                backend, name, scope, kind, ttl, guard, force, clock, recover, holder, renew
+            )
+        except LeaseHeldError:
+            if time.monotonic() + delay > deadline:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
+def _acquire_once(
+    backend: Backend,
+    name: str,
+    scope: str,
+    kind: str,
+    ttl: float,
+    guard: Any,
+    force: bool,
+    clock: Callable[[], float],
+    recover: Callable[[LeaseHandle], None] | None,
+    holder: str | None,
+    renew: bool,
+) -> LeaseHandle:
     table_key = (scope, name)
     with _TABLE_LOCK:
         existing = _TABLE.get(table_key)
@@ -395,7 +441,8 @@ def _renew_loop(hold: _Hold) -> None:
                     return
                 hold.lease = _b.renew_lease(hold.backend, hold.lease, hold.ttl, now=hold.clock())
         except LeaseLostError:
-            log.warning("lease %s: lost while held; no longer renewing", hold.name)
+            hold.lost = True
+            log.warning("lease %s: LOST while held (taken over); no longer renewing", hold.name)
             return
         except Exception as exc:  # noqa: BLE001 - try again next interval
             log.warning("lease %s: could not renew: %s", hold.name, type(exc).__name__)
@@ -415,3 +462,15 @@ def owner_still_holds(backend: Backend, name: str, holder: str, fence: int, now:
         return False
     cur_holder, cur_fence, expires = _b._lease_fields(found[1])
     return cur_holder == holder and cur_fence == fence and expires > now
+
+
+def _forget_holds_after_fork() -> None:
+    """A forked child holds nothing: its parent's holds (and their lock) are not its own."""
+    global _TABLE_LOCK
+    _TABLE_LOCK = threading.RLock()
+    for hold in _TABLE.values():
+        hold.stop.set()
+    _TABLE.clear()
+
+
+os.register_at_fork(after_in_child=_forget_holds_after_fork)

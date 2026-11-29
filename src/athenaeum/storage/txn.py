@@ -8,15 +8,21 @@ were added in:
 1. vault versions are created (create-only, never overwritten),
 2. pages are written by compare-and-swap (a create is ``expect=None``; a move
    creates its destination here),
-3. pages are deleted (a move deletes its source here),
-4. vault versions of a deleted page are deleted, each only when its page's delete
-   went through.
+3. pages are deleted (a move deletes its source here).
 
 So a page never references a vault version that does not exist (create order:
-vault, then page), and a vault version is never deleted while a page still
-references it (delete order: page, then vault). A vault version is addressed by its
-content, ``records/<page_type>/<uid>/<content_hash>``, so an update adds a version
-and leaves the old one for :func:`sweep`.
+vault, then page). A vault version is addressed by its content,
+``records/<page_type>/<uid>/<content_hash>``, so an update adds a version and
+leaves the old one behind.
+
+**A transaction never deletes a vault version.** The spec'd delete order (page,
+then its vault versions) cannot be made safe on a create-only, content-addressed
+record: a compare-and-swap on the vault object's version cannot see a *new page*
+that references the same content, so a delete journaled before, or deferred past,
+that page's write would leave it dangling. Deleting a page therefore leaves its vault
+versions as orphans, and :func:`sweep` is the only thing that removes one: it re-reads
+every reference itself, under the ``txn`` lease, at the moment it deletes. (Design
+decision of the athenaeum#3238 review.)
 
 A backend has no multi-key atomic write here, so the transaction writes a journal
 first: ``journal:txn/<id>`` (created only, outside history) holding its owner (lease
@@ -27,8 +33,21 @@ delete), and **skipped** when the object changed since the journal was written.
 :func:`recover` replays the journals of owners that no longer hold their lease, and
 runs when a lease is acquired fresh (:func:`athenaeum.storage.lease.acquire`).
 
+**The ``txn`` lease.** Every commit, every recovery and every sweep runs under a
+dedicated short ``txn`` lease, held for its own duration only (journal owner = that
+hold). The ``run`` lease keeps meaning "one run at a time": a commit never needs it
+and never fails because a run is in progress. A commit that finds ``txn`` held by
+another process waits (bounded, with backoff). Threads of one process join the same
+``txn`` hold, so a process-wide write barrier keeps a sweep from overlapping a commit.
+
+**A journal that cannot be replayed.** One that cannot be decoded, or whose step the
+location refuses for good (a namespace it no longer maps), is moved to
+``journal:quarantine/<id>`` with the reason, and its page targets stay protected from
+:func:`sweep`. One that fails for a transient reason (``OSError``, any other backend
+error) stays in place and is deferred to the next acquisition.
+
 :func:`sweep` deletes vault versions no page references, once they are older than a
-grace period, and only under the run lease.
+grace period, under the ``txn`` lease.
 
 Layering: the storage seam (tier 3).
 """
@@ -39,6 +58,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import threading
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -73,6 +93,7 @@ __all__ = [
     "TransactionConflict",
     "content_hash",
     "pending_targets",
+    "quarantined_journals",
     "recover",
     "sweep",
     "vault_name",
@@ -92,15 +113,23 @@ ALREADY = "already"
 SKIPPED = "skipped"
 
 # The order steps run in whatever order they were added.
-_VAULT_PUT, _PAGE_PUT, _PAGE_DELETE, _VAULT_DELETE = 0, 1, 2, 3
+_VAULT_PUT, _PAGE_PUT, _PAGE_DELETE = 0, 1, 2
 
 #: ``on_step(label)``: ``"journaled"`` once the journal exists, then ``"step:<i>"``
 #: after step ``i`` was applied. A test raises from it to stand in for a crash.
 StepHook = Callable[[str], None]
 
 #: Held by every commit, recovery and sweep in this process: a sweep never overlaps a writer
-#: (across processes the ``run`` lease does the same).
+#: (across processes the ``txn`` lease does the same).
 _WRITE_BARRIER = threading.RLock()
+
+
+def _reset_barrier_after_fork() -> None:
+    global _WRITE_BARRIER
+    _WRITE_BARRIER = threading.RLock()
+
+
+os.register_at_fork(after_in_child=_reset_barrier_after_fork)
 
 
 class TransactionConflict(ConflictError):
@@ -133,7 +162,6 @@ class Step:
     expect: str | None
     data: bytes | None = None
     phase: int = _PAGE_PUT
-    after: int | None = None  # index of the step this one only follows through on
 
     def label(self) -> str:
         return f"{self.location}:{self.key}"
@@ -177,7 +205,6 @@ def _encode(txn_id: str, owner: LeaseHandle, steps: list[Step]) -> bytes:
                     "expect": s.expect,
                     "data": None if s.data is None else base64.b64encode(s.data).decode("ascii"),
                     "phase": s.phase,
-                    "after": s.after,
                 }
                 for s in steps
             ],
@@ -198,7 +225,6 @@ def _decode(raw: bytes) -> tuple[dict[str, Any], list[Step]]:
             expect=None if s["expect"] is None else str(s["expect"]),
             data=None if s["data"] is None else base64.b64decode(s["data"]),
             phase=int(s["phase"]),
-            after=None if s["after"] is None else int(s["after"]),
         )
         for s in doc["steps"]
     ]
@@ -258,31 +284,15 @@ def _run(
     outcomes: list[str] = []
     for index, (step, backend) in enumerate(zip(steps, targets, strict=True)):
         assert backend is not None
-        if step.after is not None and outcomes[step.after] != APPLIED:
-            outcomes.append(SKIPPED)
-        else:
-            outcomes.append(_apply(step, backend, lease, home))
+        outcomes.append(_apply(step, backend, lease, home))
         if hook is not None:
             hook(f"step:{index}")
     return tuple(outcomes)
 
 
 def _ordered(steps: list[Step]) -> list[Step]:
-    """Stable sort by phase, with ``after`` indices rewritten to the new positions."""
-    order = sorted(range(len(steps)), key=lambda i: steps[i].phase)
-    position = {old: new for new, old in enumerate(order)}
-    return [
-        Step(
-            s.kind,
-            s.location,
-            s.key,
-            s.expect,
-            s.data,
-            s.phase,
-            None if s.after is None else position[s.after],
-        )
-        for s in (steps[i] for i in order)
-    ]
+    """Stable sort by phase."""
+    return sorted(steps, key=lambda step: step.phase)
 
 
 # ---------------------------------------------------------------------------
@@ -380,36 +390,12 @@ class Transaction:
         self.put(location, Key(namespace, name), data, expect=None, vault=True)
         return name.rsplit("/", 1)[1]
 
-    def delete(
-        self,
-        location: str,
-        key: Key,
-        *,
-        expect: str,
-        vault_versions: Iterable[tuple[str, Key]] = (),
-    ) -> int:
-        """Stage a page delete; each of *vault_versions* (``(location, key)``) goes
-        only after it, and only if it went through."""
+    def delete(self, location: str, key: Key, *, expect: str) -> int:
+        """Stage a page delete by the version *expect*. Its vault versions stay for the sweep."""
         _b.check_delete_expect(expect)
         if expect is ANY:
             raise ValueError("a transaction delete needs the version it removes, not ANY")
-        parent = self._add(Step("delete", location, key, expect, None, _PAGE_DELETE))
-        for vault_location, vault_key in vault_versions:
-            meta = self._backends[vault_location].stat(vault_key)
-            if meta is None:
-                continue
-            self._add(
-                Step(
-                    "delete",
-                    vault_location,
-                    vault_key,
-                    meta.version,
-                    None,
-                    _VAULT_DELETE,
-                    after=parent,
-                )
-            )
-        return parent
+        return self._add(Step("delete", location, key, expect, None, _PAGE_DELETE))
 
     def move(self, location: str, src: Key, dst: Key, *, expect: str) -> None:
         """Create *dst* with *src*'s bytes, then delete *src* (by the version *expect*)."""
@@ -436,8 +422,6 @@ class Transaction:
         """
         if self._done:
             raise RuntimeError("transaction already committed")
-        if self._lease is not None and self._lease.name != "run":
-            raise ValueError(f"a transaction commits under the run lease, not {self._lease.name!r}")
         self._done = True
         steps = _ordered(self._pending.steps)
         if not steps:
@@ -458,8 +442,6 @@ class Transaction:
     def _precheck(self, steps: list[Step]) -> None:
         stale: list[str] = []
         for step in steps:
-            if step.after is not None:
-                continue
             meta = self._backends[step.location].stat(step.key)
             current = None if meta is None else meta.version
             if step.kind == "put" and step.phase == _VAULT_PUT:
@@ -547,11 +529,17 @@ def _recover_locked(
             outcomes = _run(steps, backends, lease, fenced or home, on_step)
         except LeaseLostError:
             raise
-        except (_b.BackendError, OSError) as exc:
-            # A well-formed journal whose step cannot be applied here (a namespace the
-            # location no longer maps, a refused write): set it aside, never wedge the lease.
+        except _b.BackendKeyError as exc:
+            # A well-formed journal that can never be applied here (a namespace the
+            # location no longer maps): set it aside, never wedge the lease.
             _quarantine(home, meta.key, raw, f"cannot be applied: {type(exc).__name__}: {exc}")
             quarantined.append(txn_id)
+            continue
+        except (_b.BackendError, OSError) as exc:
+            # ENOSPC, EACCES, EIO, a flaky backend: transient. Leave the journal where
+            # it is and try again at the next acquisition.
+            log.warning("transaction journal %s deferred: %s", txn_id, type(exc).__name__)
+            deferred.append(txn_id)
             continue
         if outcomes is None:
             deferred.append(txn_id)
@@ -568,20 +556,54 @@ def _quarantine(home: Backend, key: Key, raw: bytes, reason: str) -> None:
     note = json.dumps(
         {"reason": reason, "journal": base64.b64encode(raw).decode("ascii")}, sort_keys=True
     ).encode("utf-8")
-    home.put(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"), note, expect=ANY)
-    home.delete(key)
+    try:
+        home.put(Key(JOURNAL, f"{QUARANTINE_PREFIX}{txn_id}"), note, expect=ANY)
+        home.delete(key)
+    except (_b.BackendError, OSError) as exc:
+        # Leave it where it is; the next acquisition tries again. Never wedge the lease.
+        log.warning("transaction journal %s could not be set aside: %s", txn_id, type(exc).__name__)
+
+
+def _quarantined_journal(raw: bytes) -> bytes | None:
+    try:
+        return base64.b64decode(json.loads(raw)["journal"])
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def pending_targets(home: Backend) -> set[tuple[str, Key]]:
-    """Every ``(location, key)`` a journal still on disk will write or delete."""
+    """Every ``(location, key)`` a journal still on disk, quarantined ones included,
+    will write or delete."""
     found: set[tuple[str, Key]] = set()
-    for meta in _b.list_all(home, JOURNAL, JOURNAL_PREFIX):
-        try:
-            _, steps = _decode(home.read(meta.key))
-        except (NotFoundError, ValueError, KeyError, TypeError):
-            continue
-        found.update((s.location, s.key) for s in steps)
+    for prefix in (JOURNAL_PREFIX, QUARANTINE_PREFIX):
+        for meta in _b.list_all(home, JOURNAL, prefix):
+            try:
+                raw = home.read(meta.key)
+                if prefix == QUARANTINE_PREFIX:
+                    inner = _quarantined_journal(raw)
+                    if inner is None:
+                        continue
+                    raw = inner
+                _, steps = _decode(raw)
+            except (NotFoundError, ValueError, KeyError, TypeError):
+                continue
+            found.update((s.location, s.key) for s in steps)
     return found
+
+
+def quarantined_journals(root: Any) -> tuple[str, ...]:
+    """Ids of the journals set aside under the location at *root* (empty when none).
+
+    Read only. ``athenaeum doctor`` reports them; each one holds the original journal
+    and the reason it could not be replayed.
+    """
+    from athenaeum.storage.lease import backend_for_root
+
+    try:
+        listed = _b.list_all(backend_for_root(root), JOURNAL, QUARANTINE_PREFIX)
+    except (_b.BackendError, OSError):
+        return ()
+    return tuple(m.key.name[len(QUARANTINE_PREFIX) :] for m in listed)
 
 
 # ---------------------------------------------------------------------------
@@ -644,13 +666,13 @@ def sweep(
     delete nothing. A version a pending journal (*home*) will still write or delete is
     kept too, and so is one whose age is unknown.
 
-    Runs only under the ``run`` lease, renewed first (a lost lease raises
-    :class:`LeaseLostError`). Every transaction commit and recovery also needs that
-    lease and takes the process's write barrier, which the sweep holds throughout, so
-    nothing re-references a version between the scan and its delete.
+    Runs only under the ``txn`` lease, renewed first (a lost lease raises
+    :class:`LeaseLostError`). Every commit and recovery runs under that lease too (other
+    processes wait for it) and takes the process's write barrier, which the sweep holds
+    throughout, so nothing re-references a version between the scan and its delete.
     """
-    if lease.name != "run":
-        raise ValueError(f"sweep needs the run lease, not {lease.name!r}")
+    if lease.name != "txn":
+        raise ValueError(f"sweep needs the txn lease, not {lease.name!r}")
     with _WRITE_BARRIER:
         lease.renew()
         when = lease.now() if now is None else now

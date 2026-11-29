@@ -12,6 +12,7 @@ from athenaeum.storage import lease as lease_mod
 from athenaeum.storage import txn
 from athenaeum.storage.backend import (
     ANY,
+    BackendKeyError,
     ConflictError,
     Key,
     LeaseLostError,
@@ -110,7 +111,8 @@ def test_create_order_is_vault_then_page_and_delete_order_is_page_then_vault(
     assert at("put", "vault", "/note/a/") < at("put", "home", "a.md")
     assert at("put", "vault", "/note/b/") < at("put", "home", "b.md")
     assert at("put", "home", "a.md") < at("delete", "home", "c.md")
-    assert at("delete", "home", "c.md") < at("delete", "vault", "/note/c/")
+    # a transaction never deletes a vault version: that is the sweep's job
+    assert not [n for (o, n) in where if o == "delete" and n.startswith("vault:")]
     handle.release()
 
 
@@ -138,12 +140,12 @@ def test_a_transaction_never_overwrites_blind(env: Env) -> None:
         t.delete(HOME, Key("pages", "x.md"), expect=ANY)  # type: ignore[arg-type]
 
 
-def test_a_commit_without_a_lease_takes_the_run_lease_and_gives_it_back(env: Env) -> None:
+def test_a_commit_without_a_lease_takes_the_txn_lease_and_gives_it_back(env: Env) -> None:
     t = env.transaction(None)
     t.put(HOME, Key("pages", "x.md"), b"x", expect=None)
     t.commit()
     assert env.pages() == {"x.md": b"x"}
-    assert lease_mod.peek(env.scope, "run") is None
+    assert lease_mod.peek(env.scope, "txn") is None
 
 
 # -- crash at every step -----------------------------------------------------------
@@ -189,7 +191,7 @@ def test_a_crash_during_recovery_is_finished_by_the_next_recovery(
     with pytest.raises(SimulatedCrash):
         env.take(hook=crash_at(recovery_label))
     assert_consistent(env)
-    assert lease_mod.peek(env.scope, "run") is None  # the failed acquisition let go
+    assert lease_mod.peek(env.scope, "txn") is None  # the failed acquisition let go
     assert len(env.journals()) == 1
     env.take().release()
     settle(env)
@@ -238,16 +240,16 @@ def test_recovery_runs_only_for_journals_whose_owner_lease_is_not_held(env: Env)
     with pytest.raises(SimulatedCrash):
         t.commit()
     (journal,) = env.journals()
-    # Another process takes a different lease while A still holds "run".
+    # Another process takes a different lease while A still holds "txn".
     other = env.take("other", holder="proc-B", scope="B")
     report = txn.recover(env.home, env.resolve, other)
     assert report.held == (journal.removeprefix(txn.JOURNAL_PREFIX),)
     assert report.replayed == ()
     assert env.journals() == [journal]  # untouched
     assert "b.md" not in env.pages()
-    # A's lease runs out; B takes "run" and now the journal is orphaned.
+    # A's lease runs out; B takes "txn" and now the journal is orphaned.
     env.clock.t += 120
-    taken = env.take("run", holder="proc-B", scope="B")
+    taken = env.take("txn", holder="proc-B", scope="B")
     assert_complete(env)
     assert taken.fence == owner.fence + 1
     taken.release()
@@ -553,14 +555,13 @@ def test_a_commit_waits_for_a_running_sweep_and_never_leaves_a_dangling_referenc
     handle.release()
 
 
-def test_a_transaction_commits_only_under_the_run_lease(env: Env) -> None:
-    other = env.take("other")
-    t = env.transaction(other)
+def test_a_commit_never_needs_the_run_lease_and_ignores_a_run_in_progress(env: Env) -> None:
+    running = env.take("run", holder="another-run", scope="R")  # a run is in progress
+    t = env.transaction(None)
     t.put(HOME, Key("pages", "x.md"), b"x", expect=None)
-    with pytest.raises(ValueError):
-        t.commit()
-    assert env.pages() == {}
-    other.release()
+    t.commit()
+    assert env.pages() == {"x.md": b"x"}
+    running.release()
 
 
 def test_the_sweep_keeps_a_version_a_pending_journal_will_still_use(env: Env) -> None:
@@ -577,26 +578,30 @@ def test_the_sweep_keeps_a_version_a_pending_journal_will_still_use(env: Env) ->
     handle.release()
 
 
-def test_the_sweep_runs_only_under_the_run_lease_and_only_while_it_is_held(env: Env) -> None:
+def test_the_sweep_runs_only_under_the_txn_lease_and_only_while_it_is_held(env: Env) -> None:
     env.vault.put(vault_key("note", "s", b"o"), b"o", expect=None)
     other = env.take("other")
     with pytest.raises(ValueError):
         _sweep(env, other, now=time.time() + 1e6)
     other.release()
-    stale = env.take("run", holder="proc-A", scope="A")
+    stale = env.take("txn", holder="proc-A", scope="A")
     env.clock.t += 120
-    env.take("run", holder="proc-B", scope="B")
+    env.take("txn", holder="proc-B", scope="B")
     with pytest.raises(LeaseLostError):
         _sweep(env, stale, now=time.time() + 1e6)
     assert len(env.vault_names()) == 1  # nothing deleted
 
 
-# -- recovery never deletes a vault version it did not itself free ------------------------
+# -- a transaction never deletes a vault version ----------------------------------------------
 
 
-def test_a_deferred_journal_replayed_later_does_not_delete_a_version_a_newer_page_uses(
-    env: Env,
+@pytest.mark.parametrize("crash", ["journaled", "step:0"])
+def test_a_deferred_page_delete_replayed_later_never_orphans_a_newer_reference(
+    env: Env, crash: str
 ) -> None:
+    """The scenario of the review probes: a delete is journaled, a newer page re-files the
+    entity against the same content-addressed version, and the old journal is replayed
+    later. The vault version is never touched, so nothing dangles."""
     d = b"body"
     t = env.transaction(None)
     h = t.put_vault(VAULT, "person", "u2", d)
@@ -605,8 +610,8 @@ def test_a_deferred_journal_replayed_later_does_not_delete_a_version_a_newer_pag
     v2 = vault_key("person", "u2", d)
     a_version = env.home.stat(Key("pages", "a.md")).version  # type: ignore[union-attr]
     owner = env.take(holder="lease:otherhost:1:x", scope="A")
-    t1 = env.transaction(owner, crash_at("step:0"))  # the page delete went through
-    t1.delete(HOME, Key("pages", "a.md"), expect=a_version, vault_versions=[(VAULT, v2)])
+    t1 = env.transaction(owner, crash_at(crash))
+    t1.delete(HOME, Key("pages", "a.md"), expect=a_version)
     with pytest.raises(SimulatedCrash):
         t1.commit()
     env.clock.t += 1000
@@ -614,7 +619,7 @@ def test_a_deferred_journal_replayed_later_does_not_delete_a_version_a_newer_pag
     # A restricted caller cannot reach the vault: the journal is deferred.
     restricted = lease_mod.acquire(
         env.home,
-        "run",
+        "txn",
         scope=env.scope,
         clock=env.clock,
         holder="lease:h:2:y",
@@ -629,63 +634,148 @@ def test_a_deferred_journal_replayed_later_does_not_delete_a_version_a_newer_pag
     restricted.release()
     env.clock.t += 1000
     env.take().release()  # a privileged caller replays the old journal
-    assert env.vault.stat(v2) is not None  # not deleted: b.md references it
+    assert env.vault.stat(v2) is not None  # b.md references it
     assert_consistent(env)
     assert env.journals() == []
 
 
-# -- a journal that cannot be applied is set aside -------------------------------------------
+# -- a journal that cannot be applied --------------------------------------------------------------
 
 
 class _Refusing(MemoryBackend):
+    """A location that fails with *error* on every write."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self._error = error
+
     def put(self, key: Key, data: bytes, *, expect: object = ANY) -> str:
-        raise PermissionError("not writable")
+        raise self._error
 
 
-@pytest.mark.parametrize("error", ["permission", "bad-namespace"])
-def test_an_unappliable_journal_is_quarantined_and_never_wedges_the_lease(
-    env: Env, error: str
-) -> None:
+def _journal_doc(location: str) -> bytes:
     import base64
     import json
 
-    doc = {
-        "id": "p",
-        "owner": {"lease": "run", "holder": "lease:h:1:t", "fence": 1},
-        "steps": [
-            {
-                "kind": "put",
-                "location": VAULT,
-                "namespace": "pages" if error == "permission" else "gone",
-                "name": "a.md",
-                "expect": None,
-                "data": base64.b64encode(b"x").decode(),
-                "phase": 1,
-                "after": None,
-            }
-        ],
-    }
-    env.home.put(Key("journal", "txn/p"), json.dumps(doc).encode(), expect=None)
+    return json.dumps(
+        {
+            "id": "p",
+            "owner": {"lease": "txn", "holder": "lease:h:1:t", "fence": 1},
+            "steps": [
+                {
+                    "kind": "put",
+                    "location": location,
+                    "namespace": "pages",
+                    "name": "records/note/q/abc",
+                    "expect": None,
+                    "data": base64.b64encode(b"x").decode(),
+                    "phase": 1,
+                }
+            ],
+        }
+    ).encode()
+
+
+def _acquire_with(env: Env, backends: dict) -> lease_mod.LeaseHandle:  # type: ignore[type-arg]
+    return lease_mod.acquire(
+        env.home,
+        "txn",
+        scope=env.scope,
+        clock=env.clock,
+        renew=False,
+        recover=lambda h: txn.recover(env.home, lambda loc, op: backends.get(loc), h),
+    )
+
+
+def test_a_journal_a_location_refuses_for_good_is_quarantined_and_never_wedges_the_lease(
+    env: Env,
+) -> None:
+    import json
+
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
     backends = dict(env.backends)
-    if error == "permission":
-        backends[VAULT] = _Refusing()
-    elif env.kind == "memory":
-        pytest.skip("the memory backend accepts any namespace")
-
-    def acquire() -> lease_mod.LeaseHandle:
-        return lease_mod.acquire(
-            env.home,
-            "run",
-            scope=env.scope,
-            clock=env.clock,
-            renew=False,
-            recover=lambda h: txn.recover(env.home, lambda loc, op: backends.get(loc), h),
-        )
-
+    backends[VAULT] = _Refusing(BackendKeyError("unknown namespace 'gone'"))
     for _ in range(2):  # the lease is acquired both times
-        acquire().release()
+        _acquire_with(env, backends).release()
     assert env.journals() == []
-    quarantined = [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)]
-    assert quarantined == ["quarantine/p"]
+    assert [m.key.name for m in list_all(env.home, "journal", txn.QUARANTINE_PREFIX)] == [
+        "quarantine/p"
+    ]
     note = json.loads(env.home.read(Key("journal", "quarantine/p")))
     assert note["reason"].startswith("cannot be applied")
+
+
+@pytest.mark.parametrize("error", [PermissionError("EACCES"), OSError(28, "ENOSPC")])
+def test_a_transient_failure_leaves_the_journal_in_place_and_retries_next_time(
+    env: Env, error: Exception
+) -> None:
+    env.home.put(Key("journal", "txn/p"), _journal_doc(VAULT), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(error)
+    for _ in range(2):  # never wedges, never moves the journal aside
+        _acquire_with(env, backends).release()
+    assert env.journals() == ["txn/p"]
+    assert list_all(env.home, "journal", txn.QUARANTINE_PREFIX) == []
+    _acquire_with(env, dict(env.backends)).release()  # the location works again
+    assert env.journals() == []
+
+
+def test_a_quarantined_journals_targets_stay_protected_from_the_sweep(env: Env) -> None:
+    target = vault_key("note", "q", b"x")
+    env.vault.put(target, b"x", expect=None)
+    import json
+
+    doc = json.loads(_journal_doc(VAULT))
+    doc["steps"][0]["name"] = target.name
+    env.home.delete(Key("journal", "txn/p"))
+    env.home.put(Key("journal", "txn/p"), json.dumps(doc).encode(), expect=None)
+    backends = dict(env.backends)
+    backends[VAULT] = _Refusing(BackendKeyError("unknown namespace 'gone'"))
+    _acquire_with(env, backends).release()  # quarantined
+    assert env.journals() == []
+    handle = env.take()
+    removed = _sweep(env, handle, home=env.home, now=time.time() + txn.GRACE_SECONDS + 10)
+    assert target.name not in removed
+    assert target.name in env.vault_names()
+    handle.release()
+
+
+class _NoQuarantine:
+    """The journal backend, except that setting a journal aside fails."""
+
+    def __init__(self, inner: object) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def put(self, key: Key, data: bytes, *, expect: object = ANY) -> str:
+        if key.name.startswith(txn.QUARANTINE_PREFIX):
+            raise OSError(28, "ENOSPC")
+        return self._inner.put(key, data, expect=expect)  # type: ignore[attr-defined,no-any-return]
+
+
+def test_a_failed_quarantine_never_wedges_the_lease(env: Env) -> None:
+    env.home.put(Key("journal", "txn/p"), b"not json", expect=None)  # cannot be decoded
+    for _ in range(2):
+        handle = lease_mod.acquire(
+            env.home, "txn", scope=env.scope, clock=env.clock, renew=False
+        )  # no recovery of its own
+        report = txn.recover(_NoQuarantine(env.home), env.resolve, handle)  # type: ignore[arg-type]
+        assert report.quarantined == ("p",)  # reported, though it could not be moved
+        handle.release()
+    assert env.journals() == ["txn/p"]  # still there to try again, nothing wedged
+
+
+def test_doctor_lists_quarantined_journals(tmp_path: Path) -> None:
+    from athenaeum import doctor
+
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    assert doctor.check_quarantined_journals(root).status == "ok"
+    backend = lease_mod.backend_for_root(root)
+    backend.put(Key("journal", "quarantine/p1"), b"{}", expect=None)
+    backend.put(Key("journal", "quarantine/p2"), b"{}", expect=None)
+    result = doctor.check_quarantined_journals(root)
+    assert result.status == "warn"
+    assert "2 transaction journal(s)" in result.detail and "p1" in result.detail

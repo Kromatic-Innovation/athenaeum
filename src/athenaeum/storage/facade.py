@@ -91,6 +91,9 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
+#: The short lease a commit, a recovery and a sweep hold (``run`` stays one-run-at-a-time).
+TXN_LEASE = "txn"
+
 #: The transitional switch. ``False`` (default): a call with no ambient caller
 #: acts as ``Caller.system("unattributed")`` and logs once. ``True``: it is
 #: refused. ``open_store(require_caller=...)`` overrides it per facade.
@@ -622,10 +625,17 @@ class StorageFacade:
         self,
         name: str,
         *,
-        ttl: float = _lease.DEFAULT_TTL_SECONDS,
+        ttl: float | None = None,
+        wait: float | None = None,
         clock: Callable[[], float] | None = None,
     ) -> _lease.LeaseHandle:
         """Take (or, in this process, join) the lease *name*; a context manager.
+
+        ``run`` is "one run at a time"; ``txn`` is the short lease a transaction commit,
+        a recovery and a sweep each hold for their own length. *wait* retries a lease
+        another holder has, with backoff, for that many seconds (default: 30 for
+        ``txn``, none for any other name). *ttl* defaults to 60 seconds for ``txn`` and
+        15 minutes otherwise; a held lease is renewed until released.
 
         Taking a lease writes its object, so the authorizer is asked for a ``put`` on
         the default location. A fresh acquisition first replays the transaction
@@ -650,8 +660,17 @@ class StorageFacade:
                 fenced=home.backend,
             )
 
+        is_txn = name == TXN_LEASE
         extra: dict[str, Any] = {} if clock is None else {"clock": clock}
-        return _lease.acquire(journal, name, scope=scope, ttl=ttl, recover=recover, **extra)
+        return _lease.acquire(
+            journal,
+            name,
+            scope=scope,
+            ttl=ttl if ttl is not None else (60.0 if is_txn else _lease.DEFAULT_TTL_SECONDS),
+            wait=wait if wait is not None else (30.0 if is_txn else 0.0),
+            recover=recover,
+            **extra,
+        )
 
     def transaction(
         self,
@@ -663,7 +682,7 @@ class StorageFacade:
 
         Every step is checked with the authorizer (``put`` or ``delete`` on its
         location) before any backend is touched. Without *lease* the commit takes
-        the ``run`` lease for its length.
+        the short ``txn`` lease for its length (never ``run``).
         """
         caller = self._caller()
 
@@ -673,7 +692,7 @@ class StorageFacade:
         return _txn.Transaction(
             home=DEFAULT_ADAPTER_NAME,
             backends={name: loc.backend for name, loc in self._locations.items()},
-            acquire_lease=lambda: self.lease("run"),
+            acquire_lease=lambda: self.lease(TXN_LEASE),
             journal=self._journal_backend(),
             lease=lease,
             gate=gate,
@@ -694,7 +713,7 @@ class StorageFacade:
         The sweep scans the pages of every location itself; *extract* maps a page's
         bytes to the content hashes it references. It needs permission to list and
         read every location holding pages (a refusal raises ``AccessDenied`` before
-        anything is deleted), and the ``run`` lease (taken here when *lease* is not
+        anything is deleted), and the ``txn`` lease (taken here when *lease* is not
         given).
         """
         caller = self._caller()
@@ -707,7 +726,7 @@ class StorageFacade:
         self._gate(caller, "list", sources)
         self._gate(caller, "read", sources)
         own = lease is None
-        held = lease if lease is not None else self.lease("run")
+        held = lease if lease is not None else self.lease(TXN_LEASE)
         try:
             return _txn.sweep(
                 self._locations[location].backend,
