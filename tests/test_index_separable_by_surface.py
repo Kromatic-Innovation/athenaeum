@@ -186,6 +186,8 @@ def test_pre_surface_index_is_rebuilt_on_next_run_without_a_manual_step(
 def test_pre_surface_vector_manifest_forces_full_rebuild(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     (cache / _VECTOR_DIR).mkdir(parents=True)
+    # athenaeum#3425: an index dir without a store is itself a blocker.
+    (cache / _VECTOR_DIR / "chroma.sqlite3").touch()
     stored = {"embedding_model": VectorBackend().embedding_model, "metadata_schema_version": 3}
     assert VectorBackend().incremental_reuse_blocker(cache, stored) is not None
     stored["metadata_schema_version"] = VectorBackend._METADATA_SCHEMA_VERSION

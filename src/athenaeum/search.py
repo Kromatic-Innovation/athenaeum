@@ -56,6 +56,7 @@ Shell hook scripts can call the module-level convenience functions
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -2219,6 +2220,81 @@ _VECTOR_CLIENT_LOCK = threading.Lock()
 # degraded/None-yielding results from the pinned old handle.
 _VECTOR_GENERATION = ".generation"
 
+# Issue athenaeum#3425: Chroma's ``PersistentClient`` is single-process by
+# design, yet several processes (MCP ``serve`` instances, ``ingest``, the recall
+# hook) write the one collection under ``<cache_dir>/wiki-vectors``.
+# ``_VECTOR_CLIENT_LOCK`` above only serialises threads inside ONE process.
+# Concurrent cross-process writers corrupted the HNSW segment (an unbounded
+# sparse ``link_lists.bin``, readers segfaulting in the native bindings). Every
+# write path therefore holds an exclusive ``flock`` on this file, in the cache
+# dir, for its whole write section (see ``_vector_write_lock``).
+_VECTOR_WRITE_LOCK = ".vector-write.lock"
+# Sibling dir prefixes used by the full-rebuild swap (build-aside, rename-over).
+_VECTOR_TMP_PREFIX = f"{_VECTOR_DIR}.tmp-"
+_VECTOR_OLD_PREFIX = f"{_VECTOR_DIR}.old-"
+# Runaway-size guard: HNSW never reclaims tombstoned elements, and a corrupted
+# segment's ``link_lists.bin`` balloons far past ``data_level0.bin``. In a
+# healthy segment the link lists are a small fraction of the level-0 data.
+# Past this ratio (of ALLOCATED bytes -- the file is sparse) and above the
+# absolute floor, the incremental path is abandoned for a full rebuild.
+_VECTOR_RUNAWAY_RATIO = 4.0
+_VECTOR_RUNAWAY_FLOOR_BYTES = 64 * 1024 * 1024
+
+
+@contextlib.contextmanager
+def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
+    """Hold a cross-process exclusive ``flock`` for a vector-collection write.
+
+    Blocking: a second writer (another process, or another thread -- each
+    acquisition opens its own file description) waits for the first to finish.
+    The kernel drops the lock if the holder dies, so there is no stale-lock
+    state to recover. Not re-entrant: never nest.
+    """
+    import fcntl
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(cache_dir / _VECTOR_WRITE_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the flock
+
+
+def _allocated_bytes(path: Path) -> int:
+    """Bytes actually allocated on disk for *path* (``st_blocks``, not ``st_size``).
+
+    HNSW's ``link_lists.bin`` is a sparse file, so ``st_size`` is meaningless
+    for the runaway guard. ``0`` when the file does not exist.
+    """
+    try:
+        return os.stat(path).st_blocks * 512
+    except OSError:
+        return 0
+
+
+def _runaway_segment_reason(vector_dir: Path) -> str | None:
+    """Describe a runaway HNSW segment under *vector_dir*, or ``None`` (athenaeum#3425).
+
+    Compares allocated ``link_lists.bin`` against allocated ``data_level0.bin``
+    in each segment dir. Cheap: a few ``stat`` calls, no collection is opened.
+    """
+    try:
+        children = [d for d in vector_dir.iterdir() if d.is_dir()]
+    except OSError:
+        return None
+    for seg in children:
+        links = _allocated_bytes(seg / "link_lists.bin")
+        if links <= _VECTOR_RUNAWAY_FLOOR_BYTES:
+            continue
+        base = _allocated_bytes(seg / "data_level0.bin")
+        if links > _VECTOR_RUNAWAY_RATIO * max(base, 1):
+            return (
+                f"segment {seg.name}: link_lists.bin allocates {links} bytes "
+                f"against {base} for data_level0.bin"
+            )
+    return None
+
 # Issue athenaeum#1899: onnxruntime ships with Microsoft's 1DS telemetry client
 # enabled by default. On the operator host this produced two observed effects:
 # outbound HTTP calls from athenaeum processes, and — the crashing one — at
@@ -2514,6 +2590,13 @@ class VectorBackend:
                 f"metadata schema version {stored_metadata_schema!r}, expected "
                 f"{self._METADATA_SCHEMA_VERSION!r}"
             )
+        # Issue athenaeum#3425: a manifest next to an empty/new index must never
+        # lead to an incremental build that believes everything is indexed.
+        if not (vector_dir / "chroma.sqlite3").is_file():
+            return f"collection store missing under {vector_dir}"
+        runaway = _runaway_segment_reason(vector_dir)
+        if runaway is not None:
+            return f"runaway HNSW segment ({runaway})"
         return None
 
     def _refresh_on_reindex(self, vector_dir: Path) -> None:
@@ -2709,6 +2792,35 @@ class VectorBackend:
         got = collection.get(where={"surface": surface}, include=[])
         return sorted(str(i) for i in got["ids"])
 
+    @staticmethod
+    def _sweep_stale_vector_dirs(cache_dir: Path) -> None:
+        """Remove temp/aside dirs a crashed rebuild left behind (athenaeum#3425).
+
+        Safe only under the write lock, which every caller holds.
+        """
+        for prefix in (_VECTOR_TMP_PREFIX, _VECTOR_OLD_PREFIX):
+            for stale in cache_dir.glob(f"{prefix}*"):
+                shutil.rmtree(stale, ignore_errors=True)
+
+    @staticmethod
+    def _swap_vector_dir(tmp_dir: Path, vector_dir: Path) -> None:
+        """Move a fully built *tmp_dir* into place as *vector_dir* (athenaeum#3425).
+
+        ``rename`` cannot replace a non-empty directory, so the old one is
+        renamed aside first and removed after the new one is in place. The
+        window in which *vector_dir* is absent is two renames wide; readers
+        treat an absent dir as "no index", never as a partial one.
+        """
+        import uuid
+
+        aside: Path | None = None
+        if vector_dir.exists():
+            aside = vector_dir.with_name(f"{_VECTOR_OLD_PREFIX}{uuid.uuid4().hex}")
+            os.rename(vector_dir, aside)
+        os.rename(tmp_dir, vector_dir)
+        if aside is not None:
+            shutil.rmtree(aside, ignore_errors=True)
+
     def remove_surface(self, cache_dir: Path, surface: str) -> int:
         """Delete every embedding derived from *surface*; return the count.
 
@@ -2716,6 +2828,10 @@ class VectorBackend:
         are untouched. The manifest drops this surface's entries (see
         :meth:`FTS5Backend.remove_surface`).
         """
+        with _vector_write_lock(cache_dir):
+            return self._remove_surface_locked(cache_dir, surface)
+
+    def _remove_surface_locked(self, cache_dir: Path, surface: str) -> int:
         removed = 0
         collection = self._open_collection(cache_dir)
         if collection is None and (cache_dir / _VECTOR_DIR).is_dir():
@@ -2757,9 +2873,40 @@ class VectorBackend:
         date's validity windows. ``full_rehash_max_age_days`` (issue athenaeum#373)
         periodically forces a full re-hash on the incremental path — the change
         delta is still applied incrementally (no full re-embed).
+
+        Issue athenaeum#3425: the whole build -- manifest read, scan, delta and
+        write -- runs under a cross-process exclusive ``flock`` so concurrent
+        writers (several ``serve`` processes, ``ingest``, the recall hook)
+        serialise instead of corrupting the shared HNSW segment.
         """
+        self._get_chromadb()
+        with _vector_write_lock(cache_dir):
+            return self._build_index_locked(
+                wiki_root,
+                cache_dir,
+                extra_roots=extra_roots,
+                incremental=incremental,
+                include_globs=include_globs,
+                exclude_globs=exclude_globs,
+                as_of=as_of,
+                full_rehash_max_age_days=full_rehash_max_age_days,
+                config=config,
+            )
+
+    def _build_index_locked(
+        self,
+        wiki_root: Path,
+        cache_dir: Path,
+        *,
+        extra_roots: Iterable[IndexedRoot] | None,
+        incremental: bool,
+        include_globs: Iterable[str] | None,
+        exclude_globs: Iterable[str] | None,
+        as_of: date | None,
+        full_rehash_max_age_days: float,
+        config: dict[str, Any] | None,
+    ) -> int:
         chromadb = self._get_chromadb()
-        cache_dir.mkdir(parents=True, exist_ok=True)
         vector_dir = cache_dir / _VECTOR_DIR
         manifest_path = cache_dir / _VECTOR_MANIFEST
 
@@ -2780,6 +2927,16 @@ class VectorBackend:
             and as_of is None
             and self.incremental_reuse_blocker(cache_dir, stored) is None
         )
+        if incremental and as_of is None and stored is not None:
+            runaway = _runaway_segment_reason(vector_dir)
+            if runaway is not None:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "vector index segment looks runaway (%s); "
+                    "doing a FULL rebuild instead of an incremental one",
+                    runaway,
+                )
 
         # Issue athenaeum#373: self-healing full-re-hash backstop (identical to FTS5).
         # On the incremental path, force a full re-hash of every file when the
@@ -2868,19 +3025,22 @@ class VectorBackend:
             # first (only when we took the fast-path).
             if prior is not None:
                 current, current_hashes, current_stats = _scan(None)
-            # Full (re)build — nuke any prior on-disk state before opening a
-            # PersistentClient. chromadb's SQLite metadata and the rust
-            # binding's collection store can desync; a full wipe is the
-            # simplest robust reset (issue athenaeum#32).
-            if vector_dir.exists():
-                shutil.rmtree(vector_dir)
-            vector_dir.mkdir(parents=True, exist_ok=True)
+            # Full (re)build. Issue athenaeum#3425: build into a sibling temp
+            # dir and swap it into place, so a reader never sees a half-built
+            # collection (the old in-place rmtree + rebuild exposed one for the
+            # whole embed). A full wipe-and-recreate is still the robust reset
+            # for chromadb's SQLite/rust-store desync (issue athenaeum#32).
+            self._sweep_stale_vector_dirs(cache_dir)
+            import uuid
+
+            tmp_dir = cache_dir / f"{_VECTOR_TMP_PREFIX}{uuid.uuid4().hex}"
+            tmp_dir.mkdir(parents=True)
             # Issue athenaeum#1816: same race as the incremental branch above --
             # this clear + acquire must be serialized against every other
             # worker's concurrent build_index()/query() calls.
             with _VECTOR_CLIENT_LOCK:
                 SharedSystemClient.clear_system_cache()
-                client = chromadb.PersistentClient(path=str(vector_dir))
+                client = chromadb.PersistentClient(path=str(tmp_dir))
                 collection = client.create_collection(
                     _VECTOR_COLLECTION,
                     embedding_function=self._embedding_function(),
@@ -2891,6 +3051,19 @@ class VectorBackend:
                     metadata={"hnsw:search_ef": self._HNSW_SEARCH_EF},
                 )
             self._add_records(collection, current)
+            # Release this process's handle on the temp dir before renaming it.
+            del collection, client
+            with _VECTOR_CLIENT_LOCK:
+                SharedSystemClient.clear_system_cache()
+            # The generation token goes INTO the new dir so it appears with the
+            # swap itself (athenaeum#489: long-lived readers reopen on change).
+            _write_generation(tmp_dir)
+            # Drop the manifest first: a crash between the swap and the manifest
+            # write must leave "no manifest" (=> full rebuild), never a stale
+            # manifest beside a new index.
+            with contextlib.suppress(FileNotFoundError):
+                manifest_path.unlink()
+            self._swap_vector_dir(tmp_dir, vector_dir)
             _write_manifest(
                 manifest_path,
                 current_hashes,
@@ -2901,7 +3074,6 @@ class VectorBackend:
                 stats=current_stats,
                 last_full_rehash_at=now,
             )
-            _write_generation(vector_dir)  # athenaeum#489: mark this rebuild for readers
             return len(current)
 
         # Incremental path — diff and apply only the delta.
@@ -3187,11 +3359,12 @@ class VectorBackend:
             return 0
 
         try:
-            client = chromadb.PersistentClient(path=str(vector_dir))
-            collection = client.get_collection(
-                _VECTOR_COLLECTION, embedding_function=None
-            )
-            collection.delete(ids=id_list)
+            with _vector_write_lock(cache_dir):
+                client = chromadb.PersistentClient(path=str(vector_dir))
+                collection = client.get_collection(
+                    _VECTOR_COLLECTION, embedding_function=None
+                )
+                collection.delete(ids=id_list)
         except Exception:  # noqa: BLE001 — purge must never break the merge (see docstring)
             return 0
         return len(id_list)
