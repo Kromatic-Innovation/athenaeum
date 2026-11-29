@@ -216,12 +216,34 @@ def _batch_root(tmp_path: Path) -> Path:
     return root
 
 
-def test_run_refuses_before_any_batch_is_read(tmp_path: Path) -> None:
+def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path) -> None:
+    # athenaeum#3460: the unattended compile path must not raise (that failed every
+    # scheduled compile); it skips the phase, reads nothing, writes nothing, and
+    # records why. The interactive surfaces below still refuse.
     root = _batch_root(tmp_path)
     before = _snapshot(root)
     batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
     batch_before = batch.read_bytes()
-    with pytest.raises(RemovedCorrectionsConfigError) as exc:
+    summary = run_correction_phase(
+        raw_root=root / "raw",
+        wiki_root=root / "wiki",
+        knowledge_root=root,
+        index=load_entity_index(root / "wiki"),
+        config=_old_config(),
+        escalate_one=lambda _r, _o: False,
+    )
+    assert summary["skipped_reason"] == OLD_KEY
+    assert summary["batches_processed"] == 0 and summary["records_total"] == 0
+    assert _snapshot(root) == before
+    assert batch.read_bytes() == batch_before
+    assert not (root / "raw" / "delivery-monitor" / "applied").exists()
+
+
+def test_run_skip_logs_one_warning_with_the_replacement(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _batch_root(tmp_path)
+    with caplog.at_level("WARNING", logger="athenaeum.corrections"):
         run_correction_phase(
             raw_root=root / "raw",
             wiki_root=root / "wiki",
@@ -230,11 +252,9 @@ def test_run_refuses_before_any_batch_is_read(tmp_path: Path) -> None:
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
         )
-    text = str(exc.value)
+    assert len(caplog.records) == 1
+    text = caplog.records[0].getMessage()
     assert "emails" in text and "alt_emails" in text and "bounced" in text
-    assert _snapshot(root) == before
-    assert batch.read_bytes() == batch_before
-    assert not (root / "raw" / "delivery-monitor" / "applied").exists()
 
 
 def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:

@@ -322,6 +322,7 @@ storage.registry 3 storage
 storage.routing 3 storage
 storage.screen 3 storage
 storage.txn 3 storage
+storage.wiki_dir 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
 storage_status 7 orchestration
