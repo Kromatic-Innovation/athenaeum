@@ -8980,7 +8980,7 @@ def reresolve_open_questions(
     usage: TokenUsage | None = None,
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
-    decision_redact_outbound: bool = False,
+    decision_redact_outbound: bool = True,
 ) -> int:
     """Re-resolve open proposal-less questions; first close moot notices.
 
@@ -9009,7 +9009,7 @@ def _reresolve_open_questions_impl(
     usage: TokenUsage | None = None,
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
-    decision_redact_outbound: bool = False,
+    decision_redact_outbound: bool = True,
 ) -> int:
     """Re-resolve OPEN, PROPOSAL-LESS pending questions (issue athenaeum#188).
 

@@ -455,6 +455,38 @@ class TestReporting:
         assert "ann@example.org" not in result.detail
         assert "--suggest-routes" in (result.fix or "")
 
+    def test_doctor_command_flags_it_without_touching_data(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3431: `athenaeum doctor` shows the problem before the first scheduled run.
+
+        It reports and exits non-zero; it never refuses to start or writes anything.
+        """
+        from athenaeum import doctor
+
+        monkeypatch.setattr(doctor, "_default_fetch", lambda *a, **k: None)
+        root = _fixture(tmp_path / "kb")
+        before = _snapshot(root)
+        rc = main(
+            [
+                "doctor",
+                "--path",
+                str(root),
+                "--cache-dir",
+                str(tmp_path / "cache"),
+                "--claude-config-dir",
+                str(tmp_path / "claude"),
+                "--home",
+                str(tmp_path / "home"),
+            ]
+        )
+        out = capsys.readouterr().out
+        assert "[FAIL] undeclared_vault_data" in out
+        assert "--suggest-routes" in out
+        assert "ann@example.org" not in out
+        assert rc == 1
+        assert _snapshot(root) == before
+
     def test_doctor_ok_when_nothing_is_outside_the_corpus(self, tmp_path: Path) -> None:
         assert check_undeclared_vault_data({}, tmp_path).status == "ok"
 

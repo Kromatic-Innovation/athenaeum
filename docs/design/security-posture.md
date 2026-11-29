@@ -178,6 +178,11 @@ covered what leaves the process on that path and what comes back.
   down" half of L6: the redaction module is called by nothing on the egress path
   **on purpose**, not by oversight.
 
+  **One exception since athenaeum#3375:** an external *decision provider*
+  (`llm.decision_providers.<knob>`) is an off-machine endpoint chosen by the
+  operator, so its payload is redacted by default (`redact_outbound: true`); an
+  explicit `false` is the only opt-out. The text-model path above is unchanged.
+
 ### 2.3 Contact-value provenance and permitted use (athenaeum#866)
 
 **Stored and syncable is not the same as usable for outreach.** An address

@@ -31,10 +31,23 @@ yaml key, and CLI flag with its code default and precedence chain — lives in
 | `ATHENAEUM_CACHE_DIR` | No | Cache root for the librarian's embedding/cluster pass (default: `~/.cache/athenaeum`) |
 | `ATHENAEUM_TOPIC_MODEL` | No | Override query-topic model. Precedence: env > `models.topic` in `athenaeum.yaml` > default `claude-haiku-4-5-20251001` |
 | `JEV_API_KEY` | No | API key for the optional Jev decision provider. Supplied the same ways as `ANTHROPIC_API_KEY` (see "Credentials" below) |
+| `JEV_BASE_URL` | No | Endpoint the optional Jev decision provider POSTs to (default: `https://api.typesafe.ai/v1/systemone`). **It changes where decision text is sent:** with it set, every decision payload goes to that URL, along with the `JEV_API_KEY` bearer token, in place of the default endpoint. Set it only to a host you control or trust; redaction (`llm.decision_providers.<knob>.redact_outbound`, on by default) applies before the payload leaves either way. See "Decision providers and outbound text" below |
+| `ATHENAEUM_RESOLVE_DECISION_PROVIDER` | No | Decision provider for the contradiction resolver: `none` (default) or `jev`. Precedence: env > `llm.decision_providers.resolve.provider` in `athenaeum.yaml` > `none` |
+| `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND` | No | Whether decision text is passed through outbound-PII redaction before it is sent. **Default: `true`.** Precedence: env > `llm.decision_providers.resolve.redact_outbound` in `athenaeum.yaml` > `true`. Only an explicit `false` (or `0`/`no`) sends the text unredacted |
+| `KNOWLEDGE_REBUILD_TIMEOUT` | No | Outer wall-clock limit, in whole seconds, for a `session-end` run (default: `900`; a non-numeric value falls back to `900`). `athenaeum session-end` derives its own inner deadline from it (this value minus a safety margin) so it can stop cleanly and commit partial progress before an external `timeout` wrapper using the same variable would kill it |
 | `ATHENAEUM_PQ_SNOOZE_HOURS` | No | Snooze TTL in hours for pending-questions surfacing (default: `24`; consumed by the `resolve-questions` skill) |
 | `ATHENAEUM_PYTHON` | No | Python interpreter used by the example hooks (default: `python3`) |
 | `AUTO_RECALL` | No | Per-turn recall on/off (hook shell env; overrides `athenaeum.yaml`'s `auto_recall`). Default: `true` |
 | `SEARCH_BACKEND` | No | `fts5` or `vector` (hook shell env; overrides `athenaeum.yaml`'s `search_backend`). Default: the resolved `search_backend`, `vector` on a default install |
+
+Three more variables name where the knowledge tree lives. They predate
+`athenaeum.yaml` and keep older MCP and hook configurations working:
+
+| Variable | Description |
+|----------|-------------|
+| `KNOWLEDGE_ROOT` | Knowledge root the shipped hook adapter resolves the `wiki/` directory under, when set in the process environment or in `~/.cache/athenaeum/config.env`. Default: `~/knowledge` |
+| `KNOWLEDGE_RAW_PATH` | `athenaeum serve`: overrides the `raw/` root, independently of `KNOWLEDGE_WIKI_PATH`. Default: `<path>/raw` |
+| `KNOWLEDGE_WIKI_PATH` | `athenaeum serve`: overrides the `wiki/` root, independently of `KNOWLEDGE_RAW_PATH`. Default: `<path>/wiki` |
 
 **One resolution rule, every entry point** (issue athenaeum#2458). There is a
 single answer to "which backend answers a recall query", and it is
@@ -95,6 +108,20 @@ the error instead of the silence, run the same per-turn sequence directly:
 scoped to its inference endpoint, and the Anthropic Messages API rejects it
 with `401 OAuth authentication is currently not supported`. The pipeline and
 example hooks need a separate console API key (or `llm.provider: claude-cli`).
+
+## Decision providers and outbound text
+
+An external decision provider receives the text of the decision it is asked to
+make. Three settings govern what leaves the machine:
+
+- **Redaction is on by default.** `llm.decision_providers.<knob>.redact_outbound`
+  (env `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND`; today the only
+  knob is `resolve`) defaults to `true`, so choosing a provider does not send
+  unredacted text unless you also write `redact_outbound: false`. What
+  redaction removes is defined by `athenaeum.outbound_pii.redact_outbound_text`.
+- **The endpoint is configurable.** `JEV_BASE_URL` redirects the payload to
+  another URL; see its row above.
+- **The provider is off by default.** With `none` nothing is sent.
 
 ## Credentials
 

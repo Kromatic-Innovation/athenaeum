@@ -68,9 +68,39 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
 
+### Changed
+
+- **BREAKING:** decision providers now redact outbound text by default.
+  `llm.decision_providers.<knob>.redact_outbound` (env
+  `ATHENAEUM_<KNOB>_DECISION_PROVIDER_REDACT_OUTBOUND`) defaults to `true`, in
+  the resolver and in the re-resolve entry point that forwards it, where it was
+  `false`. A deployment that opted into an external decision provider used to
+  send decision text unredacted unless it also found and set that second key;
+  choosing a provider no longer sends unredacted text on its own. To keep the
+  old behaviour, set `redact_outbound: false` explicitly. What redaction removes
+  is unchanged.
+- `athenaeum init` writes `search_backend: fts5` into a new `athenaeum.yaml` when the `vector` extra (chromadb) is not installed (athenaeum#3431), so the first `session-end` on an `athenaeum[mcp]`-only install no longer logs a fallback warning. With the extra installed it still writes `vector`; an existing file is never rewritten.
+- Docs: the README Quick start now says `mcp` in `athenaeum doctor` is OK only after `claude mcp add`, and the upgrading guide documents that `athenaeum doctor` already reports undeclared vault data (FAIL for an unnamed mapping, WARN for an uncovered field) before the first scheduled run (athenaeum#3431). A test now pins that `doctor` reports it, exits non-zero and writes nothing.
+
 ### Added
 
 - A byte-level storage backend protocol in `athenaeum.storage.backend`, with an in-memory backend and a plain-files backend (athenaeum#3234, part of the storage rework in athenaeum#3221). A backend has five required methods (`read`, `stat`, `list`, `put`, `delete`); `put(expect=None)` creates only, a version string is compare-and-swap, and `ANY` overwrites. Optional fast paths (`read_many`, streaming reads, `append`, `move`, leases, fenced writes, change feeds) are each emulated over the required five when a backend does not declare them. The files backend writes exactly where athenaeum writes today, fsyncs the file and its directory, and serializes compare-and-swap between threads and processes. Nothing calls the new backends yet, so there is no change to existing behaviour. `athenaeum.storage.conformance.BackendConformanceTests` is the suite any backend can run against itself.
+
+### Fixed
+
+- The environment-variable check now covers every variable name read under
+  `src/athenaeum`, whatever its prefix, not only `ATHENAEUM_*`; a name must be
+  documented or sit on a short allow-list of host- or OS-owned names with a
+  reason. `JEV_BASE_URL` (which redirects where decision text is sent) and
+  `KNOWLEDGE_REBUILD_TIMEOUT` were read but documented nowhere; both are now in
+  `docs/reference/environment.md`, with `KNOWLEDGE_ROOT`, `KNOWLEDGE_RAW_PATH` and
+  `KNOWLEDGE_WIKI_PATH`. A stale code comment that named a script outside this
+  repository is replaced by a description of the variable.
+
+### Security
+
+- Decision-provider payloads are redacted unless the deployment explicitly sets
+  `redact_outbound: false` (see the entry under `### Changed`).
 
 ## [0.32.0] - 2026-11-28
 
