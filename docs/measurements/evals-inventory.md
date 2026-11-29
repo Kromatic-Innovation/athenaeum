@@ -41,7 +41,7 @@ prior output, are marked accordingly rather than re-covered.
 | `merge_type_gate.py` | No | No | — | Pure frontmatter reads + `memory_class` set comparison to route cite-vs-merge. No LLM call anywhere in the module. |
 | `cross_scope.py` | No | No | — | Cosine-similarity-over-precomputed-embeddings + scope-graph arithmetic. No LLM call. |
 | `delta.py` | No | No | — | Precomputed-embedding closure/caching logic for incremental reindex. No LLM call. |
-| `tiers.py` (backfill-sidecar concept) | N/A | Deferred | `test_backfill_eval.py` (stub, `@pytest.mark.skip`) | Explicitly deferred to athenaeum#328 per the existing stub's own docstring. Left untouched — not un-skipped, not re-scoped here. |
+| `tiers.py` (backfill-sidecar concept) | N/A | Deferred | — | Explicitly deferred to athenaeum#328. The unconditional-skip stub test and its stub data directory were later removed (athenaeum#3384); the eval is built when athenaeum#328 lands. |
 | storage/config/pii/spend/provenance modules, deterministic merge mechanics (`merge.py`, `apply_merge_ops`, `wiki_dedupe.py`, `pending_merges.py`, `authority.py`, …), all CLI command modules (`_cmd_*.py`) | No | No | — | Deterministic I/O, config resolution, redaction, ledger bookkeeping, and argument parsing. Fully pinned by ordinary unit tests; no LLM output shape or fuzzy judgment involved anywhere in this group. Not enumerated exhaustively here — none of them call the Anthropic client. |
 
 ## New evals added
