@@ -996,7 +996,7 @@ class TestVectorMetadataJoin:
                 + (["warm"] if with_memory_tier else [])
             ),
         ])
-        conn = _open_ro(db_file)
+        conn = _open_ro(tmp_path)
         return conn, _probe_schema(conn)
 
     def _stub_hits(self, monkeypatch: pytest.MonkeyPatch, hits: list) -> None:

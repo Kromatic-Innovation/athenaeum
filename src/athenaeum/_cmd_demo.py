@@ -95,6 +95,7 @@ from athenaeum._cmd_viewer import (
     warn_if_editor_missing,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
 
 #: Default number of sessions ``--list-sessions`` prints (AC2). A sensible
 #: bound rather than the whole ledger — an operator picking a demo session
@@ -133,15 +134,15 @@ def resolve_session_id(
     newest: Path | None = None
     newest_mtime = float("-inf")
     try:
-        candidates = root.glob("*/*.jsonl")
-    except OSError:
+        candidates = _local_storage.host_dir("claude_projects", root=root).find("*/*.jsonl")
+    except (OSError, _local_storage.LocalRefusal):
         return None
-    for candidate in candidates:
-        try:
-            mtime = candidate.stat().st_mtime
-        except OSError:
-            # A transcript can vanish between glob and stat; skip it rather
-            # than fail the whole launch over one unreadable file.
+    for name in candidates:
+        candidate = root / name
+        # A transcript can vanish between the listing and the probe: it has no
+        # mtime then, and is skipped rather than failing the whole launch.
+        mtime = _local_storage.probe(candidate).mtime
+        if mtime is None:
             continue
         if mtime > newest_mtime:
             newest, newest_mtime = candidate, mtime
@@ -298,10 +299,12 @@ def _find_transcript(session_id: str, projects_root: Path) -> Path | None:
     Claude Code, so more than one match is not expected; the first is used.
     """
     try:
-        candidates = sorted(projects_root.glob(f"*/{session_id}.jsonl"))
-    except OSError:
+        candidates = _local_storage.host_dir("claude_projects", root=projects_root).find(
+            f"*/{session_id}.jsonl"
+        )
+    except (OSError, _local_storage.LocalRefusal):
         return None
-    return candidates[0] if candidates else None
+    return projects_root / candidates[0] if candidates else None
 
 
 def _transcript_cwd(transcript_path: Path) -> str | None:
@@ -322,21 +325,20 @@ def _transcript_cwd(transcript_path: Path) -> str | None:
     rather than aborting the scan.
     """
     try:
-        with transcript_path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                cwd = record.get("cwd")
-                if isinstance(cwd, str) and cwd.strip():
-                    return cwd.strip()
-    except OSError:
+        for line in _local_storage.export(transcript_path).iter_lines(errors="strict"):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            cwd = record.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return cwd.strip()
+    except (OSError, _local_storage.LocalRefusal):
         return None
     return None
 
