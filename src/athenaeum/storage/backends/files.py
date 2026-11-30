@@ -822,14 +822,52 @@ class FilesBackend:
 
     # -- optional: empty directories ---------------------------------------------------------
 
-    def ensure_dir(self, key: Key) -> bool:
+    def _dir_of_key(self, key: Key) -> str:
+        """The path of the directory *key* names.
+
+        A directory is addressable when a mount accepts its name as an object, or walks
+        into it (``templates`` under ``config``: only ``templates/<file>`` is an object,
+        but the directory is part of the namespace).
+        """
+        layout = self._layout_for(key.namespace)
+        for mount in layout.all_mounts:
+            if mount.accepts(key.name) or mount.descends(key.name):
+                relative = key.name[len(mount.strip) :]
+                path = os.path.join(self._mount_dir(mount), *relative.split("/"))
+                if not self._inside(path):
+                    raise BackendKeyError(f"{key} resolves outside the location")
+                return path
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    def _dir_path(self, target: Key | str, *, removing: bool) -> str:
+        """The directory *target* names: a key, or a namespace (``str``) for its own directory.
+
+        A namespace's own directory is the primary mount's (``wiki`` for pages, raw
+        ``raw``, ...). The location root itself (the ``config`` namespace's mount) and a
+        redirected mount (the journal) are not addressable this way when *removing*,
+        and a redirected mount never is: :class:`BackendKeyError`.
+        """
+        if isinstance(target, Key):
+            return self._dir_of_key(target)
+        mount = self._layout_for(target).all_mounts[0]
+        if mount.directory in self._redirects:
+            raise BackendKeyError(f"namespace {target!r} lives outside the location root")
+        if removing and not mount.directory:
+            raise BackendKeyError(f"namespace {target!r} is the location root; it is not removed")
+        path = self._mount_dir(mount)
+        if not self._inside(path):
+            raise BackendKeyError(f"namespace {target!r} resolves outside the location")
+        return path
+
+    def ensure_dir(self, key: Key | str) -> bool:
         """Make the directory *key* names (and its parents); ``True`` when it was created.
 
         The key addresses a directory the way it would address an object at the same
-        path. A path that is a file, or that has a file in the way, or that is a
-        symlink, is a :class:`ConflictError`.
+        path; a namespace name (``str``) addresses that namespace's own directory
+        (``raw/``, ``wiki/``), which a key cannot name. A path that is a file, or that
+        has a file in the way, or that is a symlink, is a :class:`ConflictError`.
         """
-        path = self._path(key)
+        path = self._dir_path(key, removing=False)
         if os.path.islink(path):
             raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
         if os.path.isdir(path):
@@ -842,14 +880,15 @@ class FilesBackend:
             raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
         return True
 
-    def remove_empty_dir(self, key: Key) -> bool:
-        """Remove the directory *key* names only when it holds nothing.
+    def remove_empty_dir(self, key: Key | str) -> bool:
+        """Remove the directory *key* names (a namespace name: its own directory) only
+        when it holds nothing.
 
         ``False`` when there is no such directory. A directory with anything in it
         (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
-        alone.
+        alone, as is a path that is a file.
         """
-        path = self._path(key)
+        path = self._dir_path(key, removing=True)
         if os.path.islink(path):
             raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
         if not os.path.isdir(path):
@@ -860,6 +899,8 @@ class FilesBackend:
         except OSError as exc:
             if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ConflictError(f"remove_empty_dir({key}) refused: not a directory") from exc
             raise
         _fsync_dir(parent)
         return True

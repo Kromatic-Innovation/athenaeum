@@ -324,7 +324,7 @@ def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> Non
 
 
 #: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.
-_MODE_NAMESPACES = frozenset({"pages", "raw", "config"})
+_MODE_NAMESPACES = frozenset({"pages", "raw", "config", "state"})
 
 
 def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
@@ -1357,10 +1357,16 @@ class StorageFacade:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
-    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key] | None:
-        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded."""
+    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key | str] | None:
+        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded.
+
+        A *ref* named ``""`` or ``"."`` addresses its namespace's own directory (``raw/``,
+        ``wiki/``): the target is then the namespace name. Only the directory operations
+        accept it; every other operation still refuses an empty name.
+        """
         caller = self._caller()
-        targets = self._resolve(ref, None)
+        own = ref.name in ("", ".")
+        targets = self._resolve(dataclasses.replace(ref, name="x") if own else ref, None)
         if isinstance(targets, Discard):
             return None
         if len(targets) != 1:
@@ -1370,7 +1376,7 @@ class StorageFacade:
         backend = self._locations[location].backend
         if not getattr(backend.capabilities, "directories", False):
             raise CapabilityError(f"location {location!r} declares no directories")
-        return backend, key
+        return backend, ref.namespace if own else key
 
     def ensure_dir(self, ref: Ref) -> bool:
         """Make the empty directory *ref* names; ``True`` when this call created it.
