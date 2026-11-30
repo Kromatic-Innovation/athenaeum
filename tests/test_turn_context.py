@@ -396,12 +396,15 @@ _RETURN_PATH_ROW = (
 
 @pytest.fixture()
 def hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
+    # The cache directory sits beside the knowledge directory, not above it: storage refuses
+    # to read store content from a path that is also inside the machine-local cache root.
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("KNOWLEDGE_ROOT", str(tmp_path / "knowledge"))
     monkeypatch.delenv("ATHENAEUM_PUSH_CONTEXT_CARRYOVER", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("SEARCH_BACKEND", "fts5")
-    _build_index(tmp_path / "wiki-index.db", 3, extra_rows=[_RETURN_PATH_ROW])
+    (tmp_path / "cache").mkdir()
+    _build_index(tmp_path / "cache" / "wiki-index.db", 3, extra_rows=[_RETURN_PATH_ROW])
     return tmp_path
 
 

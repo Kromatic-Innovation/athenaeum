@@ -76,6 +76,7 @@ import yaml
 
 from athenaeum import follow_through, push_metrics, transcript_verify
 from athenaeum.push_used_scoring import DEFAULT_CONFIDENCE_LEVEL, wilson_score_interval
+from athenaeum.storage import local
 
 GOLD_SET_VERSION = 1
 REACH_LEXICAL = "lexical"
@@ -196,7 +197,7 @@ def parse_gold_set(data: object) -> GoldSet:
 
 def load_gold_set(path: Path) -> GoldSet:
     """Read and validate a gold-set YAML file. The path is always caller-given."""
-    return parse_gold_set(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return parse_gold_set(yaml.safe_load(local.export(path).read().decode("utf-8")))
 
 
 # ------------------------------------------------------------------ observation
