@@ -193,6 +193,14 @@ def test_pages_list_hidden_matches_rglob_name_filter(tmp_path: Path, dirname: st
         pages.read("_index.md")
     with pytest.raises(BackendKeyError):
         pages.put("notes.txt", b"x")
+    # a hidden listing returns _schema/*.md too; those are not read as pages
+    (root / "_schema").mkdir()
+    (root / "_schema" / "types.md").write_bytes(b"t")
+    assert "_schema/types.md" in names(pages.list(hidden=True))
+    with pytest.raises(BackendKeyError, match="schema.read or files.read"):
+        pages.read("_schema/types.md")
+    view = storage.dir_view(root)
+    assert view.schema.read("types.md") == view.files.read("_schema/types.md") == b"t"
 
 
 def test_pages_delete_and_files_move(tmp_path: Path) -> None:
@@ -387,6 +395,34 @@ def test_bound_view_asks_the_owning_authorizer_and_audits(tmp_path: Path) -> Non
         other.files.put("x.md", b"x")
         assert other.files.read("x.md") == b"x" and other.files.delete("x.md")
         assert len(authorizer.asked) == asked and len(audit.read()) == 1
+    del store
+
+
+def test_a_new_file_in_a_sensitive_location_is_0600(tmp_path: Path) -> None:
+    """Fail closed: the caller's mode never loosens a new file in a sensitive location."""
+    store = facade(tmp_path, SENSITIVE_FILES)
+    root = tmp_path / "knowledge"
+    (root / "vault" / "old.jsonl").write_bytes(b"")
+    (root / "vault" / "old.jsonl").chmod(0o644)
+    with acting_as(Caller.system("cli")):
+        vault = storage.dir_view(root / "vault").files
+        vault.append("_log.jsonl", b"x")
+        vault.append("_asked.jsonl", b"x", mode=0o644)
+        vault.put("a.json", b"x")
+        vault.put("b.json", b"x", mode=0o644)
+        storage.append_file(root / "vault" / "c.jsonl", b"x")
+        storage.write_file(root / "vault" / "d.json", b"x", mode=0o644)
+        for name in ("_log.jsonl", "_asked.jsonl", "a.json", "b.json", "c.jsonl", "d.json"):
+            assert mode(root / "vault" / name) == 0o600, name
+        vault.append("old.jsonl", b"x")  # an existing file keeps its mode
+        vault.put("old.jsonl", b"y")
+        assert mode(root / "vault" / "old.jsonl") == 0o644
+        # Counter-example: the location beside it is not sensitive and is unchanged.
+        wiki = storage.dir_view(root / "wiki").files
+        wiki.append("_log.jsonl", b"x")
+        wiki.put("b.json", b"x", mode=0o644)
+        assert mode(root / "wiki" / "_log.jsonl") == 0o644
+        assert mode(root / "wiki" / "b.json") == 0o644
     del store
 
 

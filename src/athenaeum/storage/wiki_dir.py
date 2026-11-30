@@ -20,9 +20,11 @@ Names
     A *page* is a ``.md`` file with no ``_``- or ``.``-prefixed path segment.
     ``pages.list(hidden=True)`` returns every ``.md`` file whose own file name does not
     start with ``_``, inside ``_``- and ``.``-prefixed directories too: what a
-    ``rglob("*.md")`` filtered on the file name returns. The keyed page calls accept
-    any name such a listing returns, except one under ``_schema/``, which the
-    ``schema`` space reads. A name that is not a page, an absolute name, an empty one,
+    ``rglob("*.md")`` filtered on the file name returns. The keyed page calls
+    (``read``, ``meta``, ``put``, ``delete``) accept any name such a listing returns,
+    except one under ``_schema/``: a hidden listing does return ``_schema/*.md``, and
+    those are read with ``schema.read`` or ``files.read``, never ``pages.read``, which
+    raises ``BackendKeyError`` for them. A name that is not a page, an absolute name, an empty one,
     a ``.`` or ``..`` segment and a ``.git`` segment raise
     :class:`~athenaeum.storage.backend.BackendKeyError`.
 
@@ -41,7 +43,9 @@ Writes
     :class:`~athenaeum.storage.backend.ConflictError`. An existing file keeps its mode;
     a new one is ``0600`` (``files.put(mode=...)`` says otherwise), before the umask.
     ``files.append`` is one ``O_APPEND`` write and an ``fsync``; a new file is ``0644``
-    unless *mode* is given. ``delete`` removes a regular file, or a symlink itself,
+    unless *mode* is given. In a sensitive location of a live facade a new file is
+    always ``0600``, whatever *mode* says, as that facade's own backend writes it.
+    ``delete`` removes a regular file, or a symlink itself,
     never a directory. ``files.move`` is one rename. Parents are created.
 
 Symlinks
@@ -186,7 +190,11 @@ def _is_hidden_page(name: str) -> bool:
 
 def _page_name(name: str) -> str:
     _checked(name)
-    if not _is_hidden_page(name) or name.split("/", 1)[0] == _SCHEMA_DIR:
+    if name.split("/", 1)[0] == _SCHEMA_DIR:
+        raise BackendKeyError(
+            f"{name!r} is a schema file, not a page: read it with schema.read or files.read"
+        )
+    if not _is_hidden_page(name):
         raise BackendKeyError(f"{name!r} is not a page name")
     return name
 
@@ -304,9 +312,11 @@ class _Engine(Protocol):
 class _Disk:
     """A view's bytes beneath its directory: the files backend plus the path primitive."""
 
-    def __init__(self, root: Path, external: tuple[str, ...]) -> None:
+    def __init__(self, root: Path, external: tuple[str, ...], sensitive: bool = False) -> None:
         self._root = root
         self._external = external
+        #: A sensitive location: a new file is ``0600`` whatever mode was asked for.
+        self._sensitive = sensitive
 
     def _backend(
         self,
@@ -470,7 +480,8 @@ class _Disk:
         mode: int | None,
         modified: float | None,
     ) -> str:
-        backend, key = self._backend(mode=0o600 if mode is None else mode), Key(_FILES, name)
+        new_mode = 0o600 if mode is None or self._sensitive else mode
+        backend, key = self._backend(mode=new_mode), Key(_FILES, name)
         version = backend.put(key, data, expect=expect)
         if modified is None:
             return version
@@ -481,7 +492,7 @@ class _Disk:
         return version if stored is None else stored.version
 
     def append(self, name: str, data: bytes, mode: int) -> None:
-        self._backend(mode=mode).append(Key(_FILES, name), data)
+        self._backend(mode=0o600 if self._sensitive else mode).append(Key(_FILES, name), data)
 
     def delete(self, name: str, expect: str | object) -> bool:
         if expect is not ANY:
@@ -857,6 +868,8 @@ class DirView:
         if location.root is None:
             layout = location.layout if location.layout is not None else SURFACE_LAYOUT
             return _Memory(location.backend, layout, sub, facade._classify), caller
+        if location.adapter.sensitive:
+            return _Disk(self._root, self._disk._external, sensitive=True), caller
         return self._disk, caller
 
     def present(self) -> bool:
