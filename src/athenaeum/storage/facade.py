@@ -821,9 +821,20 @@ _UIDS = itertools.count(1)
 #: Roots (registry spelling, or token text) of descriptions that fell out of
 #: :data:`_DESCRIBED`, with the uids lost. Such a root can no longer be reopened the way
 #: it was once opened, so a view refuses it unless a facade with that very description
-#: is still live. Never shrinks: forgetting a refusal would be failing open.
+#: is still live. A uid leaves only when the store is opened again in the very same way
+#: at the very same place (:func:`_describe`), which puts the description back in
+#: :data:`_DESCRIBED`; nothing else shrinks this: forgetting a refusal would be failing
+#: open.
 _FORGOTTEN: dict[str, set[int]] = {}
 _FORGOTTEN_TOKENS: list[str] = []
+
+#: The forgotten descriptions themselves, by uid, oldest first, so an identical opening
+#: can be recognised (athenaeum#3554). The option objects are held, not their ids: an
+#: object that is still referenced cannot have its identity reused by another. At most
+#: :data:`_FORGOTTEN_DESCRIPTIONS_MAX`; one that falls out can never be reconnected, and
+#: its roots stay refused.
+_FORGOTTEN_DESCRIPTIONS: OrderedDict[int, _Description] = OrderedDict()
+_FORGOTTEN_DESCRIPTIONS_MAX = 256
 
 #: Where each forgotten root was while it was described, keyed as :data:`_FORGOTTEN` is:
 #: ``(path, identity)`` pairs from :func:`_place_now`, taken when the store was opened
@@ -890,21 +901,95 @@ def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return True
 
 
+def _view_root_places(
+    store: StorageFacade,
+) -> list[tuple[str, str | None, set[tuple[str, tuple[int, int] | None]]]]:
+    """``(root as absolute text, registry spelling or None for a memory token, where the
+    kernel puts the root at this moment)`` for each of *store*'s location roots."""
+    out: list[tuple[str, str | None, set[tuple[str, tuple[int, int] | None]]]] = []
+    for location, text in store._view_roots:
+        registry = (
+            None
+            if location.root is None
+            else os.fspath(Path(location.root).expanduser().absolute())
+        )
+        places = (
+            set()  # a memory token is at no place
+            if registry is None
+            else {
+                place
+                for spelling in (registry, text)
+                if (place := _place_now(spelling)) is not None
+            }
+        )
+        out.append((text, registry, places))
+    return out
+
+
+def _placed_as_forgotten(
+    lost_root: str, registry: str | None, places: set[tuple[str, tuple[int, int] | None]]
+) -> bool:
+    """Whether a forgotten root is, at this moment, exactly where it was recorded.
+
+    Every recorded place (path and directory identity) must be one of *places*: a
+    directory renamed away, replaced by another under the same name, or created since
+    is another place, and a root with no recorded place cannot be shown to be the same
+    one. A memory token has no place; its text is the whole of what it names.
+    """
+    if registry is None:
+        return True
+    was = _FORGOTTEN_PLACES.get(lost_root, set())
+    return bool(was) and was <= places
+
+
 def _describe(
     store: StorageFacade, config: dict[str, Any] | None, root: Path, options: dict[str, Any]
 ) -> None:
+    """Record how *store* was opened, under the uid of an identical earlier opening.
+
+    Identical: the same configuration, the same knowledge root, and the same options
+    (:func:`_same_options`: the authorizer and the other callables are the very same
+    objects, never merely equal ones). An opening identical to a forgotten one at the
+    very place it was forgotten at is that description again (athenaeum#3554): it goes
+    back into :data:`_DESCRIBED` and the root stops being refused for it. Anything else
+    is a new description, and answers for no forgotten one.
+    """
     fingerprint = _config_fingerprint(config)
     with _RETAINED_LOCK:
-        description = next(
-            (
-                d
-                for d, _registry in _DESCRIBED.values()
-                if d.fingerprint == fingerprint
+        roots = _view_root_places(store)
+
+        def same(d: _Description) -> bool:
+            return (
+                d.fingerprint == fingerprint
                 and d.knowledge_root == root
                 and _same_options(d.options, options)
-            ),
-            None,
-        )
+            )
+
+        def lost_here(uid: int) -> list[tuple[str, str | None, set[Any]]]:
+            return [
+                (text if registry is None else registry, registry, places)
+                for text, registry, places in roots
+                if uid in _FORGOTTEN.get(text if registry is None else registry, ())
+            ]
+
+        def reconnects(d: _Description) -> bool:
+            # All of it or none: a reconnected description is live under its old uid, so
+            # it must not be met while one of its forgotten roots is somewhere else, or
+            # is not a root of this store at all.
+            here = lost_here(d.uid)
+            everywhere = {lost for lost, uids in _FORGOTTEN.items() if d.uid in uids}
+            return (
+                bool(here)
+                and everywhere == {lost for lost, _registry, _places in here}
+                and all(_placed_as_forgotten(*lost) for lost in here)
+            )
+
+        description = next((d for d, _registry in _DESCRIBED.values() if same(d)), None)
+        if description is None:
+            description = next(
+                (d for d in _FORGOTTEN_DESCRIPTIONS.values() if same(d) and reconnects(d)),
+                None,
+            )
         if description is None:
             kept = dict(options)
             if kept.get("namespace_modes") is not None:
@@ -912,22 +997,24 @@ def _describe(
             description = _Description(
                 next(_UIDS), copy.deepcopy(config), fingerprint, root, kept
             )
-        for location, text in store._view_roots:
-            registry = (
-                None
-                if location.root is None
-                else os.fspath(Path(location.root).expanduser().absolute())
-            )
+        for lost_root, registry, places in lost_here(description.uid):
+            if not _placed_as_forgotten(lost_root, registry, places):
+                continue  # somewhere else now: this root stays forgotten
+            _FORGOTTEN[lost_root].discard(description.uid)
+            if not _FORGOTTEN[lost_root]:
+                del _FORGOTTEN[lost_root]
+                _FORGOTTEN_PLACES.pop(lost_root, None)
+                if lost_root in _FORGOTTEN_TOKENS:
+                    _FORGOTTEN_TOKENS.remove(lost_root)
+        if not any(description.uid in uids for uids in _FORGOTTEN.values()):
+            _FORGOTTEN_DESCRIPTIONS.pop(description.uid, None)
+        for text, registry, places in roots:
             _DESCRIBED[(text, description.uid)] = (description, registry)
-            if registry is not None:  # a memory token is at no place
-                _DESCRIBED_PLACES.setdefault((text, description.uid), set()).update(
-                    place
-                    for spelling in (registry, text)
-                    if (place := _place_now(spelling)) is not None
-                )
+            if registry is not None:
+                _DESCRIBED_PLACES.setdefault((text, description.uid), set()).update(places)
             _DESCRIBED.move_to_end((text, description.uid))
         while len(_DESCRIBED) > _DESCRIBED_MAX:
-            (text, uid), (_gone, registry) = _DESCRIBED.popitem(last=False)
+            (text, uid), (gone, registry) = _DESCRIBED.popitem(last=False)
             lost_root = text if registry is None else registry
             _FORGOTTEN.setdefault(lost_root, set()).add(uid)
             _FORGOTTEN_PLACES.setdefault(lost_root, set()).update(
@@ -935,6 +1022,10 @@ def _describe(
             )
             if registry is None and text not in _FORGOTTEN_TOKENS:
                 _FORGOTTEN_TOKENS.append(text)
+            _FORGOTTEN_DESCRIPTIONS[uid] = gone
+            _FORGOTTEN_DESCRIPTIONS.move_to_end(uid)
+        while len(_FORGOTTEN_DESCRIPTIONS) > _FORGOTTEN_DESCRIPTIONS_MAX:
+            _FORGOTTEN_DESCRIPTIONS.popitem(last=False)
         store._description = description
 
 
