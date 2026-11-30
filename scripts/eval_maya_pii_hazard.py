@@ -122,7 +122,7 @@ class MayaAdapter:
         self._yes_index: int | None = None
         # Issue athenaeum#2063 AC9: the transform temperature is read from
         # the weights' own `maya_config.json` via the SAME function the
-        # production worker uses (`athenaeum._yesno_worker.read_temperature`),
+        # production worker uses (`athenaeum.yesno.read_temperature`),
         # defaulting to 1.0 when the file is absent -- never hand-rolled
         # here a second time.
         self._temperature: float = 1.0
@@ -130,7 +130,7 @@ class MayaAdapter:
     def _ensure_loaded(self) -> None:
         if self._model is not None:
             return
-        from athenaeum._yesno_worker import read_temperature
+        from athenaeum.yesno import read_temperature
 
         self._temperature = read_temperature(self._weights_path)
         try:
@@ -493,8 +493,7 @@ def render_markdown(
     ]
     if abstain_band is not None:
         lines.append(
-            f"| Brier score, scored rows only (`brier_scored`) | "
-            f"{_fmt(metrics.brier_scored, 4)} |"
+            f"| Brier score, scored rows only (`brier_scored`) | {_fmt(metrics.brier_scored, 4)} |"
         )
         lines.append(f"| Brier score, all rows (`brier_all`) | {_fmt(metrics.brier_all, 4)} |")
     else:

@@ -66,7 +66,7 @@ written to disk):
 | metric | value |
 |---|---|
 | Maya weights | local directory, `maya_config.json` present |
-| Temperature (`athenaeum._yesno_worker.read_temperature`) | 1.65 |
+| Temperature (`athenaeum.yesno.read_temperature`) | 1.65 |
 | First call (cold, includes weight materialization) | ~4-6 s |
 | Second call (warm) | ~0.2 s |
 | Interpreter | a dedicated local venv with `torch`/`transformers` installed |
@@ -75,7 +75,7 @@ written to disk):
 `src/athenaeum/yesno.py`) merged during this lane. This eval's own
 `MayaAdapter` reuse (via the PII-hazard sibling eval) was updated to apply
 the SAME shared, temperature-aware transform
-(`athenaeum._yesno_worker.p_yes_from_logits` / `read_temperature`) the
+(`athenaeum._yesno_worker.p_yes_from_logits` / `athenaeum.yesno.read_temperature`) the
 production worker uses, rather than a second hand-rolled one — eval and
 production can no longer disagree on the weights' own `maya_config.json`
 temperature (1.65).
