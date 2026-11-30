@@ -55,8 +55,9 @@ cache-fallback tier these functions complete, is L2 (below both ``pii`` and
 ``identity_resolution``), and needs no import neither of those two modules
 would otherwise require.
 
-Layering: L2. Imports only :mod:`athenaeum.models` (L1) and
-:mod:`athenaeum.atomic_io` (L0); the caller resolves the cache dir.
+Layering: L2. Imports :mod:`athenaeum.models` (L1) and the storage package (names
+resolve lazily to :mod:`athenaeum.storage.loading` and ``storage.local``); the
+caller resolves the cache dir.
 """
 
 from __future__ import annotations
@@ -64,23 +65,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.models import EntityIndex, PageIndexRecord
-
-# Imported from the submodule, not the ``athenaeum.storage`` package: the package
-# node reaches ``storage.routing`` -> ``pii`` -> this module, so the facade import
-# would close a cycle the import-graph baseline forbids. ``storage.loading``
-# imports only ``config`` and ``models``.
-from athenaeum.storage.loading import PageLocator
-from athenaeum.storage.loading import load_entity_index as _scan_entity_index
+from athenaeum.storage import PageLocator, dir_view, local
+from athenaeum.storage import load_entity_index as _scan_entity_index
 
 log = logging.getLogger(__name__)
 
@@ -107,27 +100,47 @@ class LoadStats:
 
 def cache_path(wiki_root: Path, cache_dir: Path) -> Path:
     """The cache file for *wiki_root*: one file per resolved wiki directory."""
-    digest = hashlib.sha256(str(Path(wiki_root).resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(cache_dir) / CACHE_SUBDIR / f"{digest}.json"
+    return _area(cache_dir).locate(_cache_name(wiki_root))
 
 
-def _stamp(st: os.stat_result) -> _Stamp:
-    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+def _resolved(path: Path | str) -> Path:
+    """*path* made absolute with its symlinks followed (it need not exist)."""
+    return local.probe(path).resolved
+
+
+def _area(cache_dir: Path) -> local.Area:
+    return local.area("entity_index", cache_dir=cache_dir)
+
+
+def _cache_name(wiki_root: Path) -> str:
+    digest = hashlib.sha256(str(_resolved(wiki_root)).encode("utf-8")).hexdigest()[:16]
+    return f"{digest}.json"
+
+
+def _stamp(path: Path) -> _Stamp | None:
+    """What identifies this state of the file at *path*; ``None`` when it cannot be examined."""
+    found = local.probe(path)
+    if not found.exists:
+        return None
+    assert found.mtime_ns is not None and found.ctime_ns is not None
+    assert found.size is not None and found.ino is not None
+    return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
 
 
 def _read_cache(
-    path: Path, wiki_root: Path
+    cache_dir: Path, wiki_root: Path
 ) -> dict[str, tuple[_Stamp, PageIndexRecord | None]] | None:
     """Parse the cache file, or ``None`` when it is missing or malformed in any way."""
+    path = cache_path(wiki_root, cache_dir)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(_area(cache_dir).read(_cache_name(wiki_root)).decode("utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         log.warning("entity index cache %s unreadable (%s); rebuilding", path, exc)
         return None
     try:
-        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(Path(wiki_root).resolve()):
+        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(_resolved(wiki_root)):
             return None
         pages: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
         for name, entry in raw["pages"].items():
@@ -153,11 +166,11 @@ def _read_cache(
 
 
 def _write_cache(
-    path: Path, wiki_root: Path, pages: dict[str, tuple[_Stamp, PageIndexRecord | None]]
+    cache_dir: Path, wiki_root: Path, pages: dict[str, tuple[_Stamp, PageIndexRecord | None]]
 ) -> bool:
     payload: dict[str, Any] = {
         "format": CACHE_FORMAT,
-        "wiki_root": str(Path(wiki_root).resolve()),
+        "wiki_root": str(_resolved(wiki_root)),
         "pages": {
             name: [
                 list(stamp),
@@ -166,16 +179,12 @@ def _write_cache(
             for name, (stamp, rec) in pages.items()
         },
     }
+    path = cache_path(wiki_root, cache_dir)
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # atomic_write_text keeps an existing file's mode; narrow a widened one
-        # first so the rewrite lands 0600 (a new file is created 0600).
-        try:
-            if stat.S_IMODE(path.stat().st_mode) != 0o600:
-                os.chmod(path, 0o600)
-        except FileNotFoundError:
-            pass
-        atomic_write_text(path, json.dumps(payload, separators=(",", ":")))
+        # A private area narrows its directory and writes the file ``0600`` on every call.
+        _area(cache_dir).put(
+            _cache_name(wiki_root), json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        )
         return True
     except OSError as exc:
         log.warning("entity index cache %s not written (%s)", path, exc)
@@ -193,8 +202,7 @@ def load_with_stats(
     """
     wiki_root = Path(wiki_root)
     locator = PageLocator(wiki_root, surfaces)
-    path = cache_path(wiki_root, cache_dir)
-    cached = _read_cache(path, wiki_root)
+    cached = _read_cache(cache_dir, wiki_root)
     cache_was_valid = cached is not None
     old = cached or {}
 
@@ -202,9 +210,8 @@ def load_with_stats(
     ordered: list[tuple[Path, PageIndexRecord]] = []
     reparsed = 0
     for key, fpath in locator.iter_pages():
-        try:
-            stamp = _stamp(fpath.stat())
-        except OSError:
+        stamp = _stamp(fpath)
+        if stamp is None:
             # Unstat-able (a broken symlink, a race with a delete): the full
             # scan's read would fail too and skip it. Not cached, so it is
             # retried next load.
@@ -227,7 +234,7 @@ def load_with_stats(
     removed = len(set(old) - set(fresh))
     wrote = False
     if not cache_was_valid or reparsed or removed:
-        wrote = _write_cache(path, wiki_root, fresh)
+        wrote = _write_cache(cache_dir, wiki_root, fresh)
 
     index = EntityIndex.from_page_records(wiki_root, ordered, locator)
     return index, LoadStats(
@@ -264,10 +271,13 @@ def page_by_uid_filename(wiki_root: Path, uid: str) -> Path | None:
     wiki_root = Path(wiki_root)
     if not _FILENAME_SAFE_UID.fullmatch(uid):
         return None
-    candidates = sorted(wiki_root.glob(f"{uid}-*.md"))
-    exact = wiki_root / f"{uid}.md"
-    if exact.is_file():
-        candidates.append(exact)
+    view = dir_view(wiki_root).files
+    candidates = [
+        wiki_root / meta.key.name
+        for meta in view.list(f"{uid}-", recursive=False, pattern=f"{uid}-*.md")
+    ]
+    if view.meta(f"{uid}.md") is not None:
+        candidates.append(wiki_root / f"{uid}.md")
     verified: list[Path] = []
     for fpath in candidates:
         parsed = EntityIndex.read_page_record(fpath)
@@ -305,7 +315,11 @@ def locate_entity_page(
         entity_index = load_entity_index(wiki_root, cache_dir, surfaces)
     index = entity_index if entity_index is not None else _scan_entity_index(wiki_root, surfaces)
     page_path = index.get_by_uid(uid)
-    if page_path is None or not page_path.exists() or not index.has_entity_format(page_path):
+    if (
+        page_path is None
+        or not local.probe(page_path).exists
+        or not index.has_entity_format(page_path)
+    ):
         return None
     return page_path
 
