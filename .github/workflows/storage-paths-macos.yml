@@ -6,8 +6,12 @@ name: storage paths (macOS)
 # (`KNOWLEDGE` for `knowledge`) or a Unicode normalisation variant. Every job
 # in ci.yml runs on ubuntu, whose volume distinguishes both, so the tests for
 # that behaviour skipped on every CI run and the fix they pin had no
-# enforcement at all. This job runs the storage suites on macOS, whose default
-# volume folds both.
+# enforcement at all. This job runs the storage suite (tests/storage, where
+# every folding test lives) on macOS, whose default volume folds both.
+#
+# The boundary worklist tier next to it is deliberately not named here: no
+# workflow may select it (tests/evals/test_containment_ci_wiring.py), and it
+# holds no folding test.
 #
 # ATHENAEUM_TEST_ENV_CONTRACT=strict turns an environment-contract skip into a
 # FAILURE (tests/env_contract.py). The folding tests ask for the
@@ -33,7 +37,6 @@ on:
     paths:
       - 'src/athenaeum/storage/**'
       - 'tests/storage/**'
-      - 'tests/storage_wave/**'
       - 'tests/env_contract.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -44,7 +47,6 @@ on:
     paths:
       - 'src/athenaeum/storage/**'
       - 'tests/storage/**'
-      - 'tests/storage_wave/**'
       - 'tests/env_contract.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -61,7 +63,7 @@ permissions:
 
 jobs:
   storage-paths:
-    name: storage suites on a folding volume
+    name: storage suite on a folding volume
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -76,7 +78,7 @@ jobs:
             requirements-ci.txt
 
       # `[dev]` under the same lock ci.yml's `test` job uses. The storage
-      # suites need no vector extra.
+      # suite needs no vector extra.
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -94,7 +96,7 @@ jobs:
               print(f"{name}: met")
           PY
 
-      - name: Storage suites, folding tests required
+      - name: Storage suite, folding tests required
         env:
           ATHENAEUM_TEST_ENV_CONTRACT: strict
-        run: pytest tests/storage tests/storage_wave -n auto --dist loadfile -q --tb=short --durations=15
+        run: pytest tests/storage -n auto --dist loadfile -q --tb=short --durations=15

@@ -4,10 +4,10 @@
 The case-alias and Unicode-normalisation tests of the path primitive need a
 volume that folds names. Every job in ``ci.yml`` runs on ubuntu, where they
 skip, so the fix they pin was never enforced by CI. One workflow runs the
-storage suites on macOS in strict environment-contract mode, where a skip is a
+storage suite on macOS in strict environment-contract mode, where a skip is a
 failure. Each property below is a one-line edit away from silently restoring
 the old state: a job on the wrong runner, without strict mode, or not running
-the two suites, still shows green.
+the suite, still shows green.
 
 Offline and hermetic: reads the committed workflow file and the test sources.
 """
@@ -47,10 +47,23 @@ def test_it_runs_on_macos(job: dict[str, Any]) -> None:
     assert job["runs-on"].startswith("macos")
 
 
-def test_it_runs_both_storage_suites(job: dict[str, Any]) -> None:
+def test_it_runs_the_whole_storage_suite(job: dict[str, Any]) -> None:
     run = _test_step(job)["run"].split()
-    assert "tests/storage" in run and "tests/storage_wave" in run
+    assert "tests/storage" in run
     assert "-k" not in run and "--deselect" not in run and "-m" not in run
+
+
+def test_every_folding_test_is_in_the_suite_it_runs() -> None:
+    """The job names one directory. A folding test anywhere else would skip on every CI
+    run again, so a ``require`` of a folding property outside it fails here."""
+    elsewhere = []
+    for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
+        if (REPO_ROOT / "tests" / "storage") in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if any(f'require("{name}")' in text for name in FOLDING):
+            elsewhere.append(str(path.relative_to(REPO_ROOT)))
+    assert not elsewhere, elsewhere
 
 
 def test_a_skipped_folding_test_fails_the_job(job: dict[str, Any]) -> None:
@@ -67,7 +80,6 @@ def test_it_runs_when_the_storage_package_or_its_tests_change(workflow: dict[str
         for needed in (
             "src/athenaeum/storage/**",
             "tests/storage/**",
-            "tests/storage_wave/**",
             "tests/env_contract.py",
             ".github/workflows/storage-paths-macos.yml",
         ):
