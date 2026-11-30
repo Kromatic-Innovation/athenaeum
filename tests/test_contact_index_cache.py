@@ -509,3 +509,23 @@ class TestCorruptInputsRebuildRatherThanRaise:
         # Resolution still works, just uncached.
         assert index.by_uid("aaaa1111") is not None or index.uids() is not None
         assert stats is not None
+
+
+class TestRefusalStopsTheBuild:
+    """A refused cache read stops the load; it never yields an index built without the cache."""
+
+    def test_symlinked_cache_file_is_refused_not_rebuilt(
+        self, contacts_root: Path, cache_dir: Path, tmp_path: Path
+    ) -> None:
+        from athenaeum.storage import local
+
+        cic.load_with_stats(contacts_root, cache_dir)
+        cached = cic.cache_path(contacts_root, cache_dir)
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_bytes(cached.read_bytes())
+        cached.unlink()
+        cached.symlink_to(elsewhere)
+        with pytest.raises(local.LocalRefusal):
+            cic.load_with_stats(contacts_root, cache_dir)
+        with pytest.raises(local.LocalRefusal):
+            cic.invalidate_cached_record(contacts_root, cache_dir, next(contacts_root.iterdir()))
