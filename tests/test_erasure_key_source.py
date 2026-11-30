@@ -546,7 +546,10 @@ def test_a_case_alias_of_a_store_not_yet_created_is_refused(tmp_path: Path) -> N
     root = tmp_path / "knowledge"  # not created: a first run, before the store exists
     alias = tmp_path / "KNOWLEDGE" / "keys" / "k"
     plain = root / "keys" / "k"
-    for path in (plain, alias):
+    paths_in_the_store = [plain]
+    if _case_insensitive(tmp_path):  # on a case-sensitive volume the alias is another directory
+        paths_in_the_store.append(alias)
+    for path in paths_in_the_store:
         with pytest.raises(StorageConfigError, match="store location"):
             _source({"erasure": {"key_source": {"path": str(path)}}}, root)
     other = tmp_path / "elsewhere" / "k"
