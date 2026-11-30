@@ -8,8 +8,8 @@ proposes a winner using a 9-tier source-precedence taxonomy (canonical
 tier list: the ``SOURCE-PRECEDENCE TAXONOMY`` block of ``_RESOLVE_SYSTEM``
 below — keep this ``9-tier`` count in sync if the taxonomy changes. The
 golden ``tests/data/prompts/resolutions.resolve_system.txt`` is DERIVED,
-not hand-maintained: regenerate it via ``python scripts/regen_prompt_goldens.py``; it stays pinned by
-``tests/test_prompt_goldens.py::test_prompt_matches_golden``. Also
+not hand-maintained: regenerate it via ``python scripts/regen_prompt_goldens.py``;
+it stays pinned by ``tests/test_prompt_goldens.py::test_prompt_matches_golden``. Also
 keep :data:`athenaeum.precedence.SOURCE_PRECEDENCE_TIERS` — the tier-0
 field-correction applier's deterministic, LLM-free mirror of this same
 taxonomy, issue athenaeum#797 — in sync, order AND per-tier membership,
