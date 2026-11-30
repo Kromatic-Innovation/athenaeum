@@ -1,0 +1,563 @@
+# SPDX-License-Identifier: Apache-2.0
+"""One path primitive for containment and safe opens (athenaeum#3505, epic #3221).
+
+Every "is this path inside that root" decision and every open of a name beneath
+a root in the storage package goes through this module. It replaces three
+string-based checks that each re-resolved the path after deciding:
+
+* a check on the *string* of a resolved path disagrees with a writer that
+  resolves the same text again (case aliases on a case-insensitive filesystem;
+  a symlink followed by ``..``, which ``Path.resolve`` and ``os.path.normpath``
+  order differently);
+* a check followed by an ``open`` by path leaves a window in which a component
+  is swapped for a symlink.
+
+The primitive instead walks directory file descriptors one component at a time
+and hands the caller the **object it then uses**: an open parent directory
+descriptor and a leaf name. Containment is decided by ``(st_dev, st_ino)``
+identity of opened ancestors, never by comparing strings.
+
+* :func:`resolve_beneath` -- walk a relative name beneath a root descriptor.
+  ``O_NOFOLLOW`` on every component, ``..`` pops the descriptor stack (never
+  textual), never above the root, the final component is never followed.
+  ``external_roots`` names directories a symlinked component may lead into.
+* :func:`open_dir_beneath` -- the same walk, ending in a directory descriptor.
+* :func:`is_within` / :func:`is_within_path` -- identity containment.
+* :func:`follow_leaf` / :func:`chase_leaf` -- resolve a symlinked *leaf* by
+  identity, for the places that deliberately follow a link to a file.
+* :func:`remove_empty_dirs` -- remove a chain of empty directories with
+  ``unlinkat(AT_REMOVEDIR)`` relative to a no-follow descriptor walk.
+* :func:`physical_normalize` -- the one place a ``..`` is collapsed lexically,
+  and only after proving that the kernel agrees.
+
+POSIX only (macOS and Linux). Python does not expose ``openat2``; the
+per-component ``dir_fd`` walk is the portable equivalent. Residual limit: a
+file *name* created in a directory between the walk and the caller's use is the
+caller's own race to handle with ``O_EXCL``/``O_NOFOLLOW``; what cannot happen
+is a swapped directory component redirecting that use.
+
+Layering: tier 0 foundation. Standard library only.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import stat as stat_mod
+import unicodedata
+from collections.abc import Callable, Sequence
+from pathlib import PurePath
+
+__all__ = [
+    "PathRefused",
+    "chase_leaf",
+    "follow_leaf",
+    "identity",
+    "is_within",
+    "is_within_path",
+    "open_dir_beneath",
+    "physical_normalize",
+    "remove_empty_dirs",
+    "resolve_beneath",
+]
+
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+#: Open a directory without following a final symlink.
+_DIR_NOFOLLOW = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC
+#: Open a directory, following the kernel's own resolution (trusted anchors).
+_DIR_FOLLOW = os.O_RDONLY | os.O_DIRECTORY | _CLOEXEC
+_MAX_LINKS = 40
+
+
+class PathRefused(ValueError):
+    """The name is malformed or would leave the root (an escape, never a missing file)."""
+
+
+def identity(fd: int) -> tuple[int, int]:
+    """``(st_dev, st_ino)`` of the object *fd* is open on."""
+    st = os.fstat(fd)
+    return st.st_dev, st.st_ino
+
+
+def _ident(st: os.stat_result) -> tuple[int, int]:
+    return st.st_dev, st.st_ino
+
+
+def _is_symlink_at(name: str, dir_fd: int) -> bool:
+    return stat_mod.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+
+
+def _split(relative: str | os.PathLike[str]) -> list[str]:
+    text = os.fspath(relative)
+    if not isinstance(text, str):
+        raise PathRefused("path must be text")
+    if not text:
+        raise PathRefused("empty path")
+    if "\x00" in text:
+        raise PathRefused("NUL byte in path")
+    if text.startswith("/"):
+        raise PathRefused(f"absolute path {text!r}")
+    parts = text.split("/")
+    if any(p == "" for p in parts):
+        raise PathRefused(f"empty segment in {text!r}")
+    parts = [p for p in parts if p != "."]
+    if not parts:
+        raise PathRefused(f"path {text!r} names no entry")
+    return parts
+
+
+class _Frame:
+    __slots__ = ("boundary", "fd", "owned")
+
+    def __init__(self, fd: int, boundary: bool, owned: bool) -> None:
+        self.fd = fd
+        self.boundary = boundary
+        self.owned = owned
+
+
+def _open_component(
+    parent_fd: int, name: str, external: dict[tuple[int, int], int]
+) -> tuple[int, bool]:
+    """Open directory *name* under *parent_fd*; ``(fd, entered_external_root)``.
+
+    A symlink is refused unless it leads to exactly one of the *external* roots.
+    A missing name raises :class:`FileNotFoundError`; a non-directory raises
+    :class:`NotADirectoryError`.
+    """
+    try:
+        return os.open(name, _DIR_NOFOLLOW, dir_fd=parent_fd), False
+    except OSError as exc:
+        if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+    # Do not trust the errno: classify with lstat (ELOOP / ENOTDIR vary by platform).
+    if not _is_symlink_at(name, parent_fd):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), name)
+    if not external:
+        raise PathRefused(f"{name!r} is a symlink")
+    try:
+        fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        raise PathRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
+    if identity(fd) in external:
+        return fd, True
+    os.close(fd)
+    raise PathRefused(f"{name!r} is a symlink to a directory that is not an allowed root")
+
+
+def _walk(
+    root_fd: int,
+    parts: Sequence[str],
+    external: dict[tuple[int, int], int],
+    create_mode: int | None,
+    on_create: Callable[[int], None] | None,
+) -> list[_Frame]:
+    """Walk *parts* (all directories); the stack, root first. Caller closes owned frames."""
+    stack = [_Frame(root_fd, True, False)]
+    try:
+        for name in parts:
+            if name == "..":
+                if stack[-1].boundary:
+                    raise PathRefused("'..' would leave the root")
+                frame = stack.pop()
+                if frame.owned:
+                    os.close(frame.fd)
+                continue
+            top = stack[-1].fd
+            try:
+                fd, boundary = _open_component(top, name, external)
+            except FileNotFoundError:
+                if create_mode is None:
+                    raise
+                try:
+                    os.mkdir(name, create_mode, dir_fd=top)
+                except FileExistsError:
+                    pass
+                else:
+                    if on_create is not None:
+                        on_create(top)
+                fd, boundary = _open_component(top, name, external)
+            stack.append(_Frame(fd, boundary, True))
+    except BaseException:
+        _close_frames(stack)
+        raise
+    return stack
+
+
+def _close_frames(stack: Sequence[_Frame]) -> None:
+    for frame in stack:
+        if frame.owned:
+            os.close(frame.fd)
+
+
+def _alias_probes(name: str) -> list[str]:
+    candidates = {name.swapcase(), unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)}
+    candidates.discard(name)
+    return sorted(candidates)
+
+
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def _on_disk_name(parent_fd: int, name: str, st: os.stat_result) -> str:
+    """The spelling *parent_fd* stores for the existing entry *name* (``st`` is its lstat).
+
+    On a case-sensitive, normalisation-sensitive directory a name that opens is
+    its own on-disk spelling, and one ``lstat`` of a case-swapped probe proves
+    it: on a case-insensitive one the probe of an existing name always exists
+    and is the same object. Only then is the directory listed.
+    """
+    for probe in _alias_probes(name):
+        try:
+            other = os.stat(probe, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError:
+            continue
+        if _ident(other) == _ident(st):
+            break
+    else:
+        return name
+    entries = os.listdir(parent_fd)
+    if name in entries:
+        return name
+    folded = _fold(name)
+    matches = []
+    for entry in entries:
+        if _fold(entry) != folded:
+            continue
+        try:
+            if _ident(os.stat(entry, dir_fd=parent_fd, follow_symlinks=False)) == _ident(st):
+                matches.append(entry)
+        except OSError:
+            continue
+    if len(matches) != 1:
+        raise PathRefused(f"{name!r} has no unique on-disk spelling")
+    return matches[0]
+
+
+def resolve_beneath(
+    root_fd: int,
+    relative: str | os.PathLike[str],
+    *,
+    external_roots: Sequence[int] = (),
+    create_mode: int | None = None,
+    on_create: Callable[[int], None] | None = None,
+) -> tuple[int, str]:
+    """Resolve *relative* beneath *root_fd*: ``(open parent directory fd, on-disk leaf name)``.
+
+    The caller owns (and must close) the returned descriptor. The leaf is not
+    followed and need not exist: when it does, the name returned is the one the
+    directory stores (a case or Unicode-normalisation variant is replaced by the
+    on-disk spelling, or refused when that is ambiguous); when it does not, the
+    name is returned as given.
+
+    Refused with :class:`PathRefused`: an absolute path, a NUL byte, an empty
+    segment, a final ``..``, a ``..`` that would climb above the root (or above
+    an external root entered through a symlink), and a symlinked directory
+    component unless it leads to exactly one of *external_roots* (descriptors;
+    identity by ``(st_dev, st_ino)``). A missing directory is a
+    :class:`FileNotFoundError`, unless *create_mode* is given, in which case the
+    missing directories are made with that mode (*on_create* receives each new
+    directory's parent descriptor, to fsync it).
+    """
+    parts = _split(relative)
+    leaf = parts[-1]
+    if leaf == "..":
+        raise PathRefused("path names no leaf (ends in '..')")
+    external = {identity(fd): fd for fd in external_roots}
+    stack = _walk(root_fd, parts[:-1], external, create_mode, on_create)
+    try:
+        top = stack[-1]
+        try:
+            st = os.stat(leaf, dir_fd=top.fd, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            name = leaf
+        else:
+            name = _on_disk_name(top.fd, leaf, st)
+        if top.owned:
+            stack.pop()
+            return top.fd, name
+        return os.dup(top.fd), name
+    finally:
+        _close_frames(stack)
+
+
+def open_dir_beneath(
+    root_fd: int,
+    relative: str | os.PathLike[str],
+    *,
+    external_roots: Sequence[int] = (),
+    create_mode: int | None = None,
+    on_create: Callable[[int], None] | None = None,
+) -> int:
+    """Like :func:`resolve_beneath`, but *relative* names a directory; its owned descriptor.
+
+    An empty *relative* (or ``"."``) is the root itself, duplicated.
+    """
+    text = os.fspath(relative)
+    if text in ("", "."):
+        return os.dup(root_fd)
+    parts = _split(text)
+    external = {identity(fd): fd for fd in external_roots}
+    stack = _walk(root_fd, parts, external, create_mode, on_create)
+    top = stack[-1]
+    if top.owned:
+        stack.pop()
+        _close_frames(stack)
+        return top.fd
+    _close_frames(stack)
+    return os.dup(top.fd)
+
+
+def remove_empty_dirs(root_fd: int, chain: Sequence[str]) -> list[str]:
+    """Remove the nested empty directories *chain* beneath *root_fd*, deepest first.
+
+    *chain* is the directory names, outermost first, each inside the previous
+    (``["a", "b", "c"]`` is ``a/b/c``). The walk opens every component with
+    ``O_NOFOLLOW`` and removes with ``unlinkat(AT_REMOVEDIR)`` relative to the
+    parent descriptor, so a component swapped for a symlink after the caller
+    looked can never redirect a removal to the link's target: the walk refuses
+    (:class:`PathRefused`) and nothing under the target is touched. Stops at
+    the first directory that is missing or not empty. Returns the names removed
+    (deepest first).
+    """
+    for name in chain:
+        if name in ("", ".", "..") or "/" in name or "\x00" in name:
+            raise PathRefused(f"bad chain component {name!r}")
+    stack = [_Frame(root_fd, True, False)]
+    removed: list[str] = []
+    try:
+        for name in chain:
+            try:
+                fd, _ = _open_component(stack[-1].fd, name, {})
+            except (FileNotFoundError, NotADirectoryError):
+                break
+            stack.append(_Frame(fd, False, True))
+        opened = len(stack) - 1
+        for index in range(opened, 0, -1):
+            frame = stack.pop()
+            os.close(frame.fd)
+            try:
+                os.rmdir(chain[index - 1], dir_fd=stack[-1].fd)
+            except OSError as exc:
+                if exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                    break
+                raise
+            removed.append(chain[index - 1])
+            try:
+                os.fsync(stack[-1].fd)
+            except OSError:
+                pass
+    finally:
+        _close_frames(stack)
+    return removed
+
+
+# ---------------------------------------------------------------------------
+# Containment by identity
+# ---------------------------------------------------------------------------
+
+
+def _read_link(name: str, dir_fd: int | None) -> str | None:
+    try:
+        if dir_fd is None:
+            if not os.path.islink(name):
+                return None
+            return os.readlink(name)
+        if not _is_symlink_at(name, dir_fd):
+            return None
+        return os.readlink(name, dir_fd=dir_fd)
+    except OSError:
+        return None
+
+
+def _containing_dir(path: str | os.PathLike[str]) -> tuple[int, list[str]]:
+    """Open the deepest existing directory the kernel reaches for *path*.
+
+    ``(descriptor, missing names)``: the names are the trailing components that
+    do not exist, outermost first. The kernel resolves symlinks and ``..`` in the order the
+    writer's own ``open`` would; a symlinked leaf is followed too. A file's
+    containing directory is returned for a file.
+    """
+    current = os.fspath(path)
+    if not current:
+        raise PathRefused("empty path")
+    if "\x00" in current:
+        raise PathRefused("NUL byte in path")
+    missing: list[str] = []
+    for _ in range(_MAX_LINKS * 4):
+        try:
+            return os.open(current, _DIR_FOLLOW), missing[::-1]
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+        head, tail = os.path.split(current.rstrip("/") or "/")
+        head = head or "."
+        link = _read_link(current.rstrip("/") or "/", None)
+        if link is not None:
+            current = link if os.path.isabs(link) else os.path.join(head, link)
+            continue
+        if tail in ("", ".", ".."):
+            raise PathRefused(f"cannot resolve {current!r}")
+        if not os.path.lexists(current):
+            missing.append(tail)
+        current = head
+    raise PathRefused(f"too many symbolic links in {os.fspath(path)!r}")
+
+
+def _dir_within(fd: int, root_id: tuple[int, int]) -> bool:
+    """Whether the directory *fd* is the root or below it, by identity up the ``..`` chain."""
+    cur = os.dup(fd)
+    try:
+        while True:
+            here = identity(cur)
+            if here == root_id:
+                return True
+            parent = os.open("..", _DIR_FOLLOW, dir_fd=cur)
+            if identity(parent) == here:
+                os.close(parent)
+                return False
+            os.close(cur)
+            cur = parent
+    finally:
+        os.close(cur)
+
+
+def is_within(path_or_fd: int | str | os.PathLike[str], root_fd: int) -> bool:
+    """Whether *path_or_fd* is *root_fd* or something inside it, by ``(st_dev, st_ino)``.
+
+    A directory descriptor is judged where it is. A path is resolved by the
+    kernel the way an ``open`` of it would be (symlinks and ``..`` in the
+    kernel's order, a symlinked leaf followed), its deepest existing directory
+    is opened, and the ancestors of *that descriptor* are compared with the
+    root's by identity. No string of either path is ever compared, so a
+    differently-cased spelling on a case-insensitive volume is the same
+    directory, and a path through a symlink and ``..`` gets the verdict of the
+    place a write to it would really land.
+    """
+    root_id = identity(root_fd)
+    if isinstance(path_or_fd, int):
+        if not stat_mod.S_ISDIR(os.fstat(path_or_fd).st_mode):
+            raise ValueError("a descriptor must be a directory; pass a path for a file")
+        return _dir_within(path_or_fd, root_id)
+    fd, _missing = _containing_dir(path_or_fd)
+    try:
+        return _dir_within(fd, root_id)
+    finally:
+        os.close(fd)
+
+
+def is_within_path(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+    """:func:`is_within` for a root named by path, which need not exist yet.
+
+    A root that does not exist holds nothing now; a path *planned* under it is
+    inside when both reach the same deepest existing directory and the path's
+    missing names start with the root's.
+    """
+    try:
+        root_fd = os.open(root, _DIR_FOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    else:
+        try:
+            return is_within(path, root_fd)
+        finally:
+            os.close(root_fd)
+    try:
+        root_dir, root_missing = _containing_dir(root)
+        path_dir, path_missing = _containing_dir(path)
+    except PathRefused:
+        return False
+    try:
+        if ".." in root_missing or ".." in path_missing:
+            return False
+        return identity(root_dir) == identity(path_dir) and (
+            path_missing[: len(root_missing)] == root_missing
+            and len(path_missing) >= len(root_missing)
+        )
+    finally:
+        os.close(root_dir)
+        os.close(path_dir)
+
+
+def chase_leaf(parent_fd: int, leaf: str) -> tuple[int, str, bool]:
+    """Follow a symlinked leaf to the entry it names: ``(dir fd, name, owned)``.
+
+    Not a symlink (or absent): ``(parent_fd, leaf, False)``. A chain of links is
+    followed by opening each target's *directory* through the kernel and keeping
+    the descriptor, so the caller can judge where the file really is by identity
+    (:func:`is_within`) and open it with ``O_NOFOLLOW`` there. When *owned* is
+    true the caller closes the descriptor. A link to a directory (or to ``..``)
+    is a :class:`PathRefused`: it names no file.
+    """
+    cur_fd, cur, owned = parent_fd, leaf, False
+    try:
+        for _ in range(_MAX_LINKS):
+            target = _read_link(cur, cur_fd)
+            if target is None:
+                return cur_fd, cur, owned
+            head, tail = os.path.split(target)
+            if tail in ("", ".", ".."):
+                raise PathRefused(f"symlink {cur!r} names a directory, not a file")
+            nfd = os.open(head or ".", _DIR_FOLLOW, dir_fd=cur_fd)
+            if owned:
+                os.close(cur_fd)
+            cur_fd, cur, owned = nfd, tail, True
+        raise PathRefused(f"too many symbolic links at {leaf!r}")
+    except BaseException:
+        if owned:
+            os.close(cur_fd)
+        raise
+
+
+def follow_leaf(parent_fd: int, leaf: str, roots: Sequence[int]) -> tuple[int, str, bool]:
+    """:func:`chase_leaf`, refusing a link whose target lies outside every one of *roots*.
+
+    A leaf that is not a symlink needs no check (the walk that produced
+    *parent_fd* already placed it).
+    """
+    cur_fd, cur, owned = chase_leaf(parent_fd, leaf)
+    if cur_fd == parent_fd and cur == leaf:
+        return cur_fd, cur, owned
+    try:
+        if any(_dir_within(cur_fd, identity(root)) for root in roots):
+            return cur_fd, cur, owned
+    except BaseException:
+        if owned:
+            os.close(cur_fd)
+        raise
+    if owned:
+        os.close(cur_fd)
+    raise PathRefused(f"symlink {leaf!r} leads outside the location")
+
+
+def physical_normalize(path: str | os.PathLike[str]) -> str:
+    """*path* with ``..`` collapsed, only when the kernel agrees the collapse is the same place.
+
+    ``os.path.normpath`` collapses ``a/link/..`` to ``a`` textually while the
+    kernel (and ``Path.resolve``) go through ``link`` first; a check that used
+    one and a writer that used the other approved a file and wrote another
+    (the symlink-plus-``..`` bug of athenaeum#3505). Here the collapsed form is
+    returned only if it reaches the same directory as the original by identity;
+    otherwise :class:`PathRefused`. A path with no ``..`` is returned unchanged
+    (``.`` and ``//`` removed).
+    """
+    pure = PurePath(os.fspath(path))
+    if ".." not in pure.parts:
+        return str(pure)
+    collapsed = os.path.normpath(str(pure))
+    if collapsed == str(pure):
+        return collapsed
+    try:
+        original_fd = os.open(os.path.dirname(str(pure)) or ".", _DIR_FOLLOW)
+        collapsed_fd = os.open(os.path.dirname(collapsed) or ".", _DIR_FOLLOW)
+    except OSError as exc:
+        raise PathRefused(f"{os.fspath(path)!r}: '..' cannot be resolved") from exc
+    try:
+        if identity(original_fd) != identity(collapsed_fd) or os.path.basename(
+            str(pure)
+        ) in ("..", ""):
+            raise PathRefused(f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ")
+    finally:
+        os.close(original_fd)
+        os.close(collapsed_fd)
+    return collapsed
