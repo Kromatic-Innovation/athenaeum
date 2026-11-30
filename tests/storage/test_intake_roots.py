@@ -597,6 +597,11 @@ def test_doctor_names_the_linked_folders_the_store_will_not_read(
     unlisted = doctor.check_intake_roots(_config(), root)
     assert unlisted.status == "warn" and "refused" in unlisted.detail
     assert "raw/auto-memory/proj" in unlisted.detail and "storage.intake_roots" in unlisted.fix
+    # the fix carries the entry itself, as YAML that can be pasted
+    pasted = yaml.safe_load(unlisted.fix.split("storage.intake_roots: ", 1)[1])
+    assert resolve_storage_intake_roots({"storage": {"intake_roots": pasted}}) == [
+        ("raw/auto-memory/proj", str(linked))
+    ]
 
     listed = doctor.check_intake_roots(_config(("raw/auto-memory/proj", linked)), root)
     assert listed.status == "ok" and listed.detail.startswith("1 declared")

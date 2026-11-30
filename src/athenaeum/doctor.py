@@ -1376,6 +1376,10 @@ def check_intake_roots(config: dict, knowledge_root: Path) -> CheckResult:
             name, "fail", str(exc), fix="correct storage.intake_roots in athenaeum.yaml"
         )
     entries = "; ".join(f"link: {r.link}, target: {r.target}" for r in found.undeclared)
+    # One YAML list item per folder, ready to paste under storage.intake_roots.
+    paste = " ".join(
+        "- " + json.dumps({"link": r.link, "target": r.target}) for r in found.undeclared
+    )
     if not found.recorded:
         if not found.undeclared:
             return CheckResult(
@@ -1401,7 +1405,8 @@ def check_intake_roots(config: dict, knowledge_root: Path) -> CheckResult:
             "warn",
             "; ".join(problems),
             fix="list each folder you want read under storage.intake_roots in "
-            "athenaeum.yaml (a `link` and a `target` per entry), or remove the link",
+            "athenaeum.yaml (a `link` and a `target` per entry), or remove the link"
+            + (f". To list them all, add under storage.intake_roots: {paste}" if paste else ""),
         )
     return CheckResult(
         name, "ok", f"{len(found.usable)} declared intake folder(s), read only"
