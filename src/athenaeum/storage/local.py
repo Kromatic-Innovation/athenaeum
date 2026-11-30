@@ -491,6 +491,7 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("push_failure_state", "push_failure_state.json"),
     ("zero_yield_state", "zero_yield_state.json"),
     ("recovery_yield_state", "recovery_yield_state.json"),
+    ("import_memory_state", "import_memory_state.json"),
     ("full_rebuild_marker", "full-rebuild-required.json"),
     ("full_compile_stamp", "full-compile-stamp.json"),
     ("ingest_manifest", "ingest-manifest.json"),
@@ -505,10 +506,6 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
 register_kind(
     "body_email_index", private=True, relpath="registry-body-emails.json", apis=("state",)
-)
-# Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
-register_kind(
-    "import_memory_state", private=True, relpath="import_memory_state.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
