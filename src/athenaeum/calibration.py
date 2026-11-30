@@ -64,8 +64,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
 
@@ -220,7 +221,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.store.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def read_calibration_ledger(
@@ -234,12 +235,13 @@ def read_calibration_ledger(
     target = (
         ledger_path if ledger_path is not None else default_calibration_ledger_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(target)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
@@ -1063,12 +1065,13 @@ def auto_apply_threshold_ledger_override_for(
             return None
 
     ledger_path = Path(wiki_root) / "_auto_apply_proposals.jsonl"
-    if not ledger_path.is_file():
-        return None
     try:
-        raw_text = ledger_path.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(ledger_path)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return None
+    if raw_bytes is None:
+        return None
+    raw_text = raw_bytes.decode("utf-8")
 
     approved: dict[str, float] = {}
     resolved_ids: set[str] = set()

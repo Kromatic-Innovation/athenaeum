@@ -1179,6 +1179,10 @@ def restore_dimension(dimension: Dimension) -> Dimension:
     return replace(dimension, state=LifecycleState.BACKFILL)
 
 
+#: Bounded re-read attempts per page when a concurrent writer wins the compare-and-swap.
+_RETIRE_WRITE_ATTEMPTS = 5
+
+
 def retire_dimension_coordinate_across_wiki(wiki_root: Path, dimension_name: str) -> list[Path]:
     """Re-null *dimension_name*'s coordinate on EVERY page under *wiki_root*
     that carries it (issue athenaeum#2016).
@@ -1201,21 +1205,43 @@ def retire_dimension_coordinate_across_wiki(wiki_root: Path, dimension_name: str
     not written at all, so retiring a dimension never touches a page it
     never applied to.
     """
-    from athenaeum.atomic_io import atomic_write_text
     from athenaeum.models import parse_frontmatter, render_frontmatter
+    from athenaeum.storage import ConflictError, dir_view
 
     wiki_root = Path(wiki_root)
+    view = dir_view(wiki_root)
     changed: list[Path] = []
-    for path in sorted(wiki_root.rglob("*.md")):
-        if path.name.startswith("_"):
-            continue
-        text = path.read_text(encoding="utf-8")
-        meta, body = parse_frontmatter(text)
-        if not isinstance(meta, dict) or meta.get(dimension_name) is None:
-            continue
-        new_meta = retire_dimension_coordinate(meta, dimension_name)
-        atomic_write_text(path, render_frontmatter(new_meta) + body)
-        changed.append(path)
+    for found in view.pages.list(hidden=True):
+        name = found.key.name
+        # Read, plan, then put against the version that was read. A conflicting
+        # writer sends us back to a fresh read, so its edit is re-planned
+        # against and never overwritten with a stale rendering.
+        for _attempt in range(_RETIRE_WRITE_ATTEMPTS):
+            current = view.files.meta(name)
+            if current is None:
+                break
+            raw = view.files.read(name)
+            if raw is None:
+                break
+            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            meta, body = parse_frontmatter(text)
+            if not isinstance(meta, dict) or meta.get(dimension_name) is None:
+                break
+            new_meta = retire_dimension_coordinate(meta, dimension_name)
+            try:
+                view.files.put(
+                    name,
+                    (render_frontmatter(new_meta) + body).encode("utf-8"),
+                    expect=current.version,
+                )
+            except ConflictError:
+                continue
+            changed.append(wiki_root / name)
+            break
+        else:
+            raise RuntimeError(
+                f"could not retire {dimension_name!r} on {name}: it kept changing under us"
+            )
     return changed
 
 
