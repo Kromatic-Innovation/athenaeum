@@ -1617,7 +1617,8 @@ def check_raw_retention(
     max_source_bytes = resolve_raw_retention_max_source_bytes(config)
     if max_file_bytes is None and max_source_bytes is None:
         return summary
-    raw_view = _raw_view(raw_root)
+    # Plain view: ``os.walk`` never entered a symlinked directory, so neither does this.
+    raw_view = storage.dir_view(raw_root)
     if not raw_view.present():
         return summary
     _raise_if_raw_root_is_actually_knowledge_root(raw_root, param_name="raw_root")
