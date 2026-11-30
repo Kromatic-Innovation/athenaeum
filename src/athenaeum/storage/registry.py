@@ -121,6 +121,9 @@ class ArtifactDeclaration:
     kind: str | None = None
     #: Why a ``local`` row has no kind yet.
     kind_pending: str = ""
+    #: A ``store`` row whose file still sits in the cache until athenaeum#3227 moves it
+    #: names here the cache kind the local face reaches it through meanwhile (athenaeum#3518).
+    interim_kind: str | None = None
     anchor: str = "knowledge-root"
     #: Where it is today, relative to ``anchor``.
     path: str = ""
@@ -186,6 +189,13 @@ class ArtifactDeclaration:
                 )
             if self.kind_pending:
                 raise ValueError(f"artifact {self.name!r}: kind_pending belongs on local rows")
+            if self.interim_kind is not None and not (
+                self.anchor == "cache" and self.target_anchor and self.interim_kind != "config"
+            ):
+                raise ValueError(
+                    f"artifact {self.name!r}: interim_kind belongs on a store row that sits in "
+                    "the cache and waits for its move (it needs a target)"
+                )
         else:
             if self.namespace is not None:
                 raise ValueError(f"artifact {self.name!r}: a local row has no namespace")
@@ -195,6 +205,8 @@ class ArtifactDeclaration:
                 )
             if self.target_anchor or self.target_path:
                 raise ValueError(f"artifact {self.name!r}: only store rows have a target")
+            if self.interim_kind is not None:
+                raise ValueError(f"artifact {self.name!r}: only store rows have an interim_kind")
             if self.personal_data and not self.private:
                 raise ValueError(
                     f"artifact {self.name!r}: a local row holding personal data must be private"
@@ -329,7 +341,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="search.py:1342 _VECTOR_GENERATION (design note §5.1)",
         face="local",
-        kind="wiki_vectors",
+        kind="wiki_vectors_generation",
         anchor="cache",
         path="wiki-vectors/.generation",
         names=(".generation",),
@@ -678,6 +690,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="raise_acceptance_ledger.py ACCEPTANCE_LEDGER_FILENAME '_raise_acceptance.jsonl' (issue athenaeum#2938; docs/design/federation-raise-retract.md §4.4, §6.2, slice S5) — one disposition row per raise message (accepted, rejected with a reason code, or held), ids and metadata only: no page text and no source page identifier. Durable and not reconstructible, the install's own state in the cache dir, outside the wiki and raw roots so it is never a page and never enters the recall index. Same shape as push-records-ledger and drop-ledger; keeping it on a bench is a later slice (S14)",
         face="store",
+        interim_kind="raise_acceptance_ledger",
         namespace="ledgers",
         anchor="cache",
         path="_raise_acceptance.jsonl",
@@ -694,6 +707,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="raise_ledger.py RAISE_LEDGER_FILENAME '_raise_ledger.jsonl' (issue athenaeum#3001; docs/design/federation-raise-retract.md §4.3, §7.1, slice S4) — the raiser's record of each raise, keyed by raise_id and seq: ids and a payload hash, no page text. Durable and not reconstructible (the mapping from a raise_id to its source page exists nowhere else), the install's own state in the cache dir, outside the wiki and raw roots so it is never a page of any store and never enters the recall index. A record file merged by record, never as text; keeping it on a bench is a later slice (S14)",
         face="store",
+        interim_kind="raise_ledger",
         namespace="ledgers",
         anchor="cache",
         path="_raise_ledger.jsonl",
@@ -725,6 +739,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="drops.py:DROP_LEDGER_FILENAME '_drops.jsonl' (issue athenaeum#2609) — one row per raw file the entity loop consumed without creating or updating anything (ref, capped+PII-masked excerpt, drop stage, reason, run id, timestamp). Durable and not reconstructible — once a dropped raw file is deleted (the default ``librarian.drop_action`` — or re-evaluated past the ``athenaeum.never_ingest`` manifest's own window), this ledger is the only record the content ever existed — same shape as push-records-ledger/push-references-ledger above, not itself named in design note §5.2's table, so classified without relocation",
         face="store",
+        interim_kind="drop_ledger",
         namespace="ledgers",
         anchor="cache",
         path="_drops.jsonl",
@@ -742,6 +757,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="drops.py:DROP_QUARANTINE_DIRNAME 'drop-quarantine' (issue athenaeum#2609) — holds a dropped raw file's ORIGINAL bytes verbatim when ``librarian.drop_action: quarantine`` is set (the non-default alternative to today's delete), so ``athenaeum drops restore`` can recover more than the drop ledger's own capped excerpt. Sibling of drop-ledger immediately above; same classification reasoning",
         face="store",
+        interim_kind="drop_quarantine",
         namespace="quarantine",
         anchor="cache",
         path="drop-quarantine",
@@ -752,6 +768,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         owners=(
             "drops.py:DROP_QUARANTINE_DIRNAME",
         ),
+        private=True,
     ),
     ArtifactDeclaration(
         name="decay-sweep-records-ledger",
@@ -760,6 +777,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="decay_sweep.py:100 SWEEP_LEDGER_FILENAME — durable and not reconstructible, one of the §2.4 duplicated appenders, but outside §5.2's named table rows, so classified without relocation",
         face="store",
+        interim_kind="decay_sweep_records",
         namespace="ledgers",
         anchor="cache",
         path="_decay_sweep_records.jsonl",
@@ -818,8 +836,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         source_ref="killswitch.py:100 state_path() 'disabled' (design note §5.2 table row 9)",
         file_names=("disabled",),
         face="local",
-        kind=None,
-        kind_pending="plain-text flag file; no JSON or ledger shape for a kind yet",
+        kind="kill_switch",
         anchor="cache",
         path="disabled",
     ),
@@ -1928,7 +1945,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="hook_degradation",
         anchor="cache",
         path="hook_degradation.jsonl",
-        private=False,
+        private=True,
         owners=(
             "hook_status.py:_DEGRADATION_FILENAME",
         ),
@@ -2105,8 +2122,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="_cmd_viewer.py TOPICS_TRACE_FILENAME",
         face="local",
-        kind=None,
-        kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
+        kind="topics_trace",
         anchor="cache",
         path="_last_turn_topics.jsonl",
         private=True,
@@ -2122,6 +2138,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="adapter_provenance.py PROVENANCE_LEDGER_FILENAME '_adapter_provenance_records.jsonl' (issue athenaeum#3477) — the join from a page uid to the raw record it came from. The module unlinks the raw record once it is consumed, \"so after that the join is gone for good\", so nothing can rebuild this ledger from raw frontmatter: it is store content, not a cache. Stays in the cache dir until athenaeum#3227 moves it",
         face="store",
+        interim_kind="adapter_provenance",
         namespace="ledgers",
         anchor="cache",
         path="_adapter_provenance_records.jsonl",
@@ -2138,6 +2155,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="erasure.py REDACTION_LEDGER_FILENAME '_redaction_ledger.jsonl' (issue athenaeum#3477) — the only record that an erasure happened (that, why, opaque subject reference and an HMAC content hash; never what), and nothing rebuilds it afterwards: store content. It defaults to the store (``erasure.redaction_ledger: store``), written through the ledgers namespace; ``machine`` keeps the cache file. The cache file stays here until athenaeum#3227 moves it",
         face="store",
+        interim_kind="redaction_ledger",
         namespace="ledgers",
         anchor="cache",
         path="_redaction_ledger.jsonl",
@@ -2154,8 +2172,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="store_intake_dispatch.py DISPATCH_LEDGER_FILENAME",
         face="local",
-        kind=None,
-        kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
+        kind="store_intake_dispatch",
         anchor="cache",
         path="_store_intake_dispatch.jsonl",
         owners=(
@@ -2169,8 +2186,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="pii_hazard_classifier.py LEDGER_DIRNAME",
         face="local",
-        kind=None,
-        kind_pending="monthly shadow ledger directory; no storage.local kind registered yet",
+        kind="pii_hazard_shadow",
         anchor="cache",
         path="pii_hazard_shadow",
         shape="dir",
@@ -2187,8 +2203,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="hook_status.py _NOTICE_SHOWN_DIRNAME",
         face="local",
-        kind=None,
-        kind_pending="marker directory; no storage.local kind registered yet",
+        kind="hook_notice_shown",
         anchor="cache",
         path="hook_notice_shown",
         shape="dir",
@@ -2203,11 +2218,11 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="live_session_guard.py MARKER_DIRNAME",
         face="local",
-        kind=None,
-        kind_pending="marker directory; no storage.local kind registered yet",
+        kind="live_session_markers",
         anchor="cache",
         path="live-session-markers",
         shape="dir",
+        private=True,
         owners=(
             "live_session_guard.py:MARKER_DIRNAME",
         ),
@@ -2219,11 +2234,11 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="storage_move.py MOVE_RECORD_DIR_NAME",
         face="local",
-        kind=None,
-        kind_pending="record directory; no storage.local kind registered yet",
+        kind="storage_moves",
         anchor="cache",
         path="storage_moves",
         shape="dir",
+        private=True,
         owners=(
             "storage_move.py:MOVE_RECORD_DIR_NAME",
         ),
@@ -2250,8 +2265,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="knowledge root",
         source_ref="quiesce.py QUIESCE_FILENAME",
         face="local",
-        kind=None,
-        kind_pending="control marker at the knowledge root; no storage.local anchor for it yet",
+        kind="quiesce_marker",
         anchor="knowledge-root",
         path=".athenaeum-quiesce",
         owners=(
@@ -2307,8 +2321,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="cache dir",
         source_ref="context.py _STOPWORDS_CACHE_FILE (issue athenaeum#3477) — the canonical stopword list, cached once per session by the shell hook (session-start-recall.sh) from `athenaeum stopwords`; no Python writer. Recomputable",
         face="local",
-        kind=None,
-        kind_pending="written by the shell hook, not by a Python writer, so no accessor to bind a kind to",
+        kind="stopwords_cache",
         anchor="cache",
         path="stopwords.txt",
         owners=("context.py:_STOPWORDS_CACHE_FILE",),
@@ -2320,8 +2333,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         location="home config dir",
         source_ref="decision_notify.py NOTIFY_CONFIG_FILENAME",
         face="local",
-        kind=None,
-        kind_pending="operator file under the XDG config directory; no home anchor in storage.local yet",
+        kind="notify_config",
         anchor="home",
         path="athenaeum/notify.yaml",
         names=("notify.yaml",),
@@ -2418,5 +2430,158 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         owners=(
             "recall_overflow.py:UNMATCHED_NAMES_TEMPLATE_NAME",
         ),
+    ),
+    # --- athenaeum#3518: files the local face reaches that had no row ------------------
+    ArtifactDeclaration(
+        name="context-seen-markers",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="context.py context-seen-<session>.txt (athenaeum#3518)",
+        face="local",
+        kind="context_seen",
+        anchor="cache",
+        path="context-seen-{key}.txt",
+        names=("context-seen-",),
+    ),
+    ArtifactDeclaration(
+        name="subject-population-reports",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="_cmd_subject_population.py 1944/subject-population-<UTC ts>.jsonl (athenaeum#3518)",
+        face="local",
+        kind="subject_population_reports",
+        anchor="cache",
+        path="1944/subject-population-{key}.jsonl",
+        names=("1944", "subject-population-"),
+    ),
+    ArtifactDeclaration(
+        name="schedule-launchd-plist",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref="schedule.py _launchd_plist_path (athenaeum#3518); embeds an API key, so 0600",
+        face="local",
+        kind="schedule_launchd_plist",
+        anchor="home",
+        path="Library/LaunchAgents/com.athenaeum.run.plist",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="schedule-launchd-log",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref="schedule.py _launchd_log_path (athenaeum#3518)",
+        face="local",
+        kind="schedule_launchd_log",
+        anchor="home",
+        path="Library/Logs/athenaeum-run.log",
+    ),
+    ArtifactDeclaration(
+        name="schedule-systemd-service",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref=(
+            "schedule.py _systemd_service_path (athenaeum#3518): hard-codes ~/.config and "
+            "ignores XDG_CONFIG_HOME; embeds an API key, so 0600"
+        ),
+        face="local",
+        kind="schedule_systemd_service",
+        anchor="home",
+        path=".config/systemd/user/athenaeum-run.service",
+        private=True,
+    ),
+    ArtifactDeclaration(
+        name="schedule-systemd-timer",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref=(
+            "schedule.py _systemd_timer_path (athenaeum#3518): hard-codes ~/.config and "
+            "ignores XDG_CONFIG_HOME"
+        ),
+        face="local",
+        kind="schedule_systemd_timer",
+        anchor="home",
+        path=".config/systemd/user/athenaeum-run.timer",
+    ),
+    ArtifactDeclaration(
+        name="schedule-systemd-stamp",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref=(
+            "schedule.py _systemd_timer_stamp_path (athenaeum#3518): under XDG_DATA_HOME "
+            "(~/.local/share by default); the path is relative to that directory"
+        ),
+        face="local",
+        kind="schedule_systemd_stamp",
+        anchor="home",
+        path="systemd/timers/stamp-athenaeum-run.timer",
+    ),
+    ArtifactDeclaration(
+        name="schedule-state-dir",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref=(
+            "schedule.py _state_log_path parent (athenaeum#3518): hard-codes ~/.local/state "
+            "and ignores XDG_STATE_HOME"
+        ),
+        face="local",
+        kind="schedule_state_dir",
+        anchor="home",
+        path=".local/state/athenaeum",
+        shape="dir",
+        names=(".local/state/athenaeum",),
+    ),
+    ArtifactDeclaration(
+        name="schedule-run-log",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref="schedule.py _state_log_path (athenaeum#3518)",
+        face="local",
+        kind="schedule_run_log",
+        anchor="home",
+        path=".local/state/athenaeum/schedule-run.log",
+    ),
+    ArtifactDeclaration(
+        name="schedule-no-prior-crontab-marker",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="home dir",
+        source_ref="schedule.py _NO_PRIOR_CRONTAB_MARKER (athenaeum#3518)",
+        face="local",
+        kind="schedule_no_prior_crontab",
+        anchor="home",
+        path=".local/state/athenaeum/schedule-no-prior-crontab",
+    ),
+    ArtifactDeclaration(
+        name="claude-projects-tree",
+        persistence_class="source",
+        operational_scope=None,
+        location="Claude Code config dir",
+        source_ref="transcript_verify.py default_projects_root (athenaeum#3518); read only",
+        face="local",
+        kind="claude_projects",
+        anchor="home",
+        path="projects",
+        shape="dir",
+    ),
+    ArtifactDeclaration(
+        name="claude-config-dir",
+        persistence_class="source",
+        operational_scope=None,
+        location="Claude Code config dir",
+        source_ref="_cmd_doctor.py reads .claude.json beside the projects tree (athenaeum#3518); read only",
+        face="local",
+        kind="claude_settings",
+        anchor="home",
+        path="",
+        shape="dir",
     ),
 )

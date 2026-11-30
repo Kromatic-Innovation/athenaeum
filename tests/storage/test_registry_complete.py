@@ -455,24 +455,75 @@ def test_surface_rows_are_private_and_knowledge_root_rows_are_not() -> None:
 
 
 def _local_kind_rows() -> list[ArtifactDeclaration]:
-    return [e for e in ARTIFACT_REGISTRY if e.kind is not None]
+    """Rows that name a local-face kind: their own, or the interim one of a store row."""
+    return [e for e in ARTIFACT_REGISTRY if e.kind is not None or e.interim_kind is not None]
+
+
+def _row_kind(entry: ArtifactDeclaration) -> str:
+    name = entry.kind or entry.interim_kind
+    assert name is not None
+    return name
 
 
 @pytest.mark.parametrize("entry", _local_kind_rows(), ids=lambda e: e.name)
 def test_a_rows_kind_is_registered_with_the_rows_path_and_private_flag(
     entry: ArtifactDeclaration,
 ) -> None:
-    assert entry.kind is not None
-    kind = local.kind(entry.kind)
-    assert entry.anchor == ("knowledge-root" if kind.anchor == "root" else "cache")
-    assert entry.path == kind.relpath or entry.path.startswith(kind.relpath + "/"), entry.name
+    kind = local.kind(_row_kind(entry))
+    if kind.anchor == "root":
+        expected_anchor = "knowledge-root"
+    elif kind.anchor in local.HOST_ANCHORS:
+        expected_anchor = "home"  # the registry's one anchor for everything under the home dir
+    else:
+        expected_anchor = "cache"
+    assert entry.anchor == expected_anchor
+    inside = entry.path.startswith(kind.relpath + "/")
+    # A keyed kind is one file of a directory the row names (pii_hazard_shadow/<month>.jsonl).
+    holds_keyed = kind.keyed and kind.relpath.startswith(entry.path + "/")
+    assert entry.path == kind.relpath or inside or holds_keyed, entry.name
     if entry.path == kind.relpath:
         assert entry.shape == kind.shape, entry.name
     assert entry.private == kind.private, entry.name
 
 
+def test_an_interim_kind_belongs_to_a_row_that_waits_for_3227() -> None:
+    assert {e.name for e in ARTIFACT_REGISTRY if e.interim_kind} == MOVES_WITH_3227
+    for e in ARTIFACT_REGISTRY:
+        if e.interim_kind:
+            assert e.face == "store" and e.kind is None and not e.kind_pending, e.name
+            assert local.kind(e.interim_kind).anchor == "cache", e.name
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"face": "local", "interim_kind": "audit_log", "kind": "audit_log"},
+        {"anchor": "knowledge-root", "interim_kind": "raise_ledger"},
+        {"interim_kind": "config"},
+        {"interim_kind": "raise_ledger", "target_anchor": "", "target_path": ""},
+    ],
+)
+def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
+    base = {
+        "name": "x",
+        "persistence_class": "operational",
+        "operational_scope": "store-durable",
+        "location": "cache dir",
+        "source_ref": "t",
+        "face": "store",
+        "namespace": "ledgers",
+        "anchor": "cache",
+        "path": "x.jsonl",
+        "target_anchor": "knowledge-root",
+        "target_path": "wiki/x.jsonl",
+    }
+    with pytest.raises(ValueError):
+        ArtifactDeclaration(**{**base, **bad})
+    assert ArtifactDeclaration(**{**base, "interim_kind": "raise_ledger"}).interim_kind
+
+
 def test_every_registered_kind_has_a_row() -> None:
-    covered = {e.kind for e in ARTIFACT_REGISTRY if e.kind is not None}
+    covered = {_row_kind(e) for e in _local_kind_rows()}
     missing = sorted(set(local.kinds()) - covered)
     assert not missing, f"registered kinds with no registry row: {missing}"
 
@@ -486,7 +537,12 @@ def test_a_local_row_without_a_kind_is_not_secretly_one() -> None:
 
 
 def test_only_the_config_kind_resolves_inside_a_store_location() -> None:
-    assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {"config"}
+    # The one other root kind is the operator's quiesce sentinel; the set is pinned.
+    assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {
+        "config",
+        "quiesce_marker",
+    }
+    assert local._STORE_RESIDENT == {"config", "quiesce_marker"}
     assert {e.name for e in ARTIFACT_REGISTRY if e.face == "store" and e.kind} == {
         "athenaeum-config"
     }
@@ -501,8 +557,10 @@ def test_only_the_config_kind_resolves_inside_a_store_location() -> None:
 def test_every_other_registered_kind_is_refused_inside_a_store_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the cache root itself declared a store, no kind but ``config`` resolves."""
+    """With the cache root (and the home directory) declared a store, only a store-resident
+    kind (``config``, ``quiesce_marker``) resolves."""
     cache = tmp_path / "cache"
+    home = tmp_path / "home"
     for kind in local.kinds().values():
         if kind.override_env:  # an operator override would move the kind out of the cache
             monkeypatch.delenv(kind.override_env, raising=False)
@@ -515,22 +573,85 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
         "area": local.area,
         "handoff": local.handoff,
         "lock": local.lock,
+        "text": local.text,
     }
     local._reset_store_locations()
     local.register_store_location(cache)
+    local.register_store_location(home)
     try:
         for name, kind in local.kinds().items():
-            if name == "config":
+            if name in local._STORE_RESIDENT:
                 continue
             api = sorted(kind.apis)[0]
             with pytest.raises(local.LocalRefusal, match="store location"):
-                accessors[api](name, cache_dir=cache)
+                if api.startswith("host_file"):
+                    local.host_file(name, home=home)
+                elif api.startswith("host_dir"):
+                    local.host_dir(name, home=home)
+                elif kind.keyed:
+                    accessors[api](name, cache_dir=cache, key="k")
+                else:
+                    accessors[api](name, cache_dir=cache)
         root = tmp_path / "kb"
         local.register_store_location(root)
         local.write_config(root, "a: 1\n")
         assert local.read_config(root) == "a: 1\n"
+        local.text("quiesce_marker", root=root).write("x\n")
+        assert local.text("quiesce_marker", root=root).read() == "x\n"
     finally:
         local._reset_store_locations()
+
+
+#: The kinds athenaeum#3518 registered, with the file each one's writer names. Every one has
+#: a registry row (its own, or the interim one of a store row that waits for athenaeum#3227), and no
+#: row for such a file is still ``kind_pending``.
+_TABLE_FILES = {
+    "kill_switch": "disabled",
+    "stopwords_cache": "stopwords.txt",
+    "topics_trace": "_last_turn_topics.jsonl",
+    "context_seen": "context-seen-{key}.txt",
+    "adapter_provenance": "_adapter_provenance_records.jsonl",
+    "decay_sweep_records": "_decay_sweep_records.jsonl",
+    "redaction_ledger": "_redaction_ledger.jsonl",
+    "drop_ledger": "_drops.jsonl",
+    "store_intake_dispatch": "_store_intake_dispatch.jsonl",
+    "raise_ledger": "_raise_ledger.jsonl",
+    "raise_acceptance_ledger": "_raise_acceptance.jsonl",
+    "pii_hazard_shadow": "pii_hazard_shadow/{key}.jsonl",
+    "subject_population_reports": "1944/subject-population-{key}.jsonl",
+    "hook_notice_shown": "hook_notice_shown",
+    "live_session_markers": "live-session-markers",
+    "storage_moves": "storage_moves",
+    "drop_quarantine": "drop-quarantine",
+    "wiki_vectors_generation": "wiki-vectors/.generation",
+    "quiesce_marker": ".athenaeum-quiesce",
+    "schedule_launchd_plist": "Library/LaunchAgents/com.athenaeum.run.plist",
+    "schedule_launchd_log": "Library/Logs/athenaeum-run.log",
+    "schedule_systemd_service": ".config/systemd/user/athenaeum-run.service",
+    "schedule_systemd_timer": ".config/systemd/user/athenaeum-run.timer",
+    "schedule_systemd_stamp": "systemd/timers/stamp-athenaeum-run.timer",
+    "schedule_state_dir": ".local/state/athenaeum",
+    "schedule_run_log": ".local/state/athenaeum/schedule-run.log",
+    "schedule_no_prior_crontab": ".local/state/athenaeum/schedule-no-prior-crontab",
+    "notify_config": "athenaeum/notify.yaml",
+    "claude_projects": "projects",
+    "claude_settings": "",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_TABLE_FILES))
+def test_every_table_kind_has_a_row_at_the_path_its_writer_uses(name: str) -> None:
+    assert local.kind(name).relpath == _TABLE_FILES[name]
+    rows = [e for e in _local_kind_rows() if _row_kind(e) == name]
+    assert len(rows) == 1, f"{name}: expected one registry row, found {[r.name for r in rows]}"
+    assert not rows[0].kind_pending
+
+
+def test_no_row_for_a_file_named_in_the_table_is_still_kind_pending() -> None:
+    named = set(_TABLE_FILES.values())
+    for entry in ARTIFACT_REGISTRY:
+        if entry.kind_pending:
+            assert entry.path not in named, f"{entry.name} is a kind now; name it"
 
 
 # ---------------------------------------------------------------------------
@@ -804,7 +925,7 @@ def test_scan_flags_a_new_suffix_constant(tmp_path: Path) -> None:
 def test_scan_flags_an_inline_path_literal(tmp_path: Path) -> None:
     src = _fake_src(
         tmp_path,
-        fake='from pathlib import Path\n\ndef f(root):\n'
+        fake="from pathlib import Path\n\ndef f(root):\n"
         '    return root / "_inline.jsonl", Path("_p.json")\n',
     )
     assert _gaps(src) == {
