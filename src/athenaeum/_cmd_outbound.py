@@ -39,6 +39,13 @@ from athenaeum.outbound_pii import (
     Allowlist,
     lint_outbound_text,
 )
+from athenaeum.storage import local as _local_storage
+
+
+def _read_operator_file(path: Path) -> str:
+    """The text of a file the operator named, as ``Path.read_text`` returned it."""
+    raw = _local_storage.export(path).read().decode("utf-8")
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _read_input(args: argparse.Namespace) -> str:
@@ -46,7 +53,7 @@ def _read_input(args: argparse.Namespace) -> str:
     if args.text is not None:
         return args.text
     if args.file is not None:
-        return args.file.read_text(encoding="utf-8")
+        return _read_operator_file(args.file)
     return sys.stdin.read()
 
 
@@ -54,7 +61,7 @@ def _build_allowlist(args: argparse.Namespace) -> Allowlist:
     """Combine --allow entries and an --allowlist-file into one Allowlist."""
     entries: list[str] = list(args.allow or [])
     if args.allowlist_file is not None:
-        entries.extend(args.allowlist_file.read_text(encoding="utf-8").splitlines())
+        entries.extend(_read_operator_file(args.allowlist_file).splitlines())
     return Allowlist.from_entries(entries)
 
 

@@ -1311,6 +1311,50 @@ class TestRetiredLifecycle:
         # Sidecar file is skipped by its leading underscore.
         assert "null" not in sidecar.read_text()
 
+    def test_retire_across_wiki_replans_after_a_conflicting_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A writer that wins the compare-and-swap is re-read, never overwritten."""
+        from athenaeum.storage import wiki_dir
+
+        page = tmp_path / "a.md"
+        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
+        real_put = wiki_dir._Files.put
+        calls: list[str] = []
+
+        def racing_put(self, name, data, **kw):  # type: ignore[no-untyped-def]
+            calls.append(name)
+            if len(calls) == 1:
+                page.write_text("---\nengagement: high\nother: new\n---\nbody\n", encoding="utf-8")
+            return real_put(self, name, data, **kw)
+
+        monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
+
+        changed = retire_dimension_coordinate_across_wiki(tmp_path, "engagement")
+
+        assert changed == [page]
+        assert len(calls) == 2
+        text = page.read_text()
+        assert "engagement: null" in text
+        assert "other: new" in text  # the concurrent edit survived
+
+    def test_retire_across_wiki_gives_up_after_bounded_conflicts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import ConflictError, wiki_dir
+
+        page = tmp_path / "a.md"
+        page.write_text("---\nengagement: high\n---\nbody\n", encoding="utf-8")
+
+        def always_conflict(self, name, data, **kw):  # type: ignore[no-untyped-def]
+            raise ConflictError(name)
+
+        monkeypatch.setattr(wiki_dir._Files, "put", always_conflict)
+
+        with pytest.raises(RuntimeError, match="kept changing"):
+            retire_dimension_coordinate_across_wiki(tmp_path, "engagement")
+        assert "engagement: high" in page.read_text()
+
     def test_retire_then_restore_never_resurrects_coordinates(self, tmp_path: Path) -> None:
         """AC: un-retiring restores the dimension at backfill, never
         resurrects nulled coordinates."""

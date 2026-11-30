@@ -1362,6 +1362,76 @@ def check_storage_history(config: dict, knowledge_root: Path) -> CheckResult:
     )
 
 
+def check_intake_roots(
+    config: dict, knowledge_root: Path, cache_dir: Path | None = None
+) -> CheckResult:
+    """WARN for a linked folder under ``raw/`` the store will not read (athenaeum#3506).
+
+    A symlinked ``raw/auto-memory/<scope>`` (or ``raw/auto-memory`` itself) is read
+    only when ``storage.intake_roots`` lists that link and the folder it leads to.
+    Reports every symlinked folder under ``raw/`` that is not listed, a listed entry
+    that cannot be used or that no link leads to, a link stored inside a listed
+    folder (never followed), and an installation whose first run has not recorded
+    its links yet. Read-only: looks at directory entries and link targets, never at
+    a file.
+    """
+    from athenaeum.config import StorageConfigError
+    from athenaeum.storage import intake_roots_status
+
+    name = "intake_roots"
+    try:
+        found = intake_roots_status(config, knowledge_root, cache_dir)
+    except StorageConfigError as exc:
+        return CheckResult(
+            name, "fail", str(exc), fix="correct storage.intake_roots in athenaeum.yaml"
+        )
+    entries = "; ".join(f"link: {r.link}, target: {r.target}" for r in found.undeclared)
+    # One YAML list item per folder, ready to paste under storage.intake_roots.
+    paste = " ".join(
+        "- " + json.dumps({"link": r.link, "target": r.target}) for r in found.undeclared
+    )
+    if not found.recorded:
+        if not found.undeclared:
+            return CheckResult(
+                name, "ok", "no linked intake folders (none recorded yet; nothing to read)"
+            )
+        return CheckResult(
+            name,
+            "warn",
+            f"storage.intake_roots is absent and {len(found.undeclared)} linked folder(s) "
+            f"under raw/ are not read until they are recorded: {entries}",
+            fix="run `athenaeum run` once: it records the linked folders at the intake "
+            "roots in storage.intake_roots (athenaeum.yaml), one time. Check the list it "
+            "writes: every folder on it will be read",
+        )
+    problems = [f"{root.link} is listed but not used: {why}" for root, why in found.unusable]
+    problems += [
+        f"{root.link} is listed but no link there leads to its target; nothing is read"
+        for root in found.unlinked
+    ]
+    problems += [
+        f"{place} is a link stored inside a listed folder; it is never followed"
+        for place in found.nested
+    ]
+    if found.undeclared:
+        problems.append(
+            f"{len(found.undeclared)} linked folder(s) under raw/ are not listed and are "
+            f"refused: {entries}"
+        )
+    if problems:
+        return CheckResult(
+            name,
+            "warn",
+            "; ".join(problems),
+            fix="list each folder you want read under storage.intake_roots in "
+            "athenaeum.yaml (a `link` and a `target` per entry), or remove the link"
+            + (f". To list them all, add under storage.intake_roots: {paste}" if paste else ""),
+        )
+    return CheckResult(
+        name, "ok", f"{len(found.usable)} declared intake folder(s), read only"
+    )
+
+
 def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
     """Relative path -> frontmatter for each record under *root* (or its *scope* subdirectory)."""
     from athenaeum.models import parse_frontmatter
@@ -1568,6 +1638,7 @@ def run_checks(
         check_unmarked_vault_locations(config),
         check_undeclared_vault_data(config, knowledge_root),
         check_storage_history(config, knowledge_root),
+        check_intake_roots(config, knowledge_root, resolved_cache_dir),
         check_multi_target_divergence(config, knowledge_root),
         check_raw_values_in_history(config, knowledge_root),
         check_quarantined_journals(knowledge_root),

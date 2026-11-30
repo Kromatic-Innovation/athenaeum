@@ -12,6 +12,7 @@ down.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
@@ -246,6 +247,24 @@ def _warn_removed_config_keys(knowledge_root: Path) -> None:
         print(f"WARNING: {format_removed_key_notice(key, reason)}", file=sys.stderr)
 
 
+def _record_intake_roots(knowledge_root: Path) -> None:
+    """Record the linked ``raw/`` folders into ``storage.intake_roots``, once (athenaeum#3506).
+
+    Only the first real run after upgrade writes anything. A configuration that
+    cannot be edited in place is reported and the run goes on: the linked folders
+    are then not read until the operator lists them.
+    """
+    from athenaeum.config import StorageConfigError
+    from athenaeum.storage import record_intake_roots
+
+    try:
+        record_intake_roots(knowledge_root)
+    except (StorageConfigError, OSError) as exc:
+        logging.getLogger(__name__).error(
+            "linked intake folders were not recorded, and are not read: %s", exc
+        )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, run
 
@@ -326,6 +345,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
+        _record_intake_roots(knowledge_root)
         rc = run(
             raw_root=raw_root,
             wiki_root=wiki_root,

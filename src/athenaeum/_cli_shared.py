@@ -29,9 +29,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def _no_history_declared(knowledge_root: Path, command: str) -> bool:
@@ -70,7 +71,8 @@ def _resolve_knowledge_root(args: argparse.Namespace, attr: str = "path") -> Pat
     for those so the identical ``.expanduser().resolve()`` behaviour applies
     without a second copy of this function (issue athenaeum#2445).
     """
-    return (getattr(args, attr, None) or DEFAULT_KNOWLEDGE_ROOT).expanduser().resolve()
+    chosen = (getattr(args, attr, None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    return local.probe(chosen).resolved
 
 
 def _resolve_wiki_root(args: argparse.Namespace) -> Path:
@@ -293,7 +295,7 @@ def _acquire_or_exit(
         resolve_lock_timeout,
         resolve_lock_warn_stale_after,
     )
-    from athenaeum.runlock import LockHeld, RunLock
+    from athenaeum.storage import LockHeld, RunLock
 
     wait = getattr(args, "wait", None)
     if wait is None:
@@ -340,11 +342,11 @@ def rebuild_recall_index(
     # `.get(..., "fts5")` whose fallback fired on any config dict that did
     # not come from `load_config`. An explicit `--backend` still wins.
     backend = getattr(args, "backend", None) or resolve_search_backend(cfg)
-    cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None)).resolve()
+    cache_dir = local.probe(resolve_cache_dir(getattr(args, "cache_dir", None))).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
     extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    local.ensure_cache_root(cache_dir)
     try:
         if backend == "vector":
             count = build_vector_index(
