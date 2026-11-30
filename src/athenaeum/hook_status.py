@@ -44,16 +44,13 @@ taking a *cache_dir* parameter rather than re-resolving it. Oldest-first, one
 line per event, so "the latest degradation" (what AC8 asks for) is simply
 the LAST line -- a scan, not a parse of a single mutated record, so an
 operator debugging "recall felt weak last Tuesday" is not limited to
-whatever the most recent run happened to overwrite. Every write goes through
-:func:`athenaeum.atomic_io.atomic_write_text` (read-whole, append-line,
-replace-whole): safe against a crash mid-write; a race between two
-near-simultaneous writers can drop one event, an accepted trade-off for a
-low-frequency diagnostic file (see that module's docstring for the atomicity
-guarantee this builds on, and ``runlock.py``'s module docstring for why nothing
-here reaches for a real lock -- a lost diagnostic line is cheap, not worth
-serializing two hook processes over).
+whatever the most recent run happened to overwrite. Every write is one
+fsynced ``O_APPEND`` line through the ``hook_degradation`` ledger of
+:mod:`athenaeum.storage.local`, so two near-simultaneous writers each land
+their own line (nothing here reaches for a real lock; see ``runlock.py``'s
+module docstring).
 
-Layering: L3 service. Imports :mod:`athenaeum.atomic_io` (L0) at module
+Layering: L3 service. Imports :mod:`athenaeum.storage.local` (L0) at module
 scope; nothing else.
 """
 
@@ -64,7 +61,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum.storage import local
 
 #: The three degradation kinds AC7 names, verbatim. A plain ``Literal``
 #: rather than an ``Enum``: the shell hook reaches this module only via a
@@ -126,10 +123,6 @@ _DEFAULT_NOTICE_TEXT = (
 )
 
 
-def _degradation_path(cache_dir: Path) -> Path:
-    return Path(cache_dir) / _DEGRADATION_FILENAME
-
-
 def record_degradation(
     cache_dir: Path, hook: str, event: DegradationEvent, detail: str = ""
 ) -> None:
@@ -142,7 +135,6 @@ def record_degradation(
     degradation-tracking write must never itself become a second failure for
     a hook whose whole contract is "never block a turn/session."
     """
-    path = _degradation_path(cache_dir)
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "hook": hook,
@@ -150,11 +142,9 @@ def record_degradation(
         "detail": detail,
     }
     try:
-        existing = path.read_text(encoding="utf-8") if path.is_file() else ""
-    except OSError:
-        existing = ""
-    try:
-        atomic_write_text(path, existing + json.dumps(record) + "\n")
+        local.ledger("hook_degradation", cache_dir=cache_dir).append_line(
+            json.dumps(record) + "\n"
+        )
     except OSError:
         pass
 
@@ -167,22 +157,11 @@ def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
     :func:`athenaeum.status.status` already performs -- a corrupt or
     half-written status file must never break ``athenaeum status``.
     """
-    path = _degradation_path(cache_dir)
     try:
-        text = path.read_text(encoding="utf-8")
+        rows = local.ledger("hook_degradation", cache_dir=cache_dir).read(tolerant=True)
     except OSError:
         return None
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            parsed = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
+    return rows[-1] if rows else None
 
 
 def notice_text(latest: dict[str, object]) -> str:
@@ -249,14 +228,13 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     latest = read_latest_degradation(cache_dir)
     if latest is None or _is_stale(latest, datetime.now(timezone.utc)):
         return None
-    marker_dir = Path(cache_dir) / _NOTICE_SHOWN_DIRNAME
-    marker = marker_dir / _sanitize_session_id(session_id)
-    if marker.is_file():
+    markers = local.area("hook_notice_shown", cache_dir=cache_dir)
+    marker = _sanitize_session_id(session_id)
+    if markers.present(marker):
         return None
     try:
-        marker_dir.mkdir(parents=True, exist_ok=True)
-        marker.touch(exist_ok=False)
-    except OSError:
+        markers.put(marker, b"", create_only=True)
+    except (OSError, local.VersionConflict):
         # Couldn't claim the marker (lost a race against a concurrent
         # caller for the SAME session id, or a read-only cache dir) --
         # show the notice anyway. A rare duplicate is a smaller defect
