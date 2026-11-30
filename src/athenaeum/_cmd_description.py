@@ -26,7 +26,7 @@ from athenaeum._cli_shared import (
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 @exit_when_compile_disabled("description")
@@ -40,10 +40,11 @@ def cmd_description(args: argparse.Namespace) -> int:
         apply_description_backfill,
         build_description_report,
     )
+    from athenaeum.storage import local
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 

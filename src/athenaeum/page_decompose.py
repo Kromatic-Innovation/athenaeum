@@ -27,7 +27,7 @@ So this module is a deterministic, dry-run-default, single-page maintenance
 pass in the shape the librarian already uses for
 :mod:`athenaeum.retire_pages`: read, build a report, and only under
 ``--apply`` write through
-:func:`athenaeum.atomic_io.atomic_write_text`. It is athenaeum code acting AS
+the storage package's atomic page write. It is athenaeum code acting AS
 the librarian under the run lock, not a source writing the store, so the
 one-way-in ingress invariant holds. **It makes no LLM call**: by default every
 bullet is already one fact per line with the subject as its leading span, so
@@ -87,12 +87,11 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, local, read_file, write_file
 
 log = logging.getLogger(__name__)
 
@@ -620,8 +619,22 @@ def already_present(raw: str, definition: Definition | None, target_body: str) -
 # --- report --------------------------------------------------------------
 
 
+def _read_text(path: Path) -> str:
+    """The page's text, as ``Path.read_text(encoding="utf-8")`` returned it
+    (universal newlines); a missing page raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the page atomically (an existing page keeps its mode)."""
+    write_file(path, text.encode("utf-8"))
+
+
 def _read_page(path: Path) -> tuple[dict[str, object], str]:
-    return parse_frontmatter(path.read_text(encoding="utf-8"))
+    return parse_frontmatter(_read_text(path))
 
 
 def _classify_unit(
@@ -901,7 +914,9 @@ def write_report(report: DecomposeReport, path: Path) -> None:
     The report names subjects and page filenames, so it goes to a host path
     the operator reads directly. Nothing in this module prints it.
     """
-    atomic_write_text(path, json.dumps(report.to_dict(), indent=2, sort_keys=False) + "\n")
+    local.export(path).write(
+        json.dumps(report.to_dict(), indent=2, sort_keys=False) + "\n", private=True
+    )
 
 
 # --- apply ---------------------------------------------------------------
@@ -910,7 +925,7 @@ def write_report(report: DecomposeReport, path: Path) -> None:
 def load_resolutions(path: Path) -> dict[str, str]:
     """Read the operator's rulings: ``{bullet-id: uid | "drop"}``."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(local.export(path).read().decode("utf-8"))
     except json.JSONDecodeError as exc:
         raise DecomposeError(f"{path}: not valid JSON: {exc}") from exc
     if not isinstance(raw, dict) or not all(
@@ -1046,7 +1061,7 @@ def _attach_to_target(
     new_body = _insert_fact(
         body, _renumber(plan.raw, label), f"[^{label}]: {definition_text}"
     )
-    atomic_write_text(target_path, _bump_and_render(meta, new_body, today))
+    _write_text(target_path, _bump_and_render(meta, new_body, today))
     return True
 
 
@@ -1075,7 +1090,7 @@ def validate_rewrite(
         if index.lookup(name.strip()) is None:
             problems.append(f"rewrite body links to [[{name.strip()}]], which is not a wiki page")
     for rel in MD_LINK_RE.findall(rewrite_body):
-        if not (index.wiki_root / rel).exists():
+        if not local.probe(index.wiki_root / rel).exists:
             problems.append(f"rewrite body links to {rel}, which is not a file in the wiki")
 
     haystack = f"{description}\n{rewrite_body}".casefold()
@@ -1195,8 +1210,8 @@ def apply_report(
     rewritten = dict(meta)
     rewritten["description"] = description
     new_text = _bump_and_render(rewritten, rewrite_body, stamp)
-    if new_text != source_path.read_text(encoding="utf-8"):
-        atomic_write_text(source_path, new_text)
+    if new_text != _read_text(source_path):
+        _write_text(source_path, new_text)
         result.source_rewritten = True
         result.written_paths.append(source_path.name)
 
