@@ -192,56 +192,6 @@ def test_reader_refuses_a_path_in_no_namespace(tmp_path: Path) -> None:
     assert is_page_authorized_at(reader, unclassified, {"role"}) is False
 
 
-def test_oversize_file_is_refused_without_reading_it(tmp_path: Path) -> None:
-    """#3482 rewritten: the spy sits on the injected reader and must have recorded reads."""
-    import tracemalloc
-
-    store = _store(tmp_path)
-    raw_dir = tmp_path / "knowledge" / "raw" / "sessions"
-    raw_dir.mkdir(parents=True)
-    big = raw_dir / "huge.md"
-    with big.open("wb") as fh:
-        fh.truncate(256 * 1024 * 1024)
-    inner = store.content_reader()
-    asked: list[int | None] = []
-
-    class Spy:
-        def size(self, path: Path) -> int:
-            return inner.size(path)
-
-        def read(self, path: Path, max_bytes: int | None = None) -> bytes:
-            asked.append(max_bytes)
-            return inner.read(path, max_bytes)
-
-    raw = RawFile(
-        path=big, source="sessions", timestamp="", uuid8="", reader=Spy(), max_content_bytes=1024
-    )
-    tracemalloc.start()
-    try:
-        with pytest.raises(RawFileTooLargeError) as excinfo:
-            _ = raw.content
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert excinfo.value.size == 256 * 1024 * 1024
-    assert peak < 8 * 1024 * 1024
-    assert raw._content is None
-    # a file that grows after the size check is still read only up to limit + 1
-    small = raw_dir / "grows.md"
-    small.write_bytes(b"x" * 5000)
-    grows = RawFile(
-        path=small,
-        source="sessions",
-        timestamp="",
-        uuid8="",
-        reader=_Lying(inner, 10),
-        max_content_bytes=1024,
-    )
-    with pytest.raises(RawFileTooLargeError):
-        _ = grows.content
-    assert asked == [] or all(a is not None and a <= 1025 for a in asked)
-
-
 class _Lying:
     """Reports a small size, as a file that grew after the check would."""
 
@@ -258,7 +208,7 @@ class _Lying:
         return self.inner.read(path, max_bytes)
 
 
-def test_a_bounded_read_after_a_stale_size_is_requested_with_the_bound(tmp_path: Path) -> None:
+def test_a_stale_size_still_reads_only_up_to_the_bound(tmp_path: Path) -> None:
     store = _store(tmp_path)
     raw_dir = tmp_path / "knowledge" / "raw" / "s"
     raw_dir.mkdir(parents=True)
@@ -289,32 +239,61 @@ def test_load_schema_list_reads_a_table_through_the_reader(tmp_path: Path) -> No
 
 
 def test_denied_page_read_during_index_build_raises_and_names_the_page(tmp_path: Path) -> None:
-    class DenyOne:
+    """A recording authorizer denies one indexed surface; the real ``_gate`` refuses it."""
+    from athenaeum.storage import resolve_locator_surfaces
+
+    asked: list[tuple[str, str]] = []
+
+    class DenyRecipes:
         def check(self, caller: Any, op: str, location: str) -> Decision:
+            asked.append((op, location))
+            if location == "recipes":
+                return Decision.deny("recipes are not readable here")
             return Decision.allow()
 
-    store = _store(tmp_path, authorizer=DenyOne())
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "recipes": {
+                    "backing_store": "markdown",
+                    "surface_root": "recipes",
+                    "corpus_policy": {"embedded": True},
+                }
+            },
+        }
+    }
     root = tmp_path / "knowledge"
+    store = open_store(
+        config, root, create=True, cache_dir=tmp_path / "cache", authorizer=DenyRecipes()
+    )
     store.pages.put("a.md", PAGE.encode())
-    store.pages.put("b.md", PAGE.replace("Alice", "Bob").replace("aaaa1111", "bbbb2222").encode())
-    inner = store.content_reader()
-    denied = root / "wiki" / "b.md"
-
-    class Denying:
-        def size(self, path: Path) -> int:
-            return inner.size(path)
-
-        def read(self, path: Path, max_bytes: int | None = None) -> bytes:
-            if path == denied:
-                raise PermissionError("denied by test")
-            return inner.read(path, max_bytes)
+    page = root / "recipes" / "loaf.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\nuid: rrrr3333\nname: Loaf\ntype: recipe\n---\nbody\n", encoding="utf-8")
+    surfaces = resolve_locator_surfaces(root, config)
+    reader = store.content_reader()
 
     with pytest.raises(PageReadRefusedError) as excinfo:
-        load_entity_index(root / "wiki", reader=Denying())
-    assert str(denied) in str(excinfo.value)
-    assert "denied by test" in str(excinfo.value)
-    # counter-example: a missing file in the same tree is still skipped, no error
-    denied.unlink()
+        load_entity_index(root / "wiki", surfaces, reader=reader)
+    assert str(page) in str(excinfo.value)
+    assert "recipes are not readable here" in str(excinfo.value)
+    assert ("read", "recipes") in asked
+
+    # Counter-example: a missing file in the same tree is still skipped, no error.
+    page.unlink()
     (root / "wiki" / "ghost.md").symlink_to(root / "wiki" / "nowhere.md")
-    index = load_entity_index(root / "wiki", reader=inner)
-    assert index.lookup("Alice") is not None and index.lookup("Bob") is None
+    index = load_entity_index(root / "wiki", surfaces, reader=reader)
+    assert index.lookup("Alice") is not None
+
+
+def test_a_dot_prefixed_file_at_the_top_of_wiki_is_not_a_page(tmp_path: Path) -> None:
+    """An AppleDouble ``._x.md`` or an editor lock is in no namespace of the store; the
+    index build skips it instead of stopping on a refusal."""
+    store = _store(tmp_path)
+    root = tmp_path / "knowledge"
+    store.pages.put("a.md", PAGE.encode())
+    (root / "wiki" / "._a.md").write_bytes(b"\x00\x05\x16\x07 not utf-8, not a page")
+    (root / "wiki" / ".#a.md").symlink_to(root / "wiki" / "nowhere")
+    index = load_entity_index(root / "wiki", reader=store.content_reader())
+    assert index.lookup("Alice") is not None

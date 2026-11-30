@@ -133,7 +133,9 @@ class PageLocator:
     def iter_pages(self) -> "Iterator[tuple[str, Path]]":
         """Yield ``(key, path)`` for every candidate page: wiki first, then each surface."""
         for fpath in sorted(self.wiki_root.glob("*.md")):
-            if fpath.name.startswith("_"):
+            # ``_`` names are engine files; ``.`` names (an AppleDouble ``._x.md``, an
+            # editor lock) are in no namespace of the store and are never pages.
+            if fpath.name.startswith(("_", ".")):
                 continue
             yield fpath.name, fpath
         yield from self.iter_surface_pages()

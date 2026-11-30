@@ -6,7 +6,7 @@ from __future__ import annotations
 import subprocess
 from datetime import date
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -467,43 +467,73 @@ class TestRawFileContent:
     def test_oversize_file_is_refused_without_reading_it(
         self, tmp_path: Path, content_reader
     ) -> None:
-        """athenaeum#3482: a sparse 256 MiB file against a 1 KiB bound is refused
-        with peak allocation far below its size, and no read of more than
-        limit+1 bytes is ever requested."""
-        import tracemalloc
+        """athenaeum#3482, athenaeum#3486: a sparse 256 MiB file against a 1 KiB bound is
+        refused with peak allocation far below its size, and no read of more than
+        limit+1 bytes is ever requested.
 
-        from athenaeum.storage import local
+        The spy sits on the injected reader. The spec's first form of this test spied
+        ``local.Export.read``, which the reader never calls, so ``all([])`` held with
+        nothing checked; both halves here assert on what the reader was asked.
+        """
+        import tracemalloc
 
         big = tmp_path / "huge.md"
         with big.open("wb") as fh:
             fh.truncate(256 * 1024 * 1024)
-        raw = RawFile(
-            path=big,
-            source="sessions",
-            timestamp="",
-            uuid8="",
-            max_content_bytes=1024,
-            reader=content_reader,
-        )
-        asked: list[int | None] = []
-        real_read = local.Export.read
 
-        def spy(self, max_bytes=None):  # type: ignore[no-untyped-def]
-            asked.append(max_bytes)
-            return real_read(self, max_bytes)
+        class Spy:
+            """Records every read; ``size`` can be made to lie, as a file that grew would."""
 
+            def __init__(self, reported: int | None) -> None:
+                self.reported = reported
+                self.asked: list[int | None] = []
+
+            def size(self, path: Path) -> int:
+                return content_reader.size(path) if self.reported is None else self.reported
+
+            def read(self, path: Path, max_bytes: int | None = None) -> bytes:
+                self.asked.append(max_bytes)
+                return content_reader.read(path, max_bytes)
+
+        def make(spy: Spy) -> RawFile:
+            return RawFile(
+                path=big,
+                source="sessions",
+                timestamp="",
+                uuid8="",
+                max_content_bytes=1024,
+                reader=spy,
+            )
+
+        # (1) the size says it is too large: refused before any read is requested.
+        honest = Spy(None)
+        raw = make(honest)
         tracemalloc.start()
         try:
-            with patch.object(local.Export, "read", spy), pytest.raises(
-                RawFileTooLargeError
-            ) as excinfo:
+            with pytest.raises(RawFileTooLargeError) as excinfo:
                 _ = raw.content
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
         assert excinfo.value.size == 256 * 1024 * 1024
         assert peak < 8 * 1024 * 1024
-        assert all(a is not None and a <= 1025 for a in asked)
+        assert honest.asked == []
+        assert raw._content is None
+
+        # (2) the size said it fit but the file is huge: a read IS requested, and it is
+        # bounded at limit + 1, so the file is never read whole.
+        stale = Spy(10)
+        raw = make(stale)
+        tracemalloc.start()
+        try:
+            with pytest.raises(RawFileTooLargeError):
+                _ = raw.content
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert stale.asked, "no read was requested, so the bound below checked nothing"
+        assert all(a is not None and a <= 1025 for a in stale.asked)
+        assert peak < 8 * 1024 * 1024
         assert raw._content is None
 
     def test_byte_bound_within_limit_reads_normally(self, tmp_path: Path, content_reader) -> None:

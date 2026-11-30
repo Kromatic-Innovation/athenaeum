@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -111,12 +112,21 @@ def _counts() -> None:
 def _cache_outside_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     # These tests use tmp_path as the knowledge root, and a read of a vault page is
     # audited to the machine-local cache, which may not sit inside a store location.
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path.parent / f"{tmp_path.name}-cache"))
+    import tempfile
+
+    cache = tempfile.mkdtemp(prefix="athenaeum-vault-pages-cache-")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", cache)
     # ... and only the install itself (a system owner caller) may read a vault.
     from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import local
 
+    # Other tests in this process may have declared store locations that were never
+    # forgotten; the audit ledger would then be refused inside one of them.
+    local._reset_store_locations()
     with acting_as(Caller.system("cli")):
         yield
+    local._reset_store_locations()
+    shutil.rmtree(cache, ignore_errors=True)
 
 
 class TestWriteGuard:
