@@ -23,10 +23,11 @@ not, since a skip-in-place file is still discovered and checked every run.
 Persistence mirrors the other librarian ledgers in shape (JSONL, one record
 per line, tolerant reader that skips a torn trailing line). As of issue
 athenaeum#982 (slice S7 of the whole-store adapter design lock, athenaeum#911) every
-read/write routes through :mod:`athenaeum.store` — the ledger append and both
-directions of the physical move go through :meth:`~athenaeum.store.Store.append`
-and :meth:`~athenaeum.store.Store.move` rather than a local ``O_APPEND`` +
-fsync helper and the standard library's recursive move utility.
+read/write routes through the storage seam — the ledger append and both
+directions of the physical move go through :class:`~athenaeum.storage.Store`'s
+``append`` and ``move`` when a store is injected, and through
+:func:`athenaeum.storage.dir_view` (athenaeum#3255) otherwise, rather than a local
+``O_APPEND`` + fsync helper and the standard library's recursive move utility.
 :mod:`athenaeum.calibration` /
 :mod:`athenaeum.retraction_cascade` still carry their own per-module copy of
 the pre-migration ``_append_jsonl_line`` pattern, pending their own migration
@@ -39,7 +40,7 @@ Surfaced through :func:`athenaeum.decisions.list_pending_decisions` as
 
 Layering: L4 domain/pipeline module, a peer of :mod:`athenaeum.calibration`
 and :mod:`athenaeum.retraction_cascade`. Imports only stdlib plus
-:mod:`athenaeum.store` (L0/L1, issue athenaeum#976) at module scope — no
+:mod:`athenaeum.storage` at module scope — no
 filesystem-path-object module, no recursive-move-utility module (issue
 athenaeum#982). :mod:`athenaeum.librarian`
 (the entity phase runner) is the one caller that resolves the
@@ -50,9 +51,9 @@ consecutive-violation threshold and decides WHEN to call
 Store injection (issue athenaeum#982): every public function below still takes
 bare ``wiki_root``/``raw_root`` roots — unchanged from before this migration,
 so no existing caller needs to change — plus a new keyword-only ``store=``
-parameter. When omitted, a private :class:`~athenaeum.store.FilesystemStore`
-scoped to exactly those two roots is built per call (see :func:`_default_store`);
-a caller that already holds a resolved :class:`~athenaeum.store.Store` (for
+parameter. When omitted, directory views over exactly those two roots are used
+(see :func:`_ops_for`);
+a caller that already holds a resolved :class:`~athenaeum.storage.Store` (for
 example from :func:`athenaeum.storage.resolve_store_for_class`) may pass it
 explicitly instead. ``wiki_root``/``raw_root``/``ledger_path`` are typed
 ``Any`` (matching this module's existing ``raw: Any`` convention) rather than
@@ -69,8 +70,7 @@ import os
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import open_store
-from athenaeum.store import Store, StoreKey
+from athenaeum.storage import Store, StoreKey, dir_view
 
 log = logging.getLogger(__name__)
 
@@ -94,10 +94,9 @@ RELEASE_KIND = "release"
 #: ``QUARANTINE_KIND``), and never released.
 ATTEMPT_KIND = "attempt"
 
-#: Surface names for the private, per-call default store (issue athenaeum#982).
+#: Surface names addressing the two roots on an injected store (issue athenaeum#982).
 #: Internal to this module only — never registered with :mod:`athenaeum.storage`
-#: — so they must not collide with a real adapter name; see
-#: :func:`_default_store`.
+#: — so they must not collide with a real adapter name; see :class:`_StoreOps`.
 _WIKI_SURFACE = "quarantine-wiki"
 _RAW_SURFACE = "quarantine-raw"
 
@@ -155,27 +154,101 @@ def _ledger_key(wiki_root: Any, ledger_path: Any) -> str:
     return key
 
 
-def _default_store(wiki_root: Any, raw_root: Any = None) -> Store:
-    """Build a :class:`~athenaeum.store.Store` scoped to *wiki_root* (and
-    *raw_root*, when given) for a caller that does not inject one (issue
-    athenaeum#982).
+class _StoreOps:
+    """The three operations of this module over an injected :class:`Store`."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def read_ledger(self, key: str) -> bytes | None:
+        return self._store.read(StoreKey(surface=_WIKI_SURFACE, key=key))
+
+    def append_ledger(self, key: str, data: bytes) -> None:
+        self._store.append(StoreKey(surface=_WIKI_SURFACE, key=key), data)
+
+    def hold(self, original_key: str, quarantine_key: str) -> None:
+        self._store.move(
+            StoreKey(surface=_RAW_SURFACE, key=original_key),
+            StoreKey(surface=_WIKI_SURFACE, key=quarantine_key),
+        )
+
+    def release(self, quarantine_key: str, original_key: str) -> None:
+        self._store.move(
+            StoreKey(surface=_WIKI_SURFACE, key=quarantine_key),
+            StoreKey(surface=_RAW_SURFACE, key=original_key),
+        )
+
+
+class _ViewOps:
+    """The same operations over directory views of the two roots (athenaeum#3255).
+
+    A move is one ``files.move`` inside a view of the roots' nearest common
+    directory. Two roots with no usable common directory fall back to a
+    create-only put at the destination followed by a delete of the source.
+    """
+
+    def __init__(self, wiki_root: Any, raw_root: Any = None) -> None:
+        self._wiki_root = os.fspath(wiki_root)
+        self._raw_root = None if raw_root is None else os.fspath(raw_root)
+        self._wiki = dir_view(self._wiki_root).files
+
+    def read_ledger(self, key: str) -> bytes | None:
+        return self._wiki.read(key)
+
+    def append_ledger(self, key: str, data: bytes) -> None:
+        self._wiki.append(key, data)
+
+    def _common(self) -> tuple[str, str, str] | None:
+        """``(common directory, wiki prefix, raw prefix)``; ``None`` if roots share only ``/``."""
+        assert self._raw_root is not None
+        wiki = os.path.abspath(self._wiki_root)
+        raw = os.path.abspath(self._raw_root)
+        common = os.path.commonpath([wiki, raw])
+        if common == os.path.dirname(common):
+            return None
+
+        def prefix(root: str) -> str:
+            rel = os.path.relpath(root, common)
+            return "" if rel == os.curdir else rel.replace(os.sep, "/") + "/"
+
+        return common, prefix(wiki), prefix(raw)
+
+    def _move(self, source_root: str, source_key: str, dest_root: str, dest_key: str) -> None:
+        shared = self._common()
+        if shared is not None:
+            common, wiki_prefix, raw_prefix = shared
+            prefixes = {self._wiki_root: wiki_prefix, self._raw_root: raw_prefix}
+            dir_view(common).files.move(
+                prefixes[source_root] + source_key, prefixes[dest_root] + dest_key
+            )
+            return
+        source = dir_view(source_root).files
+        data = source.read(source_key)
+        if data is None:
+            raise FileNotFoundError(f"move source {source_key!r} does not exist")
+        dir_view(dest_root).files.put(dest_key, data, expect=None)
+        source.delete(source_key)
+
+    def hold(self, original_key: str, quarantine_key: str) -> None:
+        assert self._raw_root is not None
+        self._move(self._raw_root, original_key, self._wiki_root, quarantine_key)
+
+    def release(self, quarantine_key: str, original_key: str) -> None:
+        assert self._raw_root is not None
+        self._move(self._wiki_root, quarantine_key, self._raw_root, original_key)
+
+
+def _ops_for(store: Store | None, wiki_root: Any, raw_root: Any = None) -> _StoreOps | _ViewOps:
+    """The injected store's operations, else directory views over *wiki_root*/*raw_root*.
 
     :func:`athenaeum.storage.resolve_store_for_class` is the canonical
     resolver, but it needs an *entity_class* + *config* + *knowledge_root*
     this module's public functions were never given — they take bare
     ``wiki_root``/``raw_root`` roots, and changing that would break every
-    existing caller (out of scope for this migration). This is the
-    documented workaround: a private :class:`~athenaeum.store.FilesystemStore`
-    whose two surface names (:data:`_WIKI_SURFACE`/:data:`_RAW_SURFACE`) are
-    internal to this module only, covering exactly the roots the caller
-    already passed. A caller that already holds a real resolved store (for
-    example from ``resolve_store_for_class``) should pass it via *store=*
-    instead — this function is only the fallback.
+    existing caller. A caller that already holds a real resolved store should
+    pass it via *store=* instead.
     """
-    roots: dict[str, Any] = {_WIKI_SURFACE: wiki_root}
-    if raw_root is not None:
-        roots[_RAW_SURFACE] = raw_root
-    return open_store(None, wiki_root, extra_roots=roots)
+    return _StoreOps(store) if store is not None else _ViewOps(wiki_root, raw_root)
 
 
 def read_quarantine_ledger(
@@ -186,10 +259,11 @@ def read_quarantine_ledger(
     Returns ``[]`` when the ledger does not exist. Malformed lines (a crash
     mid-write, or a hand-edit) are skipped, not fatal.
     """
-    store = store if store is not None else _default_store(wiki_root)
-    key = StoreKey(surface=_WIKI_SURFACE, key=_ledger_key(wiki_root, ledger_path))
+    ops = _ops_for(store, wiki_root)
     try:
-        raw_bytes = store.read(key)
+        raw_bytes = ops.read_ledger(_ledger_key(wiki_root, ledger_path))
+        if raw_bytes is None:
+            return []
     except (OSError, KeyError):
         # OSError covers FilesystemStore (FileNotFoundError, PermissionError,
         # ...); KeyError covers a store-fake backend with no on-disk concept
@@ -294,7 +368,7 @@ def quarantine_file(
     destination is only ever occupied by a file this same ``ref``'s prior,
     still-unreleased quarantine already owns).
     """
-    store = store if store is not None else _default_store(wiki_root, raw_root)
+    ops = _ops_for(store, wiki_root, raw_root)
 
     original_relpath = _relative_key(raw.path, raw_root)
     if original_relpath is None:
@@ -322,15 +396,12 @@ def quarantine_file(
     if attempts:
         record["attempts"] = list(attempts)
     ledger_key = _ledger_key(wiki_root, ledger_path)
-    store.append(
-        StoreKey(surface=_WIKI_SURFACE, key=ledger_key),
+    ops.append_ledger(
+        ledger_key,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
 
-    store.move(
-        StoreKey(surface=_RAW_SURFACE, key=original_relpath),
-        StoreKey(surface=_WIKI_SURFACE, key=quarantine_key),
-    )
+    ops.hold(original_relpath, quarantine_key)
 
     log.info(
         "athenaeum#898: quarantined %s -> %s (bound=%s violations=%d)",
@@ -357,7 +428,7 @@ def record_attempt(
     moved: during the retry schedule it stays in ``raw/``. Informational only —
     the record has ``kind == "attempt"`` and never surfaces as a decision.
     """
-    store = store if store is not None else _default_store(wiki_root)
+    ops = _ops_for(store, wiki_root)
     created_at = now_iso()
     record = {
         "v": QUARANTINE_LEDGER_VERSION,
@@ -368,8 +439,8 @@ def record_attempt(
         "source": raw.source,
         **attempt,
     }
-    store.append(
-        StoreKey(surface=_WIKI_SURFACE, key=_ledger_key(wiki_root, ledger_path)),
+    ops.append_ledger(
+        _ledger_key(wiki_root, ledger_path),
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
     return record
@@ -397,7 +468,6 @@ def requeue_legacy_quarantine(
     ``{id, ref, bound, status}`` with status ``eligible`` (dry run),
     ``requeued``, ``skipped`` or ``error:<ExcType>``.
     """
-    store = store if store is not None else _default_store(wiki_root, raw_root)
     out: list[dict[str, Any]] = []
     for rec in list_pending_quarantine(wiki_root, ledger_path=ledger_path, store=store):
         row = {"id": rec.get("id"), "ref": rec.get("ref"), "bound": rec.get("bound")}
@@ -456,7 +526,7 @@ def release_quarantine(
     a release record that describes a file the operator must restore some
     other way — but a WARNING is logged naming exactly what happened.
     """
-    store = store if store is not None else _default_store(wiki_root, raw_root)
+    ops = _ops_for(store, wiki_root, raw_root)
     records = read_quarantine_ledger(wiki_root, ledger_path=ledger_path, store=store)
     quarantined = next(
         (
@@ -474,10 +544,7 @@ def release_quarantine(
     quarantine_key = str(quarantined.get("quarantine_path", ""))
     original_key = str(quarantined.get("original_path", ""))
     try:
-        store.move(
-            StoreKey(surface=_WIKI_SURFACE, key=quarantine_key),
-            StoreKey(surface=_RAW_SURFACE, key=original_key),
-        )
+        ops.release(quarantine_key, original_key)
     except FileNotFoundError:
         log.warning(
             "athenaeum#898: quarantined file missing on disk at release time: %s "
@@ -503,8 +570,8 @@ def release_quarantine(
         "note": note,
     }
     ledger_key = _ledger_key(wiki_root, ledger_path)
-    store.append(
-        StoreKey(surface=_WIKI_SURFACE, key=ledger_key),
+    ops.append_ledger(
+        ledger_key,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
     log.info(

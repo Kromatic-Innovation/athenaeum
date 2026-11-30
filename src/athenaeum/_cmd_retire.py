@@ -28,6 +28,7 @@ from athenaeum._cli_shared import (
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local
 
 #: Recovery is git-only (issue athenaeum#1625 Plan step 7): no tombstone, no
 #: second store. Named here once and reused in both the ``--apply`` help
@@ -161,8 +162,8 @@ def _read_uids(tokens: list[str]) -> list[str]:
     several tokens that are not, singly, an existing file) is treated as
     literal uids directly.
     """
-    if len(tokens) == 1 and Path(tokens[0]).is_file():
-        lines = Path(tokens[0]).read_text(encoding="utf-8").splitlines()
+    if len(tokens) == 1 and local.probe(Path(tokens[0])).is_file:
+        lines = local.export(Path(tokens[0])).read().decode("utf-8").splitlines()
         return [
             stripped
             for line in lines
@@ -194,9 +195,9 @@ def cmd_retire(args: argparse.Namespace) -> int:
     )
     from athenaeum.storage import load_config
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
     if getattr(args, "command", None) == _DEPRECATED_ALIAS:
@@ -283,7 +284,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+        cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
         report = apply_plan(
             knowledge_root,
             plan,
