@@ -276,7 +276,10 @@ def test_git_add_failure_is_a_clean_message(
     wrapper = bindir / "git"
     wrapper.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = add ]; then echo "fatal: simulated add failure" >&2; exit 1; fi\n'
+        # The storage layer runs ``git -c core.hooksPath=... add .``, so the verb is
+        # not always the first argument.
+        'for a in "$@"; do if [ "$a" = add ]; then\n'
+        '  echo "fatal: simulated add failure" >&2; exit 1; fi; done\n'
         f'exec "{real_git}" "$@"\n'
     )
     wrapper.chmod(0o755)
@@ -510,3 +513,30 @@ def test_init_never_rewrites_an_existing_search_backend(
     _hide_chromadb(monkeypatch, installed=False)
     init_knowledge_dir(root)
     assert (root / "athenaeum.yaml").read_text(encoding="utf-8") == "search_backend: vector\n"
+
+
+def test_init_written_files_keep_ordinary_permissions(tmp_path: Path) -> None:
+    """athenaeum#3473: through the storage layer, init's files stay 0644, not 0600."""
+    import gc
+    import os
+
+    from athenaeum.init import copy_example_rules, copy_templates
+
+    previous = os.umask(0o022)
+    try:
+        root = init_knowledge_dir(tmp_path / "kb")
+        gc.collect()  # the copies must not depend on init's store still being alive
+        copy_templates(root / "templates")
+        copy_example_rules(root / "rules")
+    finally:
+        os.umask(previous)
+    for relative in (
+        "athenaeum.yaml",
+        "wiki/_index.md",
+        "wiki/_schema/types.md",
+        "templates/person.md",
+        "rules/contact-bounce.yaml",
+    ):
+        assert (root / relative).stat().st_mode & 0o777 == 0o644, relative
+    for relative in ("raw/sessions", "wiki/_schema", "templates", "rules"):
+        assert (root / relative).stat().st_mode & 0o777 == 0o755, relative

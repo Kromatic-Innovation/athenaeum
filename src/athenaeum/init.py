@@ -16,25 +16,33 @@ root. It must not gain per-run pipeline logic (that is
 :mod:`athenaeum.config`; this module only calls
 :func:`athenaeum.config.write_default_config`).
 
-Layering: L1 (data model — operates on the on-disk knowledge-root shape).
-Imports stdlib plus a lazy, function-local import of
-:mod:`athenaeum.config` (L2) to avoid a module-level L1→L2 cycle at import
-time.
+Layering: L1 (data model — operates on the knowledge-root shape). Every file,
+directory and git step goes through :mod:`athenaeum.storage` (athenaeum#3473):
+the facade ``open_facade`` returns for anything inside a store, ``place_file``
+and ``local`` for a destination outside one. Those imports, and the one of
+:mod:`athenaeum.config` (L2), are function-local to avoid a module-level cycle
+at import time.
 
 Non-obvious invariants: a missing git identity is handled by setting a
 repo-local ``user.name``/``user.email`` on the new knowledge repo (never
-global) and saying so; any other failure becomes a clear ``SystemExit`` rather
-than a raw ``CalledProcessError``. A failed init rolls back exactly what it
-created, never pre-existing content — a first-run UX concern.
+global) and saying so; any other git failure becomes a clear ``SystemExit``
+rather than a raw exception. A failed init rolls back exactly what it
+created, never pre-existing content — a first-run UX concern. Files init
+writes keep ordinary umask permissions (``0644``), not the facade's ``0600``
+default (operator ruling on athenaeum#3473).
 """
 
 from __future__ import annotations
 
-import importlib.resources
-import os
-import shutil
-import subprocess
+import contextlib
+import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from athenaeum.storage import HistoryUnavailable, Ref, StorageFacade
 
 # Schema files bundled in the package that get copied to wiki/_schema/
 _SCHEMA_FILES = [
@@ -107,53 +115,78 @@ title: Master Index
 """
 
 
-def _is_identity_error(exc: subprocess.CalledProcessError) -> bool:
-    stderr = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-    return "user.name" in stderr or "user.email" in stderr or exc.returncode == 128
-
-
 #: athenaeum#2778: the one-line message when no ``git`` binary is on PATH.
 _GIT_MISSING_MESSAGE = (
     "athenaeum init: git is not installed or not on PATH. "
     "Install it (e.g. `apt-get install git`, `brew install git`) and retry."
 )
 
+_SEED_MESSAGE = "Initialize knowledge directory"
 
-def _git(cmd: list[str], cwd: Path) -> None:
-    """Run a git command; turn a failure into a short ``SystemExit`` message.
+#: The repo-local identity the storage layer sets when git has none.
+_FALLBACK_IDENTITY = ("Athenaeum", "athenaeum@localhost")
 
-    A missing ``git`` binary surfaces here, on the first call (``git init``),
-    as ``FileNotFoundError``. It becomes a one-line hint instead of a
-    traceback, and ``init_knowledge_dir``'s rollback removes everything this
-    call created, so a retry after installing git starts clean
-    (athenaeum#2778).
-    """
+#: Files init writes get ordinary permissions: ``0666`` before the umask, so
+#: ``0644`` under the usual ``022``, as they had before init went through the
+#: storage layer (operator ruling on athenaeum#3473). Other writers keep ``0600``.
+_FILE_MODES = {"pages": 0o666, "raw": 0o666, "config": 0o666, "state": 0o666}
+
+
+def _git_failure(exc: HistoryUnavailable) -> SystemExit:
+    """The short message for a git step that failed; the rollback has already run."""
+    if exc.identity_fallback_tried:
+        return SystemExit(
+            "Git could not create the initial commit even after setting "
+            "a repo-local identity. Nothing was left behind; fix git "
+            "and retry: athenaeum init"
+        )
+    if exc.reason == _GIT_MISSING_MESSAGE:
+        return SystemExit(exc.reason)
+    return SystemExit(f"athenaeum init: {exc.reason}")
+
+
+def _dir_ref(subdir: str) -> Ref:
+    """The storage reference of one of :data:`_SUBDIRS`."""
+    from athenaeum.storage import Ref
+
+    if subdir == "raw":
+        return Ref("raw", "")
+    if subdir.startswith("raw/"):
+        return Ref("raw", subdir.removeprefix("raw/"))
+    if subdir == "wiki":
+        return Ref("pages", "")
+    return Ref("config", subdir)  # wiki/_schema: operator-owned policy
+
+
+def _put(store: StorageFacade, path: Path, data: bytes, *, overwrite: bool = False) -> Ref | None:
+    """Write *data* at *path* through *store*; ``None`` when a file there was kept."""
+    from athenaeum.storage import ANY, ConflictError
+
+    ref = store.ref_for_path(path)
     try:
-        subprocess.run(cmd, cwd=cwd, check=True, capture_output=True)
-    except FileNotFoundError as exc:
-        raise SystemExit(_GIT_MISSING_MESSAGE) from exc
-    except subprocess.CalledProcessError as exc:
-        raise _git_failure(exc) from exc
+        store.put(ref, data, expect=ANY if overwrite else None)
+    except ConflictError:
+        return None
+    return ref
 
 
-def _git_failure(exc: subprocess.CalledProcessError) -> SystemExit:
-    stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
-    cmd = exc.cmd if isinstance(exc.cmd, str) else " ".join(str(c) for c in exc.cmd)
-    detail = (stderr or "").strip() or f"exit status {exc.returncode}"
-    return SystemExit(f"athenaeum init: `{cmd}` failed:\n{detail}")
+def _rollback(store: StorageFacade, undo: list[Callable[[], object]]) -> None:
+    """Remove only what this call created, newest first; never pre-existing content.
 
+    The repository goes first (it makes the root non-empty), then each file and
+    each directory (a directory only when empty), then the root and the ancestors
+    the open created. Best effort: the failure being reported is never masked.
+    """
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME
 
-def _rollback(root: Path, created: list[Path]) -> None:
-    """Remove only what this call created, newest first; never pre-existing content."""
-
-    for p in reversed(created):
-        try:
-            if p.is_dir() and not p.is_symlink():
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                p.unlink(missing_ok=True)
-        except OSError:
-            pass
+    steps: list[Callable[[], object]] = []
+    if store.init_result(DEFAULT_ADAPTER_NAME) is not None:
+        steps.append(store.history(DEFAULT_ADAPTER_NAME).discard_created_repository)
+    steps.extend(reversed(undo))
+    steps.append(store.discard_created_root)
+    for step in steps:
+        with contextlib.suppress(Exception):
+            step()
 
 
 def init_knowledge_dir(path: Path, *, history: str = "git") -> Path:
@@ -174,102 +207,121 @@ def init_knowledge_dir(path: Path, *, history: str = "git") -> Path:
 
     Returns the resolved *path* for convenience.
     """
-    path = path.expanduser().resolve()
-    created: list[Path] = []
+    from athenaeum.storage import HistoryUnavailable, local, open_facade
+
+    path = local.probe(path.expanduser()).resolved
     try:
-        _scaffold(path, created, history=history)
-    except BaseException:
-        _rollback(path, created)
+        # Opening creates the root and, under history=git, an empty repository when
+        # there is none. A failure here (no git binary) has already been undone.
+        store = open_facade(
+            None if history == "git" else {"storage": {"history": "none"}},
+            path,
+            create=True,
+            create_surfaces=False,
+            namespace_modes=_FILE_MODES,
+        )
+    except HistoryUnavailable as exc:
+        raise _git_failure(exc) from exc
+    undo: list[Callable[[], object]] = []
+    try:
+        _scaffold(store, path, undo, history=history)
+    except BaseException as exc:
+        _rollback(store, undo)
+        if isinstance(exc, HistoryUnavailable):
+            raise _git_failure(exc) from exc
         raise
     return path
 
 
-def _scaffold(path: Path, created: list[Path], *, history: str = "git") -> None:
-    """Do the init work, appending every path this call creates to *created*."""
-    # 1. Create directory tree (record each missing ancestor we create)
+def _scaffold(
+    store: StorageFacade,
+    path: Path,
+    undo: list[Callable[[], object]],
+    *,
+    history: str = "git",
+) -> None:
+    """Do the init work, appending the undo of everything this call creates to *undo*."""
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
+
+    # 1. Create directory tree (parents come first in _SUBDIRS)
     for subdir in _SUBDIRS:
-        target = path / subdir
-        missing = []
-        probe = target
-        while not probe.exists():
-            missing.append(probe)
-            probe = probe.parent
-        target.mkdir(parents=True, exist_ok=True)
-        created.extend(reversed(missing))
+        ref = _dir_ref(subdir)
+        if store.ensure_dir(ref):
+            undo.append(partial(store.remove_empty_dir, ref))
 
-    # 2. Copy bundled schema files (skip if already present)
-    schema_dest = path / "wiki" / "_schema"
-    schema_pkg = importlib.resources.files("athenaeum.schema")
-    for fname in _SCHEMA_FILES:
-        dest = schema_dest / fname
-        if dest.exists():
-            continue
-        source = schema_pkg / fname
-        dest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-        created.append(dest)
-
-    # 3. Create master index (skip if already present)
-    index_file = path / "wiki" / "_index.md"
-    if not index_file.exists():
-        index_file.write_text(_INDEX_CONTENT, encoding="utf-8")
-        created.append(index_file)
+    # 2. Copy bundled schema files, 3. create master index (skip if already present)
+    scaffold = [
+        (path / "wiki" / "_schema" / fname, local.resource("athenaeum.schema", fname))
+        for fname in _SCHEMA_FILES
+    ]
+    scaffold.append((path / "wiki" / "_index.md", _INDEX_CONTENT.encode("utf-8")))
+    for target, data in scaffold:
+        written = _put(store, target, data)
+        if written is not None:
+            undo.append(partial(store.delete, written))
 
     # 4. Create default config (skip if already present)
     from athenaeum.config import write_default_config
 
-    before = {p for p in path.iterdir()}
+    config_file = path / "athenaeum.yaml"
+    if not local.probe(config_file).exists:
+        undo.append(partial(store.delete, store.ref_for_path(config_file)))
     write_default_config(path, history=history)
-    created.extend(p for p in path.iterdir() if p not in before)
 
-    # 5. Initialize git repo and create initial commit (skipped under history=none)
-    git_dir = path / ".git"
-    if history == "git" and not git_dir.exists():
-        created.append(git_dir)
-        _git(["git", "init"], path)
-        _git(["git", "add", "."], path)
-        # Hooks are disabled for this one commit (athenaeum#2901): a global
-        # ``core.hooksPath`` commit hook (e.g. a protected-branch guard) would
-        # otherwise abort the seed commit of a repo the user has just created.
-        commit = [
-            "git",
-            "-c",
-            f"core.hooksPath={os.devnull}",
-            "commit",
-            "-m",
-            "Initialize knowledge directory",
-        ]
-        try:
-            subprocess.run(commit, cwd=path, check=True, capture_output=True)
-        except subprocess.CalledProcessError as exc:
-            if not _is_identity_error(exc):
-                raise _git_failure(exc) from exc
-            # No git identity anywhere: set a REPO-LOCAL one on this new repo
-            # only, so a fresh machine needs no unlisted prerequisite.
-            import sys
+    # 5. Make the initial commit, only in a repository this call created (none
+    # under history=none). Hooks are off for it (athenaeum#2901): a global
+    # ``core.hooksPath`` commit hook (e.g. a protected-branch guard) would
+    # otherwise abort the seed commit of a repo the user has just created.
+    opened = store.init_result(DEFAULT_ADAPTER_NAME)
+    if opened is None or not opened.created:
+        return
+    seeded = store.history(DEFAULT_ADAPTER_NAME).seed(_SEED_MESSAGE)
+    if seeded is not None and seeded.identity_fallback:
+        # No git identity anywhere: a REPO-LOCAL one was set on this new repo
+        # only, so a fresh machine needs no unlisted prerequisite.
+        name, email = _FALLBACK_IDENTITY
+        print(
+            "No git identity is configured, so a repo-local one was set on "
+            f"the knowledge repo only ({name} <{email}>). Change it with:\n"
+            f"  git -C {path} config user.name 'Your Name'\n"
+            f"  git -C {path} config user.email 'you@example.com'",
+            file=sys.stderr,
+        )
 
-            name, email = "Athenaeum", "athenaeum@localhost"
-            try:
-                for key, val in (("user.name", name), ("user.email", email)):
-                    subprocess.run(
-                        ["git", "config", "--local", key, val],
-                        cwd=path,
-                        check=True,
-                        capture_output=True,
-                    )
-                subprocess.run(commit, cwd=path, check=True, capture_output=True)
-            except subprocess.CalledProcessError as exc2:
-                raise SystemExit(
-                    "Git could not create the initial commit even after setting "
-                    "a repo-local identity. Nothing was left behind; fix git "
-                    "and retry: athenaeum init"
-                ) from exc2
-            print(
-                "No git identity is configured, so a repo-local one was set on "
-                f"the knowledge repo only ({name} <{email}>). Change it with:\n"
-                f"  git -C {path} config user.name 'Your Name'\n"
-                f"  git -C {path} config user.email 'you@example.com'",
-                file=sys.stderr,
-            )
+
+def _owning_store(dest: Path) -> StorageFacade | None:
+    """A facade over the open store location *dest* is inside, or ``None`` outside any.
+
+    A store's files are written only through its facade, so a destination inside
+    one (``<knowledge_root>/templates`` right after ``athenaeum init``) needs it.
+    """
+    from athenaeum.storage import load_config, local, open_facade
+
+    roots = [root for root in local.store_locations() if dest.is_relative_to(root)]
+    if not roots:
+        return None
+    root = min(roots, key=lambda r: len(r.parts))  # a surface root sits inside its store
+    return open_facade(load_config(root), root, namespace_modes=_FILE_MODES)
+
+
+def _copy_bundled(
+    package: str, names: list[str], dest: Path, *, force: bool
+) -> tuple[list[str], list[str]]:
+    """Copy the resources *names* of *package* into *dest*: ``(written, skipped)``."""
+    from athenaeum.storage import local, place_file
+
+    dest = local.probe(dest.expanduser()).resolved
+    store = _owning_store(dest)
+    written: list[str] = []
+    skipped: list[str] = []
+    for fname in names:
+        data = local.resource(package, fname)
+        if store is not None:
+            placed = _put(store, dest / fname, data, overwrite=force) is not None
+        else:
+            placed = place_file(dest / fname, data, overwrite=force) == "written"
+        (written if placed else skipped).append(fname)
+    return written, skipped
 
 
 def copy_templates(dest: Path, *, force: bool = False) -> tuple[list[str], list[str]]:
@@ -279,20 +331,7 @@ def copy_templates(dest: Path, *, force: bool = False) -> tuple[list[str], list[
     pre-existing destination files are skipped (not overwritten). With
     ``force``, existing files are overwritten.
     """
-    dest = dest.expanduser().resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    template_pkg = importlib.resources.files("athenaeum.templates")
-    written: list[str] = []
-    skipped: list[str] = []
-    for fname in _TEMPLATE_FILES:
-        target = dest / fname
-        if target.exists() and not force:
-            skipped.append(fname)
-            continue
-        source = template_pkg / fname
-        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-        written.append(fname)
-    return written, skipped
+    return _copy_bundled("athenaeum.templates", _TEMPLATE_FILES, dest, force=force)
 
 
 def copy_example_rules(dest: Path, *, force: bool = False) -> tuple[list[str], list[str]]:
@@ -305,17 +344,4 @@ def copy_example_rules(dest: Path, *, force: bool = False) -> tuple[list[str], l
     copied example ships ``mode: observe`` (`docs/design/shape-rules.md` §5); this
     function only copies bytes, it never activates anything.
     """
-    dest = dest.expanduser().resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    rules_pkg = importlib.resources.files("athenaeum.rule_examples")
-    written: list[str] = []
-    skipped: list[str] = []
-    for fname in _RULE_EXAMPLE_FILES:
-        target = dest / fname
-        if target.exists() and not force:
-            skipped.append(fname)
-            continue
-        source = rules_pkg / fname
-        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-        written.append(fname)
-    return written, skipped
+    return _copy_bundled("athenaeum.rule_examples", _RULE_EXAMPLE_FILES, dest, force=force)
