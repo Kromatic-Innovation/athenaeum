@@ -786,6 +786,53 @@ def test_hit_summary_adds_up() -> None:
     assert summary["modules"] == len(modules())
 
 
+def test_storage_api_names_are_not_lint_hits() -> None:
+    """Lane code can call every public name of the directory view, the ``meta`` aliases
+    and ``facade_for`` (athenaeum#3517): none of them is a name R2 lists."""
+    source = """
+from athenaeum import storage
+from athenaeum.storage import (
+    ANY, DirView, Stamp, WikiView, append_file, dir_view, facade_for, read_file,
+    remove_file, wiki_view, write_file,
+)
+
+def use(root, knowledge_root, config):
+    view = dir_view(root, external_roots=[root])
+    view.root
+    view.present()
+    view.ensure_dir()
+    view.ensure_dir("d")
+    view.remove_empty_dir("d")
+    view.pages.list("p/", hidden=True)
+    view.pages.read("a.md")
+    view.pages.meta("a.md")
+    view.pages.put("a.md", b"x", expect=ANY)
+    view.pages.delete("a.md", expect=ANY)
+    view.schema.read("types.md")
+    view.schema.list("sub/")
+    view.files.read("_a.json", 10)
+    view.files.meta("_a.json")
+    view.files.stamp("_a.json")
+    view.files.list("d/", recursive=False, pattern="*.jsonl")
+    view.files.dirs("d")
+    view.files.put("_a.json", b"x", expect=None, mode=0o644, modified=1.0)
+    view.files.append("_a.jsonl", b"x", mode=0o644)
+    view.files.delete("_a.json", expect=ANY)
+    view.files.move("_a.json", "_b.json", overwrite=True)
+    read_file(root / "f", max_bytes=None)
+    write_file(root / "f", b"x", expect=ANY, mode=None)
+    append_file(root / "f", b"x", mode=0o644)
+    remove_file(root / "f")
+    storage.wiki_view(root).present()
+    store = facade_for(knowledge_root, config)
+    store.meta(store.pages.ref("a.md"), field=None)
+    store.pages.meta("a.md")
+    store.queue.meta("_pending_merges.md", location=None)
+    return isinstance(view, (DirView, WikiView)), Stamp
+"""
+    assert scan_source(source) == []
+
+
 # --------------------------------------------------------------------------
 # Ownership: every module with a hit has a lane (athenaeum#3464)
 # --------------------------------------------------------------------------
