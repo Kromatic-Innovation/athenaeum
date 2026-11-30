@@ -443,7 +443,7 @@ def test_hand_edited_rows_are_in_a_hand_edited_namespace() -> None:
 
 def test_surface_rows_are_private_and_knowledge_root_rows_are_not() -> None:
     for entry in _store_rows():
-        if entry.anchor == "excluded-surface":
+        if entry.anchor in ("excluded-surface", "off-corpus-surface"):
             assert entry.private, entry.name
         elif entry.anchor == "knowledge-root":
             assert not entry.private, entry.name
@@ -564,20 +564,24 @@ _FILE_SUFFIXES = (
 #: has a slash and so never matches.
 _INLINE_JSON = re.compile(r"[\w.-]+\.jsonl?")
 
-#: Names a constant or literal gives that are not athenaeum artifacts, and why.
-OUT_OF_SCOPE: dict[str, str] = {
-    "MEMORY.md": "Claude Code's own auto-memory index, read and linted by athenaeum; "
-    "the file belongs to Claude Code, not to athenaeum's store or cache",
-    ".claude.json": "Claude Code's own user configuration, read by `athenaeum doctor`",
-    "settings.json": "Claude Code's settings, read by `athenaeum doctor`",
-    "maya_config.json": "a model directory's own config file, read by the yes/no worker",
-    "replay.jsonl": "spend backtest scratch file in a tempfile directory",
-    "coverage-audit-worksheet.json": "operator output written to the working directory",
-    "recovery-state.json": "operator-named path beside the parked-corrections manifest",
-    "score-report.json": "derived push_used_scoring report the operator names",
-    "sample-for-labelling.jsonl": "derived push_used_scoring report the operator names",
-    "stopwords.txt": "the shell hook's own stopword cache, derived from the packaged list",
-    "athenaeum-sync.lock": "lease file inside the git directory, not store content",
+#: ``(module, site)`` pairs of a name that is not an athenaeum artifact, and why. Keyed by the
+#: site, not the bare value, so a second module using the same name is still flagged.
+OUT_OF_SCOPE: dict[tuple[str, str], str] = {
+    ("memory_index.py", "INDEX_FILENAME"): "Claude Code's own auto-memory index (MEMORY.md), "
+    "read and linted by athenaeum; the file belongs to Claude Code, not to athenaeum",
+    ("pull_diagnosis.py", "NATIVE_INDEX_FILENAME"): "Claude Code's own auto-memory index "
+    "(MEMORY.md), read by the pull diagnosis",
+    ("doctor.py", '".claude.json"'): "Claude Code's own user configuration, read by "
+    "`athenaeum doctor`",
+    ("doctor.py", '"settings.json"'): "Claude Code's settings, read by `athenaeum doctor`",
+    ("_yesno_worker.py", '"maya_config.json"'): "a model directory's own config file, read by "
+    "the yes/no worker",
+    ("spend.py", '"replay.jsonl"'): "spend backtest scratch file in a tempfile directory",
+    ("_cmd_push_metrics.py", '"coverage-audit-worksheet.json"'): "operator output written to "
+    "the working directory",
+    ("_cmd_recover_parked.py", '"recovery-state.json"'): "operator-named path beside the "
+    "parked-corrections manifest",
+    ("sync_lease.py", "LEASE_FILE"): "lease file inside the git directory, not store content",
 }
 
 
@@ -663,17 +667,18 @@ def _unaccounted(
     *,
     owned: set[str],
     names: set[str],
-    out_of_scope: dict[str, str],
+    out_of_scope: dict[tuple[str, str], str],
 ) -> dict[str, str]:
     """The sites of *scan* that no row accounts for, as ``{"module:site": value}``.
 
     A constant is accounted for by ``module:CONSTANT`` being in some row's ``owners``, never
     by its value being a name another row already has. An inline literal has no constant, so
-    its value must be a name of some row. Either is also accounted for by ``out_of_scope``.
+    its value must be a name of some row. Either is also accounted for by its
+    ``(module, site)`` being in ``out_of_scope``.
     """
     missing: dict[str, str] = {}
     for (module, site), value in scan.items():
-        if value in out_of_scope:
+        if (module, site) in out_of_scope:
             continue
         inline = site.startswith('"')
         if (inline and value in names) or (not inline and f"{module}:{site}" in owned):
@@ -715,13 +720,29 @@ def test_every_file_and_directory_name_constant_is_registered_or_out_of_scope() 
     )
 
 
-def test_out_of_scope_names_are_not_registered_and_are_still_in_the_source() -> None:
+def test_out_of_scope_sites_are_not_registered_and_are_still_in_the_source() -> None:
     registered = _registered_names()
-    found = set(_scan_constants().values())
-    for name, reason in OUT_OF_SCOPE.items():
-        assert reason.strip(), name
-        assert name not in registered, f"{name} has a row now; drop it from OUT_OF_SCOPE"
-        assert name in found, f"{name} is no longer in the source; drop it from OUT_OF_SCOPE"
+    scan = _scan_constants()
+    for (module, site), reason in OUT_OF_SCOPE.items():
+        assert reason.strip(), (module, site)
+        assert (module, site) in scan, f"{module}:{site} is gone from the source; drop it"
+        assert scan[(module, site)] not in registered, (
+            f"{module}:{site} names a registered artifact; drop it from OUT_OF_SCOPE"
+        )
+        assert f"{module}:{site}" not in _owned(), f"{module}:{site} has an owner now"
+
+
+def test_an_out_of_scope_value_in_a_new_module_is_still_flagged(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        newmod='NEW_LEDGER = "replay.jsonl"\nX_FILE = "settings.json"\n'
+        'Y_FILENAME = "recovery-state.json"\n',
+    )
+    assert _gaps(src) == {
+        "newmod.py:NEW_LEDGER": "replay.jsonl",
+        "newmod.py:X_FILE": "settings.json",
+        "newmod.py:Y_FILENAME": "recovery-state.json",
+    }
 
 
 def test_every_row_owner_names_a_constant_that_still_exists_with_a_value_in_the_rows_names() -> (

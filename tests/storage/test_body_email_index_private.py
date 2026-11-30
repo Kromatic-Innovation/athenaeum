@@ -14,6 +14,8 @@ import argparse
 import stat
 from pathlib import Path
 
+import pytest
+
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.registry import BODY_EMAIL_INDEX_NAME, lookup_body_email
 from athenaeum.storage import local
@@ -85,3 +87,19 @@ def test_registry_build_removes_a_stale_sidecar_beside_a_custom_out_path(tmp_pat
 
 def test_a_lookup_without_a_built_index_finds_nothing(tmp_path: Path) -> None:
     assert lookup_body_email(_kb(tmp_path), ADDRESS) == []
+
+
+def test_the_stale_root_sidecar_goes_even_when_the_new_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kb = _kb(tmp_path)
+    stale = kb / BODY_EMAIL_INDEX_NAME
+    stale.write_text('{"version":1,"addresses":{}}\n', encoding="utf-8")
+
+    def boom(*_a: object, **_k: object) -> object:
+        raise OSError("cache not writable")
+
+    monkeypatch.setattr(local, "state", boom)
+    with pytest.raises(OSError, match="cache not writable"):
+        _build(kb)
+    assert not stale.exists()

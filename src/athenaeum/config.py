@@ -9147,6 +9147,9 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
             raise StorageConfigError(
                 f"erasure.key_source.path must be absolute (after ~ expansion), got {path_raw!r}"
             )
+        # Collapsed once, here, the way the local face collapses an override path before it
+        # opens the file, so the co-location check and the writer see the same path.
+        path = Path(os.path.normpath(path))
     return ErasureKeySourceSpec(source_type, path)
 
 

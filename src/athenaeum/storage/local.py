@@ -97,6 +97,7 @@ __all__ = [
     "export",
     "handoff",
     "kind",
+    "is_inside",
     "kinds",
     "ledger",
     "log",
@@ -430,6 +431,70 @@ def _reset_store_locations() -> None:
     _STORE_LOCATIONS.clear()
 
 
+def _split_existing(path: Path | str) -> tuple[Path, tuple[str, ...]]:
+    """*path* as the operating system would open it, split at its nearest existing ancestor.
+
+    The path is made absolute and ``..`` collapsed textually first, exactly as
+    :func:`_override_path` does for the path a writer opens; the returned ancestor is
+    real (symlinks followed), and the rest is the part that does not exist yet.
+    """
+    return _split_at_existing(Path(os.path.abspath(Path(path).expanduser())))
+
+
+def _split_physical(path: Path | str) -> tuple[Path, tuple[str, ...]]:
+    """Like :func:`_split_existing`, but ``..`` is applied after the symlinks before it, as a
+    path that is opened without being normalised first would be."""
+    raw = Path(path).expanduser()
+    if not raw.is_absolute():
+        raw = Path.cwd() / raw
+    return _split_at_existing(Path(os.path.realpath(raw)))
+
+
+def _split_at_existing(here: Path) -> tuple[Path, tuple[str, ...]]:
+    rest: list[str] = []
+    while not os.path.lexists(here) and here != here.parent:
+        rest.append(here.name)
+        here = here.parent
+    return Path(os.path.realpath(here)), tuple(reversed(rest))
+
+
+def is_inside(path: Path | str, root: Path | str) -> bool:
+    """Whether *path* is *root* or lies inside it, decided by file identity.
+
+    Not a string comparison: a case alias on a case-insensitive volume (APFS), a symlink,
+    or a ``..`` after a symlink all name the same place as the root and are inside it.
+    The nearest existing ancestor of *path* is compared by ``(st_dev, st_ino)`` against
+    *root* and its ancestors. Where *root* does not exist yet, the existing ancestors must
+    be the same directory and the remaining names are compared case-insensitively
+    (over-refusing on a case-sensitive volume, never under-refusing on an insensitive one).
+    *path* is read both ways a ``..`` can be applied (before or after the symlinks ahead of
+    it), and inside by either counts as inside.
+    """
+    return any(
+        _inside(split(path), _split_existing(root)) for split in (_split_existing, _split_physical)
+    )
+
+
+def _inside(
+    path_split: tuple[Path, tuple[str, ...]], root_split: tuple[Path, tuple[str, ...]]
+) -> bool:
+    p_real, p_rest = path_split
+    r_real, r_rest = root_split
+
+    def ident(p: Path) -> tuple[int, int]:
+        st = os.stat(p)
+        return (st.st_dev, st.st_ino)
+
+    if not r_rest:
+        target = ident(r_real)
+        return any(ident(a) == target for a in (p_real, *p_real.parents))
+    if ident(p_real) != ident(r_real):
+        return False
+    folded_path = [part.casefold() for part in p_rest]
+    folded_root = [part.casefold() for part in r_rest]
+    return folded_path[: len(folded_root)] == folded_root
+
+
 def _refuse_in_store(label: str, path: Path) -> None:
     """Refuse when *path* resolves inside a declared store location.
 
@@ -438,9 +503,8 @@ def _refuse_in_store(label: str, path: Path) -> None:
     """
     if not _STORE_LOCATIONS:
         return
-    resolved = path.resolve()
     for store in _STORE_LOCATIONS:
-        if resolved == store or resolved.is_relative_to(store):
+        if is_inside(path, store):
             raise LocalRefusal(
                 f"{label} would live inside a store location; machine-local kinds "
                 "may not share a directory with store content"

@@ -223,7 +223,8 @@ class LocalFileKeySource:
                 raise ErasureKeyError(
                     f"erasure key at {self.path} is corrupt (expected "
                     f"{_ERASURE_KEY_BYTES * 2} hex chars); purge it explicitly "
-                    "with purge_erasure_key() before a new one can be generated"
+                    "before a new one can be generated (purge_configured_erasure_key() for "
+                    "a configured key source; purge_erasure_key() for the cache default)"
                 )
             return bytes.fromhex(raw)
         key = os.urandom(_ERASURE_KEY_BYTES)
@@ -273,21 +274,21 @@ def _refuse_key_beside_the_ledger(
     """Refuse a ``local-file`` key inside a store location while the ledger is in the store.
 
     A key kept beside the fingerprints it protects reaches that store's history, and purging
-    it would no longer shred. Compares resolved paths (symlinks and ``..`` cannot slip past)
-    against every store location root of *config* under *knowledge_root*, for the cache
-    default as well as a named ``path``. Does not rely on the local face's refusal, which
+    it would no longer shred. Decides by file identity
+    (:func:`athenaeum.storage.local.is_inside`: case aliases, symlinks and ``..`` cannot slip
+    past) against every store location root of *config* under *knowledge_root*, for the
+    cache default as well as a named ``path``. Does not rely on the local face's refusal, which
     acts only once a store has been opened.
     """
     if resolve_redaction_ledger_location(config) != "store":
         return
     key_path = spec.path if spec.path is not None else resolve_erasure_key_path(cache_dir)
-    resolved = key_path.resolve()
     roots = [knowledge_root]
     for name, adapter in available_adapters(config).items():
         if name != DEFAULT_ADAPTER_NAME:
             roots.append(adapter.resolve_root(knowledge_root))
     for root in roots:
-        if resolved.is_relative_to(root.resolve()):
+        if local.is_inside(key_path, root):
             raise StorageConfigError(
                 f"the erasure key at {key_path} lies inside the store location {root}, "
                 "where the redaction ledger is written (erasure.redaction_ledger: store): "
@@ -295,6 +296,21 @@ def _refuse_key_beside_the_ledger(
                 "history and purging it would no longer shred. Put the key outside every "
                 "store, or set erasure.redaction_ledger to 'machine'"
             )
+
+
+def purge_configured_erasure_key(
+    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+) -> bool:
+    """Purge the key of the CONFIGURED source (:func:`key_source_from_config`).
+
+    ``True`` iff a key was deleted. :func:`purge_erasure_key` only ever reaches the cache
+    default, so with an ``erasure.key_source.path`` it would delete the wrong file (or none)
+    and leave every fingerprint linkable; a caller that holds a config purges through this.
+    A refused configuration raises and purges nothing.
+    """
+    return key_source_from_config(
+        config, knowledge_root=knowledge_root, cache_dir=cache_dir
+    ).purge()
 
 
 def resolve_erasure_key_path(cache_dir: Path | None = None) -> Path:
@@ -339,7 +355,8 @@ def purge_erasure_key(cache_dir: Path | None = None) -> bool:
     unrelated key — this function performs no rotation bookkeeping and keeps
     none: purge is deliberately total, not a rotation with an old-key
     grace window (a grace window would keep the exact linkability this
-    function exists to destroy). A thin wrapper over :class:`LocalFileKeySource`.
+    function exists to destroy). A thin wrapper over :class:`LocalFileKeySource` at the cache
+    default: with a configured key source use :func:`purge_configured_erasure_key`.
     """
     return LocalFileKeySource(cache_dir=cache_dir).purge()
 
@@ -1131,6 +1148,7 @@ __all__ = [
     "KEY_SOURCE_TYPES",
     "LocalFileKeySource",
     "key_source_from_config",
+    "purge_configured_erasure_key",
     "resolve_erasure_key_path",
     "load_or_create_erasure_key",
     "purge_erasure_key",

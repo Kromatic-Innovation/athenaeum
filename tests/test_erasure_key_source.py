@@ -415,11 +415,16 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
     config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "keychain"}}}
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
-    identity_resolution.resolve_handle_query(
+    refused = identity_resolution.resolve_handle_query(
         knowledge, knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
     )
+    uncached = identity_resolution.resolve_handle_query(
+        knowledge, knowledge / "wiki", "ada@example.org", config=config
+    )
+    assert refused is not None and uncached is not None
+    assert refused.to_dict() == uncached.to_dict()  # answered, from the uncached scan
     assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
-    assert not list(cache.glob("contact-index*")) if cache.exists() else True
+    assert not (cache / local.kind("contact_index").relpath).exists()  # nothing was cached
 
 
 def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
@@ -432,3 +437,132 @@ def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
     )
     assert report.committed is False
     assert any("athenaeum#3498" in e and "nothing retired" in e for e in report.errors)
+
+
+def test_retiring_contact_records_passes_the_configured_key_source_to_the_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kr = tmp_path / "knowledge"
+    record = kr / "excluded" / "cccc3333.md"
+    record.parent.mkdir(parents=True)
+    record.write_text("x", encoding="utf-8")
+    named = tmp_path / "secrets" / "erasure.key"
+    config = {"erasure": {"key_source": {"path": str(named)}}}
+
+    class Committed:
+        committed = True
+        errors: list[str] = []
+
+    monkeypatch.setattr(rt, "archive_via_two_commit_git_rm", lambda *a, **k: Committed())
+    monkeypatch.setattr(rt, "resolve_contacts_root", lambda root, cfg: kr / "excluded")
+    seen: list[Any] = []
+    monkeypatch.setattr(rt, "invalidate_with_key_source", lambda cr, cd, p, ks: seen.append(ks))
+    report = rt.RetireRunReport()
+    target = rt.RetireTarget(uid="cccc3333", store="contact", paths=[record])
+    rt._apply_contacts(kr, [target], "stale", tmp_path / "cache", config, False, report)
+    assert report.errors == []
+    assert len(seen) == 1
+    assert isinstance(seen[0], erasure.LocalFileKeySource) and seen[0].path == named
+
+
+# ---------------------------------------------------------------------------
+# Purge reaches the configured source
+# ---------------------------------------------------------------------------
+
+
+def test_purge_configured_erasure_key_deletes_the_configured_file_not_the_cache_default(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "cache"
+    root = tmp_path / "knowledge"
+    named = tmp_path / "secrets" / "erasure.key"
+    config = {"erasure": {"key_source": {"path": str(named)}}}
+    default_key = erasure.load_or_create_erasure_key(cache)
+    erasure.key_source_from_config(config, knowledge_root=root, cache_dir=cache).load_or_create()
+    assert named.is_file()
+
+    assert erasure.purge_configured_erasure_key(config, knowledge_root=root, cache_dir=cache)
+    assert not named.exists()
+    assert erasure.load_or_create_erasure_key(cache) == default_key  # cache default untouched
+    assert not erasure.purge_configured_erasure_key(config, knowledge_root=root, cache_dir=cache)
+
+
+def test_purge_configured_erasure_key_refuses_a_refused_configuration(tmp_path: Path) -> None:
+    config = {"erasure": {"key_source": {"type": "keychain"}}}
+    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+        erasure.purge_configured_erasure_key(config, knowledge_root=tmp_path / "knowledge")
+
+
+def test_a_corrupt_key_error_names_the_purge_that_reaches_it(tmp_path: Path) -> None:
+    named = tmp_path / "erasure.key"
+    named.write_text("not-hex", encoding="utf-8")
+    with pytest.raises(erasure.ErasureKeyError, match="purge_configured_erasure_key"):
+        erasure.LocalFileKeySource(named).load_or_create()
+
+
+# ---------------------------------------------------------------------------
+# Identity, not strings: case aliases, and a symlink followed by ..
+# ---------------------------------------------------------------------------
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "CaseProbe"
+    probe.mkdir()
+    return (directory / "caseprobe").exists()
+
+
+def test_a_case_alias_of_the_store_is_refused_for_a_named_path(tmp_path: Path) -> None:
+    if not _case_insensitive(tmp_path):
+        pytest.skip("case-sensitive volume: a case alias is a different directory")
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    alias = tmp_path / "KNOWLEDGE" / "keys" / "k"
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source({"erasure": {"key_source": {"path": str(alias)}}}, root)
+    # The local face refuses it too once the store is registered.
+    local._reset_store_locations()
+    local.register_store_location(root)
+    try:
+        with pytest.raises(erasure.ErasureKeyError, match="refused"):
+            erasure.LocalFileKeySource(alias).load_or_create()
+        assert not (root / "keys" / "k").exists()
+    finally:
+        local._reset_store_locations()
+
+
+def test_a_case_alias_of_the_store_is_refused_for_the_cache_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _case_insensitive(tmp_path):
+        pytest.skip("case-sensitive volume: a case alias is a different directory")
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "Knowledge" / ".cache"))
+    with pytest.raises(StorageConfigError, match="store location"):
+        erasure.key_source_from_config(None, knowledge_root=root)
+
+
+def test_a_store_that_does_not_exist_yet_is_matched_case_insensitively(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    assert local.is_inside(tmp_path / "KNOWLEDGE" / "k", root)
+    assert local.is_inside(root / "keys" / "k", root)
+    assert not local.is_inside(tmp_path / "other" / "k", root)
+    assert not local.is_inside(tmp_path / "knowledgeable" / "k", root)
+
+
+def test_a_symlink_followed_by_dotdot_is_checked_as_the_writer_opens_it(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "deep").mkdir(parents=True)
+    (tmp_path / "a").symlink_to(tmp_path / "elsewhere" / "deep")
+    path = tmp_path / "a" / ".." / "knowledge" / "k"
+    # The writer collapses ``..`` textually first, so this opens <tmp>/knowledge/k: in the store.
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source({"erasure": {"key_source": {"path": str(path)}}}, root)
+    # And the path the resolver hands the writer is the collapsed one, not the raw string.
+    spec = resolve_erasure_key_source({"erasure": {"key_source": {"path": str(path)}}})
+    assert spec.path == tmp_path / "knowledge" / "k"
+    outside = tmp_path / "a" / ".." / "free" / "k"
+    source = _source({"erasure": {"key_source": {"path": str(outside)}}}, root)
+    assert isinstance(source, erasure.LocalFileKeySource)
+    assert source.path == tmp_path / "free" / "k"

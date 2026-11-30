@@ -298,3 +298,8 @@ A `local-file` key that resolves inside any store location is refused while the 
 the store: a key kept beside the fingerprints it protects ends up in that store's history, and
 purging it would no longer shred. Changing the key source behaves like a purge followed by a
 fresh key; there is no migration between sources.
+
+To purge the key, call `purge_configured_erasure_key(config, knowledge_root=...)`: it purges the
+configured source. `purge_erasure_key()` only reaches the cache default, so with an
+`erasure.key_source.path` it would leave the configured key, and every fingerprint made with it,
+in place.

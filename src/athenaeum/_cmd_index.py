@@ -519,12 +519,13 @@ def cmd_registry(args: argparse.Namespace) -> int:
     # email-shaped recall can fall back to it without scanning bodies per query.
     # athenaeum#3477: it is a private cache file (the ``body_email_index`` kind), not a
     # file beside ``registry.json``, and is rebuilt on each machine.
-    local.state("body_email_index").put(build_body_email_index(wiki_root), expect=local.ANY)
+    # The old copy is removed before the new write, so it goes even if the write fails.
     for stale_dir in dict.fromkeys((out_path.parent, knowledge_root)):
         stale = stale_dir / BODY_EMAIL_INDEX_NAME
         if stale.is_file():
             stale.unlink()
             print(f"Removed {stale}: the body-address index now lives in the cache")
+    local.state("body_email_index").put(build_body_email_index(wiki_root), expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "
