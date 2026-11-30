@@ -1205,11 +1205,11 @@ def retire_dimension_coordinate_across_wiki(wiki_root: Path, dimension_name: str
     not written at all, so retiring a dimension never touches a page it
     never applied to.
     """
-    from athenaeum import storage
     from athenaeum.models import parse_frontmatter, render_frontmatter
+    from athenaeum.storage import ConflictError, dir_view
 
     wiki_root = Path(wiki_root)
-    view = storage.dir_view(wiki_root)
+    view = dir_view(wiki_root)
     changed: list[Path] = []
     for found in view.pages.list(hidden=True):
         name = found.key.name
@@ -1234,7 +1234,7 @@ def retire_dimension_coordinate_across_wiki(wiki_root: Path, dimension_name: str
                     (render_frontmatter(new_meta) + body).encode("utf-8"),
                     expect=current.version,
                 )
-            except storage.ConflictError:
+            except ConflictError:
                 continue
             changed.append(wiki_root / name)
             break
