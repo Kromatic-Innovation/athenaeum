@@ -153,7 +153,7 @@ def _read_frontmatter_block(path: Path) -> list[str]:
             lines.append(line.rstrip("\n"))
             if len(lines) > 400:  # pathological frontmatter; stop reading
                 break
-    except (OSError, BackendKeyError):
+    except (OSError, BackendKeyError, local.LocalRefusal):
         return []
     return lines
 
@@ -215,7 +215,7 @@ def _first_heading(path: Path) -> str:
         for line in _page_lines(path)[:60]:
             if line.startswith("# "):
                 return line[2:].strip()[:_DESCRIPTION_LIMIT]
-    except (OSError, BackendKeyError):
+    except (OSError, BackendKeyError, local.LocalRefusal):
         return ""
     return ""
 

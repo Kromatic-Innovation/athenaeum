@@ -833,7 +833,7 @@ def _fetch_body(cache_dir: Path, filename: str) -> str:
     legacy index with no ``body`` column, degrades to no excerpt."""
     try:
         conn = _open_ro(cache_dir)
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, local.LocalRefusal):
         return ""
     try:
         row = conn.execute(
@@ -982,7 +982,7 @@ def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -
             if raw is None:
                 continue
             text = raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError, BackendKeyError):
+        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:
@@ -1091,7 +1091,7 @@ def _collect_neighbours(
             if raw is None:
                 continue
             text = raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError, BackendKeyError):
+        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:

@@ -526,7 +526,7 @@ def enumerate_entities(
             if raw is None:
                 continue
             text = raw.decode("utf-8")
-        except (OSError, UnicodeDecodeError, BackendKeyError):
+        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:

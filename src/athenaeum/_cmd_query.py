@@ -621,7 +621,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
                 fm, body = parse_frontmatter(text)
                 preview = " ".join(body.split())[:80]
                 readable = True
-            except (OSError, UnicodeDecodeError, BackendKeyError):
+            except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
                 pass
         # Layer C fail-closed re-check against fresh on-disk frontmatter.
         if caller_audience is not None and (

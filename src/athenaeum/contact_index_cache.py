@@ -259,7 +259,7 @@ def _write_cache(
     }
     path = cache_path(contacts_root, cache_dir)
     try:
-        # A private area narrows its directory and writes the file ``0600`` on every call,
+        # A private area narrows its directory (0o700) and writes the file 0o600 on every call,
         # new or rewritten: "never wider, including on rewrite".
         _area(cache_dir).put(
             _cache_name(contacts_root), json.dumps(payload, separators=(",", ":")).encode("utf-8")
