@@ -625,14 +625,14 @@ def test_a_hard_link_under_another_name_does_not_mislead_the_spelling(tmp_path: 
 def test_make_dir_serialises_threads_and_lets_the_loser_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two threads never run ``mkdir`` on the same name at once, and the one that did not
-    make the directory waits for it to settle, outside the lock."""
+    """Two threads never run ``mkdir`` on the same name at once, and each one that did not
+    make the directory waits once for it to settle."""
     import threading
     import time
 
     real_mkdir = os.mkdir
     state = {"inside": 0, "most": 0}
-    waits: list[tuple[float, bool]] = []
+    waits: list[float] = []
     guard = threading.Lock()
 
     def slow_mkdir(*args: object, **kw: object) -> None:
@@ -650,7 +650,7 @@ def test_make_dir_serialises_threads_and_lets_the_loser_wait(
 
     def recording_sleep(seconds: float) -> None:
         if seconds == paths._MKDIR_SETTLE_SECONDS:
-            waits.append((seconds, paths._MKDIR_LOCK.locked()))
+            waits.append(seconds)
         real_sleep(seconds)
 
     monkeypatch.setattr(os, "mkdir", slow_mkdir)

@@ -111,7 +111,7 @@ def _same_place(one: Path, other: Path) -> bool:
         return False  # a path the kernel cannot reach is not a repository git can commit in
 
 
-def _raw_hold_for(repo: Path | str) -> RawHold | None:
+def _raw_hold_for(repo: str | os.PathLike[str]) -> RawHold | None:
     """The hold registered for the directory *repo* names, under any spelling of it.
 
     A hold is registered for a place, not for a string: a case alias or a
@@ -124,7 +124,7 @@ def _raw_hold_for(repo: Path | str) -> RawHold | None:
     return None
 
 
-def has_raw_hold(knowledge_root: Path | str) -> bool:
+def has_raw_hold(knowledge_root: str | os.PathLike[str]) -> bool:
     """Whether a raw-hold is registered for the directory *knowledge_root* names."""
     return _raw_hold_for(knowledge_root) is not None
 
