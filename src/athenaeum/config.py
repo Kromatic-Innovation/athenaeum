@@ -9082,7 +9082,17 @@ REDACTION_LEDGER_LOCATIONS: tuple[str, ...] = ("store", "machine")
 #: this tuple is refused, never replaced by the local file. ``keychain`` and
 #: ``1password`` are athenaeum#3498. :mod:`athenaeum.erasure` registers one source class
 #: per entry (a test pins the two together).
-IMPLEMENTED_KEY_SOURCE_TYPES: tuple[str, ...] = ("local-file",)
+IMPLEMENTED_KEY_SOURCE_TYPES: tuple[str, ...] = ("local-file", "keychain", "1password")
+
+#: The keys each ``erasure.key_source.type`` takes besides ``type`` itself.
+_KEY_SOURCE_OPTIONS: dict[str, tuple[str, ...]] = {
+    "local-file": ("path",),
+    "keychain": (),
+    "1password": ("ref",),
+}
+
+#: The 1Password item reference scheme (``op://<vault>/<item>/<field>``).
+_OP_REF_SCHEME = "op://"
 
 #: The default and only implemented key source type.
 DEFAULT_KEY_SOURCE_TYPE = "local-file"
@@ -9129,13 +9139,17 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
     """Resolve and validate ``erasure.key_source`` (issue athenaeum#3477).
 
     ``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
-    (absolute after ``~`` expansion). Refused with :class:`StorageConfigError`:
+    (absolute after ``~`` expansion). ``keychain`` keeps the key in the macOS login
+    keychain under a fixed service and account and takes no other key. ``1password`` keeps
+    it in the 1Password item that ``ref`` names (``op://<vault>/<item>/<field>``, required,
+    read through the ``op`` command line; see :func:`erasure_key_source_ref`). Refused with
+    :class:`StorageConfigError`:
 
     * a block that is not a mapping, or carries a key this type does not take;
-    * a ``type`` with no implementation (``keychain`` and ``1password`` are not built yet,
-      and any other name is unknown); the error names the tracking issue. There is no
-      fallback to the local file: an operator who asked for a keychain key must never
-      silently get a file;
+    * a ``type`` with no implementation (any name other than ``local-file``, ``keychain``
+      and ``1password``). There is no fallback to the local file: an operator who asked for
+      a keychain key must never silently get a file;
+    * a ``1password`` block without a well-formed ``ref``;
 
     The co-location refusal (a ``local-file`` key inside a store location while the
     redaction ledger is in the store) needs the store roots, so it lives in
@@ -9160,15 +9174,18 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
     if source_type not in IMPLEMENTED_KEY_SOURCE_TYPES:
         raise StorageConfigError(
             f"erasure.key_source.type {source_type!r} has no implementation and is refused "
-            f"(implemented: {list(IMPLEMENTED_KEY_SOURCE_TYPES)}); keychain and 1password "
-            "sources are tracked in athenaeum#3498. The key is not falling back to the "
-            "local file"
+            f"(implemented: {list(IMPLEMENTED_KEY_SOURCE_TYPES)}). The key is not falling "
+            "back to the local file"
         )
-    unknown = sorted(str(k) for k in raw if k not in ("type", "path"))
+    allowed = ("type", *_KEY_SOURCE_OPTIONS[source_type])
+    unknown = sorted(str(k) for k in raw if k not in allowed)
     if unknown:
+        takes = " and ".join(repr(k) for k in allowed)
         raise StorageConfigError(
-            f"erasure.key_source: type {source_type!r} takes only 'type' and 'path', got {unknown}"
+            f"erasure.key_source: type {source_type!r} takes only {takes}, got {unknown}"
         )
+    if source_type == "1password":
+        erasure_key_source_ref(config)
     path: Path | None = None
     path_raw = raw.get("path")
     if path_raw is not None:
@@ -9180,6 +9197,36 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
                 f"erasure.key_source.path must be absolute (after ~ expansion), got {path_raw!r}"
             )
     return ErasureKeySourceSpec(source_type, path)
+
+
+def erasure_key_source_ref(config: dict[str, Any] | None) -> str:
+    """The validated ``erasure.key_source.ref`` of a ``1password`` source (athenaeum#3498).
+
+    ``op://<vault>/<item>/<field>``: exactly three non-empty parts, none with whitespace or
+    control characters, so the vault, the item and the field can be named to ``op`` one by
+    one. Raises :class:`StorageConfigError` for anything else, including a source of another
+    type. The reference is the operator's own item name, not a secret.
+    """
+    erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+    raw = erasure_cfg.get("key_source") if isinstance(erasure_cfg, dict) else None
+    if not isinstance(raw, dict) or str(raw.get("type", "")).strip() != "1password":
+        raise StorageConfigError("erasure.key_source.ref belongs to type '1password' only")
+    ref_raw = raw.get("ref")
+    if not isinstance(ref_raw, str) or not ref_raw.strip():
+        raise StorageConfigError(
+            "erasure.key_source.ref is required for type '1password': "
+            f"{_OP_REF_SCHEME}<vault>/<item>/<field>"
+        )
+    ref = ref_raw.strip()
+    parts = ref[len(_OP_REF_SCHEME) :].split("/") if ref.startswith(_OP_REF_SCHEME) else []
+    if len(parts) != 3 or any(
+        not part or any(ch.isspace() or not ch.isprintable() for ch in part) for part in parts
+    ):
+        raise StorageConfigError(
+            f"erasure.key_source.ref must be {_OP_REF_SCHEME}<vault>/<item>/<field> with no "
+            f"whitespace, got {ref_raw!r}"
+        )
+    return ref
 
 
 # ---------------------------------------------------------------------------

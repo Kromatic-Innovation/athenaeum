@@ -70,7 +70,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     STRUCTURED_UPSERT_PROTECTED_KEYS,
     STRUCTURED_UPSERT_PROVENANCE_KEYS,
@@ -85,7 +84,13 @@ from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
 from athenaeum.page_text import norm_line as _norm_line
 from athenaeum.page_text import split_sections as _split_sections
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import ReadOnlySurfaceError, require_writable_path
+from athenaeum.storage import (
+    ReadOnlySurfaceError,
+    local,
+    read_file,
+    require_writable_path,
+    write_file,
+)
 from athenaeum.store_links import admit_page_write
 
 if TYPE_CHECKING:
@@ -153,6 +158,15 @@ class StructuredUpsertOutcome:
     @property
     def skipped_label(self) -> str:
         return f"structured-upsert-{self.reason}"
+
+
+def _read_text(path: Path) -> str:
+    """The page's text, as ``Path.read_text(encoding="utf-8")`` returned it
+    (universal newlines); a missing page raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _raw_section_map(sections: list[_Section]) -> dict[str, str]:
@@ -483,14 +497,14 @@ def tier0_structured_upsert(
     if not uid or not name or etype not in valid_types:
         return refuse(REASON_INELIGIBLE, "needs a non-empty uid and name and a schema-valid type")
     page_path = index.get_by_uid(uid)
-    if page_path is None or not page_path.exists():
+    if page_path is None or not local.probe(page_path).exists:
         return refuse(REASON_UNRESOLVED_UID, "uid does not resolve to an existing page")
     # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
     try:
         require_writable_path(page_path, wiki_root.parent, config, op="structured upsert")
     except ReadOnlySurfaceError as exc:
         return refuse(REASON_READ_ONLY_SURFACE, f"{type(exc).__name__}: {exc}")
-    existing_meta, existing_body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+    existing_meta, existing_body = parse_frontmatter(_read_text(page_path))
     if not existing_meta:
         return refuse(REASON_UNRESOLVED_UID, f"page {page_path.name} has no frontmatter")
     existing_type = str(existing_meta.get("type", "") or "").strip()
@@ -586,6 +600,6 @@ def tier0_structured_upsert(
                 REASON_STORE_BOUNDARY,
                 "the merged page would link to a page on a more private store",
             )
-        atomic_write_text(page_path, merged_text)
+        write_file(page_path, merged_text.encode("utf-8"))
     log.info("  T0 structured-upsert: %s → %s (merged)", name, page_path.name)
     return StructuredUpsertOutcome(STATUS_APPLIED, uid, name)

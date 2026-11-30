@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Self-contained ``YesNoScorer`` worker subprocess (issue athenaeum#2063).
 
-Run as ``<interpreter> -I _yesno_worker.py <weights_dir>`` -- a SEPARATE
+Run as ``<interpreter> -I _yesno_worker.py <weights_dir> --temperature <T>`` -- a SEPARATE
 interpreter athenaeum does not control the environment of (the Vitruvius
 design's out-of-process adapter: a 1.7 GB model load stays out of the
 deploy venv, CI, and the librarian's/lint's own process). Reads JSON-Lines
@@ -10,7 +10,10 @@ deploy venv, CI, and the librarian's/lint's own process). Reads JSON-Lines
 stdout: first ONE meta row ``{"load_secs": <float>}``, then exactly one
 ``{"p": <float in [0, 1]>}`` row per input row, in order. Any failure
 (missing weights, missing packages, a bad row) is a non-zero exit with one
-line on stderr -- never a partial score stream.
+line on stderr -- never a partial score stream. The transform temperature is
+an argument (``athenaeum.yesno.read_temperature`` reads it from the weights'
+``maya_config.json`` on the parent's side, athenaeum#3520), so this process
+reads no file except what the model libraries read themselves.
 
 **No ``athenaeum`` import, anywhere in this file** -- checked by an AST scan
 in ``tests/test_yesno_worker.py`` (issue athenaeum#2063 AC8). This file must
@@ -39,7 +42,6 @@ import math
 import os
 import sys
 import time
-from pathlib import Path
 from typing import Any
 
 # Must happen before any `transformers` import, anywhere in this process --
@@ -67,27 +69,6 @@ def p_yes_from_logits(logit_yes: float, logit_no: float, temperature: float = 1.
         raise ValueError(f"temperature must be positive, got {temperature!r}")
     z = (logit_yes - logit_no) / temperature
     return 1.0 / (1.0 + math.exp(-z))
-
-
-def read_temperature(weights_dir: "os.PathLike[str] | str") -> float:
-    """Read the transform temperature from ``<weights_dir>/maya_config.json``.
-
-    Defaults to ``1.0`` (no transform, i.e. a plain softmax) when the file
-    is absent, unreadable, or does not declare a positive numeric
-    ``temperature`` -- a missing/malformed file means "no custom
-    temperature", never "scorer unavailable" (issue athenaeum#2063 AC9).
-    """
-    path = Path(weights_dir) / "maya_config.json"
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return 1.0
-    if not isinstance(raw, dict):
-        return 1.0
-    temp = raw.get("temperature")
-    if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp > 0:
-        return float(temp)
-    return 1.0
 
 
 def _resolve_yes_index(id2label: dict[Any, Any]) -> int:
@@ -152,12 +133,27 @@ def score_one(
     return p_yes_from_logits(logit_yes, logit_no, temperature)
 
 
+def _parse_temperature(argv: list[str]) -> float | None:
+    """The required ``--temperature`` of ``argv`` (``<weights_dir> --temperature <T>``).
+
+    ``None`` for anything else: a missing weights dir or flag, extra arguments, or a
+    value that is not a positive finite number.
+    """
+    if len(argv) != 4 or argv[2] != "--temperature":
+        return None
+    try:
+        value = float(argv[3])
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print("usage: _yesno_worker.py <weights_dir>", file=sys.stderr)
+    temperature = _parse_temperature(argv)
+    if temperature is None:
+        print("usage: _yesno_worker.py <weights_dir> --temperature <T>", file=sys.stderr)
         return 2
     weights_dir = argv[1]
-    temperature = read_temperature(weights_dir)
 
     start = time.perf_counter()
     try:

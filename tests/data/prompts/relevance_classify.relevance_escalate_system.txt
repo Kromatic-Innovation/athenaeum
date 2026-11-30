@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.relevance_classify.RELEVANCE_ESCALATE_SYSTEM`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.relevance_classify.RELEVANCE_ESCALATE_SYSTEM`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 You decide which capture category a single extracted fact belongs to. A first,
 cheaper pass was unsure; you are the second and final opinion.
