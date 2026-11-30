@@ -117,6 +117,42 @@ bash examples/claude-code/setup-symlinks.sh             # apply
 Safe to re-run after new Claude Code projects appear; existing valid symlinks
 are left alone.
 
+### Which symlinks are followed
+
+The store follows a symlinked folder under `raw/` only when the folder it leads
+to is listed under `storage.intake_roots` in `athenaeum.yaml`:
+
+```yaml
+storage:
+  intake_roots:
+    - link: raw/auto-memory/my-project        # the symlink, relative to the knowledge directory
+      target: /path/to/my-project/memory      # the folder it leads to (absolute; ~ is expanded)
+```
+
+- **Recorded once.** The first `athenaeum run` after you upgrade writes this list
+  for you from the links it finds at each intake root (`raw/auto-memory` by
+  default) and one level below it, and logs each one. It does that one time. If
+  it finds none it writes an empty list.
+- **Then only what is listed.** A link you add later, for example by re-running
+  the script above for a new project, is refused until you add its entry.
+  `athenaeum doctor` names every linked folder that is not listed, with the
+  `link` and `target` to paste.
+- **Compared by identity.** A link is followed when it leads to a listed folder
+  or into one, judged by device and inode, not by the path text. Pointing a
+  listed link somewhere else closes it. `raw/auto-memory` itself may be the link.
+- **Read only.** The store reads and lists files under a listed folder. It never
+  writes, moves or deletes there.
+- **Never followed:** a symlinked folder that is not listed, a symlink inside a
+  listed folder that leads to a third folder (list that folder too if you want
+  it read), a symlinked file that leads into a listed folder, and a symlinked
+  folder anywhere outside `raw/`.
+- **Never used as a target:** the filesystem root, your home directory itself,
+  the machine-local cache, and any folder that is, is inside, or contains the
+  knowledge directory or another storage location.
+- A symlinked *file* is followed only to a file of the same kind in the same
+  directory tree (a raw file to a raw file, a page to a page), and nothing is
+  appended through one.
+
 ## 3. Citation policy (optional but recommended)
 
 Athenaeum can ingest auto-memory files with any content. But if you want the
