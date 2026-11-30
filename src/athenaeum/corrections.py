@@ -216,7 +216,7 @@ def _exists(path: Path) -> bool:
 
 
 def _is_dir(path: Path) -> bool:
-    return dir_view(path).present()
+    return local.probe(path).is_dir
 
 
 def _universal_lines(text: str) -> list[str]:
