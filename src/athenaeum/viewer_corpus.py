@@ -96,9 +96,10 @@ def build_uid_index(wiki_root: Path) -> dict[str, list[str]]:
     oversight: excluded material is read through ``recall(with_pii=True)`` or
     ``read_entity``, never by a viewer opening a path.
 
-    A missing or unreadable root yields an empty index rather than raising:
-    the viewer degrades to unresolved ids, which is legible on screen, instead
-    of failing the whole page over a corpus problem.
+    A missing root yields an empty index rather than raising: the viewer
+    degrades to unresolved ids, which is legible on screen, instead of failing
+    the whole page over a corpus problem. A root that storage refuses is not a
+    missing root: the refusal propagates and no partial index is built.
     """
     index: dict[str, list[str]] = {}
     root = Path(wiki_root)
