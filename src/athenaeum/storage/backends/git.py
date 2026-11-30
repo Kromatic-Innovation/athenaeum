@@ -789,12 +789,16 @@ class HistoryUnavailable(BackendError):
     """A repository could not be created; nothing this call made was left behind.
 
     :attr:`reason` is the text to show the operator: :data:`GIT_MISSING_MESSAGE`
-    when ``git`` is absent, otherwise what git reported.
+    when ``git`` is absent, otherwise the full git command that failed (``git add
+    .``, never just the verb) and what git reported. :attr:`identity_fallback_tried`
+    is ``True`` when the failure came after a repo-local identity had been set and
+    the seed commit retried, so a caller can say that even the fallback did not help.
     """
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, identity_fallback_tried: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.identity_fallback_tried = identity_fallback_tried
 
 
 @dataclass(frozen=True)
@@ -820,8 +824,103 @@ def _is_identity_error(exc: subprocess.CalledProcessError) -> bool:
 def _failure_reason(exc: subprocess.CalledProcessError) -> str:
     stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
     detail = (stderr or "").strip()
-    verb = exc.cmd[3] if len(exc.cmd) > 3 else "command"
-    return f"git {verb} failed" + (f": {detail}" if detail else "")
+    # The argv is ``git -c core.hooksPath=<devnull> <verb> <args...>``; the hooks
+    # override is plumbing, so the command shown is ``git <verb> <args...>``.
+    command = " ".join(["git", *map(str, exc.cmd[3:])]) if len(exc.cmd) > 3 else "git"
+    return f"{command} failed" + (f": {detail}" if detail else "")
+
+
+def _git_runner(repo: Path) -> Callable[..., None]:
+    git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+
+    def run(*argv: str) -> None:
+        subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+
+    return run
+
+
+def _stage_except(repo: Path, held: Collection[str]) -> None:
+    """``git add .`` of everything except the repository-relative paths in *held*."""
+    run = _git_runner(repo)
+    if not held:
+        run("add", ".")
+        return
+    held_set = set(held)
+    specs = [e[3:] for e in _git_z(repo, *_STATUS_ARGV) if e[3:] not in held_set]
+    if specs:
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                "add",
+                "-A",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            cwd=str(repo),
+            check=True,
+            capture_output=True,
+            input=("\0".join(f":(literal){p}" for p in specs) + "\0").encode(),
+        )
+
+
+def _seed_commit(
+    repo: Path, message: str, *, allow_empty: bool, exclude: Collection[str] = ()
+) -> bool:
+    """Stage everything in *repo* except *exclude* and the registered raw hold, and make
+    the first commit; ``True`` when the identity fallback was needed. Raises
+    :class:`subprocess.CalledProcessError` / :class:`FileNotFoundError` for the caller
+    to translate."""
+    run = _git_runner(repo)
+    commit = ["commit", "-q", *(["--allow-empty"] if allow_empty else []), "-m"]
+    _stage_except(repo, sorted({*_held_raw_paths(repo), *exclude}))
+    try:
+        run(*commit, message)
+    except subprocess.CalledProcessError as exc:
+        if not _is_identity_error(exc):
+            raise
+        for key, value in zip(("user.name", "user.email"), _FALLBACK_IDENTITY):
+            run("config", "--local", key, value)
+        try:
+            run(*commit, message)
+        except subprocess.CalledProcessError as retry:
+            retry.identity_fallback_tried = True  # type: ignore[attr-defined]
+            raise
+        return True
+    return False
+
+
+def _unavailable(exc: Exception, *, remove: Path | None) -> HistoryUnavailable:
+    if remove is not None:
+        shutil.rmtree(remove, ignore_errors=True)
+    if isinstance(exc, FileNotFoundError):
+        return HistoryUnavailable(GIT_MISSING_MESSAGE)
+    assert isinstance(exc, subprocess.CalledProcessError)
+    return HistoryUnavailable(
+        _failure_reason(exc),
+        identity_fallback_tried=getattr(exc, "identity_fallback_tried", False),
+    )
+
+
+def _create_repository(
+    repo: Path, seed_message: str | None, *, allow_empty: bool = False
+) -> InitResult:
+    """Create the repository at *repo*, optionally with a seed commit of what is in it.
+
+    The one implementation behind :meth:`GitHistory.initialize` and
+    ``GitBackend.open(initialize=True, seed_message=...)``. *allow_empty* lets the seed
+    commit land on a tree with nothing in it (a fresh root). On any failure the
+    ``.git`` this call made is removed and :class:`HistoryUnavailable` is raised.
+    """
+    fallback = False
+    try:
+        _git_runner(repo)("init", "-q")
+        if seed_message is not None:
+            fallback = _seed_commit(repo, seed_message, allow_empty=allow_empty)
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        raise _unavailable(exc, remove=repo / ".git") from exc
+    return InitResult(created=True, identity_fallback=fallback)
 
 
 @dataclass(frozen=True)
@@ -878,35 +977,56 @@ class GitHistory:
         any failure the ``.git`` this call made is removed and
         :class:`HistoryUnavailable` is raised; nothing else is touched.
         """
-        repo = self._repo
         if _has_repository(self._backend.root):
             return InitResult(created=False)
-        git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+        return _create_repository(self._repo, seed_message)
 
-        def run(*argv: str) -> None:
-            subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+    def seed(self, message: str, exclude: Collection[str] = ()) -> InitResult | None:
+        """Make the first commit of the tree, only when HEAD has no commit.
 
-        fallback = False
+        ``None`` (nothing touched) when the repository already has a commit. Files
+        named in *exclude*, and those the registered raw hold keeps out of a commit,
+        are left unstaged exactly as :meth:`snapshot` leaves them. The repository
+        is not removed on failure: whether to remove it is the opener's call
+        (:meth:`discard_created_repository`). An empty tree gets an empty commit.
+        The commit runs with hooks off and falls back to a repo-local identity, as
+        :meth:`initialize` does; the result's ``created`` is ``True`` and
+        ``identity_fallback`` says whether the fallback was used. A failure raises
+        :class:`HistoryUnavailable`.
+        """
+        if self.head() is not None:
+            return None
         try:
-            run("init", "-q")
-            if seed_message is not None:
-                run("add", ".")
-                try:
-                    run("commit", "-q", "-m", seed_message)
-                except subprocess.CalledProcessError as exc:
-                    if not _is_identity_error(exc):
-                        raise
-                    for key, value in zip(("user.name", "user.email"), _FALLBACK_IDENTITY):
-                        run("config", "--local", key, value)
-                    fallback = True
-                    run("commit", "-q", "-m", seed_message)
-        except FileNotFoundError as exc:
-            shutil.rmtree(repo / ".git", ignore_errors=True)
-            raise HistoryUnavailable(GIT_MISSING_MESSAGE) from exc
-        except subprocess.CalledProcessError as exc:
-            shutil.rmtree(repo / ".git", ignore_errors=True)
-            raise HistoryUnavailable(_failure_reason(exc)) from exc
+            fallback = _seed_commit(self._repo, message, allow_empty=True, exclude=exclude)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise _unavailable(exc, remove=None) from exc
+        self._backend._seed_head = self.head()
         return InitResult(created=True, identity_fallback=fallback)
+
+    def discard_created_repository(self) -> bool:
+        """Remove the ``.git`` this backend's :meth:`GitBackend.open` created; else do nothing.
+
+        The rollback of an init: ``True`` only when ``open(initialize=True)`` made the
+        repository and it was removed. ``False`` when this open created none, or
+        there is no ``.git``. Refused with :class:`ConflictError`, nothing removed,
+        when commits were made after the seed (HEAD is neither unborn nor the seed
+        commit) or when ``.git`` is a symlink. Nothing but ``.git`` is touched.
+        """
+        result = self._backend.init_result
+        if result is None or not result.created:
+            return False
+        git_path = self._repo / ".git"
+        if git_path.is_symlink():
+            raise ConflictError(f"{git_path} is a symlink; it is not removed")
+        if not git_path.exists():
+            return False
+        head = self.head()
+        if head is not None and head != self._backend._seed_head:
+            raise ConflictError(
+                "the repository has commits made after it was created; it is not removed"
+            )
+        shutil.rmtree(git_path)
+        return True
 
     def snapshot(self, label: str, exclude: Collection[str] = ()) -> RestorePoint | None:
         """Commit every change except *exclude*; ``None`` when there is nothing to commit."""
@@ -1167,6 +1287,10 @@ class GitBackend(FilesBackend):
                 f"{root_text}: history is declared 'git' but there is no repository; "
                 "create it with GitBackend.open(..., initialize=True)"
             )
+        #: What :meth:`open` did when it created the repository, else ``None``.
+        self.init_result: InitResult | None = None
+        #: HEAD right after the seed commit this backend made, else ``None``.
+        self._seed_head: str | None = None
         self._journal_dir = str(git_dir(Path(root_text)) / "athenaeum" / JOURNAL)
         super().__init__(
             root_text,
@@ -1184,6 +1308,7 @@ class GitBackend(FilesBackend):
             append=base.append,
             move=base.move,
             size=base.size,
+            directories=base.directories,
             history=True,
             sync=self.sync.remote() is not None,
         )
@@ -1196,18 +1321,46 @@ class GitBackend(FilesBackend):
         *,
         history: str = "git",
         initialize: bool = False,
+        seed_message: str | None = None,
         **options: object,
     ) -> GitBackend:
         """Open the location, checking the declared *history* against the repository.
 
         With ``initialize=True`` a declared-``git`` location that has no
         repository yet is created first; without it that case is refused.
+        *seed_message* (only with ``initialize``) also stages what the root holds and
+        makes the first commit in the same step, with the hooks, identity-fallback and
+        clean-up behaviour of :meth:`GitHistory.initialize`; an empty root gets an
+        empty seed commit. What was done is on :attr:`init_result`
+        (``None`` when this call created no repository). A failure leaves no ``.git``
+        behind and raises :class:`HistoryUnavailable`.
         """
-        if initialize and history == "git" and not _has_repository(os.fspath(root)):
-            subprocess.run(
-                ["git", "init", "-q"], cwd=os.fspath(root), check=True, capture_output=True
+        result: InitResult | None = None
+        if seed_message is not None and Path(root).resolve() in _RAW_HOLDS:
+            raise ValueError(
+                "seed_message is refused while a raw hold is registered for this root: "
+                "it would commit held files; open without it and call history.seed()"
             )
-        return cls(root, layout, history=history, **options)  # type: ignore[arg-type]
+        if initialize and history == "git" and not _has_repository(os.fspath(root)):
+            if seed_message is None:
+                subprocess.run(
+                    ["git", "init", "-q"], cwd=os.fspath(root), check=True, capture_output=True
+                )
+                result = InitResult(created=True)
+            else:
+                result = _create_repository(Path(root), seed_message, allow_empty=True)
+        elif seed_message is not None and not initialize:
+            raise ValueError("seed_message needs initialize=True")
+        try:
+            backend = cls(root, layout, history=history, **options)  # type: ignore[arg-type]
+        except BaseException:
+            if result is not None and result.created:
+                shutil.rmtree(Path(root) / ".git", ignore_errors=True)
+            raise
+        backend.init_result = result
+        if result is not None and seed_message is not None:
+            backend._seed_head = backend.history.head()
+        return backend
 
     # -- addressing ----------------------------------------------------------------
 

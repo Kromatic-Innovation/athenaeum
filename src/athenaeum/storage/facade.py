@@ -23,10 +23,12 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -216,6 +218,7 @@ def _build_location(
     layout: Mapping[str, NamespaceLayout],
     history: str,
     create: bool,
+    seed_message: str | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -228,12 +231,47 @@ def _build_location(
         built = cast(
             Backend,
             GitBackend.open(
-                root, layout, history="git", initialize=create, sensitive=adapter.sensitive
+                root,
+                layout,
+                history="git",
+                initialize=create,
+                seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
+                sensitive=adapter.sensitive,
             ),
         )
     else:
         built = FilesBackend(root, layout, sensitive=adapter.sensitive)
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
+
+
+#: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.
+_MODE_NAMESPACES = frozenset({"pages", "raw", "config"})
+
+
+def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
+    """*namespace_modes* checked: only :data:`_MODE_NAMESPACES`, plain ``0o000``-``0o777``."""
+    modes = dict(namespace_modes or {})
+    refused = sorted(set(modes) - _MODE_NAMESPACES)
+    if refused:
+        raise ValueError(
+            f"namespace_modes may name only {sorted(_MODE_NAMESPACES)}, not {refused}"
+        )
+    for ns, mode in modes.items():
+        if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= 0o777:
+            raise ValueError(
+                f"namespace_modes[{ns!r}] must be a permission between 0o000 and 0o777 "
+                f"(no setuid, setgid or sticky bit), not {mode!r}"
+            )
+    return modes
+
+
+def _with_modes(
+    layout: Mapping[str, NamespaceLayout], modes: Mapping[str, int]
+) -> Mapping[str, NamespaceLayout]:
+    return {
+        ns: dataclasses.replace(spec, mode=modes[ns]) if ns in modes else spec
+        for ns, spec in layout.items()
+    }
 
 
 def open_store(
@@ -248,6 +286,9 @@ def open_store(
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
     caller_audience: CallerAudience | None = None,
+    seed_message: str | None = None,
+    create_surfaces: bool = True,
+    namespace_modes: Mapping[str, int] | None = None,
 ) -> StorageFacade:
     """Build the facade: one backend per location of *config*.
 
@@ -266,42 +307,75 @@ def open_store(
     install's owner (``system:cli`` / ``hook`` / ``scheduled``) and the empty set for
     anyone else, who then reads only a class marked ``access: open``
     (athenaeum#3457).
+
+    With *create*, *seed_message* makes the knowledge root's repository and its first
+    commit in the one step (:meth:`GitBackend.open`); what happened is
+    ``store.init_result(DEFAULT_ADAPTER_NAME)``. *create_surfaces* ``False`` creates
+    only the knowledge root: a surface living in a directory of its own (``excluded/``)
+    is not made. *namespace_modes* (``{namespace: mode}``) sets the mode a new file gets
+    in those namespaces of the knowledge root (before the umask), e.g. ``{"pages":
+    0o666, "raw": 0o666}`` for ordinary ``0644`` files; the default is each
+    namespace's own mode (``0600``). A sensitive location stays ``0600`` whatever is
+    asked. All three default to today's behaviour.
     """
     from athenaeum.config import resolve_storage_history
 
     root = Path(knowledge_root)
     history = resolve_storage_history(config)
-    locations: dict[str, _Location] = {}
-    for name, adapter in available_adapters(config).items():
-        if name == DEFAULT_ADAPTER_NAME:
-            loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
-        else:
-            loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
-        locations[name] = _build_location(name, adapter, loc_root, layout, history, create)
-    for location in locations.values():
-        if location.root is not None:
-            local.register_store_location(location.root)
-    if authorizer is None:
-        authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
-    if classifier is None and _screen.routing_enabled(config):
-        classifier = importlib.import_module("athenaeum.sensitivity_routing").SensitivityClassifier(
-            config
+    modes = _checked_modes(namespace_modes)
+    if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
+        raise ValueError(
+            "seed_message is refused while raw screening is configured: it would commit "
+            "unscreened raw files; open without it and call history(...).seed(message)"
         )
-    store = StorageFacade(
-        config=config,
-        knowledge_root=root,
-        locations=locations,
-        authorizer=authorizer,
-        stamper=stamper if stamper is not None else NoStamper(),
-        require_caller=require_caller,
-        cache_dir=cache_dir,
-        classifier=classifier,
-        caller_audience=caller_audience,
-    )
-    if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
-        # Whole-directory commits made behind the facade's back (the legacy store, a
-        # restore) honour the same hold; a hold the legacy store registered is kept.
-        set_raw_hold(root, store._screening.hold())
+    locations: dict[str, _Location] = {}
+    try:
+        for name, adapter in available_adapters(config).items():
+            if name == DEFAULT_ADAPTER_NAME:
+                loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
+                layout = _with_modes(layout, modes)
+            else:
+                loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
+            locations[name] = _build_location(
+                name,
+                adapter,
+                loc_root,
+                layout,
+                history,
+                create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
+                seed_message,
+            )
+        for location in locations.values():
+            if location.root is not None:
+                local.register_store_location(location.root)
+        if authorizer is None:
+            authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
+        if classifier is None and _screen.routing_enabled(config):
+            routing = importlib.import_module("athenaeum.sensitivity_routing")
+            classifier = routing.SensitivityClassifier(config)
+        store = StorageFacade(
+            config=config,
+            knowledge_root=root,
+            locations=locations,
+            authorizer=authorizer,
+            stamper=stamper if stamper is not None else NoStamper(),
+            require_caller=require_caller,
+            cache_dir=cache_dir,
+            classifier=classifier,
+            caller_audience=caller_audience,
+        )
+        if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
+            # Whole-directory commits made behind the facade's back (the legacy store, a
+            # restore) honour the same hold; a hold the legacy store registered is kept.
+            set_raw_hold(root, store._screening.hold())
+    except BaseException:
+        # A later step failed: take back the repositories this call created, so a
+        # failed create leaves nothing behind that it made.
+        for built in locations.values():
+            made = getattr(built.backend, "init_result", None)
+            if made is not None and made.created and built.root is not None:
+                shutil.rmtree(Path(built.root) / ".git", ignore_errors=True)
+        raise
     return store
 
 
@@ -1240,6 +1314,47 @@ class StorageFacade:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
+    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key] | None:
+        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded."""
+        caller = self._caller()
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            return None
+        if len(targets) != 1:
+            raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
+        location, key = targets[0]
+        self._gate(caller, op, [location])
+        backend = self._locations[location].backend
+        if not getattr(backend.capabilities, "directories", False):
+            raise CapabilityError(f"location {location!r} declares no directories")
+        return backend, key
+
+    def ensure_dir(self, ref: Ref) -> bool:
+        """Make the empty directory *ref* names; ``True`` when this call created it.
+
+        Authorized as a ``put``: a caller who may not write the location may not
+        create a directory in it. A path that is a file raises
+        :class:`~athenaeum.storage.backend.ConflictError`; a discarded ref creates nothing.
+        """
+        target = self._directory_target("put", ref)
+        if target is None:
+            return False
+        return bool(target[0].ensure_dir(target[1]))  # type: ignore[attr-defined]
+
+    def remove_empty_dir(self, ref: Ref) -> bool:
+        """Remove the directory *ref* names only when nothing is in it.
+
+        ``True`` when it was removed, ``False`` when there is no such directory.
+        A directory holding anything raises
+        :class:`~athenaeum.storage.backend.ConflictError` and is left alone: this is
+        how a rollback removes the directories it made without ever taking content.
+        Authorized as a ``delete``.
+        """
+        target = self._directory_target("delete", ref)
+        if target is None:
+            return False
+        return bool(target[0].remove_empty_dir(target[1]))  # type: ignore[attr-defined]
+
     def list(
         self, namespace: str, prefix: str = "", *, location: str | None = None
     ) -> list[Listed]:
@@ -1432,6 +1547,16 @@ class StorageFacade:
         self._invalidators.append(fn)
 
     # -- leases, transactions and the sweep ---------------------------------------------
+
+    def init_result(self, location: str) -> Any:
+        """What opening *location* with ``create`` did: an ``InitResult``, else ``None``.
+
+        ``None`` when the open found a repository already there, made none (a files
+        or memory location), or was not asked to create.
+        """
+        if location not in self._locations:
+            raise AccessDenied("init_result", location, "unknown location")
+        return getattr(self._locations[location].backend, "init_result", None)
 
     def _journal_home(self) -> _Location:
         return self._locations[DEFAULT_ADAPTER_NAME]
@@ -1797,7 +1922,17 @@ class _HistoryAccess:
             "deletion_messages",
         }
     )
-    _COMMIT = frozenset({"snapshot", "commit", "restore", "pin", "initialize"})
+    _COMMIT = frozenset(
+        {
+            "snapshot",
+            "commit",
+            "restore",
+            "pin",
+            "initialize",
+            "seed",
+            "discard_created_repository",
+        }
+    )
 
     def __init__(self, facade: StorageFacade, location: str) -> None:
         self._facade = facade
@@ -1827,7 +1962,7 @@ class _HistoryAccess:
                 if not kept:
                     return inner.head()  # nothing but held raw files was named
                 args = (kept, *rest)
-            elif held and name in ("snapshot", "restore"):
+            elif held and name in ("snapshot", "restore", "seed"):
                 args, kwargs = self._facade._with_held(self._location, held, 1, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)
 

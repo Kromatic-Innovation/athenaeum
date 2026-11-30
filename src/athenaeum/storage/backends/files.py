@@ -112,6 +112,7 @@ Layering: tier 0 foundation. Standard library and
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
@@ -444,7 +445,7 @@ class FilesBackend:
         self._sensitive = sensitive
         del hand_edited  # versions hash every namespace's content
         self.capabilities = Capabilities(
-            read_many=True, read_stream=True, append=True, move=True, size=True
+            read_many=True, read_stream=True, append=True, move=True, size=True, directories=True
         )
 
     # -- addressing -------------------------------------------------------
@@ -825,6 +826,50 @@ class FilesBackend:
             os.unlink(path)
             _fsync_dir(parent)
             return True
+
+    # -- optional: empty directories ---------------------------------------------------------
+
+    def ensure_dir(self, key: Key) -> bool:
+        """Make the directory *key* names (and its parents); ``True`` when it was created.
+
+        The key addresses a directory the way it would address an object at the same
+        path. A path that is a file, or that has a file in the way, or that is a
+        symlink, is a :class:`ConflictError`.
+        """
+        path = self._path(key)
+        if os.path.islink(path):
+            raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
+        if os.path.isdir(path):
+            return False
+        try:
+            self._makedirs(path)
+        except (FileExistsError, NotADirectoryError) as exc:
+            raise ConflictError(f"ensure_dir({key}) refused: a file is in the way") from exc
+        if not os.path.isdir(path):
+            raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
+        return True
+
+    def remove_empty_dir(self, key: Key) -> bool:
+        """Remove the directory *key* names only when it holds nothing.
+
+        ``False`` when there is no such directory. A directory with anything in it
+        (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
+        alone.
+        """
+        path = self._path(key)
+        if os.path.islink(path):
+            raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+        if not os.path.isdir(path):
+            return False
+        parent = os.path.dirname(path)
+        try:
+            os.rmdir(path)
+        except OSError as exc:
+            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
+            raise
+        _fsync_dir(parent)
+        return True
 
     # -- optional: native fast paths ---------------------------------------------------------
 

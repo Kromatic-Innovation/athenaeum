@@ -244,6 +244,8 @@ class Capabilities:
     changes: bool = False
     #: ``size(key)`` reports an object's byte size without reading its content.
     size: bool = False
+    #: ``ensure_dir`` / ``remove_empty_dir``: an empty directory is addressable.
+    directories: bool = False
 
 
 @runtime_checkable
