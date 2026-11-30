@@ -1124,13 +1124,13 @@ def run_retire_pass(
         for m in members:
             retired_by_scope.setdefault(m.parent, set()).add(m.name)
     for scope_dir, retired_names in retired_by_scope.items():
-        dropped = _sweep_one_index(scope_dir, retired_names)
-        if not dropped:
+        swept = _sweep_one_index(scope_dir, retired_names)
+        if not swept:
             continue
         index_path = scope_dir / INDEX_FILENAME
         index_rel.append(str(local.probe(index_path).resolved.relative_to(kr)))
-        report.index_pruned.extend(f"{index_path.parent.name}/{t}" for t in dropped)
-        for target in dropped:
+        report.index_pruned.extend(f"{index_path.parent.name}/{t}" for t in swept)
+        for target in swept:
             log.info(
                 "retire: pruned %s pointer %s/%s (target absent on disk)",
                 INDEX_FILENAME,
