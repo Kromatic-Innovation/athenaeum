@@ -52,7 +52,7 @@ __all__ = [
     "NETWORK_TIMEOUT",
     "hooks_and_signing_enabled",
     "run_git",
-    "set_hooks_and_signing",
+    "set_repo_hooks_and_signing",
 ]
 
 #: Seconds a local git command may run before it is killed.
@@ -70,34 +70,79 @@ ENV_HOOKS_AND_SIGNING = "ATHENAEUM_GIT_HOOKS_AND_SIGNING"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off", ""})
 
-_configured: bool = False
+#: Repository root (resolved) -> the hooks-and-signing setting its store was opened
+#: with. A store opened without a config (``open_store(None, ...)``) registers
+#: nothing, so it can never switch another store's setting off.
+_POLICY: dict[str, bool] = {}
+_policy_lock = threading.Lock()
+
+#: Repository-selecting variables a parent process may have exported. Git would
+#: honour them over the directory the caller named, so they are removed.
+_SCRUBBED_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+)
 
 _empty_hooks_dir: str | None = None
 _empty_hooks_lock = threading.Lock()
 
 
-def set_hooks_and_signing(enabled: bool) -> None:
-    """Set the process-wide default of the hooks-and-signing switch (from the config)."""
-    global _configured
-    _configured = bool(enabled)
+def _key(path: str | os.PathLike[str]) -> str:
+    return os.path.realpath(os.fspath(path))
 
 
-def hooks_and_signing_enabled() -> bool:
-    """Whether git runs with the operator's own hooks and signing configuration.
+def set_repo_hooks_and_signing(root: str | os.PathLike[str], enabled: bool | None) -> None:
+    """Record the setting a store opened on *root* carries; ``None`` forgets it.
 
-    ``False`` unless the environment variable or the configured setting says
-    otherwise; the environment variable wins. An unreadable value raises
-    :class:`ValueError` rather than guessing in the permissive direction.
+    Applies to every git command run in *root* or below it. Another root is not
+    affected, and a store opened without a config does not call this at all.
+    """
+    with _policy_lock:
+        if enabled is None:
+            _POLICY.pop(_key(root), None)
+        else:
+            _POLICY[_key(root)] = bool(enabled)
+
+
+def _registered(location: str | os.PathLike[str] | None) -> bool | None:
+    here = _key(os.getcwd() if location is None else location)
+    with _policy_lock:
+        while True:
+            if here in _POLICY:
+                return _POLICY[here]
+            parent = os.path.dirname(here)
+            if parent == here:
+                return None
+            here = parent
+
+
+def hooks_and_signing_enabled(
+    repo: str | os.PathLike[str] | None = None, override: bool | None = None
+) -> bool:
+    """Whether git runs with the operator's own hooks and signing configuration for *repo*.
+
+    The order is the environment variable, then *override*, then the setting
+    registered for *repo* (or an ancestor directory), then ``False``. An unreadable
+    environment value raises :class:`ValueError` rather than guessing in the
+    permissive direction.
     """
     raw = os.environ.get(ENV_HOOKS_AND_SIGNING)
-    if raw is None:
-        return _configured
-    value = raw.strip().lower()
-    if value in _TRUE:
-        return True
-    if value in _FALSE:
-        return False
-    raise ValueError(f"{ENV_HOOKS_AND_SIGNING} must be 1/0/true/false, got {raw!r}")
+    if raw is not None:
+        value = raw.strip().lower()
+        if value in _TRUE:
+            return True
+        if value in _FALSE:
+            return False
+        raise ValueError(f"{ENV_HOOKS_AND_SIGNING} must be 1/0/true/false, got {raw!r}")
+    if override is not None:
+        return override
+    return bool(_registered(repo))
 
 
 def _no_hooks_dir() -> str:
@@ -158,24 +203,21 @@ class GitTimeoutError(GitCommandError):
         return f"Command '{self.command}' timed out after {self.timeout:g} seconds"
 
 
-def _hardening_options() -> list[str]:
-    options = ["-c", "core.askPass="]
-    if not hooks_and_signing_enabled():
-        options += [
-            "-c",
+def _hardening_options(enabled: bool) -> list[str]:
+    settings = ["core.askPass="]
+    if not enabled:
+        settings += [
             f"core.hooksPath={_no_hooks_dir()}",
-            "-c",
             "commit.gpgsign=false",
-            "-c",
             "tag.gpgsign=false",
-            "-c",
             "tag.forceSignAnnotated=false",
+            "push.gpgSign=false",
         ]
-    return options
+    return [part for setting in settings for part in ("-c", setting)]
 
 
 def _environment(extra: Mapping[str, str] | None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV}
     if extra:
         env.update(extra)
     env.update(
@@ -209,6 +251,7 @@ def run_git(
     input: bytes | str | None = ...,
     env: Mapping[str, str] | None = ...,
     timeout: float | None = ...,
+    hooks_and_signing: bool | None = ...,
 ) -> subprocess.CompletedProcess[str]: ...
 
 
@@ -221,6 +264,7 @@ def run_git(
     input: bytes | str | None = ...,
     env: Mapping[str, str] | None = ...,
     timeout: float | None = ...,
+    hooks_and_signing: bool | None = ...,
 ) -> subprocess.CompletedProcess[bytes]: ...
 
 
@@ -232,6 +276,7 @@ def run_git(
     input: bytes | str | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float | None = None,
+    hooks_and_signing: bool | None = None,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     """Run ``git *args`` (in *repo* when given) and return the completed process.
 
@@ -246,7 +291,9 @@ def run_git(
     :class:`FileNotFoundError` when there is no ``git`` on ``PATH``.
     """
     asked = ["git", *map(str, args)]
-    argv = ["git", *_hardening_options(), *map(str, args)]
+    where = args[1] if len(args) > 1 and args[0] == "-C" else repo
+    enabled = hooks_and_signing_enabled(where, hooks_and_signing)
+    argv = ["git", *_hardening_options(enabled), *map(str, args)]
     limit = DEFAULT_TIMEOUT if timeout is None else timeout
     stdin_bytes = os.fsencode(input) if isinstance(input, str) else input
     proc = subprocess.Popen(

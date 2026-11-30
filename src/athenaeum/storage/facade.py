@@ -210,6 +210,7 @@ def _build_location(
     create: bool,
     seed_message: str | None = None,
     created_dirs: list[_Created] | None = None,
+    hooks_and_signing: bool | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -228,6 +229,7 @@ def _build_location(
                 initialize=create,
                 seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
                 sensitive=adapter.sensitive,
+                hooks_and_signing=hooks_and_signing,
             ),
         )
     else:
@@ -397,10 +399,15 @@ def open_store(
     namespace's own mode (``0600``). A sensitive location stays ``0600`` whatever is
     asked. All three default to today's behaviour.
     """
-    from athenaeum.config import resolve_storage_history
+    from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
     history = resolve_storage_history(config)
+    # athenaeum#3507: the git hooks-and-signing setting of this config, carried by each git
+    # backend. No config means no setting: nothing is recorded, nothing else is changed.
+    hooks_and_signing = (
+        None if config is None else resolve_storage_git_hooks_and_signing(config)
+    )
     modes = _checked_modes(namespace_modes)
     if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
         raise ValueError(
@@ -425,6 +432,7 @@ def open_store(
                 create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
                 seed_message,
                 created_dirs,
+                hooks_and_signing,
             )
         for location in locations.values():
             if location.root is not None:

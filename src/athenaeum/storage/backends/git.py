@@ -63,6 +63,7 @@ from athenaeum.storage.backends.gitexec import (
     GitCommandError,
     GitTimeoutError,
     run_git,
+    set_repo_hooks_and_signing,
 )
 
 __all__ = [
@@ -1203,6 +1204,8 @@ class GitBackend(FilesBackend):
             )
         #: What :meth:`open` did when it created the repository, else ``None``.
         self.init_result: InitResult | None = None
+        #: The hooks-and-signing setting this backend was opened with, else ``None``.
+        self.hooks_and_signing: bool | None = None
         #: HEAD right after the seed commit this backend made, else ``None``.
         self._seed_head: str | None = None
         self._journal_dir = str(git_dir(Path(root_text)) / "athenaeum" / JOURNAL)
@@ -1235,6 +1238,7 @@ class GitBackend(FilesBackend):
         history: str = "git",
         initialize: bool = False,
         seed_message: str | None = None,
+        hooks_and_signing: bool | None = None,
         **options: object,
     ) -> GitBackend:
         """Open the location, checking the declared *history* against the repository.
@@ -1249,6 +1253,10 @@ class GitBackend(FilesBackend):
         behind and raises :class:`HistoryUnavailable`.
         """
         result: InitResult | None = None
+        if hooks_and_signing is not None:
+            # Before any git runs, the seed commit included. ``None`` records nothing:
+            # a backend opened without a setting never changes another one's.
+            set_repo_hooks_and_signing(root, hooks_and_signing)
         if seed_message is not None and Path(root).resolve() in _RAW_HOLDS:
             raise ValueError(
                 "seed_message is refused while a raw hold is registered for this root: "
@@ -1269,6 +1277,7 @@ class GitBackend(FilesBackend):
                 shutil.rmtree(Path(root) / ".git", ignore_errors=True)
             raise
         backend.init_result = result
+        backend.hooks_and_signing = hooks_and_signing
         if result is not None and seed_message is not None:
             backend._seed_head = backend.history.head()
         return backend
