@@ -754,10 +754,18 @@ class FilesBackend:
         return None if state is None else self._version(*state)
 
     def _stat_regular(self, t: _Target) -> os.stat_result | None:
-        """``stat`` of a regular file (a symlinked leaf followed, like ``open``), else ``None``."""
+        """``stat`` of a regular file (a symlinked leaf followed, like ``open``), else ``None``.
+
+        One ``lstat`` settles the usual case, a name that is not a link. Only a link is
+        chased (and judged by where it leads), so a listing costs one ``stat`` per file.
+        """
+        if t.parent_fd is None:
+            return None
         try:
-            with self._followed(t) as (dfd, name):
-                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            st = os.stat(t.leaf, dir_fd=t.parent_fd, follow_symlinks=False)
+            if stat_mod.S_ISLNK(st.st_mode):
+                with self._followed(t) as (dfd, name):
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError):
             return None
         return st if stat_mod.S_ISREG(st.st_mode) else None
