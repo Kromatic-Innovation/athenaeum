@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -423,42 +424,53 @@ def test_a_put_over_a_dangling_link_that_stays_inside_replaces_the_link(
 @pytest.fixture
 def swap_leaf_after_it_is_vetted(
     root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Path:
-    """After the leaf's link check, replace the leaf with a symlink to a file outside."""
+) -> tuple[Path, Callable[[], None]]:
+    """``(secret, arm)``: once armed, the next link check of ``ada.md`` is followed by the
+    leaf being replaced with a symlink to a file outside, as a racing writer would."""
     secret = tmp_path / "secret"
     secret.write_text("keep")
     real = files_mod.paths.follow_leaf
+    armed: list[bool] = []
 
     def follow_then_swap(parent_fd: int, leaf: str, roots: object) -> tuple[int, str, bool]:
         result = real(parent_fd, leaf, roots)  # type: ignore[arg-type]
-        target = root / "wiki" / "people" / "ada.md"
-        target.unlink(missing_ok=True)
-        target.symlink_to(secret)
+        if armed and leaf == "ada.md":
+            armed.clear()
+            target = root / "wiki" / "people" / "ada.md"
+            target.unlink(missing_ok=True)
+            target.symlink_to(secret)
         return result
 
     monkeypatch.setattr(files_mod.paths, "follow_leaf", follow_then_swap)
-    return secret
+    return secret, lambda: armed.append(True)
 
 
+@pytest.mark.parametrize("operation", ["read", "read_stream", "stat"])
 def test_a_leaf_swapped_for_a_link_after_the_check_is_never_read_through(
-    backend: FilesBackend, swap_leaf_after_it_is_vetted: Path
+    backend: FilesBackend,
+    swap_leaf_after_it_is_vetted: tuple[Path, Callable[[], None]],
+    operation: str,
 ) -> None:
     """The open itself refuses a link (O_NOFOLLOW); read_stream let the raw ELOOP through."""
-    backend.put(Key("pages", "people/bob.md"), b"x")  # makes the directory
+    _secret, arm = swap_leaf_after_it_is_vetted
+    backend.put(PAGE, b"x")
+    arm()
     with pytest.raises(BackendKeyError):
-        backend.read(PAGE)
-    with pytest.raises(BackendKeyError):
-        backend.read_stream(PAGE)
-    with pytest.raises(BackendKeyError):
-        backend.stat(PAGE)
+        result = getattr(backend, operation)(PAGE)
+        if operation == "read_stream":
+            result = b"".join(result)
+        pytest.fail(f"read through the link: {result!r}")
 
 
 def test_a_leaf_swapped_for_a_link_after_the_check_is_never_appended_through(
-    backend: FilesBackend, swap_leaf_after_it_is_vetted: Path
+    backend: FilesBackend, swap_leaf_after_it_is_vetted: tuple[Path, Callable[[], None]]
 ) -> None:
+    secret, arm = swap_leaf_after_it_is_vetted
+    backend.put(PAGE, b"x")
+    arm()
     with pytest.raises(BackendKeyError):
         backend.append(PAGE, b"INJECTED")
-    assert swap_leaf_after_it_is_vetted.read_text() == "keep"
+    assert secret.read_text() == "keep"
 
 
 def test_a_planted_temporary_name_is_never_written_through(
