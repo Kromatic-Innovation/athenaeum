@@ -23,7 +23,9 @@ import yaml
 from tests import env_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "storage-paths-macos.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+JOB = "storage-paths-macos"
+CHANGES_JOB = "storage-paths-changes"
 FOLDING = ("case_folding_volume", "normalisation_folding_volume")
 
 
@@ -34,8 +36,7 @@ def workflow() -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def job(workflow: dict[str, Any]) -> dict[str, Any]:
-    (only,) = workflow["jobs"].values()
-    return only
+    return workflow["jobs"][JOB]
 
 
 def _test_step(job: dict[str, Any]) -> dict[str, Any]:
@@ -73,18 +74,51 @@ def test_a_skipped_folding_test_fails_the_job(job: dict[str, Any]) -> None:
 
 
 def test_it_runs_when_the_storage_package_or_its_tests_change(workflow: dict[str, Any]) -> None:
-    # PyYAML reads the bare key `on` as the boolean True.
-    triggers = workflow.get("on", workflow.get(True))
-    for event in ("pull_request", "push"):
-        watched = triggers[event]["paths"]
-        for needed in (
-            "src/athenaeum/storage/**",
-            "tests/storage/**",
-            "tests/env_contract.py",
-            ".github/workflows/storage-paths-macos.yml",
-        ):
-            assert needed in watched, (event, needed)
-        assert triggers[event]["branches"] == ["develop"]
+    """The path filter lives in the changes job's script (athenaeum#3513): the macOS
+    job is gated on its output, and the filter names the storage package and tests."""
+    changes = workflow["jobs"][CHANGES_JOB]
+    script = "\n".join(step.get("run", "") for step in changes["steps"])
+    for needed in (
+        "src/athenaeum/storage/*",
+        "tests/storage/*",
+        "tests/env_contract.py",
+        ".github/workflows/ci.yml",
+    ):
+        assert needed in script, needed
+    assert f"needs.{CHANGES_JOB}.outputs.run == 'true'" in workflow["jobs"][JOB]["if"]
+    assert CHANGES_JOB in workflow["jobs"][JOB]["needs"]
+
+
+def test_the_required_aggregate_needs_the_macos_job(workflow: dict[str, Any]) -> None:
+    """athenaeum#3513: a red macOS run must block merge, so `CI Required` needs it, and
+    needs the changes job so it can tell a legitimate skip from a missing run."""
+    required = workflow["jobs"]["ci-required"]
+    assert JOB in required["needs"] and CHANGES_JOB in required["needs"]
+    script = "\n".join(step.get("run", "") for step in required["steps"])
+    env = {k: v for step in required["steps"] for k, v in step.get("env", {}).items()}
+    assert env["STORAGE_PATHS_MACOS_RESULT"] == f"${{{{ needs.{JOB}.result }}}}"
+    assert env["STORAGE_PATHS_NEEDED"] == f"${{{{ needs.{CHANGES_JOB}.outputs.run }}}}"
+    # Needed but not successful (including skipped) fails the gate.
+    assert (
+        '[ "$STORAGE_PATHS_NEEDED" = "true" ] && [ "$STORAGE_PATHS_MACOS_RESULT" != "success" ]'
+        in script
+    )
+    for_line = next(
+        line for line in script.splitlines() if line.strip().startswith("for pair in")
+    )
+    assert "storage-paths-macos:$STORAGE_PATHS_MACOS_RESULT" in for_line
+
+
+def test_it_is_not_a_separate_workflow() -> None:
+    """A separate path-filtered workflow would be a check that never reports on PRs that
+    do not touch storage; the job lives in ci.yml so the aggregate can absorb it."""
+    assert not (REPO_ROOT / ".github" / "workflows" / "storage-paths-macos.yml").exists()
+
+
+def test_the_attestation_is_not_published_over_a_red_macos_run(workflow: dict[str, Any]) -> None:
+    publish = workflow["jobs"]["publish_attestation"]
+    assert JOB in publish["needs"] and CHANGES_JOB in publish["needs"]
+    assert f"needs.{JOB}.result == 'success'" in publish["if"]
 
 
 def test_the_folding_properties_are_part_of_the_contract() -> None:
