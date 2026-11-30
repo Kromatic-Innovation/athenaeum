@@ -286,11 +286,12 @@ def test_a_missing_git_raises_with_the_init_text_and_leaves_nothing(
 
 
 def test_a_failed_commit_removes_the_repository_it_created(
-    tmp_path: Path, clean_git_env: Path
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     kb = _kb(tmp_path)
     # an identity is configured, so the commit fails for another reason: signing
-    # with a program that always fails.
+    # with a program that always fails (signing is off unless the operator opts in).
+    monkeypatch.setenv("ATHENAEUM_GIT_HOOKS_AND_SIGNING", "1")
     git(tmp_path, "config", "--global", "user.name", "T")
     git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
     git(tmp_path, "config", "--global", "commit.gpgsign", "true")
