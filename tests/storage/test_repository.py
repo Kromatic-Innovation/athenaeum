@@ -819,6 +819,31 @@ def test_a_handle_is_gated_on_the_repository_top_level(tmp_path: Path, geometry:
     assert git(top, "rev-parse", "HEAD") == head
 
 
+def test_a_location_root_that_cannot_be_resolved_is_still_asked_about(
+    tmp_path: Path, repo: Repository
+) -> None:
+    """A location whose root the kernel cannot resolve is not provably somewhere else,
+    so its store is asked rather than skipped."""
+    import shutil
+
+    knowledge = tmp_path / "elsewhere"
+    authorizer = _deny_all_store(knowledge, tmp_path / "cache")
+    assert repo.head() is not None and authorizer.asked == []  # unrelated: not asked
+    shutil.rmtree(knowledge)
+    knowledge.symlink_to(knowledge)  # a link to itself: resolving it never ends
+    try:
+        # Refused either by the authorizer or, for a sensitive location, because the
+        # audit row cannot be placed either; what matters is that it was asked.
+        with pytest.raises((storage.AccessDenied, storage.local.LocalRefusal)):
+            repo.head()
+        assert [op for _, op, _ in authorizer.asked][:1] == ["history.read"]
+    finally:
+        # The store may outlive this test; give it back a root that resolves, so it
+        # is unrelated to every other test's repository again.
+        knowledge.unlink()
+        knowledge.mkdir()
+
+
 def test_a_handle_cannot_be_built_outside_a_repository(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()

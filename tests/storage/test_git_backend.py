@@ -1047,3 +1047,39 @@ def test_sync_access_exposes_pull_and_upstream_push(tmp_path: Path) -> None:
     )
     with pytest.raises(AccessDenied):
         denied.sync(DEFAULT_ADAPTER_NAME).pull()
+
+
+def test_sync_access_pull_refuses_a_non_fast_forward(tmp_path: Path) -> None:
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME
+    from athenaeum.storage.facade import open_store
+
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    (one / "wiki").mkdir()
+    (one / "wiki" / "ada.md").write_text("shared\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "seed")
+    git(one, "push", "-q", "-u", "origin", "main")
+    git(tmp_path, "clone", "-q", str(remote), "two")
+    two = tmp_path / "two"
+    git(two, "config", "user.email", "t@example.com")
+    git(two, "config", "user.name", "T")
+    # With this setting a pull that is not told ``--ff-only`` rewrites the local commit.
+    git(two, "config", "pull.rebase", "true")
+    (one / "wiki" / "bob.md").write_text("from one\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    (two / "wiki" / "cy.md").write_text("from two\n")
+    git(two, "add", "-A")
+    git(two, "commit", "-q", "-m", "two adds cy")
+    local = git(two, "rev-parse", "HEAD")
+
+    store = open_store({"storage": {"history": "git"}}, two, cache_dir=tmp_path / "cache")
+    with acting_as(Caller.system("cli")):
+        result = store.sync(DEFAULT_ADAPTER_NAME).pull()
+    assert not result.ok and result.returncode != 0 and result.detail
+    assert git(two, "rev-parse", "HEAD") == local
+    assert not (two / "wiki" / "bob.md").exists()
