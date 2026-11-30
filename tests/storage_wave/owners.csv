@@ -83,6 +83,10 @@ wx-shared,tests/evals/test_write_tier_compare.py
 wa2-models,tests/evals/test_write_tier_compare_stub.py
 wb08-corrections,tests/integration/test_claude_entry_paths.py
 wb06-answers,tests/regression/test_live_prompt_regression.py
+wx-shared,tests/storage_wave/e2e/pipeline.py
+wx-shared,tests/storage_wave/e2e/test_whole_pipeline.py
+wx-shared,tests/storage_wave/support.py
+wx-shared,tests/storage_wave/test_support_guard.py
 wa1-config,tests/storage_wave/test_wa1_config_acceptance.py
 wa2-models,tests/storage_wave/test_wa2_models_acceptance.py
 wb01-tiers,tests/storage_wave/test_wb01_tiers_acceptance.py
@@ -336,6 +340,7 @@ wa1-config,tests/test_ephemeral_classifier.py
 wb10-merge-dedupe,tests/test_ephemeral_intake.py
 wb09-retire-erasure,tests/test_erasure.py
 wb09-retire-erasure,tests/test_erasure_key_source.py
+wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py

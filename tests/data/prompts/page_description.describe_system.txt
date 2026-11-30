@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.page_description._DESCRIBE_SYSTEM`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.page_description._DESCRIBE_SYSTEM`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 You write one-line summaries of knowledge-base pages for a search index.
 

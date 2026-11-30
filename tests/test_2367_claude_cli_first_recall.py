@@ -93,6 +93,26 @@ def _pin_llm_provider_env(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _hide_claude_binary(monkeypatch: pytest.MonkeyPatch, provider_mod: Any) -> None:
+    """Make the ``claude`` binary look absent without hiding anything else.
+
+    ``shutil.which`` and ``os.path.exists`` are process-wide, so stubbing them to
+    find nothing also hides ``git`` (and ``.git``) from ``athenaeum init``.
+    """
+    real_which = provider_mod.shutil.which
+    real_exists = provider_mod.os.path.exists
+    monkeypatch.setattr(
+        provider_mod.shutil,
+        "which",
+        lambda binary, *a, **kw: None if binary == "claude" else real_which(binary, *a, **kw),
+    )
+    monkeypatch.setattr(
+        provider_mod.os.path,
+        "exists",
+        lambda path: False if path == "claude" else real_exists(path),
+    )
+
+
 class TestDefaultProviderSelectionOnFreshRoot:
     def test_no_key_and_usable_claude_binary_selects_claude_cli(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -140,8 +160,7 @@ class TestDefaultProviderSelectionOnFreshRoot:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod
 
-        monkeypatch.setattr(provider_mod.shutil, "which", lambda _b: None)
-        monkeypatch.setattr(provider_mod.os.path, "exists", lambda _b: False)
+        _hide_claude_binary(monkeypatch, provider_mod)
 
         path = write_default_config(tmp_path)
         text = path.read_text(encoding="utf-8")
@@ -215,8 +234,7 @@ class TestInitDisclosesProvider:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod
 
-        monkeypatch.setattr(provider_mod.shutil, "which", lambda _b: None)
-        monkeypatch.setattr(provider_mod.os.path, "exists", lambda _b: False)
+        _hide_claude_binary(monkeypatch, provider_mod)
 
         target = tmp_path / "knowledge"
         rc = cli_main(["init", "--path", str(target)])
@@ -484,8 +502,7 @@ class TestMissingCredentialCounterExample:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         import athenaeum.provider as provider_mod
 
-        monkeypatch.setattr(provider_mod.shutil, "which", lambda _b: None)
-        monkeypatch.setattr(provider_mod.os.path, "exists", lambda _b: False)
+        _hide_claude_binary(monkeypatch, provider_mod)
 
         knowledge = tmp_path / "knowledge"
         init_knowledge_dir(knowledge)
@@ -522,8 +539,7 @@ class TestMissingCredentialCounterExample:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         import athenaeum.provider as provider_mod
 
-        monkeypatch.setattr(provider_mod.shutil, "which", lambda _b: None)
-        monkeypatch.setattr(provider_mod.os.path, "exists", lambda _b: False)
+        _hide_claude_binary(monkeypatch, provider_mod)
 
         result = check_key_mode(None, tmp_path / "cache")
         assert result.status == "warn"  # athenaeum#2906: first-run setup is pending, not broken
