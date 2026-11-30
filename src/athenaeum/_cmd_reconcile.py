@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_reconcile_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -68,13 +68,13 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
             signal).
     """
     from athenaeum.reconcile import run_reconcile
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
-    if not knowledge_root.is_dir():
+    if not local.probe(knowledge_root).is_dir:
         print(f"Knowledge root not found: {knowledge_root}", file=sys.stderr)
         return 1
-    if not (knowledge_root / "raw").is_dir():
+    if not local.probe(knowledge_root / "raw").is_dir:
         print(f"No raw/ tree under knowledge root: {knowledge_root}", file=sys.stderr)
         return 1
 

@@ -25,6 +25,8 @@ identity of opened ancestors, never by comparing strings.
 * :func:`is_within` / :func:`is_within_path` -- identity containment.
 * :func:`names_within` -- containment in several roots at once, with the names that
   lead from each root down to the path.
+* :func:`names_beneath` -- the names that lead from a root descriptor down to a
+  directory descriptor, found by inode.
 * :func:`follow_leaf` / :func:`chase_leaf` -- resolve a symlinked *leaf* by
   identity, for the places that deliberately follow a link to a file.
 * :func:`remove_empty_dirs_under` -- remove a chain of empty directories with
@@ -55,14 +57,17 @@ from pathlib import PurePath
 
 __all__ = [
     "PathRefused",
+    "SymlinkRefused",
     "chase_leaf",
     "follow_leaf",
     "identity",
     "is_within",
     "is_within_path",
     "make_dir",
+    "names_beneath",
     "names_within",
     "open_at",
+    "open_link_dir",
     "open_dir_beneath",
     "physical_normalize",
     "remove_empty_dirs_under",
@@ -94,6 +99,10 @@ except ImportError:  # pragma: no cover
 
 class PathRefused(ValueError):
     """The name is malformed or would leave the root (an escape, never a missing file)."""
+
+
+class SymlinkRefused(PathRefused):
+    """A directory on the way is a symlink that leads to no allowed root (athenaeum#3506)."""
 
 
 def identity(fd: int) -> tuple[int, int]:
@@ -199,11 +208,11 @@ def _open_component(
     if not _is_symlink_at(name, parent_fd):
         raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), name)
     if not external:
-        raise PathRefused(f"{name!r} is a symlink")
+        raise SymlinkRefused(f"{name!r} is a symlink")
     try:
         fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
     except OSError as exc:
-        raise PathRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
+        raise SymlinkRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
     try:
         allowed = identity(fd) in external or any(_dir_within(fd, root) for root in external)
     except BaseException:
@@ -212,7 +221,7 @@ def _open_component(
     if allowed:
         return fd, True
     os.close(fd)
-    raise PathRefused(f"{name!r} is a symlink to a directory that is not an allowed root")
+    raise SymlinkRefused(f"{name!r} is a symlink to a directory that is not an allowed root")
 
 
 def _walk(
@@ -585,6 +594,58 @@ def _dir_within(fd: int, root_id: tuple[int, int]) -> bool:
                 return False
             os.close(cur)
             cur = parent
+    finally:
+        os.close(cur)
+
+
+def open_link_dir(parent_fd: int, name: str, want: tuple[int, int]) -> int:
+    """Open the symlinked directory *name* in *parent_fd* if it leads exactly to *want*.
+
+    *want* is the ``(st_dev, st_ino)`` the caller recorded for the one directory this
+    link is declared to lead to (athenaeum#3506). The link is followed by the kernel and
+    the directory it reaches is compared by identity, so the link's text, and whatever
+    now stands at the path it once named, do not matter: a target swapped for another
+    directory, or for a symlink to one, is a different object and is refused with
+    :class:`SymlinkRefused`. So is a *name* that is not a symlink. The caller owns the
+    returned descriptor. A missing name raises :class:`FileNotFoundError`.
+    """
+    if not _is_symlink_at(name, parent_fd):
+        raise SymlinkRefused(f"{name!r} is not a symlink")
+    try:
+        fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        raise SymlinkRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
+    if identity(fd) != want:
+        os.close(fd)
+        raise SymlinkRefused(f"{name!r} is a symlink that does not lead to its declared directory")
+    return fd
+
+
+def names_beneath(fd: int, root_fd: int) -> list[str] | None:
+    """The directory names that lead from *root_fd* down to the directory *fd*, or ``None``.
+
+    ``None`` when *fd* is not the root or below it; ``[]`` when it is the root. Decided
+    by identity up the ``..`` chain, and each name is found by inode in its parent
+    (never taken from a path string), so the names are the ones the directories store.
+    A directory below the root that is not listed in its parent (a mount point), or
+    whose parent cannot be listed, raises :class:`PathRefused`: it has no name there.
+    """
+    root_id = identity(root_fd)
+    if not _dir_within(fd, root_id):
+        return None
+    names: list[str] = []
+    cur = os.dup(fd)
+    try:
+        while True:
+            here = os.fstat(cur)
+            if _ident(here) == root_id:
+                return names[::-1]
+            parent = _open_search("..", cur)
+            os.close(cur)
+            cur = parent
+            if identity(cur) == _ident(here):
+                return None  # moved out from under the root while it was being walked
+            names.append(_child_name(cur, here))
     finally:
         os.close(cur)
 
