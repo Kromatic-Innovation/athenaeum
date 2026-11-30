@@ -58,12 +58,20 @@ from athenaeum.storage.backends.files import (
     FilesBackend,
     NamespaceLayout,
 )
+from athenaeum.storage.backends.gitexec import (
+    NETWORK_TIMEOUT,
+    GitCommandError,
+    GitTimeoutError,
+    run_git,
+)
 
 __all__ = [
     "GitBackend",
     "GitCapabilities",
+    "GitCommandError",
     "GitHistory",
     "GitSync",
+    "GitTimeoutError",
     "GIT_MISSING_MESSAGE",
     "HistoryMismatchError",
     "HistoryUnavailable",
@@ -78,12 +86,7 @@ __all__ = [
 
 def _repo_has_remote(repo: Path) -> bool:
     """True when the git repository at *repo* has at least one remote."""
-    result = subprocess.run(
-        ["git", "remote"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "remote", check=False, text=True)
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
@@ -111,9 +114,7 @@ _STATUS_ARGV = ("status", "--porcelain=v1", "-z", "--no-renames", "-uall")
 
 
 def _git_z(repo: Path, *args: str) -> list[str]:
-    out = subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True
-    ).stdout
+    out = run_git(repo, *args, text=True).stdout
     return [item for item in out.split("\0") if item]
 
 
@@ -137,17 +138,12 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     """
     if not (repo / ".git").exists():
         return None
-    status = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    status = run_git(repo, "status", "--porcelain", check=False, text=True)
     if not status.stdout.strip():
         return None
     held = sorted({*_held_raw_paths(repo), *exclude})
     if not held:
-        subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+        run_git(repo, "add", "-A")
     else:
         held_set = set(held)
         specs = [
@@ -156,34 +152,24 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
             if entry[3:] not in held_set
         ]
         if specs:
-            subprocess.run(
-                ["git", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                cwd=str(repo),
-                check=True,
+            run_git(
+                repo,
+                "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
                 input="\0".join(f":(literal){p}" for p in specs) + "\0",
-                text=True,
             )
         staged = _git_z(repo, "diff", "--cached", "--name-only", "-z")
         staged_held = [p for p in staged if p in held_set]
         if staged_held:
             # Staged by something else before this call: take it back out.
-            subprocess.run(
-                ["git", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                cwd=str(repo),
-                check=True,
+            run_git(
+                repo,
+                "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul",
                 input="\0".join(f":(literal){p}" for p in staged_held) + "\0",
-                text=True,
             )
-        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo)).returncode == 0:
+        if run_git(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
             return None
-    subprocess.run(["git", "commit", "-m", label], cwd=str(repo), check=True)
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    run_git(repo, "commit", "-m", label)
+    return run_git(repo, "rev-parse", "HEAD", text=True).stdout.strip()
 
 
 def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]:
@@ -210,9 +196,7 @@ def committed_tracked_paths(repo: Path, prefix: str) -> list[str]:
 
 def committed_text(repo: Path, rel_path: str) -> str | None:
     """The text of *rel_path* at ``HEAD``, or ``None`` when it is not committed."""
-    result = subprocess.run(
-        ["git", "show", f"HEAD:{rel_path}"], cwd=str(repo), capture_output=True
-    )
+    result = run_git(repo, "show", f"HEAD:{rel_path}", check=False)
     if result.returncode != 0:
         return None
     return result.stdout.decode("utf-8", errors="replace")
@@ -239,58 +223,40 @@ def commit_paths(
     decision answered "keep what is published" still leaves a record).
     Raises ``subprocess.CalledProcessError`` when git refuses.
     """
-    top = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-    )
+    top = run_git(None, "-C", str(root), "rev-parse", "--show-toplevel", check=False, text=True)
     if top.returncode != 0 or not top.stdout.strip():
         return None
     repo = top.stdout.strip()
     rels = [str(p) for p in paths]
-    subprocess.run(["git", "-C", repo, "add", "--", *rels], check=True, capture_output=True)
+    run_git(None, "-C", repo, "add", "--", *rels)
     try:
-        subprocess.run(
-            [
-                "git", "-C", repo, "commit", "-m", message, "--only",
-                *(["--allow-empty"] if allow_empty else []), "--", *rels,
-            ],
-            check=True,
-            capture_output=True,
+        run_git(
+            None,
+            "-C", repo, "commit", "-m", message, "--only",
+            *(["--allow-empty"] if allow_empty else []), "--", *rels,
         )
     except subprocess.CalledProcessError:
         # Leave the index as it was (review on PR athenaeum#2984): a path this
         # call staged must not ride along in a later whole-index commit.
-        subprocess.run(["git", "-C", repo, "reset", "-q", "--", *rels], capture_output=True)
+        run_git(None, "-C", repo, "reset", "-q", "--", *rels, check=False)
         raise
-    return subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return run_git(None, "-C", repo, "rev-parse", "HEAD", text=True).stdout.strip()
 
 
 def blob_id(path: Path) -> str:
     """The git object id *path*'s bytes have (``git hash-object``), committed or not."""
-    return subprocess.run(
-        ["git", "hash-object", "--", str(path)], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return run_git(None, "hash-object", "--", str(path), text=True).stdout.strip()
 
 
 def repo_head(repo: Path) -> str | None:
     """The HEAD commit SHA of the git repository at *repo*, or ``None`` (no repo / no commit)."""
-    result = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "rev-parse", "--verify", "HEAD", check=False, text=True)
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
 def repo_is_clean(repo: Path) -> bool:
     """Whether *repo* has no modified, staged or untracked files."""
-    status = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True
-    )
+    status = run_git(repo, "status", "--porcelain", check=False, text=True)
     return status.returncode == 0 and not status.stdout.strip()
 
 
@@ -299,8 +265,8 @@ def restore_repo(repo: Path, sha: str) -> None:
 
     Ignored files are left alone. Raises ``subprocess.CalledProcessError`` on failure.
     """
-    subprocess.run(["git", "reset", "--hard", sha], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "clean", "-fd"], cwd=str(repo), check=True, capture_output=True)
+    run_git(repo, "reset", "--hard", sha)
+    run_git(repo, "clean", "-fd")
 
 
 # -- Sync read side (athenaeum#2930, design note federation-multi-writer-sync §3.1) --
@@ -312,7 +278,7 @@ def restore_repo(repo: Path, sha: str) -> None:
 
 def _git_out(repo: Path, *args: str) -> bytes:
     """Run ``git *args`` in *repo*; return stdout bytes. Raises ``CalledProcessError``."""
-    return subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True).stdout
+    return run_git(repo, *args).stdout
 
 
 def remote_url(repo: Path, remote: str = "origin") -> str | None:
@@ -330,22 +296,18 @@ def fetch_remote_branch(repo: Path, branch: str, remote: str = "origin") -> str:
     ``subprocess.CalledProcessError`` when the fetch fails (no network, unknown
     remote or branch).
     """
-    _git_out(repo, "fetch", "--quiet", remote, branch)
+    run_git(repo, "fetch", "--quiet", remote, branch, timeout=NETWORK_TIMEOUT)
     return _git_out(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
 
 
 def common_ancestor(repo: Path, rev_a: str, rev_b: str) -> str | None:
     """The best common ancestor commit of two revisions, or ``None`` for unrelated histories."""
-    result = subprocess.run(
-        ["git", "merge-base", rev_a, rev_b], cwd=str(repo), capture_output=True, text=True
-    )
+    result = run_git(repo, "merge-base", rev_a, rev_b, check=False, text=True)
     if result.returncode == 0:
         return result.stdout.strip() or None
     if result.returncode == 1:
         return None
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", rev_a, rev_b)
 
 
 def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
@@ -414,18 +376,12 @@ def remote_history_rewritten(repo: Path, last_seen: str | None, fetched_tip: str
     """
     if last_seen is None:
         return False
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", last_seen, fetched_tip],
-        cwd=str(repo),
-        capture_output=True,
-    )
+    result = run_git(repo, "merge-base", "--is-ancestor", last_seen, fetched_tip, check=False)
     if result.returncode == 0:
         return False
     if result.returncode == 1:
         return True
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", "--is-ancestor", last_seen, fetched_tip)
 
 
 # -- Sync write side (athenaeum#2931, design note federation-multi-writer-sync §4.1/§4.2) --
@@ -455,12 +411,6 @@ class PushResult:
     detail: str = ""
 
 
-def _git_env_c() -> dict[str, str]:
-    env = dict(os.environ)
-    env["LC_ALL"] = "C"
-    return env
-
-
 def build_merged_tree(repo: Path, base_rev: str, changes: Mapping[str, bytes | None]) -> str:
     """Write a tree object: *base_rev*'s tree with *changes* applied; return its SHA.
 
@@ -469,18 +419,10 @@ def build_merged_tree(repo: Path, base_rev: str, changes: Mapping[str, bytes | N
     branches are not touched; the only effect is new objects in the object database.
     """
     with tempfile.TemporaryDirectory(prefix="athenaeum-merge-index-") as tmp:
-        env = _git_env_c()
-        env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
 
         def run(*args: str, stdin: bytes | None = None) -> bytes:
-            return subprocess.run(
-                ["git", *args],
-                cwd=str(repo),
-                check=True,
-                capture_output=True,
-                input=stdin,
-                env=env,
-            ).stdout
+            return run_git(repo, *args, input=stdin, env=env).stdout
 
         run("read-tree", base_rev)
         for path, data in sorted(changes.items()):
@@ -510,9 +452,7 @@ def commit_merge(repo: Path, tree: str, local_rev: str, remote_rev: str, message
 
 def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
     """Move *branch* from *old* to *new*, a descendant of *old*. The last step of a merge."""
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
-    )
+    head = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False, text=True)
     if head.returncode == 0 and head.stdout.strip() == f"refs/heads/{branch}":
         # Checked out: advance branch, index and working tree together. A
         # fast-forward cannot leave a conflict marker, and git refuses it rather
@@ -562,9 +502,7 @@ def write_merge_commit(
     if expected_local is not None:
         if local != expected_local:
             raise ConflictError(f"merge refused: {branch} is at {local}, not {expected_local}")
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
-    )
+    head = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False, text=True)
     if (
         head.stdout.strip() == f"refs/heads/{branch}"
         and not repo_is_clean(repo)
@@ -587,12 +525,12 @@ def push_branch(repo: Path, branch: str, remote: str = "origin") -> PushResult:
     permission, unknown remote). The refspec is a plain ``branch:branch``, so the
     remote can only be fast-forwarded.
     """
-    result = subprocess.run(
-        ["git", "push", "--porcelain", remote, f"refs/heads/{branch}:refs/heads/{branch}"],
-        cwd=str(repo),
-        capture_output=True,
+    result = run_git(
+        repo,
+        "push", "--porcelain", remote, f"refs/heads/{branch}:refs/heads/{branch}",
+        check=False,
         text=True,
-        env=_git_env_c(),
+        timeout=NETWORK_TIMEOUT,
     )
     if result.returncode == 0:
         return PushResult(ok=True)
@@ -612,27 +550,16 @@ def push_branch(repo: Path, branch: str, remote: str = "origin") -> PushResult:
 
 def current_branch(repo: Path) -> str | None:
     """The checked-out branch name of *repo*, or ``None`` (detached HEAD / no repo)."""
-    result = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False, text=True)
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     """Whether commit *ancestor* is *descendant* or reachable from it."""
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-        cwd=str(repo),
-        capture_output=True,
-    )
+    result = run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
     if result.returncode in (0, 1):
         return result.returncode == 0
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", "--is-ancestor", ancestor, descendant)
 
 
 def fast_forward_branch(repo: Path, branch: str, rev: str) -> None:
@@ -684,10 +611,10 @@ def read_blob(repo: Path, blob: str, path: str | None = None) -> bytes | None:
     """
     if len(blob) not in (40, 64) or any(c not in "0123456789abcdef" for c in blob):
         return None
-    cmd = ["git", "cat-file", "blob", blob]
+    cmd = ["cat-file", "blob", blob]
     if path is not None:
-        cmd = ["git", "cat-file", "--filters", f"--path={path}", blob]
-    result = subprocess.run(cmd, cwd=str(repo), capture_output=True)
+        cmd = ["cat-file", "--filters", f"--path={path}", blob]
+    result = run_git(repo, *cmd, check=False)
     return result.stdout if result.returncode == 0 else None
 
 
@@ -700,29 +627,15 @@ def write_blob(repo: Path, data: bytes, pin_ref: str | None = None) -> str:
     copy is a merge of it with the target's own edits). Raises
     ``subprocess.CalledProcessError`` when git refuses.
     """
-    blob = subprocess.run(
-        ["git", "hash-object", "-w", "--stdin"],
-        cwd=str(repo),
-        check=True,
-        capture_output=True,
-        input=data,
-    ).stdout.decode().strip()
+    blob = run_git(repo, "hash-object", "-w", "--stdin", input=data).stdout.decode().strip()
     if pin_ref is not None:
-        subprocess.run(
-            ["git", "update-ref", pin_ref, blob], cwd=str(repo), check=True, capture_output=True
-        )
+        run_git(repo, "update-ref", pin_ref, blob)
     return blob
 
 
 def blob_id_of(repo: Path, data: bytes) -> str:
     """The blob id git would give *data*; nothing is written to the object database."""
-    return subprocess.run(
-        ["git", "hash-object", "--stdin"],
-        cwd=str(repo),
-        check=True,
-        capture_output=True,
-        input=data,
-    ).stdout.decode().strip()
+    return run_git(repo, "hash-object", "--stdin", input=data).stdout.decode().strip()
 
 
 def git_dir(repo: Path) -> Path:
@@ -824,17 +737,29 @@ def _is_identity_error(exc: subprocess.CalledProcessError) -> bool:
 def _failure_reason(exc: subprocess.CalledProcessError) -> str:
     stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
     detail = (stderr or "").strip()
-    # The argv is ``git -c core.hooksPath=<devnull> <verb> <args...>``; the hooks
-    # override is plumbing, so the command shown is ``git <verb> <args...>``.
-    command = " ".join(["git", *map(str, exc.cmd[3:])]) if len(exc.cmd) > 3 else "git"
+    if isinstance(exc, GitCommandError):
+        command = exc.command
+    else:
+        # A hand-built error whose argv is ``git -c core.hooksPath=<devnull> <verb> <args...>``;
+        # the hooks override is plumbing, so the command shown is ``git <verb> <args...>``.
+        command = " ".join(["git", *map(str, exc.cmd[3:])]) if len(exc.cmd) > 3 else "git"
+    if isinstance(exc, GitTimeoutError):
+        return f"{command} timed out after {exc.timeout:g} seconds"
     return f"{command} failed" + (f": {detail}" if detail else "")
 
 
-def _git_runner(repo: Path) -> Callable[..., None]:
-    git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+def _exit_error(
+    result: subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str], *asked: str
+) -> GitCommandError:
+    """The error for a git exit code that is neither of the two answers a caller reads."""
+    return GitCommandError(
+        result.returncode, ["git", *asked], result.stdout, result.stderr, argv=list(result.args)
+    )
 
+
+def _git_runner(repo: Path) -> Callable[..., None]:
     def run(*argv: str) -> None:
-        subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+        run_git(repo, *argv)
 
     return run
 
@@ -848,20 +773,10 @@ def _stage_except(repo: Path, held: Collection[str]) -> None:
     held_set = set(held)
     specs = [e[3:] for e in _git_z(repo, *_STATUS_ARGV) if e[3:] not in held_set]
     if specs:
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                f"core.hooksPath={os.devnull}",
-                "add",
-                "-A",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            cwd=str(repo),
-            check=True,
-            capture_output=True,
-            input=("\0".join(f":(literal){p}" for p in specs) + "\0").encode(),
+        run_git(
+            repo,
+            "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
+            input="\0".join(f":(literal){p}" for p in specs) + "\0",
         )
 
 
@@ -1217,10 +1132,9 @@ class GitSync:
         either parent there): a held path must never leave the machine.
         """
         branch = self._branch_name()
-        tip = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
-            cwd=str(self._repo),
-            capture_output=True,
+        tip = run_git(
+            self._repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}",
+            check=False,
         )
         if tip.returncode != 0:  # a branch with no commit has nothing to push or to scan
             return PushResult(
@@ -1342,9 +1256,7 @@ class GitBackend(FilesBackend):
             )
         if initialize and history == "git" and not _has_repository(os.fspath(root)):
             if seed_message is None:
-                subprocess.run(
-                    ["git", "init", "-q"], cwd=os.fspath(root), check=True, capture_output=True
-                )
+                run_git(root, "init", "-q")
                 result = InitResult(created=True)
             else:
                 result = _create_repository(Path(root), seed_message, allow_empty=True)

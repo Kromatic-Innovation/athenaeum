@@ -76,11 +76,13 @@ from athenaeum.config import (
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
+    resolve_storage_git_hooks_and_signing,
     resolve_storage_history,
     resolve_storage_mapping,
     resolve_storage_routes,
 )
 from athenaeum.storage import load_config
+from athenaeum.storage.backends.gitexec import set_hooks_and_signing as set_git_hooks_and_signing
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 
 # One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
@@ -1922,6 +1924,8 @@ def open_store(
     ``tests/test_open_store_sole_constructor.py`` fails the build if any other
     production module constructs a ``FilesystemStore`` directly.
     """
+    # athenaeum#3507: the git runner's hooks-and-signing switch comes from this config.
+    set_git_hooks_and_signing(resolve_storage_git_hooks_and_signing(config))
     roots: dict[str, Path] = {
         name: adapter.resolve_root(knowledge_root)
         for name, adapter in available_adapters(config).items()
