@@ -4,8 +4,8 @@
 Inside ``src/athenaeum/storage/`` the only code that may decide "is this path inside that root"
 is :mod:`athenaeum.storage.paths`, which compares ``(st_dev, st_ino)`` of opened ancestors. A
 string produced by ``os.path.realpath``, ``Path.resolve`` or ``os.path.normpath`` and then compared
-is the bug class of athenaeum#3505 (case aliases; a symlink and ``..`` ordered differently by the check and
-the writer).
+is the bug class of athenaeum#3505 (case aliases; a symlink and ``..`` ordered differently by the
+check and the writer).
 
 Every remaining use is named below with the function that holds it and *why* it is allowed:
 
@@ -38,11 +38,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, str]] = {
     ),
     ("local.py", "probe"): (KEY, "reports the resolved path of a probed path; no verdict"),
     ("screen.py", "ledger_filename"): (KEY, "hash input naming a ledger file"),
-    ("backends/git.py", "set_raw_hold"): (KEY, "key of the raw-hold registry"),
-    ("backends/git.py", "_held_raw_paths"): (KEY, "lookup in the raw-hold registry"),
-    ("backends/git.py", "held_raw_paths_for_commit"): (KEY, "lookup in the raw-hold registry"),
-    ("backends/git.py", "open"): (KEY, "lookup in the raw-hold registry"),
-    ("facade.py", "open_store"): (KEY, "lookup in the raw-hold registry"),
+    ("backends/git.py", "set_raw_hold"): (
+        KEY,
+        "the key a hold is stored under; every lookup is by identity (_raw_hold_for)",
+    ),
     ("lease.py", "_git_dir_of"): (
         KEY,
         "the git directory a .git file names, handed to a backend root",

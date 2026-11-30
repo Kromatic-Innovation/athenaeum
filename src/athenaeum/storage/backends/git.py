@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
+from athenaeum.storage import paths
 from athenaeum.storage.backend import (
     BackendError,
     BackendKeyError,
@@ -102,8 +103,37 @@ RawHold = Callable[[Path, "list[str]"], "list[str]"]
 _RAW_HOLDS: dict[Path, RawHold] = {}
 
 
+def _same_place(one: Path, other: Path) -> bool:
+    """Whether two paths name one directory, by identity (never by comparing their text)."""
+    try:
+        return paths.is_within_path(one, other) and paths.is_within_path(other, one)
+    except (OSError, paths.PathRefused):
+        return False  # a path the kernel cannot reach is not a repository git can commit in
+
+
+def _raw_hold_for(repo: Path | str) -> RawHold | None:
+    """The hold registered for the directory *repo* names, under any spelling of it.
+
+    A hold is registered for a place, not for a string: a case alias or a
+    symlinked spelling of the knowledge root is the same repository to git, so
+    it is the same hold here.
+    """
+    for root, hold in list(_RAW_HOLDS.items()):
+        if _same_place(Path(repo), root):
+            return hold
+    return None
+
+
+def has_raw_hold(knowledge_root: Path | str) -> bool:
+    """Whether a raw-hold is registered for the directory *knowledge_root* names."""
+    return _raw_hold_for(knowledge_root) is not None
+
+
 def set_raw_hold(knowledge_root: Path, hold: RawHold | None) -> None:
     """Register (or with ``None`` clear) the raw-hold for *knowledge_root*."""
+    for root in list(_RAW_HOLDS):
+        if _same_place(Path(knowledge_root), root):
+            del _RAW_HOLDS[root]  # one hold per place, whatever spelling registered it
     key = Path(knowledge_root).resolve()
     if hold is None:
         _RAW_HOLDS.pop(key, None)
@@ -121,7 +151,7 @@ def _git_z(repo: Path, *args: str) -> list[str]:
 
 def _held_raw_paths(repo: Path) -> list[str]:
     """Repository-relative paths the registered hold keeps out of a commit (it scopes them)."""
-    hold = _RAW_HOLDS.get(Path(repo).resolve())
+    hold = _raw_hold_for(repo)
     if hold is None:
         return []
     changed = [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)]
@@ -179,7 +209,7 @@ def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]
     For a scoped commit that names its own paths (the retirement snapshot).
     ``[]`` when no hold is registered for *repo*.
     """
-    hold = _RAW_HOLDS.get(Path(repo).resolve())
+    hold = _raw_hold_for(repo)
     if hold is None:
         return []
     return hold(repo, [p for p in rel_paths])
@@ -1257,7 +1287,7 @@ class GitBackend(FilesBackend):
             # Before any git runs, the seed commit included. ``None`` records nothing:
             # a backend opened without a setting never changes another one's.
             set_repo_hooks_and_signing(root, hooks_and_signing)
-        if seed_message is not None and Path(root).resolve() in _RAW_HOLDS:
+        if seed_message is not None and has_raw_hold(root):
             raise ValueError(
                 "seed_message is refused while a raw hold is registered for this root: "
                 "it would commit held files; open without it and call history.seed()"

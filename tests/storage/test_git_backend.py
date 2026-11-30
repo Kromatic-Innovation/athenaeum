@@ -26,6 +26,7 @@ from athenaeum.storage.backends.git import (
     WorkingTreeNotCleanError,
 )
 from athenaeum.storage.conformance import BackendConformanceTests, RequiredOnly
+from tests.env_contract import require
 from tests.storage.test_backend_conformance import FILES_VOCAB
 
 ADA = Key("pages", "people/ada.md")
@@ -905,3 +906,55 @@ def test_a_failed_restore_leaves_the_held_bytes_in_the_git_directory(
         backend.history.restore(first, exclude={HELD_REL})
     copies = list((repo / ".git" / "athenaeum" / "restore-stash").rglob("held.txt"))
     assert [c.read_bytes() for c in copies] == [b"only copy"]
+
+
+# -- the raw hold is registered for a place, not for a spelling (athenaeum#3505) ----------
+
+
+def _hold_only_held(_repo: Path, changed: list[str]) -> list[str]:
+    return [p for p in changed if p == HELD_REL]
+
+
+@pytest.mark.parametrize("alias_kind", ["symlink", "case"])
+def test_a_raw_hold_applies_to_every_spelling_of_its_repository(
+    repo: Path, tmp_path: Path, alias_kind: str
+) -> None:
+    """A registry looked up by the path's text missed a case-aliased repository path, and a
+    snapshot taken through it committed the held raw files."""
+    from athenaeum.storage.backends import git as git_module
+
+    if alias_kind == "case":
+        require("case_folding_volume")
+        alias = repo.with_name(repo.name.upper())
+    else:
+        alias = tmp_path / "alias"
+        alias.symlink_to(repo, target_is_directory=True)
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+        assert git_module.has_raw_hold(alias)
+        backend = GitBackend.open(alias)
+        backend.put(ADA, b"v1")
+        backend.put(HELD, b"screened, uncommitted")
+        backend.history.snapshot("one")  # type: ignore[union-attr]
+        assert "wiki/people/ada.md" in git(repo, "ls-files")
+        assert HELD_REL not in git(repo, "ls-files")
+        assert git_module.held_raw_paths_for_commit(alias, [HELD_REL, "raw/other"]) == [HELD_REL]
+        with pytest.raises(ValueError, match="raw hold"):
+            GitBackend.open(alias, initialize=True, seed_message="seed")
+        git_module.set_raw_hold(alias, None)  # cleared through the alias too
+        assert not git_module.has_raw_hold(repo)
+    finally:
+        git_module.set_raw_hold(repo, None)
+
+
+def test_a_raw_hold_does_not_apply_to_another_repository(repo: Path, tmp_path: Path) -> None:
+    from athenaeum.storage.backends import git as git_module
+
+    other = init_repo(tmp_path / "kb2")
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+        assert not git_module.has_raw_hold(other)
+        assert not git_module.has_raw_hold(tmp_path / "missing")
+        assert git_module.held_raw_paths_for_commit(other, [HELD_REL]) == []
+    finally:
+        git_module.set_raw_hold(repo, None)

@@ -75,7 +75,7 @@ from athenaeum.storage.backends.files import (
     FilesBackend,
     NamespaceLayout,
 )
-from athenaeum.storage.backends.git import _RAW_HOLDS, GitBackend, set_raw_hold
+from athenaeum.storage.backends.git import GitBackend, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
@@ -473,7 +473,7 @@ def open_store(
             classifier=classifier,
             caller_audience=caller_audience,
         )
-        if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
+        if store._screening.active and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
