@@ -1676,11 +1676,6 @@ class Repository:
             raise HistoryMismatchError(f"{self.root} has no branch checked out and none was named")
         return branch
 
-    def _lines(self, *args: str) -> list[str]:
-        """Output lines of a git command that prints paths, with no path quoting."""
-        out = run_git(self.root, "-c", "core.quotePath=false", *args, text=True).stdout
-        return out.splitlines()
-
     # -- read -----------------------------------------------------------------------
 
     def head(self) -> str | None:
@@ -1814,25 +1809,37 @@ class Repository:
     def first_commit(self, path: str | os.PathLike[str]) -> str | None:
         """The earliest commit that added *path*, or ``None`` when none did."""
         self._ask("history.read")
-        lines = self._lines("log", "--diff-filter=A", "--format=%H", "--", self._rel(path))
-        revs = [line.strip() for line in lines if line.strip()]
+        out = run_git(
+            self.root, "log", "--diff-filter=A", "--format=%H", "--", self._rel(path), text=True
+        ).stdout
+        revs = out.split()
         return revs[-1] if revs else None
 
     def log(self, path: str | os.PathLike[str], *, follow: bool = True) -> list[tuple[str, str]]:
         """``(revision, the path's name at that revision)`` for each commit that changed
         *path*, newest first. With *follow* the history continues across renames."""
         self._ask("history.read")
-        lines = self._lines(
-            "log", *(["--follow"] if follow else []), "--format=@@%H", "--name-status",
-            "--", self._rel(path),
+        # NUL-separated, so a name is never quoted: ``@@<rev>``, then ``<status>``
+        # followed by one path (two for a rename or copy: the old name, then the new).
+        tokens = iter(
+            _git_z(
+                self.root,
+                "log", *(["--follow"] if follow else []), "--format=@@%H", "--name-status",
+                "-z", "--", self._rel(path),
+            )
         )
         found: list[tuple[str, str]] = []
         rev: str | None = None
-        for line in lines:
-            if line.startswith("@@"):
-                rev = line[2:].strip()
-            elif rev is not None and "\t" in line:
-                found.append((rev, line.rsplit("\t", 1)[1]))
+        for token in tokens:
+            if token.startswith("@@"):
+                rev = token[2:].strip()
+                continue
+            status = token.strip()
+            name = next(tokens, "")
+            if status[:1] in ("R", "C"):
+                name = next(tokens, "")
+            if rev is not None and name:
+                found.append((rev, name))
                 rev = None
         return found
 
@@ -1845,11 +1852,12 @@ class Repository:
         self._ask("history.read")
         if not pattern:
             raise ValueError("an empty pattern would match every path")
-        lines = self._lines(
+        names = _git_z(
+            self.root,
             "log", *(["--all"] if all_refs else []), "--diff-filter=A", "--name-only",
-            "--format=", "--", pattern,
+            "--format=", "-z", "--", pattern,
         )
-        return sorted({line for line in lines if line.strip()})
+        return sorted({name.lstrip("\n") for name in names} - {""})
 
     def deletion_messages(self, path: str | os.PathLike[str], rev_a: str, rev_b: str) -> list[str]:
         """Full messages of the commits in ``rev_a..rev_b`` that delete *path*."""

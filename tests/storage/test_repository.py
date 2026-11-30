@@ -211,6 +211,15 @@ def test_log_follows_a_rename(repo: Repository, root: Path) -> None:
         (edited, "wiki/lovelace.md"),
         (renamed, "wiki/lovelace.md"),
     ]
+    odd = "wiki/a b\t\u00e9 \"q\".md"  # a name git would quote in line output
+    git(root, "mv", "wiki/lovelace.md", odd)
+    moved = commit_all(root, "odd name")
+    assert repo.log(odd)[:2] == [(moved, odd), (edited, "wiki/lovelace.md")]
+    assert repo.tracked_paths("wiki") == [odd]
+    fresh = "wiki/new\tname.md"
+    write(root / fresh, "new\n")
+    commit_all(root, "a new odd name")
+    assert repo.added_paths("wiki/new*.md") == [fresh]
 
 
 def test_added_paths_searches_all_refs(repo: Repository, root: Path) -> None:
