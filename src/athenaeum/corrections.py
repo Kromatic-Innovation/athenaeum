@@ -3724,28 +3724,24 @@ def retry_parked_corrections(
 # ---------------------------------------------------------------------------
 
 
-def _adopt_held_batch(knowledge_root: Path, rel: str) -> bool:
-    """Adopt (screen) the raw batch *rel* through the storage facade when it is unadopted,
-    so the raw hold lets it into the provenance snapshot; ``True`` when nothing is held or
-    the batch is now adopted, ``False`` when screening refused or left it held (the hold
-    is never bypassed)."""
-    if not rel.startswith("raw/") or not has_raw_hold(knowledge_root):
+def _adopt_held_batch(knowledge_root: Path, rel: str, config: dict[str, Any] | None) -> bool:
+    """Adopt (screen) the raw batch *rel* through the storage facade when the raw hold
+    keeps it out of history; ``True`` when nothing is held or the batch is now adopted,
+    ``False`` when screening refused or left it held. The hold is never bypassed, and a
+    batch that cannot be screened without being processed stays held (it is never marked
+    processed here). The hold is read from the run's *config*, not from disk."""
+    from athenaeum import raw_screening
+
+    if not rel.startswith("raw/") or not (
+        raw_screening.hold_active(config) or has_raw_hold(knowledge_root)
+    ):
         return True
     name = rel[len("raw/") :]
     try:
-        raw = facade_for(knowledge_root).raw
+        raw = facade_for(knowledge_root, config).raw
         if name not in raw.unadopted():
             return True
-        report = raw.adopt(name)
-        if name in report.needs_processing:
-            # It cannot be screened without being processed, and retirement runs only
-            # once every record in it has been processed: record that, as the librarian
-            # does for a raw file it has consumed.
-            from athenaeum import raw_screening
-
-            raw_screening.mark_processed(
-                knowledge_root, load_config(knowledge_root), knowledge_root / rel
-            )
+        raw.adopt(name)
         return name not in raw.unadopted()
     except (OSError, local.LocalRefusal, BackendKeyError, PermissionError) as exc:
         log.warning("corrections: adopting held batch %s failed (%s)", rel, type(exc).__name__)
@@ -3757,6 +3753,7 @@ def retire_batch(
     batch_path: Path,
     *,
     store: Store | None = None,
+    config: dict[str, Any] | None = None,
 ) -> bool:
     """§5.4: once every record in a batch is terminal, retire it — a
     ``git rm`` after a provenance-snapshot commit, recoverable from git
@@ -3780,7 +3777,10 @@ def retire_batch(
     """
     if not _exists(batch_path):
         return True
-    store = store if store is not None else open_store(load_config(knowledge_root), knowledge_root)
+    if store is None:
+        store = open_store(
+            config if config is not None else load_config(knowledge_root), knowledge_root
+        )
     if store.capabilities.declares_no_history:
         note_no_restore_point(log, knowledge_root, "corrections")
         try:
@@ -3804,7 +3804,7 @@ def retire_batch(
     except ValueError:
         rel = str(batch_path)
     repo = repository(knowledge_root)
-    if repo is not None and not _adopt_held_batch(knowledge_root, rel):
+    if repo is not None and not _adopt_held_batch(knowledge_root, rel, config):
         log.warning(
             "corrections: batch %s is held by the raw screen and could not be adopted — "
             "leaving it in place (not retired)",
@@ -4534,7 +4534,7 @@ def run_correction_phase(
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
-            retire_batch(knowledge_root, path)
+            retire_batch(knowledge_root, path, config=config)
         else:
             summary["batches_carried_over"] += 1
 

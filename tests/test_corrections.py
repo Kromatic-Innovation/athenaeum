@@ -2565,28 +2565,34 @@ class TestRetirement:
 
 
 class TestRetireHeldBatch:
-    """A batch the raw hold keeps out of history is adopted before it is retired;
-    if adoption does not release it the batch stays and is reported (the hold is
-    never bypassed)."""
+    """A batch the raw hold keeps out of history is adopted (screened) before it is
+    retired. One that screening cannot clear stays in place and is reported: the hold
+    is never bypassed and nothing about it is committed."""
 
-    def _held_batch(self, tmp: Path) -> Path:
+    _FIELD_ROUTE = {
+        "storage": {
+            "routes": [
+                {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
+            ]
+        }
+    }
+    # A whole page type is routed (mapping to a location outside the index), so a
+    # frontmatter-less batch cannot be screened without being processed.
+    _WHOLE_TYPE = {
+        "storage": {
+            "mapping": {"pii": "excluded"},
+            "routes": [
+                {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
+            ],
+        }
+    }
+
+    def _batch(self, tmp: Path, config: dict) -> Path:
         from athenaeum import raw_screening
 
         root = tmp / "knowledge"
         root.mkdir()
         _git_init(root)
-        config = {
-            "storage": {
-                "mapping": {"pii": "excluded"},
-                "routes": [
-                    {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
-                ],
-            }
-        }
-        (root / "athenaeum.yaml").write_text(
-            "storage:\n  mapping:\n    pii: excluded\n  routes:\n"
-            "    - page_type: person\n      fields: [emails, bounced]\n      to: [excluded]\n"
-        )
         batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
         batch.parent.mkdir(parents=True)
         batch.write_text(json.dumps({"record": "correction"}) + "\n")
@@ -2595,13 +2601,33 @@ class TestRetireHeldBatch:
         assert hold(root, [f"raw/delivery-monitor/{batch.name}"])
         return batch
 
-    def test_clean_held_batch_is_adopted_snapshotted_and_removed(self, tmp_path: Path) -> None:
-        batch = self._held_batch(tmp_path)
+    @staticmethod
+    def _history(root: Path) -> str:
+        return subprocess.run(
+            ["git", "log", "--oneline"], cwd=str(root), capture_output=True, text=True
+        ).stdout
+
+    def test_screenable_held_batch_is_adopted_snapshotted_and_removed(
+        self, tmp_path: Path
+    ) -> None:
+        batch = self._batch(tmp_path, self._FIELD_ROUTE)
         root = batch.parents[2]
-        assert retire_batch(root, batch) is True
+        assert retire_batch(root, batch, config=self._FIELD_ROUTE) is True
         assert not batch.exists()
-        log = _git(root, "log", "--oneline").stdout
+        log = self._history(root)
         assert "provenance snapshot" in log and "retired" in log
+
+    def test_batch_that_needs_processing_stays_and_is_reported(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        with caplog.at_level("WARNING"):
+            assert retire_batch(root, batch, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        assert "held by the raw screen" in caplog.text
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
 
     def test_batch_that_fails_screening_stays_and_is_reported(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -2609,17 +2635,30 @@ class TestRetireHeldBatch:
         from athenaeum.storage.facade import RawSpace
         from athenaeum.storage.screen import AdoptionReport
 
-        batch = self._held_batch(tmp_path)
+        batch = self._batch(tmp_path, self._FIELD_ROUTE)
+        root = batch.parents[2]
         monkeypatch.setattr(
             RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
         )
         with caplog.at_level("WARNING"):
-            assert retire_batch(batch.parents[2], batch) is False
+            assert retire_batch(root, batch, config=self._FIELD_ROUTE) is False
         assert batch.exists()
         assert "held by the raw screen" in caplog.text
-        history = subprocess.run(
-            ["git", "log", "--oneline"], cwd=str(batch.parents[2]), capture_output=True, text=True
-        ).stdout
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
+
+    def test_hold_comes_from_the_run_config_not_the_on_disk_one(self, tmp_path: Path) -> None:
+        """The run's config activates the hold; athenaeum.yaml on disk has no rule. An
+        injected store must still not let the batch into history."""
+        from athenaeum.storage import open_store
+
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        (root / "athenaeum.yaml").write_text("librarian: {}\n")
+        injected = open_store({}, root)
+        assert retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        history = self._history(root)
         assert "retired" not in history and "provenance" not in history
 
 
@@ -2884,6 +2923,7 @@ class TestEmailKeyedApply:
                 ],
             },
             "librarian": {
+                "hold_unscreened_raw": False,  # these tests are about retirement, not the raw hold
                 "corrections": {
                     "fields": {
                         "gmail_last_message_date": {
@@ -3064,6 +3104,7 @@ class TestParkedEmailNoMatchCorrections:
                 ],
             },
             "librarian": {
+                "hold_unscreened_raw": False,  # these tests are about retirement, not the raw hold
                 "corrections": {
                     "fields": {
                         "gmail_last_message_date": {
