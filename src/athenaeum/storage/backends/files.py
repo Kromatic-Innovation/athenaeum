@@ -124,7 +124,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 try:  # pragma: no cover - non-POSIX
     import fcntl
@@ -874,26 +874,19 @@ class FilesBackend:
         (``_index.md``) from a directory, so a directory could be made where init later
         writes that file. Refused when the name is a reserved file name under ``wiki/`` or
         the root, or when any other namespace's mount accepts the name as a file at this
-        very path.
+        very path, decided by the path (:meth:`key_for`, the classifier files use, prefixes
+        included) and not by the requested name.
         """
         if mount.directory in ("wiki", "") and relative in self._RESERVED_FILES:
             raise BackendKeyError(f"{key} is a reserved file name, not a directory")
-        for namespace, layout in self._layout.items():
-            if namespace == key.namespace:
-                continue
-            for other in layout.all_mounts:
-                if other.directory in self._redirects or not key.name.startswith(other.strip):
-                    continue
-                if not other.accepts(key.name):
-                    continue
-                other_path = os.path.join(
-                    self._mount_dir(other), *key.name[len(other.strip) :].split("/")
-                )
-                if other_path == path:
-                    raise BackendKeyError(
-                        f"{key} would be a directory where namespace {namespace!r} "
-                        "keeps a file"
-                    )
+        rel = os.path.relpath(path, self._root)
+        if rel.startswith(".."):
+            return  # a redirected mount: not a path under the root
+        owner = self.key_for(PurePosixPath(*Path(rel).parts))
+        if owner is not None and owner.namespace != key.namespace:
+            raise BackendKeyError(
+                f"{key} would be a directory where namespace {owner.namespace!r} keeps a file"
+            )
 
     def _dir_path(self, target: Key | str, *, removing: bool) -> str:
         """The directory *target* names: a key, or a namespace (``str``) for its own directory.

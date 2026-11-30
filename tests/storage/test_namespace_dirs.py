@@ -455,3 +455,34 @@ def test_a_failing_git_init_is_history_unavailable_naming_the_command(
     with pytest.raises(HistoryUnavailable, match="git init -q failed: .*simulated init failure"):
         GitBackend.open(kb, initialize=True)
     assert not (kb / ".git").exists()
+
+
+# -- decided by the path: a file path another namespace owns is never a directory -----------------
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("queue", "_foo.yaml"),
+        ("ledgers", "_foo.yml"),
+        ("state", "_foo.yaml"),
+        ("config", "wiki/_foo.md"),
+        ("config", "wiki/_x.json"),
+        ("config", "wiki/_x.jsonl"),
+        ("queue", "_x.json"),
+        ("ledgers", "_x.md"),
+        ("state", "registry.json"),
+        ("config", "athenaeum.yaml"),
+        ("state", "compiled-exempt.json"),
+        ("config", "writer-registry.yaml"),
+    ],
+)
+def test_a_path_another_namespace_keeps_a_file_at_is_never_a_directory(
+    backend: Any, namespace: str, name: str
+) -> None:
+    before = _entries(backend)
+    with pytest.raises(BackendKeyError):
+        backend.ensure_dir(Key(namespace, name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key(namespace, name))
+    assert _entries(backend) == before
