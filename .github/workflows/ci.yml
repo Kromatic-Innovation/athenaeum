@@ -225,8 +225,9 @@ jobs:
   # Combines the shards: proves every collected test ran in exactly one shard,
   # then merges their coverage data and enforces the 75% floor that the
   # single-runner job used to enforce itself. Runs only when every shard
-  # passed (explicit `needs.test.result == 'success'`, because `success()` is
-  # also true for a skipped need). `CI Required` treats this job's skip as
+  # passed (explicit `needs.test.result == 'success'`; with no status function
+  # GitHub prepends `success()`, which is FALSE when any needed job was
+  # skipped, so the explicit check is what states the intent). `CI Required` treats this job's skip as
   # green only when `test` itself was skipped by the dedup.
   coverage:
     name: Coverage (combined shards)
@@ -623,10 +624,10 @@ jobs:
           files=""
           case "$EVENT" in
             pull_request)
-              files=$(git diff --name-only "origin/${BASE_REF}...HEAD") || files="__diff_failed__"
+              files=$(git diff --name-only --no-renames "origin/${BASE_REF}...HEAD") || files="__diff_failed__"
               ;;
             push)
-              files=$(git diff --name-only "$PUSH_BEFORE" HEAD) || files="__diff_failed__"
+              files=$(git diff --name-only --no-renames "$PUSH_BEFORE" HEAD) || files="__diff_failed__"
               ;;
             *)
               files="__always__"
@@ -641,7 +642,7 @@ jobs:
           run=false
           while IFS= read -r f; do
             case "$f" in
-              src/athenaeum/storage/*|tests/storage/*|tests/env_contract.py|tests/conftest.py|pyproject.toml|requirements-ci.txt|.github/workflows/ci.yml)
+              src/athenaeum/storage/*|tests/storage/*|tests/env_contract.py|tests/conftest.py|tests/fixtures/*|tests/store_fakes.py|tests/test_vault_read_grant.py|src/athenaeum/config.py|src/athenaeum/clock.py|src/athenaeum/request_context.py|src/athenaeum/init.py|pyproject.toml|requirements-ci.txt|.github/workflows/ci.yml)
                 run=true
                 break
                 ;;
@@ -805,15 +806,19 @@ jobs:
   # just tested, so the next commit carrying an identical tree (a squash
   # merge, a rebase, a develop push whose tree a PR already tested) can reuse
   # this evidence instead of paying for it again. The condition is spelled out
-  # rather than `if: success()`, because `success()` is also true when a
-  # needed job was SKIPPED — exactly the dedup-hit case, where there is
-  # nothing new to attest. Deliberately NOT in `ci-required`'s `needs` (that
+  # rather than a bare `success()`, which is true only when EVERY needed job
+  # succeeded: a skipped need makes it false. That is the dedup-hit case, where
+  # there is nothing new to attest, but it is also the non-storage PR, where
+  # the macOS need is legitimately skipped (athenaeum#3513). So the condition
+  # opens with `!cancelled()` to stop GitHub prepending an implicit
+  # `success()`, and states every need's acceptable result itself. Deliberately NOT in `ci-required`'s `needs` (that
   # job is otherwise byte-unchanged by this): publishing is an optimisation, a
   # failure here must cost a future CI saving, never a merge.
   publish_attestation:
     name: Publish CI attestation
     needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-paths-changes, storage-paths-macos]
     if: >-
+      !cancelled() &&
       needs.check_duplicate.result == 'success' &&
       needs.test.result == 'success' &&
       needs.coverage.result == 'success' &&
@@ -904,10 +909,10 @@ jobs:
           # only when `storage-paths-changes` positively said the change does
           # not touch storage ("false"), or when the whole run was deduped
           # (`check_duplicate` skip, which also skips storage-paths-changes).
-          # If the suite was needed ("true"), only `success` passes; a
-          # skipped or missing result there fails closed.
+          # Anything but a clean "false" counts as needed (an empty or garbled
+          # output fails closed), and then only `success` passes.
           if [ "$STORAGE_PATHS_CHANGES_RESULT" = "success" ]; then
-            if [ "$STORAGE_PATHS_NEEDED" = "true" ] && [ "$STORAGE_PATHS_MACOS_RESULT" != "success" ]; then
+            if [ "$STORAGE_PATHS_NEEDED" != "false" ] && [ "$STORAGE_PATHS_MACOS_RESULT" != "success" ]; then
               echo "::error::macOS storage suite was needed but its result is '$STORAGE_PATHS_MACOS_RESULT' — failing the aggregate gate."
               exit 1
             fi
