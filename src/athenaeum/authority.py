@@ -336,6 +336,11 @@ def _parse_never_ingest_classes(raw_classes: Any) -> tuple[str, ...]:
     return tuple(classes)
 
 
+def _decode(raw: bytes) -> str:
+    """What ``Path.read_text(encoding="utf-8")`` returned: text-mode newline translation."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def load_authority_manifest(path: Path) -> AuthorityManifest:
     """Load + validate the manifest at *path*.
 
@@ -349,7 +354,7 @@ def load_authority_manifest(path: Path) -> AuthorityManifest:
     if not _local_storage.probe(path).is_file:
         return AuthorityManifest(version=SUPPORTED_MANIFEST_VERSION, sources=())
     try:
-        text = _local_storage.export(path).read().decode("utf-8")
+        text = _decode(_local_storage.export(path).read())
     except (OSError, _local_storage.LocalRefusal) as exc:
         raise AuthorityManifestError(
             f"authority manifest: could not read {path} ({exc})"
@@ -484,7 +489,7 @@ def find_duplicates_in_wiki(
             raw = view.pages.read(name)
             if raw is None:
                 continue
-            text = raw.decode("utf-8")
+            text = _decode(raw)
         except (
             OSError,
             UnicodeDecodeError,
@@ -587,7 +592,7 @@ def convert_page_to_pointer_stub(
     raw = storage.read_file(page_path)
     if raw is None:
         raise FileNotFoundError(f"no such page: {page_path}")
-    text = raw.decode("utf-8")
+    text = _decode(raw)
     return convert_to_pointer_stub(text, source, title=title)
 
 

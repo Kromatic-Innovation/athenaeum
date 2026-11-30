@@ -93,11 +93,22 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
+from athenaeum.storage import read_file as _read_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
+
+
+def _read_page_text(path: Path) -> str:
+    """The text of the page at *path*, as ``Path.read_text`` returned it."""
+    raw = _read_file(path)
+    if raw is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
 
 #: ``--as`` prefixes that take an argument, and the verdict each selects.
 #: Design §7.1's outcome table, minus the three verdicts no human answers
@@ -169,7 +180,7 @@ def _resolve_roots(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | Non
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
     contacts_root = (
-        args.contacts_root.expanduser().resolve()
+        _local_storage.probe(args.contacts_root.expanduser()).resolved
         if getattr(args, "contacts_root", None)
         else contacts_surface_root(knowledge_root, config)
     )
@@ -352,9 +363,7 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
         # canonical, and ``_cmd_place`` has already refused a uid with no
         # page at all, so the empty fallback is unreachable.
         fold_target = resolve_target_page(owner_name, wiki_root) or owner_page
-        draft_merged_body = (
-            fold_target.read_text(encoding="utf-8") if fold_target is not None else ""
-        )
+        draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
         return write_pending_merge(
             wiki_root / "_pending_merges.md",
             merge_target_name=owner_name,
@@ -406,7 +415,9 @@ def _cmd_place(args: argparse.Namespace) -> int:
         )
         return 1
 
-    index = load_entity_index(wiki_root) if wiki_root.is_dir() else None
+    index = (
+        load_entity_index(wiki_root) if _local_storage.probe(wiki_root).is_dir else None
+    )
     owner_name: str | None = None
     if owner_uid is not None:
         owner_page = index.get_by_uid(owner_uid) if index is not None else None

@@ -363,7 +363,7 @@ def build_bounded_source_view(path: str) -> BoundedSourceView:
         raw = storage.read_file(p)
         if raw is None:
             raise FileNotFoundError(path)
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return BoundedSourceView(
             path=path, title=p.stem, frontmatter={}, body_excerpt=""
@@ -1270,7 +1270,7 @@ def _read_full_body(path: str) -> str:
         raw = storage.read_file(Path(path))
         if raw is None:
             return ""
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return ""
     _meta, body = parse_frontmatter(text)
