@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import (
     resolve_merge,
     write_pending_merge,
@@ -1204,3 +1204,343 @@ class TestResolveMergeAttachAsSubpage:
         records = read_merge_provenance(tmp_path, merge_id=merge_id)
         assert len(records) == 1
         assert records[0]["write_kind"] == "attach-as-subpage"
+
+
+# ---------------------------------------------------------------------------
+# Conflict injection (storage wave wb04, athenaeum#3252): every read-modify-write
+# in the merge sidecar code replaces only the version it read, and on a lost race
+# plans again against what the other writer left. Each test makes the first
+# conditional write lose a race by editing the file just before it lands.
+# ---------------------------------------------------------------------------
+
+
+def _race(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mutate, *, nth: int = 1):
+    """Run *mutate* just before the *nth* version-checked write to *target*."""
+    from athenaeum.storage import ANY
+
+    real = module._write_text  # type: ignore[attr-defined]
+    seen = {"n": 0}
+
+    def racing(path: Path, text: str, *, expect=ANY):
+        if Path(path) == target and expect is not ANY:
+            seen["n"] += 1
+            if seen["n"] == nth:
+                mutate()
+        return real(path, text, expect=expect)
+
+    monkeypatch.setattr(module, "_write_text", racing)
+    return seen
+
+
+def _two_sources(wiki: Path, stem: str) -> list[str]:
+    paths = []
+    for suffix in ("a", "b"):
+        path = wiki / f"{stem}-{suffix}.md"
+        _write_source(path, name=f"{stem} {suffix}")
+        paths.append(str(path))
+    return paths
+
+
+def _queue(merges: Path, wiki: Path, stem: str, body: str = "draft") -> None:
+    write_pending_merge(
+        merges,
+        merge_target_name=f"{stem}-merged",
+        sources=_two_sources(wiki, stem),
+        rationale=stem,
+        draft_merged_body=body,
+        confidence=0.9,
+    )
+
+
+def _names(merges: Path) -> set[str]:
+    from athenaeum.pending_merges import parse_pending_merges
+
+    return {pm.merge_target_name for pm in parse_pending_merges(merges)}
+
+
+def test_write_pending_merge_replans_when_the_queue_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha")
+    seen = _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
+
+    _queue(merges, wiki, "beta")
+
+    assert _names(merges) == {"alpha-merged", "zeta-merged", "beta-merged"}
+    assert seen["n"] >= 3  # the lost write, the racer's own, the retry
+
+
+def test_resolve_merge_keeps_a_block_added_during_the_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha")
+    merge_id = pm.parse_pending_merges(merges)[0].id
+    _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
+
+    result = resolve_merge(merges, merge_id, "reject", wiki_root=wiki)
+
+    assert result["ok"] is True, result
+    by_name = {p.merge_target_name: p for p in pm.parse_pending_merges(merges)}
+    assert by_name["alpha-merged"].resolved is True
+    assert by_name["zeta-merged"].resolved is False
+    assert "alpha-merged" in result["resolved_block"]
+
+
+def test_resolve_merge_leaves_a_block_another_writer_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha")
+    merge_id = pm.parse_pending_merges(merges)[0].id
+
+    def other_writer_resolves() -> None:
+        merges.write_text(
+            merges.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1), encoding="utf-8"
+        )
+
+    _race(monkeypatch, pm, merges, other_writer_resolves)
+
+    result = resolve_merge(merges, merge_id, "reject", wiki_root=wiki)
+
+    assert result["ok"] is True, result
+    assert [p.resolved for p in pm.parse_pending_merges(merges)] == [True]
+    assert "**Decision**" not in merges.read_text(encoding="utf-8")
+
+
+def test_ingest_resolved_merges_keeps_a_block_added_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha")
+    resolve_merge(merges, pm.parse_pending_merges(merges)[0].id, "reject", wiki_root=wiki)
+    _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
+
+    assert pm.ingest_resolved_merges(merges) == 1
+
+    assert _names(merges) == {"zeta-merged"}
+    archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
+    assert "alpha-merged" in archive
+
+
+def test_archive_prepend_replans_when_the_archive_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    archive = tmp_path / "_pending_merges_archive.md"
+    archive.write_text("# Archived Merges\n\nFIRST\n", encoding="utf-8")
+
+    def other_writer_archives() -> None:
+        archive.write_text("# Archived Merges\n\nSECOND\n\n---\n\nFIRST\n", encoding="utf-8")
+
+    _race(monkeypatch, pm, archive, other_writer_archives)
+
+    pm._prepend_archived(archive, "THIRD")
+
+    text = archive.read_text(encoding="utf-8")
+    assert text.index("THIRD") < text.index("SECOND") < text.index("FIRST")
+
+
+def test_revalidate_and_withdraw_replan_when_the_queue_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha")
+    _queue(merges, wiki, "beta")
+    (wiki / "beta-a.md").unlink()  # beta now has a missing source: stale
+    _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
+
+    result = pm.revalidate_pending_merges(merges, apply=True)
+
+    assert [r.merge_target_name for r in result.retired] == ["beta-merged"]
+    assert _names(merges) == {"alpha-merged", "zeta-merged"}
+
+    _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "omega"))
+    withdrawn = pm.withdraw_pending_merges_for_retired_pages(
+        merges, [wiki / "alpha-a.md"], reason="retired", apply=True
+    )
+
+    assert [w.merge_target_name for w in withdrawn.withdrawn] == ["alpha-merged"]
+    assert _names(merges) == {"zeta-merged", "omega-merged"}
+
+
+def test_scrub_pending_merges_replans_when_the_queue_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+    import athenaeum.pending_merges_pii as pii
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    merges = wiki / "_pending_merges.md"
+    _queue(merges, wiki, "alpha", body="Reach Jane at jane@example.com today.")
+    _race(
+        monkeypatch,
+        pii,
+        merges,
+        lambda: _queue(merges, wiki, "zeta", body="Also joe@example.com here."),
+    )
+
+    result = pii.scrub_pending_merges(merges, apply=True)
+
+    assert result.applied is True
+    assert len(result.scrubbed) == 2  # the retry scrubbed the racer's block too
+    text = merges.read_text(encoding="utf-8")
+    assert "jane@example.com" not in text and "joe@example.com" not in text
+    assert _names(merges) == {"alpha-merged", "zeta-merged"}
+    assert pm is not None
+
+
+def test_inbound_link_rewrite_replans_when_the_page_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    page = wiki / "linker.md"
+    page.write_text("see [[old-thing]] now\n", encoding="utf-8")
+
+    def other_writer_edits() -> None:
+        page.write_text("see [[old-thing]] now\nand [[old-thing|again]]\n", encoding="utf-8")
+
+    _race(monkeypatch, pm, page, other_writer_edits)
+    details: list[dict[str, str]] = []
+
+    n = pm._rewrite_inbound_wikilinks(
+        wiki, ["old-thing"], "canonical", touched=[], link_details=details
+    )
+
+    assert n == 1
+    assert page.read_text(encoding="utf-8") == "see [[canonical]] now\nand [[canonical|again]]\n"
+    assert [d["to_slug"] for d in details] == ["canonical"]
+
+
+def test_merge_rejection_declaration_replans_when_the_page_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    page = wiki / "left.md"
+    _write_source(page, name="left")
+
+    def other_writer_edits() -> None:
+        page.write_text(page.read_text(encoding="utf-8") + "EDITED\n", encoding="utf-8")
+
+    _race(monkeypatch, pm, page, other_writer_edits)
+
+    assert pm._add_merge_rejection_declaration(page, "right", wiki) is True
+
+    meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert meta["merge_rejected_with"] == ["right"]
+    assert "EDITED" in body
+
+
+def _fold_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, str]:
+    from tests.conftest import init_git_repo
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    target = wiki / "existing-topic.md"
+    target.write_text("---\nname: Existing Topic\ntype: concept\n---\nOLD\n", encoding="utf-8")
+    src_a, src_b = wiki / "variant-a.md", wiki / "variant-b.md"
+    for path, name in ((src_a, "Variant A"), (src_b, "Variant B")):
+        path.write_text(f"---\nname: {name}\ntype: concept\n---\n{name} body\n", encoding="utf-8")
+    init_git_repo(wiki)
+    merges = wiki / "_pending_merges.md"
+    write_pending_merge(
+        merges,
+        merge_target_name="Existing Topic",
+        sources=[str(src_a), str(src_b)],
+        rationale="r",
+        draft_merged_body="MERGED BODY\n",
+        confidence=0.9,
+        write_kind="fold-into-existing",
+    )
+    from athenaeum.pending_merges import parse_pending_merges
+
+    return wiki, target, src_a, merges, parse_pending_merges(merges)[0].id
+
+
+def test_fold_refuses_when_the_target_changed_before_the_body_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki, target, src_a, merges, merge_id = _fold_fixture(tmp_path)
+
+    def other_writer_edits() -> None:
+        target.write_text(target.read_text(encoding="utf-8") + "CONCURRENT\n", encoding="utf-8")
+
+    _race(monkeypatch, pm, target, other_writer_edits)
+
+    result = resolve_merge(merges, merge_id, "approve", wiki_root=wiki)
+
+    assert result["ok"] is False
+    assert result["error_code"] == "fold_target_changed"
+    text = target.read_text(encoding="utf-8")
+    assert "CONCURRENT" in text and "MERGED BODY" not in text
+    assert not is_tombstone(parse_frontmatter(src_a.read_text(encoding="utf-8"))[0])
+    assert pm.parse_pending_merges(merges)[0].resolved is False
+
+
+def test_fold_replans_aliases_and_tombstones_over_concurrent_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.pending_merges as pm
+
+    wiki, target, src_a, merges, merge_id = _fold_fixture(tmp_path)
+
+    def edit(path: Path, marker: str):
+        def mutate() -> None:
+            path.write_text(path.read_text(encoding="utf-8") + marker, encoding="utf-8")
+
+        return mutate
+
+    # The second version-checked write to the target is the alias merge; the first
+    # one to the source is its tombstone.
+    _race(monkeypatch, pm, target, edit(target, "EDIT-TARGET\n"), nth=2)
+    real = pm._write_text
+    _race_src = {"done": False}
+
+    def racing_source(path: Path, text: str, *, expect=pm.ANY):
+        if Path(path) == src_a and expect is not pm.ANY and not _race_src["done"]:
+            _race_src["done"] = True
+            edit(src_a, "EDIT-SOURCE\n")()
+        return real(path, text, expect=expect)
+
+    monkeypatch.setattr(pm, "_write_text", racing_source)
+
+    result = resolve_merge(merges, merge_id, "approve", wiki_root=wiki)
+
+    assert result["ok"] is True, result
+    target_meta, target_body = parse_frontmatter(target.read_text(encoding="utf-8"))
+    assert "EDIT-TARGET" in target_body
+    assert target_meta.get("aliases")
+    source_meta, source_body = parse_frontmatter(src_a.read_text(encoding="utf-8"))
+    assert is_tombstone(source_meta)
+    assert "EDIT-SOURCE" in source_body
