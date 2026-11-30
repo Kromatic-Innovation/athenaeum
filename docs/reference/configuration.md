@@ -6346,6 +6346,24 @@ storage:
     recipe: shared-recipes
 ```
 
+### `resolve_storage_git_hooks_and_signing`
+
+- **YAML path:** `storage.git.hooks_and_signing`
+- **Environment variable:** `ATHENAEUM_GIT_HOOKS_AND_SIGNING`
+- **CLI flag:** —
+- **Default:** `False`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``storage.git.hooks_and_signing``: whether athenaeum's git uses hooks and signing.
+
+``False`` (the default, operator ruling 2026-11-29) means every git command
+the storage seam starts runs with ``core.hooksPath`` pointed at an empty
+directory and ``commit.gpgsign`` / ``tag.gpgsign`` off, so athenaeum's own
+commits never run a hook or wait for a signing key. ``True`` leaves the
+operator's own git configuration in force. The environment variable
+``ATHENAEUM_GIT_HOOKS_AND_SIGNING`` overrides it at run time. Anything but a
+YAML boolean raises `StorageConfigError`. Not seeded in ``_DEFAULTS``
+
 ### `resolve_storage_history`
 
 - **YAML path:** `storage.history`

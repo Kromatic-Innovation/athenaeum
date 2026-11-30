@@ -115,14 +115,14 @@ def test_failure_before_ref_move_leaves_branch_and_tree_untouched(
 ) -> None:
     b, local, remote_tip = diverged
     before = _snapshot(b)
-    real_run = subprocess.run
+    real_run = git_backend.run_git
 
-    def flaky(cmd, *args, **kwargs):
-        if isinstance(cmd, list) and cmd[:2] == ["git", failing_step]:
-            raise subprocess.CalledProcessError(128, cmd, b"", b"injected failure")
-        return real_run(cmd, *args, **kwargs)
+    def flaky(repo, *args, **kwargs):
+        if args[:1] == (failing_step,):
+            raise subprocess.CalledProcessError(128, ["git", *args], b"", b"injected failure")
+        return real_run(repo, *args, **kwargs)
 
-    monkeypatch.setattr(store.subprocess, "run", flaky)
+    monkeypatch.setattr(git_backend, "run_git", flaky)
     with pytest.raises(subprocess.CalledProcessError):
         write_merge_commit(b, "main", remote_tip, _MERGED, "merge")
     monkeypatch.undo()
@@ -279,16 +279,16 @@ def test_existing_commits_preserved_through_merge_and_push(diverged) -> None:
 def test_no_rewriting_git_command_is_ever_run(diverged, monkeypatch) -> None:
     b, _, remote_tip = diverged
     seen: list[list[str]] = []
-    real_run = subprocess.run
+    real_run = git_backend.run_git
 
-    def spy(cmd, *args, **kwargs):
-        if isinstance(cmd, list) and cmd and cmd[0] == "git":
-            seen.append(cmd)
-        return real_run(cmd, *args, **kwargs)
+    def spy(repo, *args, **kwargs):
+        seen.append(["git", *args])
+        return real_run(repo, *args, **kwargs)
 
-    monkeypatch.setattr(store.subprocess, "run", spy)
+    monkeypatch.setattr(git_backend, "run_git", spy)
     write_merge_commit(b, "main", remote_tip, _MERGED, "merge")
     push_branch(b, "main")
+    assert seen, "the spy saw no git command, so the assertions below prove nothing"
     verbs = {c[1] for c in seen}
     assert verbs.isdisjoint({"rebase", "reset", "filter-branch", "replace", "cherry-pick"})
     flat = [arg for c in seen for arg in c]
