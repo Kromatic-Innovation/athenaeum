@@ -33,7 +33,6 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.authority import (
     AuthorityManifestError,
     convert_page_to_pointer_stub,
@@ -41,7 +40,12 @@ from athenaeum.authority import (
     load_authority_manifest,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_authority_manifest_path
-from athenaeum.storage import load_config
+from athenaeum.storage import ConflictError, dir_view, load_config
+from athenaeum.storage import local as _local_storage
+
+#: Attempts the convert write makes (each re-reads and re-converts the page) before
+#: a conflicting writer is reported.
+_CONVERT_ATTEMPTS = 5
 
 
 def _load_manifest_or_exit(knowledge_root: Path):
@@ -81,7 +85,7 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
     manifest = _load_manifest_or_exit(knowledge_root)
     if manifest is None:
         return 1
-    if not wiki_root.is_dir():
+    if not _local_storage.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -127,7 +131,7 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
         return 1
 
     page_path: Path = args.page
-    if not page_path.is_file():
+    if not _local_storage.probe(page_path).is_file:
         print(f"error: page not found: {page_path}", file=sys.stderr)
         return 1
 
@@ -139,14 +143,29 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
         )
         return 1
 
-    new_text = convert_page_to_pointer_stub(page_path, source, title=args.title)
+    files = dir_view(page_path.parent).files
+    for _attempt in range(_CONVERT_ATTEMPTS):
+        # The version is taken before the page is read, so the write below can only
+        # replace the page that was converted; a conflict re-reads and re-converts.
+        current = files.meta(page_path.name)
+        new_text = convert_page_to_pointer_stub(page_path, source, title=args.title)
 
-    if not args.apply:
-        print(f"[DRY RUN] would convert {page_path} to:", file=sys.stderr)
-        sys.stdout.write(new_text)
-        return 0
+        if not args.apply:
+            print(f"[DRY RUN] would convert {page_path} to:", file=sys.stderr)
+            sys.stdout.write(new_text)
+            return 0
 
-    atomic_write_text(page_path, new_text)
+        if current is None:
+            print(f"error: page not found: {page_path}", file=sys.stderr)
+            return 1
+        try:
+            files.put(page_path.name, new_text.encode("utf-8"), expect=current.version)
+        except ConflictError:
+            continue
+        break
+    else:
+        print(f"error: {page_path} kept changing; not converted", file=sys.stderr)
+        return 1
     print(f"converted {page_path} -> pointer stub ({source.slug})")
     return 0
 
