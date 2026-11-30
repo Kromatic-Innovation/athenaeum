@@ -249,7 +249,10 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
         owner, inner = wiki_class(logical_name(name)), name
     else:
         classify = sys.modules["athenaeum.storage.facade"]._classify
-        owner, inner = classify(layout, name) or (None, name)
+        # Every reserved name of a layout is lower case. A case variant of one that is
+        # not on disk yet names the same file on a folding volume, so it gets the
+        # treatment of the name it folds to rather than none.
+        owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
     if owner in _ROUTED_CLASSES:
         return ROUTE
     if owner == "ledgers" and free_text_fields(inner):
@@ -750,6 +753,23 @@ def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if stat_mod.S_ISDIR(st.st_mode) else None
 
 
+def _is_one_of(path: str, files: Sequence[Path]) -> bool:
+    """Whether *path* names one of *files*: the same entry of the same directory (by the
+    directory's identity and the folded name), or the same existing file."""
+    if not files:
+        return False
+    parent, name = _ident(os.path.dirname(path) or "."), os.path.basename(path).casefold()
+    for file in files:
+        if parent is not None and parent == _ident(file.parent) and name == file.name.casefold():
+            return True
+        try:
+            if os.path.samefile(path, file):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _rekeyed(metas: Sequence[Meta], namespace: str, strip: int = 0) -> list[Meta]:
     return [dataclasses.replace(m, key=Key(namespace, m.key.name[strip:])) for m in metas]
 
@@ -937,18 +957,23 @@ class DirView:
         that owns *target*, oldest facade first.
 
         Refuses (:class:`LocalRefusal`) a target at or inside the cache root and one that
-        cannot be resolved. A target inside store content whose facade is gone is never
-        used as plain files: the store is reopened as it was described
-        (:func:`athenaeum.storage.facade._revive`), and when nothing describes it any
-        more the target is refused.
+        cannot be resolved. Store content is never used as plain files and never under a
+        looser opening than it once had: every way a location that contains the target
+        was opened and that is not live is reopened first
+        (:func:`athenaeum.storage.facade._revive`), so all of them are asked. When one
+        of them can no longer be reopened, or nothing describes the store, the target is
+        refused.
         """
         facade = sys.modules.get("athenaeum.storage.facade")
         live = [] if facade is None else facade._view_roots()
         known = [os.fspath(p) for p in local.store_locations()]
-        described = [] if facade is None else facade._described_roots()
-        roots = [os.fspath(local.cache_root()), *(text for _f, _l, text in live)]
+        described = [] if facade is None else facade._described()
+        tokens = [] if facade is None else facade._forgotten_tokens()
+        head = [os.fspath(local.cache_root()), *(text for _f, _l, text in live)]
         try:
-            found = paths.names_within(target, [*roots, *known, *described])
+            found = paths.names_within(
+                target, [*head, *known, *(text for text, _d in described), *tokens]
+            )
         except paths.PathRefused as exc:
             raise local.LocalRefusal(
                 f"{what} is refused: the path cannot be resolved (a '..' through a missing "
@@ -956,26 +981,43 @@ class DirView:
             ) from exc
         if found[0] is not None:
             raise local.LocalRefusal(_CACHE_REFUSAL)
+        in_known = found[len(head) : len(head) + len(known)]
+        if facade is not None:
+            at = len(head) + len(known)
+            uids = {s._description.uid for s, _l, _t in live if s._description is not None}
+            wanted = {
+                d.uid: d
+                for (_text, d), names in zip(described, found[at : at + len(described)])
+                if names is not None and d.uid not in uids
+            }
+            if wanted:
+                if not revive:
+                    raise local.LocalRefusal(f"{what} is refused: its store could not be reopened")
+                held = [facade._revive(d) for d in wanted.values()]  # alive while re-asked
+                try:
+                    return self._owners(target, what, revive=False)
+                finally:
+                    del held
+            lost = zip([*known, *tokens], [*in_known, *found[at + len(described) :]])
+            if any(n is not None and facade._forgotten_unmet(r, uids) for r, n in lost):
+                raise local.LocalRefusal(
+                    f"{what} is refused: it is inside a store location that was once opened "
+                    "in a way this process can no longer reopen, so its checks cannot be "
+                    "repeated; open that store again (storage.facade_for or open_facade)"
+                )
         best: dict[int, tuple[Any, Any, list[str]]] = {}
-        for (store, location, _text), names in zip(live, found[1 : len(roots)]):
+        for (store, location, _text), names in zip(live, found[1 : len(head)]):
             if names is None:
                 continue
-            held = best.get(store._serial)
-            if held is None or len(names) < len(held[2]):
+            held_best = best.get(store._serial)
+            if held_best is None or len(names) < len(held_best[2]):
                 best[store._serial] = (store, location, names)
-        if best:
-            return [best[serial] for serial in sorted(best)]
-        orphaned = found[len(roots) :]
-        if revive and facade is not None:
-            for text, names in zip(described, orphaned[len(known) :]):
-                if names is not None and facade._revive(text) is not None:
-                    return self._owners(target, what, revive=False)
-        if any(names is not None for names in orphaned):
+        if not best and any(names is not None for names in in_known):
             raise local.LocalRefusal(
                 f"{what} is refused: it is inside a store location that no open store "
                 "describes; open the store first (storage.facade_for)"
             )
-        return []
+        return [best[serial] for serial in sorted(best)]
 
     def _access(self, op: str, name: str = "", *, directory: bool = False) -> _Access:
         """Gate *op* on *name* (view-relative; ``""`` is the directory) and say where it lives.
@@ -992,13 +1034,21 @@ class DirView:
         elif directory:
             targets = [os.path.join(root, name)]
         else:
-            head, _, tail = name.rpartition("/")
-            leaf = [tail]
-            targets = [os.path.join(root, head) if head else root]
-            if os.path.islink(os.path.join(root, name)):
-                targets.append(os.path.join(root, name))
+            full = os.path.join(root, name)
+            facade = sys.modules.get("athenaeum.storage.facade")
+            if facade is not None and _is_one_of(full, facade._audit_ledgers()):
+                raise local.LocalRefusal(
+                    f"{what} is refused: it is an open store's access-audit ledger"
+                )
+            if os.path.islink(full):
+                # The entry itself lives in its directory; it is also gated where it leads.
+                head, _, tail = name.rpartition("/")
+                leaf = [tail]
+                targets = [os.path.join(root, head) if head else root, full]
+            else:
+                targets = [full]
         if self._external and name:
-            targets.append(root)
+            targets.append(root)  # a followed link may lead out of the view's own location
         asked: dict[tuple[int, str], tuple[Any, Any]] = {}
         primary: list[tuple[Any, Any, list[str]]] = []
         for index, target in enumerate(targets):
@@ -1042,7 +1092,7 @@ class DirView:
         start = prefix.rpartition("/")[0]
         access = self._access("list", start, directory=True)
         if not isinstance(access.engine, _Memory):
-            listed = access.engine.listing(prefix, accepts, self._guarded(descends))
+            listed = access.engine.listing(prefix, accepts, self._guarded(descends, access))
             return [m for m in listed if self._link_listable(m.key.name, access)]
         found = {m.key.name: m for m in access.engine.listing(prefix, accepts, descends)}
         for nested in self._nested_memory(start, descends, access):
@@ -1051,13 +1101,19 @@ class DirView:
         return sorted(found.values(), key=lambda m: _backend.name_sort_key(m.key.name))
 
     def _link_listable(self, name: str, access: _Access) -> bool:
-        """Whether a listed entry may be shown: a symlinked file is judged where it leads
-        (the cache root, a store nobody describes, a location that refuses ``list``)."""
+        """Whether a listed entry may be shown: never an open store's audit ledger, and a
+        symlinked file is judged where it leads."""
         path = os.path.join(self._root, name)
-        if not os.path.islink(path):
-            return True
+        facade = sys.modules.get("athenaeum.storage.facade")
+        if facade is not None and _is_one_of(path, facade._audit_ledgers()):
+            return False
+        return not os.path.islink(path) or self._may_list(path, access)
+
+    def _may_list(self, path: str, access: _Access) -> bool:
+        """Whether every owner of *path* beyond the listing's own allows ``list`` (and it
+        is not the cache root, nor store content nobody can answer for)."""
         try:
-            owners = self._owners(path, repr(name))
+            owners = self._owners(path, repr(path))
         except local.LocalRefusal:
             return False
         facade = sys.modules["athenaeum.storage.facade"] if owners else None
@@ -1071,9 +1127,15 @@ class DirView:
                 return False
         return True
 
-    def _guarded(self, descends: Callable[[str], bool]) -> Callable[[str], bool]:
+    def _guarded(
+        self, descends: Callable[[str], bool], access: _Access
+    ) -> Callable[[str], bool]:
         """*descends*, stopping at the cache root, at a store location nobody describes
-        and at a location whose facade refuses ``list``. Decided by directory identity."""
+        and at a location whose facade refuses ``list``. Decided by directory identity.
+
+        A symlinked directory (entered only through a declared external root) can land
+        anywhere inside a location, not just on its root, so it is judged like any
+        addressed name: every owner of where it leads is asked ``list``."""
         facade = sys.modules.get("athenaeum.storage.facade")
         owned: dict[tuple[int, int], list[tuple[Any, Any]] | None] = {}
         for store, location, text in [] if facade is None else facade._view_roots():
@@ -1090,6 +1152,9 @@ class DirView:
         def guarded(relative: str) -> bool:
             if not descends(relative):
                 return False
+            if self._external and os.path.islink(os.path.join(self._root, relative)):
+                if not self._may_list(os.path.join(self._root, relative), access):
+                    return False
             ident = _ident(os.path.join(self._root, relative))
             if ident is None or ident not in owned:
                 return True

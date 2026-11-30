@@ -23,6 +23,7 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import errno
 import hashlib
@@ -530,7 +531,7 @@ def open_store(
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
-        _describe(store, _Description(config, Path(os.path.abspath(root)), options))
+        _describe(store, config, Path(os.path.abspath(root)), options)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -587,52 +588,121 @@ _RETAINED_MAX = 8
 _RETAINED_LOCK = threading.RLock()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Description:
-    """What a facade was opened with: enough to open an equal one."""
+    """What a facade was opened with: enough to open an equal one.
 
+    ``config`` is a private deep copy, so changing the caller's dictionary after the
+    open changes nothing here. ``uid`` is never reused.
+    """
+
+    uid: int
     config: dict[str, Any] | None
+    fingerprint: str
     knowledge_root: Path
     options: dict[str, Any]
 
 
-#: The description of the facade that last described each location root (absolute
-#: text), newest last; at most :data:`_DESCRIBED_MAX`. A facade is held weakly, so one
-#: its caller dropped stops answering for its directories. A directory view that then
-#: addresses one of them must not fall back to plain file access (the authorizer would
-#: silently stop being asked), so it reopens the store from this description: the same
-#: configuration, authorizer, stamper and classifier.
-_DESCRIBED: OrderedDict[str, _Description] = OrderedDict()
+#: Every distinct way each location root was opened: ``(root as absolute text,
+#: description uid) -> (description, the root as the store-location registry spells it,
+#: or None for a memory token)``, newest last, at most :data:`_DESCRIBED_MAX` entries.
+#:
+#: A facade is held weakly, so one its caller dropped stops answering for its
+#: directories. A directory view that then addresses one of them must not fall back to
+#: plain file access (the authorizer would silently stop being asked), so it reopens
+#: the store from EVERY description that covers the path and asks them all: the last
+#: one to open a root does not get to speak for the stricter ones before it.
+_DESCRIBED: OrderedDict[tuple[str, int], tuple[_Description, str | None]] = OrderedDict()
 _DESCRIBED_MAX = 64
+_UIDS = itertools.count(1)
+
+#: Roots (registry spelling, or token text) of descriptions that fell out of
+#: :data:`_DESCRIBED`, with the uids lost. Such a root can no longer be reopened the way
+#: it was once opened, so a view refuses it unless a facade with that very description
+#: is still live. Never shrinks: forgetting a refusal would be failing open.
+_FORGOTTEN: dict[str, set[int]] = {}
+_FORGOTTEN_TOKENS: list[str] = []
+
+_BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "caller_audience")
 
 
-def _describe(store: StorageFacade, description: _Description) -> None:
+def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether two sets of open options are the same: objects by identity, values by value."""
+    for key in a.keys() | b.keys():
+        left, right = a.get(key), b.get(key)
+        if key in _BY_IDENTITY:
+            if left is not right:
+                return False
+        elif key == "cache_dir":
+            if (None if left is None else os.fspath(left)) != (
+                None if right is None else os.fspath(right)
+            ):
+                return False
+        elif left != right:
+            return False
+    return True
+
+
+def _describe(
+    store: StorageFacade, config: dict[str, Any] | None, root: Path, options: dict[str, Any]
+) -> None:
+    fingerprint = _config_fingerprint(config)
     with _RETAINED_LOCK:
-        for _location, text in store._view_roots:
-            _DESCRIBED[text] = description
-            _DESCRIBED.move_to_end(text)
-        while len(_DESCRIBED) > _DESCRIBED_MAX:
-            _DESCRIBED.popitem(last=False)
-
-
-def _described_roots() -> list[str]:
-    """Every location root some facade of this process described, live or not."""
-    with _RETAINED_LOCK:
-        return list(_DESCRIBED)
-
-
-def _revive(text: str) -> StorageFacade | None:
-    """Reopen, and keep, the store that described the location root *text*.
-
-    For a directory view whose directory is store content but whose facade is gone.
-    ``None`` when nothing describes it any more: the view then refuses.
-    """
-    with _RETAINED_LOCK:
-        description = _DESCRIBED.get(text)
+        description = next(
+            (
+                d
+                for d, _registry in _DESCRIBED.values()
+                if d.fingerprint == fingerprint
+                and d.knowledge_root == root
+                and _same_options(d.options, options)
+            ),
+            None,
+        )
         if description is None:
-            return None
+            kept = dict(options)
+            if kept.get("namespace_modes") is not None:
+                kept["namespace_modes"] = dict(kept["namespace_modes"])
+            description = _Description(
+                next(_UIDS), copy.deepcopy(config), fingerprint, root, kept
+            )
+        for location, text in store._view_roots:
+            registry = (
+                None
+                if location.root is None
+                else os.fspath(Path(location.root).expanduser().absolute())
+            )
+            _DESCRIBED[(text, description.uid)] = (description, registry)
+            _DESCRIBED.move_to_end((text, description.uid))
+        while len(_DESCRIBED) > _DESCRIBED_MAX:
+            (text, uid), (_gone, registry) = _DESCRIBED.popitem(last=False)
+            _FORGOTTEN.setdefault(text if registry is None else registry, set()).add(uid)
+            if registry is None and text not in _FORGOTTEN_TOKENS:
+                _FORGOTTEN_TOKENS.append(text)
+        store._description = description
+
+
+def _described() -> list[tuple[str, _Description]]:
+    """``(location root as absolute text, description)`` for every way a root was opened."""
+    with _RETAINED_LOCK:
+        return [(text, description) for (text, _uid), (description, _r) in _DESCRIBED.items()]
+
+
+def _forgotten_tokens() -> list[str]:
+    with _RETAINED_LOCK:
+        return list(_FORGOTTEN_TOKENS)
+
+
+def _forgotten_unmet(root: str, live: set[int]) -> bool:
+    """Whether *root* was once opened in a way that is neither live nor reopenable."""
+    with _RETAINED_LOCK:
+        return bool(_FORGOTTEN.get(root, set()) - live)
+
+
+def _revive(description: _Description) -> StorageFacade:
+    """Reopen, and keep, a store exactly as *description* says it was opened."""
+    with _RETAINED_LOCK:
         opened = open_store(
-            description.config, description.knowledge_root, **description.options
+            copy.deepcopy(description.config), description.knowledge_root, **description.options
         )
         # Kept under a key ``facade_for`` never asks for: this facade carries the
         # original caller's authorizer, which is not what a configuration alone means.
@@ -641,6 +711,17 @@ def _revive(text: str) -> StorageFacade | None:
         while len(_RETAINED) > _RETAINED_MAX:
             _RETAINED.popitem(last=False)
         return opened
+
+
+def _audit_ledgers() -> list[Path]:
+    """The access-audit ledger of every live facade that has a cache directory of its own."""
+    relpath = local.kind("access_audit").relpath
+    found = {
+        local.cache_root(facade._cache_dir) / relpath
+        for facade in list(_OPEN_FACADES)
+        if facade._cache_dir is not None
+    }
+    return sorted(found)
 
 
 def _config_fingerprint(config: dict[str, Any] | None) -> str:
@@ -994,6 +1075,8 @@ class StorageFacade:
             (self._locations[name], os.path.abspath(root)) for root, name in self._tokens
         )
         self._serial = next(_SERIAL)
+        #: How this facade was opened (set by :func:`open_store`), for :func:`_revive`.
+        self._description: _Description | None = None
         _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------

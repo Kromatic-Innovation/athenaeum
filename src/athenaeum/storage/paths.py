@@ -805,6 +805,31 @@ def _child_name(parent_fd: int, child: os.stat_result) -> str:
     raise PathRefused("a directory is not listed in its parent (a mount point?)")
 
 
+def _stored_names(root: str | os.PathLike[str], names: Sequence[str]) -> list[str]:
+    """*names* (nested directories below *root*) as the directories store them.
+
+    A case or normalisation variant that reaches the same directory is replaced by the
+    on-disk spelling, so two spellings of one path give one answer. Where the spelling
+    cannot be read the name is kept as given.
+    """
+    out: list[str] = []
+    cur = _open_search(root)
+    try:
+        for name in names:
+            try:
+                st = os.stat(name, dir_fd=cur, follow_symlinks=False)
+                stored = _stored_name(cur, name, st)
+                nxt = _open_search(name, cur)
+            except OSError:
+                return list(names)
+            out.append(stored)
+            os.close(cur)
+            cur = nxt
+    finally:
+        os.close(cur)
+    return out
+
+
 def _names_down(
     path: str | os.PathLike[str],
     path_dir: int,
@@ -826,7 +851,7 @@ def _names_down(
     if len(hint) == depth and all(hint):
         try:
             if _ident(os.stat(os.path.join(os.fspath(root), *hint))) == identity(path_dir):
-                return hint
+                return _stored_names(root, hint)
         except OSError:
             pass
     names: list[str] = []
@@ -884,13 +909,19 @@ def names_within(
     name the same root. ``[]`` means *path* is the root itself.
 
     The names are what a caller needs to address *path* relative to the root: the
-    directories below the root (as spelt in *path* when that spelling reaches the same
-    directories, otherwise as the directories store them) and then the names of
-    *path* that are not on disk, or its file name. A path or root the kernel cannot
+    directories below the root and the file name, each as its directory stores it (so
+    a case alias of a path gives the same names as the path), and then the names of
+    *path* that are not on disk, as given. A path or root the kernel cannot
     resolve raises :class:`PathRefused`: it is not provably outside.
     """
     path_dir, path_rest = _containing_dir(path)
     try:
+        if len(path_rest) == 1:  # perhaps an existing file: its name as the directory stores it
+            try:
+                st = os.stat(path_rest[0], dir_fd=path_dir, follow_symlinks=False)
+                path_rest = [_stored_name(path_dir, path_rest[0], st)]
+            except OSError:
+                pass
         ids = _ancestor_ids(path_dir)
         folded = {_fold(name) for name in path_rest}
         out: list[list[str] | None] = []

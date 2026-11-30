@@ -1143,3 +1143,287 @@ def test_a_refused_symlinked_directory_is_reported_as_skipped(tmp_path: Path) ->
     page = backend.list("files")
     assert [m.key.name for m in page.items] == ["good/in.md"]
     assert page.skipped == ("bad",)
+
+
+# -- re-review of PR 3529: a dropped store is reopened every way it was opened -----------
+
+
+@pytest.fixture
+def tables(tmp_path: Path, monkeypatch: Any) -> Any:
+    """Empty reopen tables, and the default cache root inside the test directory."""
+    import gc
+
+    from athenaeum.storage import facade as facade_mod
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+
+    def clear(everything: bool = True) -> None:
+        facade_mod._RETAINED.clear()
+        if everything:
+            facade_mod._DESCRIBED.clear()
+            facade_mod._FORGOTTEN.clear()
+            facade_mod._FORGOTTEN_TOKENS.clear()
+        gc.collect()
+
+    clear()
+    yield lambda: clear(everything=False)  # drop every retained facade, keep descriptions
+    clear()
+
+
+def _prepared_root(tmp_path: Path) -> Path:
+    root = tmp_path / "knowledge"
+    (root / "vault").mkdir(parents=True)
+    (root / "wiki").mkdir()
+    (root / "vault" / "s.md").write_bytes(b"secret")
+    return root
+
+
+def _assert_vault_is_still_a_vault(root: Path, cache: Path | None = None) -> None:
+    vault = storage.dir_view(root / "vault")
+    with acting_as(Caller.system("serve")):  # named, with no grant on a vault
+        with pytest.raises(AccessDenied):
+            vault.files.read("s.md")
+        with pytest.raises(AccessDenied):
+            storage.dir_view(root).files.read("vault/s.md")
+    audit = local.ledger("access_audit", cache_dir=cache)
+    before = len(audit.read())
+    with acting_as(Caller.system("cli")):
+        vault.files.append("made.jsonl", b"x", mode=0o644)
+    with acting_as(None):
+        vault.files.put("unattributed.json", b"x", mode=0o644)
+    assert mode(root / "vault" / "made.jsonl") == 0o600
+    assert mode(root / "vault" / "unattributed.json") == 0o600
+    rows = audit.read()[before:]
+    assert [(r["op"], r["location"]) for r in rows] == [("put", "vault"), ("put", "vault")]
+    (root / "vault" / "made.jsonl").unlink()
+    (root / "vault" / "unattributed.json").unlink()
+
+
+@pytest.mark.parametrize("sensitive_first", [True, False])
+@pytest.mark.parametrize("alias", [False, True])
+def test_a_root_opened_two_ways_is_reopened_both_ways(
+    tmp_path: Path, tables: Any, sensitive_first: bool, alias: bool
+) -> None:
+    """The looser description never speaks for the stricter one, whichever came last and
+    however the root was spelt."""
+    root = _prepared_root(tmp_path)
+    other = root
+    if alias:
+        other = tmp_path / "alias"
+        other.symlink_to(root, target_is_directory=True)
+    plain: dict[str, Any] = {"storage": {"history": "none"}}
+    order = [(SENSITIVE_FILES, root), (plain, other)]
+    if not sensitive_first:
+        order = [(plain, root), (SENSITIVE_FILES, other)]
+    for config, spelt in order:
+        storage.facade_for(spelt, config)
+    _assert_vault_is_still_a_vault(root)  # both retained
+    tables()  # both dropped
+    _assert_vault_is_still_a_vault(root)
+    _assert_vault_is_still_a_vault(other)
+    for index in range(8):  # and after eviction
+        storage.facade_for(tmp_path / f"k{index}", plain)
+    _assert_vault_is_still_a_vault(root)
+
+
+@pytest.mark.parametrize("strict_first", [True, False])
+def test_a_strict_and_a_default_facade_both_dropped_are_both_reopened(
+    tmp_path: Path, tables: Any, strict_first: bool
+) -> None:
+    import gc
+
+    root = _prepared_root(tmp_path)
+    plain: dict[str, Any] = {"storage": {"history": "none"}}
+    strict = RecordingAuthorizer(deny_all=True)
+    kinds = [strict, None] if strict_first else [None, strict]
+    stores = [
+        storage.open_facade(plain, root, authorizer=a, cache_dir=tmp_path / "cache") for a in kinds
+    ]
+    del stores
+    gc.collect()
+    wiki = storage.dir_view(root / "wiki")
+    with acting_as(Caller.system("cli")):
+        for _ in range(3):
+            with pytest.raises(AccessDenied):
+                wiki.files.put("x.md", b"x")
+            with pytest.raises(AccessDenied):
+                wiki.files.read("x.md")
+    assert not (root / "wiki" / "x.md").exists()
+    with acting_as(None), pytest.raises(storage.NoCallerError):
+        # a third opening that requires a caller is honoured too
+        third = storage.open_facade(plain, root, require_caller=True, cache_dir=tmp_path / "cache")
+        del third
+        gc.collect()
+        wiki.files.put("x.md", b"x")
+
+
+def test_cap_pressure_refuses_rather_than_fall_back_to_a_looser_description(
+    tmp_path: Path, tables: Any, monkeypatch: Any
+) -> None:
+    from athenaeum.storage import facade as facade_mod
+
+    root = _prepared_root(tmp_path)
+    plain: dict[str, Any] = {"storage": {"history": "none"}}
+    # SENSITIVE_FILES describes three roots (excluded, vault, the knowledge root), plain two.
+    monkeypatch.setattr(facade_mod, "_DESCRIBED_MAX", 4)
+    storage.facade_for(root, SENSITIVE_FILES)
+    storage.facade_for(root, plain)
+    assert len(facade_mod._DESCRIBED) == 4  # the cap holds: one entry was forgotten
+    tables()
+    _assert_vault_is_still_a_vault(root)  # the sensitive description still covers the root
+
+    monkeypatch.setattr(facade_mod, "_DESCRIBED_MAX", 2)
+    storage.facade_for(root, plain)  # re-described last: only the plain entries survive
+    assert len(facade_mod._DESCRIBED) == 2
+    assert {d.fingerprint for _t, d in facade_mod._described()} == {
+        facade_mod._config_fingerprint(plain)
+    }
+    tables()
+    with acting_as(Caller.system("cli")):
+        for refused in (
+            lambda: storage.dir_view(root / "vault").files.read("s.md"),
+            lambda: storage.dir_view(root / "vault").files.put("x.md", b"x"),
+            lambda: storage.dir_view(root).files.read("vault/s.md"),
+            lambda: storage.dir_view(root / "wiki").files.read("a.md"),
+            lambda: storage.read_file(root / "vault" / "s.md"),
+        ):
+            with pytest.raises(local.LocalRefusal, match="no longer reopen"):
+                refused()
+        assert sorted(p.name for p in (root / "vault").iterdir()) == ["s.md"]
+        # opening the store that way again does not un-forget the lost description ...
+        again = storage.open_facade(SENSITIVE_FILES, root)
+        with pytest.raises(local.LocalRefusal, match="no longer reopen"):
+            storage.dir_view(root / "vault").files.read("s.md")
+        del again
+
+
+def test_changing_the_config_dictionary_after_the_open_does_not_loosen_the_reopen(
+    tmp_path: Path, tables: Any
+) -> None:
+    import copy
+
+    root = _prepared_root(tmp_path)
+    config = copy.deepcopy(SENSITIVE_FILES)
+    storage.facade_for(root, config)
+    config["storage"]["adapters"]["vault"]["sensitive"] = False
+    config["storage"]["adapters"]["vault"]["corpus_policy"] = {
+        "embedded": True,
+        "recallable": True,
+        "merge_eligible": True,
+    }
+    tables()
+    _assert_vault_is_still_a_vault(root)
+
+
+def test_a_listing_through_an_external_root_does_not_leak_a_vault(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer(deny=_VAULT_OPS)
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    (root / "wiki" / "link").symlink_to(root / "excluded" / "contacts", target_is_directory=True)
+    view = storage.dir_view(root / "wiki", external_roots=[root / "excluded"])
+    with acting_as(Caller.system("cli")):
+        assert names(view.files.list()) == ["a.md"]
+        assert names(view.pages.list(hidden=True)) == ["a.md"]
+        with pytest.raises(AccessDenied):  # a listing that starts inside the vault is refused
+            view.files.list("link/")
+        with pytest.raises(AccessDenied):
+            view.files.read("link/ada.md")
+        authorizer.deny = set()
+        assert names(view.files.list()) == ["a.md", "link/ada.md"]
+        assert view.files.read("link/ada.md") == b"secret"
+    del store
+
+
+def test_a_view_with_external_roots_still_gates_its_own_directory(tmp_path: Path) -> None:
+    """A followed link can lead out of every store; the view's directory is asked anyway."""
+    authorizer = RecordingAuthorizer(deny={("read", DEFAULT), ("put", DEFAULT)})
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    projects = tmp_path / "projects"
+    (projects / "scope").mkdir(parents=True)
+    (projects / "scope" / "m.md").write_bytes(b"memory")
+    (root / "raw" / "auto").mkdir(parents=True)
+    (root / "raw" / "auto" / "scope").symlink_to(projects / "scope", target_is_directory=True)
+    view = storage.dir_view(root / "raw", external_roots=[projects])
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(AccessDenied):
+            view.files.read("auto/scope/m.md")
+        with pytest.raises(AccessDenied):
+            view.files.put("auto/scope/new.md", b"x")
+        assert sorted(p.name for p in (projects / "scope").iterdir()) == ["m.md"]
+        authorizer.deny = set()
+        assert view.files.read("auto/scope/m.md") == b"memory"
+    del store
+
+
+def test_a_nested_memory_location_is_listed_only_when_it_allows_list(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer()
+    token = tmp_path / "token"
+    store = storage.open_facade(
+        {"storage": {"backend": "memory", "history": "none"}},
+        token,
+        authorizer=authorizer,
+        cache_dir=tmp_path / "cache",
+    )
+    whole = storage.dir_view(token)
+    with acting_as(Caller.system("cli")):
+        whole.files.put("wiki/a.md", b"a")
+        whole.files.put("excluded/contacts/ada.md", b"secret")
+        assert names(whole.files.list()) == ["excluded/contacts/ada.md", "wiki/a.md"]
+        assert names(whole.files.list(recursive=False)) == []
+        authorizer.deny = {("list", "excluded")}
+        assert names(whole.files.list()) == ["wiki/a.md"]
+        assert names(whole.pages.list(hidden=True)) == ["wiki/a.md"]
+        with pytest.raises(AccessDenied):
+            whole.files.list("excluded/")
+    assert not token.exists()
+    del store
+
+
+def test_a_case_alias_gets_the_same_treatment_and_name(tmp_path: Path, monkeypatch: Any) -> None:
+    from tests.env_contract import require
+
+    require("case_folding_volume")
+    store, root = _vault_store(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    def recorder(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
+        seen.append((treatment, name))
+        return data
+
+    monkeypatch.setattr(wiki_dir, "_privacy_step", recorder)
+    (root / "wiki" / "_verdicts").mkdir()
+    (root / "wiki" / "_verdicts" / "2026-11.jsonl").write_bytes(b"")
+    with acting_as(Caller.system("cli")):
+        storage.dir_view(root).files.append("wiki/_verdicts/2026-11.jsonl", b"a")
+        storage.dir_view(root).files.append("WIKI/_Verdicts/2026-11.JSONL", b"b")
+        storage.dir_view(root / "WIKI").files.append("_VERDICTS/2026-11.jsonl", b"c")
+        storage.append_file(tmp_path / "KNOWLEDGE" / "Wiki" / "_Verdicts" / "2026-11.jsonl", b"d")
+        assert seen == [("route", "wiki/_verdicts/2026-11.jsonl")] * 4
+        seen.clear()
+        # not on disk yet: the name is as given, the treatment is the folded name's
+        storage.dir_view(root).files.append("WIKI/_Pending_Merges.md", b"x")
+        assert seen == [("route", "wiki/_Pending_Merges.md")]
+    del store
+
+
+def test_an_open_stores_audit_ledger_is_never_reached_through_a_view(tmp_path: Path) -> None:
+    store, root = _vault_store(tmp_path)  # its cache directory is not the default one
+    with acting_as(Caller.system("cli")):
+        storage.dir_view(root).files.read("excluded/contacts/ada.md")  # writes an audit row
+    ledger = tmp_path / "cache" / "access-audit.jsonl"
+    assert ledger.is_file()
+    before = ledger.read_bytes()
+    view = storage.dir_view(tmp_path)
+    for refused in (
+        lambda: view.files.read("cache/access-audit.jsonl"),
+        lambda: view.files.put("cache/access-audit.jsonl", b""),
+        lambda: view.files.append("cache/ACCESS-AUDIT.jsonl", b"x"),
+        lambda: view.files.delete("cache/access-audit.jsonl"),
+        lambda: view.files.move("cache/access-audit.jsonl", "gone.jsonl"),
+        lambda: storage.remove_file(ledger),
+        lambda: storage.dir_view(tmp_path / "cache").files.read("access-audit.jsonl"),
+    ):
+        with pytest.raises(local.LocalRefusal, match="audit ledger"):
+            refused()
+    assert "cache/access-audit.jsonl" not in names(view.files.list("cache/"))
+    assert ledger.read_bytes() == before
+    del store
