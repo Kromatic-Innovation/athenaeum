@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from athenaeum import doctor, index_rebuild_marker
 from athenaeum.cli import main
+from athenaeum.storage import local
 from tests.test_session_end import (  # noqa: F401 - mock_anthropic is a fixture
     _seed_knowledge_root,
     _write_tier0_raw,
@@ -426,6 +428,115 @@ def test_clear_reports_whether_there_was_a_marker(tmp_path: Path) -> None:
 def test_failure_without_a_marker_is_a_no_op(tmp_path: Path) -> None:
     assert index_rebuild_marker.record_attempt_failed(tmp_path, "x") is None
     assert not index_rebuild_marker.marker_path(tmp_path).exists()
+
+
+# ---------------------------------------------------------------------------
+# Read-modify-write against a marker that changes under it (athenaeum#3262)
+# ---------------------------------------------------------------------------
+
+
+def _change_before_first_store(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], object]
+) -> dict[str, int]:
+    """Run *change* (another process's update) just before the first store of the marker."""
+    real_put = local.State.put
+    seen = {"puts": 0}
+
+    def put(self: local.State, value: object, **kw: object) -> str:
+        seen["puts"] += 1
+        if seen["puts"] == 1:
+            change()
+        return real_put(self, value, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(local.State, "put", put)
+    return seen
+
+
+def test_deferral_that_loses_a_race_plans_again_from_the_fresh_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_rebuild_marker.record_deferred(tmp_path, reason="first", backend="fts5")
+    seen = _change_before_first_store(
+        monkeypatch,
+        lambda: index_rebuild_marker.record_deferred(tmp_path, reason="other", backend="vector"),
+    )
+    marker = index_rebuild_marker.record_deferred(tmp_path, reason="mine", backend="fts5")
+    # The other process's deferral is in the count: three deferrals, not two.
+    assert marker.deferrals == 3
+    assert index_rebuild_marker.read_marker(tmp_path) == marker
+    assert seen["puts"] == 3  # the other one, the refused one, the replanned one
+
+
+def test_attempt_that_loses_a_race_keeps_what_the_other_process_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _change_before_first_store(
+        monkeypatch,
+        lambda: index_rebuild_marker.record_deferred(tmp_path, reason="skipped", backend="fts5"),
+    )
+    marker = index_rebuild_marker.record_attempt_started(tmp_path, reason="r", backend="fts5")
+    # Without a re-plan the first attempt would have created the marker over the deferral.
+    assert (marker.attempts, marker.deferrals) == (1, 1)
+    assert marker.first_recorded_at == marker.last_deferred_at
+
+
+def test_failure_that_loses_a_race_is_counted_on_top_of_the_fresh_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_rebuild_marker.record_deferred(tmp_path, reason="r", backend="fts5")
+    _change_before_first_store(
+        monkeypatch,
+        lambda: index_rebuild_marker.record_attempt_started(tmp_path, reason="r", backend="fts5"),
+    )
+    marker = index_rebuild_marker.record_attempt_failed(tmp_path, "boom")
+    assert marker is not None
+    assert marker.attempts == 1  # the other process's attempt survived
+    assert marker.consecutive_failures == 1
+    assert marker.attempt_started_at is None
+    assert marker.last_failure == "boom"
+
+
+def test_marker_that_never_stops_changing_raises_after_bounded_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    puts = []
+
+    def always_conflict(self: local.State, value: object, **kw: object) -> str:
+        puts.append(kw["expect"])
+        raise local.VersionConflict("changed again")
+
+    monkeypatch.setattr(local.State, "put", always_conflict)
+    with pytest.raises(local.VersionConflict):
+        index_rebuild_marker.record_deferred(tmp_path, reason="r", backend="fts5")
+    assert len(puts) == index_rebuild_marker._ATTEMPTS
+    monkeypatch.undo()
+    assert index_rebuild_marker.read_marker(tmp_path) is None  # nothing was written
+
+
+def test_corrupt_marker_is_replaced_by_the_next_record(tmp_path: Path) -> None:
+    index_rebuild_marker.marker_path(tmp_path).write_text("{not json")
+    marker = index_rebuild_marker.record_deferred(tmp_path, reason="r", backend="fts5")
+    assert marker.deferrals == 1
+    assert index_rebuild_marker.read_marker(tmp_path) == marker
+
+
+def test_marker_bytes_keep_their_shape(tmp_path: Path) -> None:
+    index_rebuild_marker.record_deferred(tmp_path, reason="r", backend="fts5")
+    text = index_rebuild_marker.marker_path(tmp_path).read_text(encoding="utf-8")
+    assert text.startswith('{\n  "format_version": 1,\n  "reason": "r",\n  "backend": "fts5",')
+    assert text.endswith("}\n")
+
+
+def test_marker_in_a_store_location_is_refused_not_swallowed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    local.register_store_location(cache)
+    try:
+        with pytest.raises(local.LocalRefusal):
+            index_rebuild_marker.record_deferred(cache, reason="r", backend="fts5")
+        # A read stays tolerant: the marker is advisory.
+        assert index_rebuild_marker.read_marker(cache) is None
+    finally:
+        local._reset_store_locations()
 
 
 # ---------------------------------------------------------------------------
