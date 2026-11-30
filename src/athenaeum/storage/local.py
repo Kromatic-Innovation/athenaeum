@@ -51,22 +51,30 @@ Layering: tier 0 foundation. Standard library and :mod:`athenaeum.clock` only.
 
 from __future__ import annotations
 
+import builtins
 import errno
 import fcntl
+import fnmatch
 import hashlib
+import importlib.metadata
 import importlib.resources
 import json
 import logging
 import os
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import tempfile
+import time
+import urllib.parse
 import uuid
+import warnings
+import weakref
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -78,10 +86,17 @@ from athenaeum.storage.backend import ANY
 __all__ = [
     "ANY",
     "HANDOFF_PATH",
+    "HOST_ANCHORS",
     "REFUSED_TOOLS",
     "APIS",
     "Area",
+    "CalledProcessError",
+    "ChildInfo",
+    "DirInfo",
     "Export",
+    "Handoff",
+    "HostDir",
+    "HostFile",
     "Kind",
     "KindError",
     "Ledger",
@@ -91,19 +106,27 @@ __all__ = [
     "Secret",
     "State",
     "StateValue",
+    "SubprocessError",
     "TempArea",
+    "Text",
+    "TimeoutExpired",
     "UnknownKindError",
     "VersionConflict",
     "area",
     "cache_root",
+    "dir_info",
+    "ensure_cache_root",
     "export",
     "handoff",
+    "host_dir",
+    "host_file",
     "kind",
     "kinds",
     "ledger",
     "log",
     "lock",
     "log_handler",
+    "package_mtime",
     "probe",
     "read_config",
     "register_kind",
@@ -111,11 +134,14 @@ __all__ = [
     "resource",
     "run",
     "secret",
+    "spawn",
     "sqlite",
+    "sqlite_set_aside",
     "state",
     "store_locations",
     "system_file_target",
     "temp",
+    "text",
     "which",
     "write_config",
 ]
@@ -126,6 +152,28 @@ _CACHE_ENV = "ATHENAEUM_CACHE_DIR"
 #: File tools that :func:`run` refuses: files are reached through the store or a
 #: kind, never through a subprocess.
 REFUSED_TOOLS: frozenset[str] = frozenset({"git", "cp", "mv", "rm", "tar"})
+
+#: Re-exported so a lane that catches a process error need not import ``subprocess``.
+TimeoutExpired = subprocess.TimeoutExpired
+SubprocessError = subprocess.SubprocessError
+CalledProcessError = subprocess.CalledProcessError
+
+#: Anchors outside the cache and the store: the user's home directory and the places
+#: derived from it. They are located by :func:`_host_location`, never by the cache root.
+HOST_ANCHORS: frozenset[str] = frozenset(
+    {"home", "xdg_config", "xdg_data", "xdg_state", "claude_config"}
+)
+_ANCHORS: frozenset[str] = frozenset({"cache", "root"}) | HOST_ANCHORS
+
+#: Kinds that may live inside a store location. ``config`` is ``athenaeum.yaml`` at the
+#: root of the store itself; ``quiesce_marker`` is the operator's sentinel beside the
+#: store's run lock. The set is pinned by a test: widening it is a decision, not a side
+#: effect of registering a kind at the ``root`` anchor.
+_STORE_RESIDENT: frozenset[str] = frozenset({"config", "quiesce_marker"})
+
+_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+#: ``sun_path`` holds 104 bytes on macOS, including the terminating NUL.
+_SUN_PATH_LIMIT = 104
 
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | _CLOEXEC
@@ -189,15 +237,37 @@ class Kind:
     relpath: str
     apis: frozenset[str]
     shape: Literal["file", "dir"] = "file"
-    anchor: Literal["cache", "root"] = "cache"
+    anchor: Literal[
+        "cache", "root", "home", "xdg_config", "xdg_data", "xdg_state", "claude_config"
+    ] = "cache"
     overridable: bool = False
     override_env: str | None = None
+
+    @property
+    def keyed(self) -> bool:
+        """The relpath names ``{key}``: the accessor takes ``key=``."""
+        return "{key}" in self.relpath
 
 
 #: The accessors a kind may be registered for. Each accessor refuses a kind
 #: that was not registered for it.
 APIS: frozenset[str] = frozenset(
-    {"state", "ledger", "log", "secret", "sqlite", "area", "handoff", "lock", "config"}
+    {
+        "state",
+        "ledger",
+        "log",
+        "secret",
+        "sqlite",
+        "area",
+        "handoff",
+        "lock",
+        "config",
+        "text",
+        "host_file",
+        "host_file_read",
+        "host_dir",
+        "host_dir_read",
+    }
 )
 
 _KINDS: dict[str, Kind] = {}
@@ -211,18 +281,29 @@ def register_kind(
     relpath: str,
     apis: Sequence[str],
     shape: Literal["file", "dir"] = "file",
-    anchor: Literal["cache", "root"] = "cache",
+    anchor: Literal[
+        "cache", "root", "home", "xdg_config", "xdg_data", "xdg_state", "claude_config"
+    ] = "cache",
     overridable: bool = False,
     override_env: str | None = None,
 ) -> Kind:
     """Register a kind. Re-registering an identical kind is a no-op.
 
     *apis* names the accessors the kind may be used through (see :data:`APIS`).
-    A relpath may not equal, contain or sit inside another kind's relpath under
-    the same anchor. *overridable* lets the accessors take ``override=``, a full
-    file path replacing the cache-relative location (file kinds, cache anchor
-    only); *override_env* names an environment variable consulted when no
-    explicit override is passed, and implies *overridable*.
+    *overridable* lets the accessors take ``override=``, a full file path replacing the
+    cache-relative location (file kinds, cache anchor only); *override_env* names an
+    environment variable consulted when no explicit override is passed, and implies
+    *overridable*. A relpath naming ``{key}`` in its last segment makes the accessor take
+    ``key=``.
+
+    Two kinds under one anchor may not equal, contain or sit inside one another, with
+    two exceptions, stated once here: a *file* kind may sit inside a *directory* kind
+    that is registered for ``handoff`` and nothing else (a third-party callable owns that
+    directory's content, and the file is a stamp the owner keeps there), and under a host
+    anchor a directory kind may contain any other kind (a kind's own directory holds the
+    files of the other kinds, and a settings directory holds its ``projects``). Equal
+    relpaths are never allowed. An empty relpath is the anchor directory itself and is
+    allowed only for a host directory kind.
     """
     if override_env is not None:
         overridable = True
@@ -232,13 +313,28 @@ def register_kind(
         raise KindError(f"kind {name!r}: only cache file kinds may be overridable")
     if not name or not name.replace("_", "").isalnum():
         raise KindError(f"kind name {name!r} must be letters, digits and underscores")
-    if shape not in ("file", "dir") or anchor not in ("cache", "root"):
-        raise KindError(f"kind {name!r}: shape/anchor not recognised")
-    rel = Path(relpath)
-    if not rel.parts or rel.is_absolute() or ".." in rel.parts or "\x00" in relpath:
-        raise KindError(
-            f"kind {name!r}: relpath {relpath!r} must be relative and stay inside its anchor"
-        )
+    if shape not in ("file", "dir") or anchor not in _ANCHORS:
+        raise KindError(f"kind {name!r}: shape/anchor not recognised (anchors: {sorted(_ANCHORS)})")
+    host = anchor in HOST_ANCHORS
+    if relpath == "" and host and shape == "dir":
+        rel_parts: tuple[str, ...] = ()
+    else:
+        rel = Path(relpath)
+        if not rel.parts or rel.is_absolute() or ".." in rel.parts or "\x00" in relpath:
+            raise KindError(
+                f"kind {name!r}: relpath {relpath!r} must be relative and stay inside its anchor "
+                "(only a host directory kind may be empty, meaning the anchor itself)"
+            )
+        rel_parts = rel.parts
+    if "{" in relpath or "}" in relpath:
+        if (
+            relpath.count("{key}") != 1
+            or "{" in relpath.replace("{key}", "")
+            or ("}" in relpath.replace("{key}", ""))
+        ):
+            raise KindError(f"kind {name!r}: relpath {relpath!r} may name only one {{key}}")
+        if shape != "file" or "{key}" not in rel_parts[-1]:
+            raise KindError(f"kind {name!r}: {{key}} belongs in the file name of a file kind")
     api_set = frozenset(apis)
     if not api_set or not api_set <= APIS:
         raise KindError(f"kind {name!r}: apis must be a non-empty subset of {sorted(APIS)}")
@@ -259,15 +355,28 @@ def register_kind(
         if other.name == name or other.anchor != anchor:
             continue
         theirs = Path(other.relpath).parts
-        ours = rel.parts
-        n = min(len(theirs), len(ours))
-        if theirs[:n] == ours[:n]:
-            raise KindError(
-                f"kind {name!r}: relpath {relpath!r} overlaps kind {other.name!r} "
-                f"({other.relpath!r}); one kind may not equal, contain or sit inside another"
-            )
+        n = min(len(theirs), len(rel_parts))
+        if theirs[:n] != rel_parts[:n]:
+            continue
+        if len(theirs) < len(rel_parts) and _may_nest(other, new):
+            continue
+        if len(theirs) > len(rel_parts) and _may_nest(new, other):
+            continue
+        raise KindError(
+            f"kind {name!r}: relpath {relpath!r} overlaps kind {other.name!r} "
+            f"({other.relpath!r}); one kind may not equal, contain or sit inside another"
+        )
     _KINDS[name] = new
     return new
+
+
+def _may_nest(outer: Kind, inner: Kind) -> bool:
+    """Whether *inner* may sit inside *outer* (see :func:`register_kind`)."""
+    if outer.shape != "dir":
+        return False
+    if outer.anchor in HOST_ANCHORS:
+        return True
+    return inner.shape == "file" and outer.apis == frozenset({"handoff"})
 
 
 def kind(name: str) -> Kind:
@@ -334,19 +443,17 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 # Deliberately NOT kinds, with the reason (a test pins this list against a scan of
 # the source, so a new unregistered cache file fails):
 # - cli_tool_bridge socket: an AF_UNIX socket made inside a private ``mkdtemp``
-#   directory (``0700``, socket ``0600``), never under the cache root, so no cache
-#   path could name it; ``sun_path`` is capped at 104 bytes, which a cache path under
-#   a long home directory can exceed. A kind would need a path it cannot have. Exempt.
+#   directory (``0700``, socket ``0600``), never under the cache root. It is served by
+#   :meth:`TempArea.listen_unix` (athenaeum#3518), so it needs no kind.
 # - ``replay.jsonl`` (spend backtest) and the provider ``tools.json`` / ``mcp.json``:
 #   files in a ``tempfile`` directory, which :func:`temp` already covers.
-# - ``schedule-run.log`` and ``athenaeum-run.log``: live under the home directory
-#   (``~/.local/state``, ``~/Library/Logs``), outside the cache root. They need a
-#   home anchor, which is a new anchor type and is left to a follow-up.
-# - Store-side files (``registry.json``, ``compiled-exempt.json``,
-#   ``athenaeum-sync.lock`` and every ``_``-prefixed ledger): they live in the
-#   store, which the facade owns.
-# - ``disabled`` (kill switch), the ``push_used_scoring`` reports, ``_asof`` and
-#   ``1944/`` outputs: text or derived output with no JSON or ledger shape yet.
+# - Store-side files (``registry.json``, ``registry-body-emails.json``,
+#   ``compiled-exempt.json``, ``athenaeum-sync.lock`` and every ``_``-prefixed
+#   ledger that the registry marks as store content): they live in the store, which the
+#   facade owns. The ledgers that still sit in the cache until athenaeum#3227 moves them
+#   are registered below as interim cache kinds.
+# - the ``push_used_scoring`` reports and ``_asof`` outputs: derived output with no
+#   JSON or ledger shape yet.
 # The per-installation screened ledger of raw intake (athenaeum#3239): one
 # ``<digest>.json`` per knowledge root, at the path it has always had.
 register_kind("raw_screened", private=True, relpath="raw-screened", shape="dir", apis=("area",))
@@ -361,8 +468,15 @@ register_kind(
     "batch_reservations", private=False, relpath="batch_reservations.jsonl", apis=("ledger",)
 )
 register_kind("batch_reconcile", private=False, relpath="batch_reconcile.jsonl", apis=("ledger",))
-register_kind("run_summary", private=False, relpath="run_summary.jsonl", apis=("ledger",))
-register_kind("hook_degradation", private=False, relpath="hook_degradation.jsonl", apis=("ledger",))
+register_kind(
+    "run_summary",
+    private=False,
+    relpath="run_summary.jsonl",
+    apis=("ledger",),
+    overridable=True,
+)
+# Private: its writer (``atomic_write_text``) creates the file ``0600`` today.
+register_kind("hook_degradation", private=True, relpath="hook_degradation.jsonl", apis=("ledger",))
 register_kind(
     "witness_hook_errors", private=True, relpath="witness_hook_errors.jsonl", apis=("ledger",)
 )
@@ -391,6 +505,144 @@ register_kind(
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
 del _name, _relpath
+
+# Kinds added by athenaeum#3518. Each relpath is read off the code that writes the file
+# (the issue's table was corrected where it disagreed: see the PR description). Private
+# flag = the mode the writer gives the file today.
+#
+# Text files.
+register_kind("kill_switch", private=False, relpath="disabled", apis=("text",))
+register_kind("stopwords_cache", private=False, relpath="stopwords.txt", apis=("text",))
+register_kind("context_seen", private=False, relpath="context-seen-{key}.txt", apis=("text",))
+# A stamp inside the vector directory that ``wiki_vectors`` hands to a third-party callable.
+register_kind(
+    "wiki_vectors_generation", private=False, relpath="wiki-vectors/.generation", apis=("text",)
+)
+# The operator's quiesce sentinel, beside the store's run lock (the one root kind besides
+# ``config``; see :data:`_STORE_RESIDENT`).
+register_kind(
+    "quiesce_marker", private=False, relpath=".athenaeum-quiesce", anchor="root", apis=("text",)
+)
+# Ledgers. Several are store content that still lives in the cache until
+# athenaeum#3227 moves it; the registry rows say which.
+_LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (
+    # Private, though the writers create these with the umask today: the registry rows hold
+    # personal data (athenaeum#3477), and a row that does must name a private kind.
+    ("topics_trace", "_last_turn_topics.jsonl", True),
+    ("pii_hazard_shadow", "pii_hazard_shadow/{key}.jsonl", True),
+    ("adapter_provenance", "_adapter_provenance_records.jsonl", False),
+    ("decay_sweep_records", "_decay_sweep_records.jsonl", False),
+    ("redaction_ledger", "_redaction_ledger.jsonl", False),
+    ("drop_ledger", "_drops.jsonl", False),
+    ("store_intake_dispatch", "_store_intake_dispatch.jsonl", False),
+    ("raise_ledger", "_raise_ledger.jsonl", False),
+    ("raise_acceptance_ledger", "_raise_acceptance.jsonl", False),
+    ("subject_population_reports", "1944/subject-population-{key}.jsonl", False),
+)
+for _name, _relpath, _private in _LEDGER_KINDS:
+    register_kind(_name, private=_private, relpath=_relpath, apis=("ledger",))
+del _name, _relpath, _private
+# Directories of named objects.
+register_kind(
+    "hook_notice_shown", private=False, relpath="hook_notice_shown", shape="dir", apis=("area",)
+)
+# Private (athenaeum#3518 review): it holds a dropped raw file's bytes verbatim, which can
+# carry private data. Fail closed: 0600 files, 0700 directories.
+register_kind(
+    "drop_quarantine", private=True, relpath="drop-quarantine", shape="dir", apis=("area",)
+)
+register_kind(
+    "live_session_markers",
+    private=True,
+    relpath="live-session-markers",
+    shape="dir",
+    apis=("area",),
+)
+register_kind("storage_moves", private=True, relpath="storage_moves", shape="dir", apis=("area",))
+# Files under the home directory (schedule.py) and the operator's notify config.
+register_kind(
+    "schedule_launchd_plist",
+    private=True,
+    relpath="Library/LaunchAgents/com.athenaeum.run.plist",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_launchd_log",
+    private=False,
+    relpath="Library/Logs/athenaeum-run.log",
+    anchor="home",
+    apis=("host_file",),
+)
+# The writer hard-codes ``~/.config`` and ``~/.local/state`` and ignores XDG_CONFIG_HOME
+# and XDG_STATE_HOME, so these sit at the ``home`` anchor, not an XDG one (the code wins).
+register_kind(
+    "schedule_systemd_service",
+    private=True,
+    relpath=".config/systemd/user/athenaeum-run.service",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_systemd_timer",
+    private=False,
+    relpath=".config/systemd/user/athenaeum-run.timer",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_systemd_stamp",
+    private=False,
+    relpath="systemd/timers/stamp-athenaeum-run.timer",
+    anchor="xdg_data",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_state_dir",
+    private=False,
+    relpath=".local/state/athenaeum",
+    shape="dir",
+    anchor="home",
+    apis=("host_dir",),
+)
+register_kind(
+    "schedule_run_log",
+    private=False,
+    relpath=".local/state/athenaeum/schedule-run.log",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_no_prior_crontab",
+    private=False,
+    relpath=".local/state/athenaeum/schedule-no-prior-crontab",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "notify_config",
+    private=False,
+    relpath="athenaeum/notify.yaml",
+    anchor="xdg_config",
+    apis=("host_file_read",),
+)
+# The Claude Code tree, read only.
+register_kind(
+    "claude_projects",
+    private=False,
+    relpath="projects",
+    shape="dir",
+    anchor="claude_config",
+    apis=("host_dir_read",),
+)
+register_kind(
+    "claude_settings",
+    private=False,
+    relpath="",
+    shape="dir",
+    anchor="claude_config",
+    apis=("host_dir_read",),
+)
 
 
 def _unregister_kind(name: str) -> None:
@@ -529,21 +781,78 @@ def _override_path(k: Kind, override: Path | str | None) -> Path | None:
     return None
 
 
+def _check_key(k: Kind, key: str | None) -> str:
+    """The kind's relpath with its ``{key}`` filled in (or unchanged for an unkeyed kind)."""
+    if not k.keyed:
+        if key is not None:
+            raise KindError(f"kind {k.name!r} takes no key")
+        return k.relpath
+    if key is None:
+        raise KindError(f"kind {k.name!r} is keyed: pass key=")
+    if (
+        not isinstance(key, str)
+        or not 1 <= len(key) <= 128
+        or key.startswith(".")
+        or not set(key) <= _KEY_CHARS
+    ):
+        raise KindError(
+            f"kind {k.name!r}: key {key!r} must be 1-128 characters of [A-Za-z0-9._-] "
+            "and may not start with a dot"
+        )
+    return k.relpath.replace("{key}", key)
+
+
 def _locate(
     k: Kind,
     cache_dir: Path | str | None = None,
     root: Path | str | None = None,
     override: Path | str | None = None,
+    key: str | None = None,
 ) -> Path:
+    relpath = _check_key(k, key)
     if k.anchor == "root":
         if root is None:
             raise KindError(f"kind {k.name!r} is addressed through its store root, not the cache")
-        path = Path(root).expanduser() / k.relpath
+        path = Path(root).expanduser() / relpath
+    elif k.anchor in HOST_ANCHORS:
+        raise KindError(f"kind {k.name!r} is a host kind; use host_file or host_dir")
     else:
-        path = _override_path(k, override) or cache_root(cache_dir) / k.relpath
-    if k.name != "config":
+        path = _override_path(k, override) or cache_root(cache_dir) / relpath
+    if k.name not in _STORE_RESIDENT:
         _refuse_in_store(f"kind {k.name!r}", path)
     return path
+
+
+def _host_base(anchor: str, home: Path | str | None) -> Path:
+    """The directory a host anchor names. With *home* given, the environment is ignored."""
+    explicit = home is not None
+    base = Path(home).expanduser() if home is not None else Path.home()
+    if anchor == "home":
+        return base
+    if anchor == "claude_config":
+        # ``CLAUDE_CONFIG_DIR`` is used as given when it is set and non-empty, exactly as
+        # ``transcript_verify.default_projects_root`` reads it.
+        value = None if explicit else os.environ.get("CLAUDE_CONFIG_DIR")
+        return Path(value) if value else base / ".claude"
+    variable, fallback = {
+        "xdg_config": ("XDG_CONFIG_HOME", ".config"),
+        "xdg_data": ("XDG_DATA_HOME", ".local/share"),
+        "xdg_state": ("XDG_STATE_HOME", ".local/state"),
+    }[anchor]
+    value = None if explicit else os.environ.get(variable, "")
+    if value and Path(value).is_absolute():
+        return Path(value)
+    return base / fallback
+
+
+def _host_location(
+    k: Kind, *, home: Path | str | None = None, root: Path | str | None = None
+) -> Path:
+    """Where the host kind *k* is. *root* (a read-only directory kind only) replaces it."""
+    if root is not None:
+        return Path(root).expanduser()
+    base = _host_base(k.anchor, home)
+    return base / k.relpath if k.relpath else base
 
 
 def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
@@ -554,11 +863,19 @@ def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
     return cache_root(cache_dir)
 
 
-def _need(name: str, api: str, *, shape: str, private: bool | None = None, what: str) -> Kind:
+def _need(
+    name: str,
+    api: str,
+    *,
+    shape: str,
+    private: bool | None = None,
+    what: str,
+    anchors: tuple[str, ...] = ("cache",),
+) -> Kind:
     k = kind(name)
     if api not in k.apis:
         raise KindError(f"kind {name!r} is not registered for {api}; it allows {sorted(k.apis)}")
-    if k.anchor != "cache":
+    if k.anchor not in anchors:
         raise KindError(f"kind {name!r} is not a cache kind; {what} cannot use it")
     if k.shape != shape:
         raise KindError(f"kind {name!r} is a {k.shape} kind; {what} needs a {shape} kind")
@@ -591,7 +908,8 @@ def _ensure_dir(directory: Path, *, private: bool, root: Path) -> None:
     for level in reversed(levels):
         if not level.is_dir():
             level.mkdir(mode=mode, exist_ok=True)
-        if private:
+        if private and not level.is_symlink():
+            # Never tighten through a link: the far side is not this kind's directory.
             os.chmod(level, _PRIVATE_DIR_MODE)
 
 
@@ -603,57 +921,81 @@ def _prepare_file(k: Kind, path: Path, anchor: Path) -> None:
 
 def _guard_label(k: Kind) -> str | None:
     """The store-location label of *k*, ``None`` for the config kind (it may live in a store)."""
-    return None if k.name == "config" else f"kind {k.name!r}"
+    return None if k.name in _STORE_RESIDENT else f"kind {k.name!r}"
 
 
 def _guard(k: Kind, path: Path) -> None:
-    if k.name != "config":
+    if k.name not in _STORE_RESIDENT:
         _refuse_in_store(f"kind {k.name!r}", path)
 
 
-def _write_atomic(path: Path, data: bytes, *, private: bool, guard: str | None) -> None:
+def _write_atomic(
+    path: Path, data: bytes, *, private: bool, guard: str | None, exclusive: bool = False
+) -> None:
     """Replace *path* atomically. A private file is ``0600``. A non-private file
     keeps the mode it already has (as ``atomic_io`` does); a new one takes the umask.
 
     *guard* is required: it names the kind for the store-location check made on the
-    very directory the write then uses. Only the config kind, which lives in a
-    store, passes ``None``."""
+    very directory the write then uses. Only a store-resident kind (:data:`_STORE_RESIDENT`)
+    passes ``None``. With *exclusive* the file is created only if the name is free
+    (hard-linked into place) and :class:`VersionConflict` is raised when it is not."""
     parent_fd = _open_parent(path)
     try:
         if guard is not None:
             _refuse_dir_in_store(guard, parent_fd)
-        name = path.name
-        keep: int | None = None
-        if not private:
-            try:
-                keep = stat.S_IMODE(os.stat(name, dir_fd=parent_fd).st_mode)
-            except FileNotFoundError:
-                pass
-        tmp = f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
-        fd = paths.open_at(
-            tmp,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
-            _file_mode(private),
-            parent_fd,
+        _write_atomic_at(
+            parent_fd, path.name, data, private=private, exclusive=exclusive, shown=path
         )
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                if private:
-                    os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
-                elif keep is not None:
-                    os.fchmod(fh.fileno(), keep)
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        except BaseException:
-            try:
-                os.unlink(tmp, dir_fd=parent_fd)
-            except FileNotFoundError:
-                pass
-            raise
     finally:
         os.close(parent_fd)
+
+
+def _write_atomic_at(
+    parent_fd: int,
+    name: str,
+    data: bytes,
+    *,
+    private: bool,
+    exclusive: bool,
+    shown: Path,
+) -> None:
+    """Like :func:`_write_atomic`, into the directory open (and already checked) as *parent_fd*."""
+    keep: int | None = None
+    if not private:
+        try:
+            keep = stat.S_IMODE(os.stat(name, dir_fd=parent_fd).st_mode)
+        except FileNotFoundError:
+            pass
+    tmp = f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
+    fd = paths.open_at(
+        tmp,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
+        _file_mode(private),
+        parent_fd,
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if private:
+                os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
+            elif keep is not None:
+                os.fchmod(fh.fileno(), keep)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if exclusive:
+            try:
+                os.link(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                raise VersionConflict(f"{shown} already exists") from None
+            os.unlink(tmp, dir_fd=parent_fd)
+        else:
+            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _check_name(name: str) -> str:
@@ -730,17 +1072,30 @@ class State:
             return None
         return StateValue(json.loads(data.decode("utf-8")), _version(data))
 
-    def put(self, value: Any, *, expect: str | None | Any) -> str:
+    def put(
+        self,
+        value: Any,
+        *,
+        expect: str | None | Any,
+        indent: int | None = None,
+        sort_keys: bool = True,
+        trailing_newline: bool = False,
+    ) -> str:
         """Store *value*; return its new version.
 
         ``expect=None`` creates only, a version token swaps only if the stored
-        version still matches, and :data:`ANY` overwrites.
+        version still matches, and :data:`ANY` overwrites. *indent*, *sort_keys* and
+        *trailing_newline* let a lane keep the bytes its writer produced before: the
+        default is the compact, key-sorted document, and ``indent=2,
+        trailing_newline=True`` is ``json.dumps(value, indent=2, sort_keys=True) + "\\n"``
+        (a writer that never sorted passes ``sort_keys=False``).
         """
         if not (expect is ANY or expect is None or isinstance(expect, str)):
             raise TypeError(
                 f"expect must be ANY, None (create-only) or a version string, not {expect!r}"
             )
-        data = json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        text = json.dumps(value, sort_keys=sort_keys, ensure_ascii=False, indent=indent)
+        data = (text + "\n" if trailing_newline else text).encode("utf-8")
         _prepare_file(self._k, self._path, self._anchor)
         with _FileLock(
             self._path.with_name(self._path.name + ".lock"),
@@ -760,10 +1115,13 @@ class State:
         return _version(data)
 
     def delete(self) -> None:
-        """Remove the stored value; a missing value is not an error.
+        """Remove the stored value and its ``.lock`` sidecar; a missing value is not an error.
 
         Serialised with :meth:`put` on the same lock, so a delete is never
-        silently overwritten by a compare-and-swap that already passed its check.
+        silently overwritten by a compare-and-swap that already passed its check. The
+        sidecar goes while the lock is still held; a ``put`` already queued on it then
+        runs against the unlinked file and a later one makes a fresh sidecar, which is
+        the one gap of removing a lock file.
         """
         _guard(self._k, self._path)
         if not self._path.parent.is_dir():
@@ -773,18 +1131,23 @@ class State:
             self._k.private,
             guard=_guard_label(self._k),
         ):
-            try:
-                self._path.unlink()
-            except FileNotFoundError:
-                pass
+            for victim in (self._path, self._path.with_name(self._path.name + ".lock")):
+                try:
+                    victim.unlink()
+                except FileNotFoundError:
+                    pass
 
 
 def state(
-    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+    name: str,
+    *,
+    cache_dir: Path | str | None = None,
+    override: Path | str | None = None,
+    key: str | None = None,
 ) -> State:
     """JSON get/put with compare-and-swap for the file kind *name*."""
     k = _need(name, "state", shape="file", what="state")
-    path = _locate(k, cache_dir, override=override)
+    path = _locate(k, cache_dir, override=override, key=key)
     return State(k, path, _anchor(k, path, cache_dir))
 
 
@@ -806,16 +1169,79 @@ class Ledger:
         line = json.dumps(dict(record), ensure_ascii=False, sort_keys=True) + "\n"
         _append_line(self._k, self._path, self._anchor, line)
 
-    def read(self) -> list[dict[str, Any]]:
-        """Every record, oldest first; ``[]`` when the ledger does not exist."""
+    def append_line(self, data: str | bytes) -> None:
+        """Append exactly *data*: one fsynced ``O_APPEND`` write of one or more complete lines.
+
+        Nothing is re-serialised, so a lane keeps the bytes its writer produced. Data that
+        is empty or does not end in a newline is refused (a torn line would corrupt every
+        later append).
+        """
+        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        if not payload:
+            raise LocalRefusal("ledger.append_line: nothing to append (empty data)")
+        if not payload.endswith(b"\n"):
+            raise LocalRefusal("ledger.append_line: data must end with a newline")
+        _append_bytes(self._k, self._path, self._anchor, payload)
+
+    def read(self, *, tolerant: bool = False) -> list[dict[str, Any]]:
+        """Every record, oldest first; ``[]`` when the ledger does not exist.
+
+        With ``tolerant=True`` a line that is not a JSON object (a torn tail, a stray
+        value) is skipped instead of raising.
+        """
         try:
-            text = self._path.read_text(encoding="utf-8")
+            raw = self._path.read_bytes()
         except FileNotFoundError:
             return []
-        return [json.loads(row) for row in text.splitlines() if row.strip()]
+        if not tolerant:
+            return [json.loads(row) for row in raw.decode("utf-8").splitlines() if row.strip()]
+        rows: list[dict[str, Any]] = []
+        for line in raw.split(b"\n"):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def read_all(self) -> str:
+        """The ledger's text, byte for byte (undecodable bytes replaced); ``""`` when absent."""
+        try:
+            return self._path.read_bytes().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return ""
+
+    def ensure_writable(self) -> bool:
+        """Create the ledger if absent (opened for append, then closed); ``False`` on ``OSError``.
+
+        A store-location refusal is not an ``OSError`` and is raised, not reported.
+        """
+        try:
+            _prepare_file(self._k, self._path, self._anchor)
+            fd = _open_checked(
+                self._path,
+                os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                _file_mode(self._k.private),
+                guard=_guard_label(self._k),
+            )
+            try:
+                if self._k.private:
+                    os.fchmod(fd, _PRIVATE_FILE_MODE)
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
+        return True
 
 
 def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
+    _append_bytes(k, path, anchor, line.encode("utf-8"))
+
+
+def _append_bytes(k: Kind, path: Path, anchor: Path, payload: bytes) -> None:
     _prepare_file(k, path, anchor)
     fd = _open_checked(
         path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k)
@@ -823,18 +1249,24 @@ def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
     try:
         if k.private:
             os.fchmod(fd, _PRIVATE_FILE_MODE)
-        os.write(fd, line.encode("utf-8"))
+        view = memoryview(payload)
+        while view:
+            view = view[os.write(fd, view) :]
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
 def ledger(
-    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+    name: str,
+    *,
+    cache_dir: Path | str | None = None,
+    override: Path | str | None = None,
+    key: str | None = None,
 ) -> Ledger:
     """Append-only JSON-lines ledger for the file kind *name*."""
     k = _need(name, "ledger", shape="file", what="ledger")
-    path = _locate(k, cache_dir, override=override)
+    path = _locate(k, cache_dir, override=override, key=key)
     return Ledger(k, path, _anchor(k, path, cache_dir))
 
 
@@ -859,11 +1291,15 @@ class Log:
 
 
 def log(
-    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+    name: str,
+    *,
+    cache_dir: Path | str | None = None,
+    override: Path | str | None = None,
+    key: str | None = None,
 ) -> Log:
     """Text log for the file kind *name*."""
     k = _need(name, "log", shape="file", what="log")
-    path = _locate(k, cache_dir, override=override)
+    path = _locate(k, cache_dir, override=override, key=key)
     return Log(k, path, _anchor(k, path, cache_dir))
 
 
@@ -957,26 +1393,117 @@ def secret(
 # ---------------------------------------------------------------------------
 
 
+def _unlink_in_kind_dir(k: Kind, path: Path) -> bool:
+    """Unlink *path* (never following a link), judged against the directory it sits in."""
+    try:
+        parent_fd = _open_parent(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    try:
+        if k.name not in _STORE_RESIDENT:
+            _refuse_dir_in_store(f"kind {k.name!r}", parent_fd)
+        try:
+            os.unlink(path.name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return False
+        return True
+    finally:
+        os.close(parent_fd)
+
+
+_SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
 def sqlite(
-    name: str, *, cache_dir: Path | str | None = None, override: Path | str | None = None
+    name: str,
+    *,
+    cache_dir: Path | str | None = None,
+    override: Path | str | None = None,
+    read_only: bool = False,
+    busy_timeout_ms: int | None = None,
+    fresh: bool = False,
 ) -> sqlite3.Connection:
     """A connection to the SQLite file kind *name*, created with the kind's mode.
+
+    ``read_only=True`` opens with ``mode=ro``: it never creates the database file or its
+    directory and raises :class:`FileNotFoundError` when the database is absent. (For a
+    database in WAL mode SQLite itself may create the ``-wal`` and ``-shm`` sidecar files
+    beside it; the database file is never written.)
+    ``fresh=True`` removes an existing database (and its journal files) before opening.
+    *busy_timeout_ms* sets ``PRAGMA busy_timeout``.
 
     The store-location check runs when the connection is opened; statements run
     later inside ``sqlite3`` are not checked.
     """
     k = _need(name, "sqlite", shape="file", what="sqlite")
+    if read_only and fresh:
+        raise KindError(f"kind {name!r}: fresh=True cannot be combined with read_only=True")
     path = _locate(k, cache_dir, override=override)
-    _prepare_file(k, path, _anchor(k, path, cache_dir))
-    # The file is created through the checked descriptor; ``sqlite3`` itself can only be
-    # handed a path, so it reopens that path (the one window the standard library leaves).
-    fd = _open_checked(path, os.O_RDWR | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k))
+    if read_only:
+        absolute = Path(os.path.abspath(path))
+        if not stat.S_ISREG(os.stat(absolute).st_mode):
+            raise FileNotFoundError(errno.ENOENT, "not a regular file", str(absolute))
+        uri = "file:" + urllib.parse.quote(str(absolute)) + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+    else:
+        _prepare_file(k, path, _anchor(k, path, cache_dir))
+        if fresh:
+            for suffix in ("", *_SQLITE_SIDECARS):
+                _unlink_in_kind_dir(k, path.with_name(path.name + suffix))
+        # The file is created through the checked descriptor; ``sqlite3`` itself can only be
+        # handed a path, so it reopens that path (the one window the standard library leaves).
+        fd = _open_checked(
+            path, os.O_RDWR | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k)
+        )
+        try:
+            if k.private:
+                os.fchmod(fd, _PRIVATE_FILE_MODE)
+        finally:
+            os.close(fd)
+        conn = sqlite3.connect(path)
+    if busy_timeout_ms is not None:
+        conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+    return conn
+
+
+def sqlite_set_aside(
+    name: str, *, cache_dir: Path | str | None = None, suffix: str = ".corrupt"
+) -> Literal["renamed", "removed", "absent"]:
+    """Move the database *name* aside to ``<file><suffix>``, or remove it if it cannot be.
+
+    Returns ``"renamed"``, ``"removed"`` (the rename failed, so the database was deleted) or
+    ``"absent"`` (nothing was there). An older aside file is replaced. The journal files
+    go with it.
+    """
+    k = _need(name, "sqlite", shape="file", what="sqlite_set_aside")
+    if not suffix or "/" in suffix or "\x00" in suffix:
+        raise KindError(f"sqlite_set_aside: suffix {suffix!r} must be a plain, non-empty suffix")
+    path = _locate(k, cache_dir)
     try:
-        if k.private:
-            os.fchmod(fd, _PRIVATE_FILE_MODE)
+        parent_fd = _open_parent(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    try:
+        _refuse_dir_in_store(f"kind {k.name!r}", parent_fd)
+        try:
+            os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "absent"
+        outcome: Literal["renamed", "removed"]
+        try:
+            os.rename(path.name, path.name + suffix, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            outcome = "renamed"
+        except OSError:
+            os.unlink(path.name, dir_fd=parent_fd)
+            outcome = "removed"
+        for extra in _SQLITE_SIDECARS:
+            try:
+                os.unlink(path.name + extra, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        return outcome
     finally:
-        os.close(fd)
-    return sqlite3.connect(path)
+        os.close(parent_fd)
 
 
 # ---------------------------------------------------------------------------
@@ -1003,21 +1530,243 @@ def lock(
 
 
 class Area:
-    """A private directory of named objects: put, read, list, delete."""
+    """A directory of named objects: put, read, append, list, delete.
+
+    A private directory kind keeps its files ``0600`` and its directories ``0700``; a
+    non-private one takes the umask. A name is one safe segment, or two joined by ``/``
+    (one level of subdirectory). Every operation that touches an object works on the open
+    directory descriptor of the directory that holds it, checks that directory against the
+    store locations, and refuses a symlink at the subdirectory level (nothing is followed
+    out of the area through one, and nothing is changed on the far side).
+    """
 
     def __init__(self, k: Kind, path: Path, anchor: Path) -> None:
         self._k = k
         self._path = path
         self._anchor = anchor
 
+    def _segments(self, name: str) -> list[str]:
+        segments = name.split("/")
+        if len(segments) > 2:
+            raise KindError(f"object name {name!r} may have at most one level of subdirectory")
+        return [_check_name(segment) for segment in segments]
+
+    def _holder(self, name: str, *, create: bool) -> tuple[int, str]:
+        """``(owned fd of the directory holding the object, its leaf name)``.
+
+        Raises ``FileNotFoundError`` when the directory is absent and *create* is false.
+        """
+        segments = self._segments(name)
+        if create:
+            _guard(self._k, self._path)
+            _ensure_dir(self._path, private=self._k.private, root=self._anchor)
+        area_fd = _open_parent(self._path / segments[0])  # the area directory itself
+        try:
+            label = _guard_label(self._k)
+            if label is not None:
+                _refuse_dir_in_store(label, area_fd)
+            if len(segments) == 1:
+                return area_fd, segments[0]
+            sub = segments[0]
+            try:
+                st = os.stat(sub, dir_fd=area_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                paths.make_dir(sub, _PRIVATE_DIR_MODE if self._k.private else 0o777, area_fd)
+            else:
+                if stat.S_ISLNK(st.st_mode):
+                    raise LocalRefusal(
+                        f"kind {self._k.name!r}: {sub!r} is a symlink; an area never follows "
+                        "a link out of its directory"
+                    )
+                if not stat.S_ISDIR(st.st_mode):
+                    raise NotADirectoryError(errno.ENOTDIR, "not a directory", sub)
+            sub_fd = os.open(sub, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=area_fd)
+            try:
+                if self._k.private:
+                    os.fchmod(sub_fd, _PRIVATE_DIR_MODE)
+            except BaseException:
+                os.close(sub_fd)
+                raise
+            os.close(area_fd)
+            return sub_fd, segments[1]
+        except BaseException:
+            try:
+                os.close(area_fd)
+            except OSError:
+                pass  # already handed on
+            raise
+
+    def put(self, name: str, data: bytes, *, create_only: bool = False) -> None:
+        """Write *data* atomically. With *create_only*, raise :class:`VersionConflict` if
+        the name already exists (the existing object is left untouched)."""
+        dir_fd, leaf = self._holder(name, create=True)
+        try:
+            _write_atomic_at(
+                dir_fd,
+                leaf,
+                bytes(data),
+                private=self._k.private,
+                exclusive=create_only,
+                shown=self._path / name,
+            )
+        finally:
+            os.close(dir_fd)
+
+    def append(self, name: str, data: bytes) -> None:
+        """Append *data* with one fsynced ``O_APPEND`` write, creating the object if absent."""
+        dir_fd, leaf = self._holder(name, create=True)
+        try:
+            fd = paths.open_at(
+                leaf,
+                os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | _CLOEXEC,
+                _file_mode(self._k.private),
+                dir_fd,
+            )
+            try:
+                if self._k.private:
+                    os.fchmod(fd, _PRIVATE_FILE_MODE)
+                view = memoryview(bytes(data))
+                while view:
+                    view = view[os.write(fd, view) :]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+
+    def read(self, name: str) -> bytes:
+        dir_fd, leaf = self._holder(name, create=False)
+        try:
+            try:
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise LocalRefusal(
+                        f"{self._path / name}: is a symlink; not reading it"
+                    ) from exc
+                raise
+            with os.fdopen(fd, "rb") as fh:
+                return fh.read()
+        finally:
+            os.close(dir_fd)
+
+    def present(self, name: str) -> bool:
+        """Whether a regular file by that name exists. Nothing is created or read."""
+        try:
+            dir_fd, leaf = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        try:
+            try:
+                return stat.S_ISREG(os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+            except FileNotFoundError:
+                return False
+        finally:
+            os.close(dir_fd)
+
+    def locate(self, name: str) -> Path:
+        """The path of *name*, as a token for a frozen ``Path`` return value.
+
+        The lint still forbids I/O on it in lane code; this is only for a signature that
+        returns a path. The same checks as every other operation are made here too.
+        """
+        try:
+            dir_fd, _ = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        else:
+            os.close(dir_fd)
+        _guard(self._k, self._path)
+        return self._path.joinpath(*self._segments(name))
+
+    def list(self) -> list[str]:
+        """The objects: top-level files, and the files one level down as ``dir/name``."""
+        found: list[str] = []
+        try:
+            with os.scandir(self._path) as top:
+                for entry in top:
+                    if entry.name.startswith("."):
+                        continue
+                    if entry.is_file():
+                        found.append(entry.name)
+                    elif entry.is_dir(follow_symlinks=False):
+                        with os.scandir(entry.path) as inner:
+                            found.extend(
+                                f"{entry.name}/{child.name}"
+                                for child in inner
+                                if not child.name.startswith(".")
+                                and child.is_file(follow_symlinks=False)
+                            )
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        return sorted(found)
+
+    def delete(self, name: str) -> None:
+        try:
+            dir_fd, leaf = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        try:
+            try:
+                os.unlink(leaf, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(dir_fd)
+
+
+def area(name: str, *, cache_dir: Path | str | None = None) -> Area:
+    """A directory of named objects for the directory kind *name*."""
+    k = _need(name, "area", shape="dir", what="area")
+    return Area(k, _locate(k, cache_dir), cache_root(cache_dir))
+
+
+def _rmtree_quiet(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class TempArea:
+    """A private scratch directory with put/read by name; removed on close.
+
+    :attr:`path` is the one raw path this module hands out besides :func:`handoff`.
+    """
+
+    def __init__(
+        self, *, prefix: str = "athenaeum-", max_path_bytes: int | None = None, keep: bool = False
+    ) -> None:
+        directory = Path(tempfile.mkdtemp(prefix=prefix))
+        if max_path_bytes is not None and len(os.fsencode(directory)) + 16 > max_path_bytes:
+            # A unix socket path is capped (104 bytes on macOS): make the directory under /tmp.
+            shutil.rmtree(directory, ignore_errors=True)
+            directory = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp"))
+        try:
+            os.chmod(directory, _PRIVATE_DIR_MODE)
+            _refuse_in_store("temp area", directory)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        self._path = directory
+        self._finalizer = None if keep else weakref.finalize(self, _rmtree_quiet, str(directory))
+
+    @property
+    def path(self) -> Path:
+        """The directory: ``0700``, outside every store location."""
+        return self._path
+
     def _object(self, name: str) -> Path:
         return self._path / _check_name(name)
 
     def put(self, name: str, data: bytes) -> None:
         obj = self._object(name)
-        _guard(self._k, self._path)
-        _ensure_dir(self._path, private=True, root=self._anchor)
-        _write_atomic(obj, bytes(data), private=True, guard=_guard_label(self._k))
+        _refuse_in_store("temp area", obj)
+        _write_atomic(obj, bytes(data), private=True, guard="temp area")
+
+    def put_json(self, name: str, value: Any) -> Path:
+        """Write *value* as JSON under *name*; return the file's path."""
+        self.put(name, json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        return self._object(name)
 
     def read(self, name: str) -> bytes:
         return self._object(name).read_bytes()
@@ -1030,41 +1779,44 @@ class Area:
         except FileNotFoundError:
             return []
 
-    def delete(self, name: str) -> None:
+    def listen_unix(self, name: str, *, mode: int = 0o600, backlog: int = 8) -> socket.socket:
+        """Bind an ``AF_UNIX`` stream socket at ``<path>/<name>`` and return it, listening.
+
+        *name* is one path segment. The encoded socket path must stay under 104 bytes, or
+        :class:`LocalRefusal` is raised before anything is created. An existing entry at
+        the name is removed only when it is a socket; a regular file, directory or link
+        there is refused. The mode is applied before ``listen``, and the directory is
+        ``0700``, so no other user can connect in between.
+        """
         obj = self._object(name)
-        _guard(self._k, self._path)
-        try:
-            obj.unlink()
-        except FileNotFoundError:
-            pass
-
-
-def area(name: str, *, cache_dir: Path | str | None = None) -> Area:
-    """A private directory of named objects for the directory kind *name*."""
-    k = _need(name, "area", shape="dir", private=True, what="area")
-    return Area(k, _locate(k, cache_dir), cache_root(cache_dir))
-
-
-class TempArea:
-    """A private scratch directory with put/read by name; removed on close."""
-
-    def __init__(self) -> None:
-        self._dir = tempfile.TemporaryDirectory(prefix="athenaeum-")
-        os.chmod(self._dir.name, _PRIVATE_DIR_MODE)
-
-    def _object(self, name: str) -> Path:
-        return Path(self._dir.name) / _check_name(name)
-
-    def put(self, name: str, data: bytes) -> None:
-        obj = self._object(name)
+        length = len(os.fsencode(obj))
+        if length >= _SUN_PATH_LIMIT:
+            raise LocalRefusal(
+                f"socket path is {length} bytes; a unix socket path must stay under "
+                f"{_SUN_PATH_LIMIT} bytes (make the scratch directory with max_path_bytes=)"
+            )
         _refuse_in_store("temp area", obj)
-        _write_atomic(obj, bytes(data), private=True, guard="temp area")
-
-    def read(self, name: str) -> bytes:
-        return self._object(name).read_bytes()
+        try:
+            existing = os.lstat(obj)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if not stat.S_ISSOCK(existing.st_mode):
+                raise LocalRefusal(f"{name!r} already exists and is not a socket; not replacing it")
+            os.unlink(obj)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(obj))
+            os.chmod(obj, mode)
+            sock.listen(backlog)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
 
     def close(self) -> None:
-        self._dir.cleanup()
+        if self._finalizer is not None:
+            self._finalizer()
 
     def __enter__(self) -> TempArea:
         return self
@@ -1073,9 +1825,63 @@ class TempArea:
         self.close()
 
 
-def temp() -> TempArea:
-    """A scratch area; use as a context manager so it is removed afterwards."""
-    return TempArea()
+def temp(
+    *, prefix: str = "athenaeum-", max_path_bytes: int | None = None, keep: bool = False
+) -> TempArea:
+    """A scratch area; use as a context manager so it is removed afterwards.
+
+    With *max_path_bytes*, a directory whose encoded path plus 16 bytes would exceed it is
+    made under ``/tmp`` instead. ``keep=True`` leaves the directory behind on close.
+    """
+    return TempArea(prefix=prefix, max_path_bytes=max_path_bytes, keep=keep)
+
+
+class Text:
+    """A text file of one kind. ``read`` is ``None`` only when the file is absent."""
+
+    def __init__(self, k: Kind, path: Path, anchor: Path) -> None:
+        self._k = k
+        self._path = path
+        self._anchor = anchor
+
+    def read(self) -> str | None:
+        try:
+            data = self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+        return data.decode("utf-8", errors="replace")
+
+    def write(self, text: str) -> None:
+        """Replace the file atomically with exactly *text* (no sidecar file is left)."""
+        _prepare_file(self._k, self._path, self._anchor)
+        _write_atomic(
+            self._path, text.encode("utf-8"), private=self._k.private, guard=_guard_label(self._k)
+        )
+
+    def append_line(self, text: str) -> None:
+        """Append *text* and a newline (none is added when *text* already ends in one)."""
+        _append_line(
+            self._k, self._path, self._anchor, text if text.endswith("\n") else text + "\n"
+        )
+
+    def delete(self) -> bool:
+        """Remove the file; ``False`` when it was not there."""
+        _guard(self._k, self._path)
+        return _unlink_in_kind_dir(self._k, self._path)
+
+
+def text(
+    name: str,
+    *,
+    cache_dir: Path | str | None = None,
+    root: Path | str | None = None,
+    key: str | None = None,
+) -> Text:
+    """A text file for the file kind *name* (*root* for the store-root kind)."""
+    k = _need(name, "text", shape="file", what="text", anchors=("cache", "root"))
+    path = _locate(k, cache_dir, root, key=key)
+    anchor = Path(root).expanduser() if k.anchor == "root" and root is not None else None
+    return Text(k, path, anchor if anchor is not None else cache_root(cache_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -1089,11 +1895,34 @@ class Export:
     def __init__(self, user_path: Path | str) -> None:
         self._path = Path(user_path).expanduser()
 
-    def write(self, data: bytes | str) -> None:
+    def write(self, data: bytes | str, *, private: bool = False) -> None:
+        """Replace the file atomically. ``private=True`` makes a *new* file ``0600``; an
+        existing file keeps the mode it has."""
         payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         _refuse_in_store("export target", self._path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(self._path, payload, private=False, guard="export target")
+        _write_atomic(
+            self._path,
+            payload,
+            private=private and not os.path.lexists(self._path),
+            guard="export target",
+        )
+
+    def append(self, data: bytes | str) -> None:
+        """Append with one fsynced ``O_APPEND`` write; the parents are created."""
+        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        _refuse_in_store("export target", self._path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = _open_checked(
+            self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666, guard="export target"
+        )
+        try:
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def size(self) -> int:
         """The file's size in bytes, from ``stat``; the file is not read."""
@@ -1105,6 +1934,23 @@ class Export:
             return self._path.read_bytes()
         with self._path.open("rb") as fh:
             return fh.read(max_bytes)
+
+    def read_tail(self, max_bytes: int) -> tuple[bytes, bool]:
+        """The last *max_bytes* bytes, and whether they began in the middle of the file."""
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be positive")
+        with self._path.open("rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            mid_file = size > max_bytes
+            if mid_file:
+                fh.seek(size - max_bytes)
+            return fh.read(max_bytes), mid_file
+
+    def iter_lines(self, *, errors: str = "replace") -> Iterator[str]:
+        """The file's lines, streamed, without their line endings."""
+        with self._path.open("r", encoding="utf-8", errors=errors, newline=None) as fh:
+            for line in fh:
+                yield line.rstrip("\n")
 
 
 def export(user_path: Path | str) -> Export:
@@ -1154,18 +2000,36 @@ def system_file_target(name: str) -> str:
     return os.path.realpath(path)
 
 
-def which(name: str) -> str | None:
+def which(name: str, *, path: str | None = None, executable: bool = False) -> str | None:
     """Where the executable *name* is, or ``None``.
 
-    A bare name is looked up on ``PATH`` (:func:`shutil.which`). A name that is itself a
-    path (relative to the working directory, or absolute) also counts when something
-    exists at it, whether or not it is executable, matching how an operator-supplied
-    ``..._BIN`` override has always been accepted.
+    A bare name is looked up on ``PATH`` (:func:`shutil.which`), or on *path* when given.
+    By default a name that is itself a path (relative to the working directory, or
+    absolute) also counts when something exists at it, whether or not it is executable,
+    matching how an operator-supplied ``..._BIN`` override has always been accepted. With
+    ``executable=True`` only what :func:`shutil.which` finds counts: an executable regular
+    file, never a plain file that merely exists.
     """
-    found = shutil.which(name)
-    if found is not None:
+    # ``path`` is passed only when given: callers' tests stub ``shutil.which`` with one argument.
+    found = shutil.which(name) if path is None else shutil.which(name, path=path)
+    if found is not None or executable:
         return found
     return name if os.path.exists(name) else None
+
+
+def package_mtime(distribution: str) -> float | None:
+    """The modified time of the installed *distribution*'s metadata directory, or ``None``."""
+    try:
+        dist = importlib.metadata.distribution(distribution)
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return None
+    location = getattr(dist, "_path", None)
+    if location is None:
+        return None
+    try:
+        return os.stat(location).st_mtime
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -1176,21 +2040,54 @@ class PathProbe:
     is_dir: bool
     is_symlink: bool
     resolved: Path
+    is_file: bool = False
+    size: int | None = None
+    mtime_ns: int | None = None
+    ctime_ns: int | None = None
+    ino: int | None = None
+    #: Filled only by ``probe(path, listable=True)``; ``None`` otherwise.
+    listable: bool | None = None
+
+    @property
+    def mtime(self) -> float | None:
+        """The modified time in seconds, or ``None`` when the path does not exist."""
+        return None if self.mtime_ns is None else self.mtime_ns / 1e9
 
 
-def probe(path: Path | str) -> PathProbe:
+def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
     """Look at an operator-supplied *path* without reading or changing it.
 
-    ``exists`` and ``is_dir`` follow symlinks (a dangling link does not exist); ``is_symlink``
-    does not. ``resolved`` is the path with symlinks followed and made absolute, even when
-    it does not exist. Store locations are not refused: only metadata is looked at.
+    ``exists``, ``is_dir``, ``is_file`` and the size, times and inode follow symlinks (a
+    dangling link does not exist); ``is_symlink`` does not. ``is_file`` is true only for a
+    regular file, so a FIFO or socket exists and is not a file. ``resolved`` is the path
+    with symlinks followed and made absolute, even when it does not exist. With
+    *listable*, ``listable`` says whether the directory can be listed. Store locations are
+    not refused: only metadata is looked at.
     """
     p = Path(path)
+    try:
+        st: os.stat_result | None = os.stat(p)
+    except OSError:
+        st = None
+    can_list: bool | None = None
+    if listable:
+        try:
+            with os.scandir(p):
+                pass
+            can_list = True
+        except OSError:
+            can_list = False
     return PathProbe(
-        exists=p.exists(),
-        is_dir=p.is_dir(),
+        exists=st is not None,
+        is_dir=st is not None and stat.S_ISDIR(st.st_mode),
         is_symlink=p.is_symlink(),
         resolved=p.resolve(),
+        is_file=st is not None and stat.S_ISREG(st.st_mode),
+        size=None if st is None else st.st_size,
+        mtime_ns=None if st is None else st.st_mtime_ns,
+        ctime_ns=None if st is None else st.st_ctime_ns,
+        ino=None if st is None else st.st_ino,
+        listable=can_list,
     )
 
 
@@ -1219,30 +2116,79 @@ def _tool_name(argument: object) -> str:
     return os.path.basename(os.fsdecode(os.fspath(argument))).lower().removesuffix(".exe")
 
 
-def run(argv: Sequence[str | os.PathLike[str]], **kw: Any) -> subprocess.CompletedProcess[Any]:
+def _vet_argv(who: str, argv: Any, executable: object, *, allow_launchers: bool = False) -> None:
+    if isinstance(argv, (str, bytes)) or not argv:
+        raise LocalRefusal(f"{who} takes a non-empty argument list, not a string")
+    if not isinstance(argv[0], (str, os.PathLike)):
+        raise LocalRefusal(f"{who} needs argv[0] to be a string or path")
+    for candidate in (argv[0], executable):
+        tool = _tool_name(candidate)
+        if tool in REFUSED_TOOLS:
+            raise LocalRefusal(
+                f"{who} refuses {tool!r}: files are reached through the store or a kind"
+            )
+        if tool in _REFUSED_LAUNCHERS and not allow_launchers:
+            raise LocalRefusal(f"{who} refuses {tool!r}: it can run any command")
+
+
+def _cwd(value: Any) -> Any:
+    return value.path if isinstance(value, TempArea) else value
+
+
+def run(
+    argv: Sequence[str | os.PathLike[str]], *, operator_command: bool = False, **kw: Any
+) -> subprocess.CompletedProcess[Any]:
     """The one way to run a subprocess: :func:`subprocess.run` with a vetted argv.
 
     Refuses ``shell=True``, a string in place of an argument list, an
     ``argv[0]`` that is not a string or path, the file tools ``git``, ``cp``,
     ``mv``, ``rm`` and ``tar`` (files are reached through the store or a kind),
     and the launchers ``sh``, ``bash``, ``zsh`` and ``env``.
+
+    ``operator_command=True`` lifts only the launcher refusal. It is for an argv read from
+    operator configuration (``decision_notify``) and nothing else: a test pins the one
+    module that may pass it. ``shell=True``, a string argv and the file tools stay
+    refused. ``cwd`` may be a :class:`TempArea`.
     """
     if kw.get("shell"):
         raise LocalRefusal("local.run refuses shell=True; pass an argument list")
-    if isinstance(argv, (str, bytes)) or not argv:
-        raise LocalRefusal("local.run takes a non-empty argument list, not a string")
-    if not isinstance(argv[0], (str, os.PathLike)):
-        raise LocalRefusal("local.run needs argv[0] to be a string or path")
-    for candidate in (argv[0], kw.get("executable")):
-        tool = _tool_name(candidate)
-        if tool in REFUSED_TOOLS:
-            raise LocalRefusal(
-                f"local.run refuses {tool!r}: files are reached through the store or a kind"
-            )
-        if tool in _REFUSED_LAUNCHERS:
-            raise LocalRefusal(f"local.run refuses {tool!r}: it can run any command")
+    _vet_argv("local.run", argv, kw.get("executable"), allow_launchers=operator_command)
     kw.pop("shell", None)
+    if "cwd" in kw:
+        kw["cwd"] = _cwd(kw["cwd"])
     return subprocess.run(list(argv), **kw)
+
+
+def spawn(
+    argv: Sequence[str | os.PathLike[str]],
+    *,
+    detach: bool = True,
+    cwd: Any = None,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Start a child process and do not wait for it.
+
+    The argv is vetted exactly as for :func:`run` (there is no ``operator_command`` here:
+    a launcher is refused). The child has stdin, stdout and stderr on ``DEVNULL`` and,
+    with *detach*, its own session, so it outlives the caller and a signal to the
+    caller's group does not reach it. Raises ``OSError`` or ``ValueError`` as
+    :class:`subprocess.Popen` does. *cwd* may be a :class:`TempArea`.
+    """
+    _vet_argv("local.spawn", argv, None)
+    proc = subprocess.Popen(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=_cwd(cwd),
+        env=None if env is None else dict(env),
+        start_new_session=detach,
+    )
+    # The child is not waited for. Dropping the handle of a running child makes Popen
+    # warn and queue it to be reaped by the next subprocess call, which is what we want.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        del proc
 
 
 def _substitute(value: Any, directory: Path, found: list[int]) -> Any:
@@ -1289,8 +2235,366 @@ class Handoff:
         _ensure_dir(self._path, private=self._k.private, root=self._anchor)
         return target(*new_args, **new_kw)
 
+    def _sibling(self, tag: str) -> Path:
+        return self._path.with_name(f"{self._path.name}.{tag}-{uuid.uuid4().hex}")
+
+    @contextmanager
+    def rebuild(self) -> Iterator[Handoff]:
+        """Build the directory aside, then swap it in.
+
+        Yields a :class:`Handoff` over a sibling scratch directory
+        ``<relpath>.tmp-<uuid>``. On a clean exit the live directory is renamed to
+        ``<relpath>.old-<uuid>``, the scratch one is renamed into place and the old one is
+        removed (a failed second rename puts the old one back). On an exception the
+        scratch directory is removed and the live one is untouched.
+        """
+        _guard(self._k, self._path)
+        scratch = self._sibling("tmp")
+        _ensure_dir(scratch, private=self._k.private, root=self._anchor)
+        try:
+            yield Handoff(self._k, scratch, self._anchor)
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+        old: Path | None = None
+        if os.path.lexists(self._path):
+            old = self._sibling("old")
+            os.rename(self._path, old)
+        try:
+            os.rename(scratch, self._path)
+        except BaseException:
+            if old is not None:
+                os.rename(old, self._path)
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+
+    def sweep_stale(self, older_than_seconds: float) -> int:
+        """Remove leftover ``.tmp-*`` and ``.old-*`` siblings older than the age; count them."""
+        _guard(self._k, self._path)
+        prefixes = (f"{self._path.name}.tmp-", f"{self._path.name}.old-")
+        try:
+            entries = list(os.scandir(self._path.parent))
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
+        now = time.time()
+        removed = 0
+        for entry in entries:
+            if not entry.name.startswith(prefixes):
+                continue
+            try:
+                if now - entry.stat(follow_symlinks=False).st_mtime < older_than_seconds:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                continue
+            removed += 1
+        return removed
+
 
 def handoff(name: str, *, cache_dir: Path | str | None = None) -> Handoff:
     """The only way a path reaches code: hand the directory kind *name* to a callable."""
     k = _need(name, "handoff", shape="dir", what="handoff")
     return Handoff(k, _locate(k, cache_dir), cache_root(cache_dir))
+
+
+@dataclass(frozen=True)
+class ChildInfo:
+    """One entry of a directory kind: its name and the bytes the disk allocated for it."""
+
+    name: str
+    is_dir: bool
+    allocated_bytes: int
+
+
+@dataclass(frozen=True)
+class DirInfo:
+    """What :func:`dir_info` found: whether the directory exists, is empty, and its children."""
+
+    exists: bool
+    empty: bool
+    children: tuple[ChildInfo, ...]
+
+
+def _allocated(entry: os.DirEntry[str]) -> int:
+    st = entry.stat(follow_symlinks=False)
+    total = st.st_blocks * 512
+    if entry.is_dir(follow_symlinks=False):
+        try:
+            with os.scandir(entry.path) as it:
+                total += sum(_allocated(child) for child in it)
+        except OSError:
+            pass
+    return total
+
+
+def dir_info(name: str, *, cache_dir: Path | str | None = None) -> DirInfo:
+    """Describe the directory kind *name* without creating anything.
+
+    Children are listed by name, with the bytes allocated to each (a directory's is the
+    sum of what is below it; links are not followed). A missing directory is
+    ``DirInfo(False, True, ())``.
+    """
+    k = _need(name, "handoff", shape="dir", what="dir_info")
+    path = _locate(k, cache_dir)
+    try:
+        with os.scandir(path) as it:
+            children = tuple(
+                sorted(
+                    (ChildInfo(e.name, e.is_dir(follow_symlinks=False), _allocated(e)) for e in it),
+                    key=lambda c: c.name,
+                )
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        return DirInfo(False, True, ())
+    return DirInfo(True, not children, children)
+
+
+def ensure_cache_root(cache_dir: Path | str | None = None) -> Path:
+    """Create the cache root (``0700``, only when absent) and return it.
+
+    An existing root is never tightened: it is shared with non-private kinds.
+    """
+    root = cache_root(cache_dir)
+    _refuse_in_store("cache root", root)
+    root.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    return root
+
+
+# ---------------------------------------------------------------------------
+# host files and directories (home-anchored kinds)
+# ---------------------------------------------------------------------------
+
+
+class HostFile:
+    """A file of a host kind (under the home directory or an XDG or Claude directory).
+
+    Destructive operations exist only here, on a registered kind: there is no function in
+    this module that removes an arbitrary path.
+    """
+
+    def __init__(self, k: Kind, path: Path, *, writable: bool) -> None:
+        self._k = k
+        self._path = path
+        self._writable = writable
+
+    def _need_writable(self, what: str) -> None:
+        if not self._writable:
+            raise KindError(f"kind {self._k.name!r} is read-only; it cannot {what}")
+
+    def probe(self) -> PathProbe:
+        return probe(self._path)
+
+    def read(self, max_bytes: int | None = None) -> bytes | None:
+        """The file's bytes (at most *max_bytes*), or ``None`` when it is absent."""
+        try:
+            with self._path.open("rb") as fh:
+                return fh.read() if max_bytes is None else fh.read(max_bytes)
+        except FileNotFoundError:
+            return None
+
+    def write(self, data: bytes | str) -> None:
+        """Replace the file atomically; parents are created, a private kind's file is ``0600``."""
+        self._need_writable("write")
+        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        _guard(self._k, self._path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self._path, payload, private=self._k.private, guard=_guard_label(self._k))
+
+    def remove(self) -> bool:
+        """Remove the file, or the symlink itself; ``False`` when nothing is there.
+
+        Never follows a link and never removes a directory (that is refused).
+        """
+        self._need_writable("remove")
+        _guard(self._k, self._path)
+        try:
+            parent_fd = _open_parent(self._path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        try:
+            _refuse_dir_in_store(f"kind {self._k.name!r}", parent_fd)
+            try:
+                st = os.stat(self._path.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISDIR(st.st_mode):
+                raise LocalRefusal(
+                    f"kind {self._k.name!r}: {self._path} is a directory; refusing to remove it"
+                )
+            os.unlink(self._path.name, dir_fd=parent_fd)
+            return True
+        finally:
+            os.close(parent_fd)
+
+
+class _ReadOnlyExport(Export):
+    """A file of a read-only host directory: the read side of :class:`Export` only."""
+
+    def write(self, data: bytes | str, *, private: bool = False) -> None:
+        raise KindError("this file belongs to a read-only directory kind; it cannot be written")
+
+    def append(self, data: bytes | str) -> None:
+        raise KindError("this file belongs to a read-only directory kind; it cannot be appended to")
+
+
+def _glob_segments(pattern: str, *, most: int, what: str) -> list[str]:
+    segments = pattern.split("/")
+    if not 1 <= len(segments) <= most or any(
+        not seg or seg in (".", "..") or "\x00" in seg or "\\" in seg for seg in segments
+    ):
+        raise KindError(
+            f"{what} {pattern!r} must be {most} or fewer plain segments: "
+            "no empty part, no '.' or '..', no leading '/'"
+        )
+    return segments
+
+
+class HostDir:
+    """A directory of a host kind. Listing is one or two levels deep; links are followed as
+    they are for the readers of these directories today (a linked project directory counts)."""
+
+    def __init__(self, k: Kind, path: Path, *, writable: bool) -> None:
+        self._k = k
+        self._path = path
+        self._writable = writable
+
+    def _need_writable(self, what: str) -> None:
+        if not self._writable:
+            raise KindError(f"kind {self._k.name!r} is read-only; it cannot {what}")
+
+    def probe(self) -> PathProbe:
+        return probe(self._path)
+
+    def ensure(self) -> bool:
+        """Create the directory (and its parents); ``True`` when it was created now."""
+        self._need_writable("ensure")
+        _guard(self._k, self._path)
+        if self._path.is_dir():
+            return False
+        self._path.mkdir(mode=_PRIVATE_DIR_MODE if self._k.private else 0o777, parents=True)
+        return True
+
+    def remove_if_empty(self) -> bool:
+        """Remove the kind's own directory, only when empty; ``False`` when absent or not empty.
+
+        A symlink at that name, or anything that is not a directory, is refused.
+        """
+        self._need_writable("remove_if_empty")
+        _guard(self._k, self._path)
+        try:
+            parent_fd = _open_parent(self._path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        try:
+            _refuse_dir_in_store(f"kind {self._k.name!r}", parent_fd)
+            try:
+                st = os.stat(self._path.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISLNK(st.st_mode):
+                raise LocalRefusal(
+                    f"kind {self._k.name!r}: {self._path} is a symlink; refusing to remove it"
+                )
+            if not stat.S_ISDIR(st.st_mode):
+                raise LocalRefusal(f"kind {self._k.name!r}: {self._path} is not a directory")
+            try:
+                os.rmdir(self._path.name, dir_fd=parent_fd)
+            except OSError as exc:
+                if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                    return False
+                raise
+            return True
+        finally:
+            os.close(parent_fd)
+
+    def _scan(self, directory: Path) -> Sequence[os.DirEntry[str]]:
+        try:
+            with os.scandir(directory) as it:
+                return list(it)
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+    def list(self, pattern: str = "*", *, dirs: bool = False) -> list[str]:
+        """Names matching *pattern* one level down: files, or directories with ``dirs=True``."""
+        _glob_segments(pattern, most=1, what="list pattern")
+        return sorted(
+            e.name
+            for e in self._scan(self._path)
+            if fnmatch.fnmatchcase(e.name, pattern) and (e.is_dir() if dirs else e.is_file())
+        )
+
+    def find(self, pattern: str) -> builtins.list[str]:
+        """Files matching *pattern* at most two levels down, as ``name`` or ``dir/name``.
+
+        ``"*/x.jsonl"`` is the files called ``x.jsonl`` one directory in. (This is the
+        ``glob`` of the design, renamed because the boundary lint treats the method name
+        ``glob`` on any receiver as a direct path access.)
+        """
+        segments = _glob_segments(pattern, most=2, what="find pattern")
+        if len(segments) == 1:
+            return sorted(
+                e.name
+                for e in self._scan(self._path)
+                if fnmatch.fnmatchcase(e.name, segments[0]) and e.is_file()
+            )
+        found: list[str] = []
+        for outer in self._scan(self._path):
+            if not (fnmatch.fnmatchcase(outer.name, segments[0]) and outer.is_dir()):
+                continue
+            for inner in self._scan(Path(outer.path)):
+                if fnmatch.fnmatchcase(inner.name, segments[1]) and inner.is_file():
+                    found.append(f"{outer.name}/{inner.name}")
+        return sorted(found)
+
+    def file(self, name: str) -> Export:
+        """A file below the directory (``name`` or ``dir/name``), for reading only."""
+        segments = _glob_segments(name, most=2, what="file name")
+        return _ReadOnlyExport(self._path.joinpath(*segments))
+
+
+def _host_need(name: str, apis: tuple[str, str], *, shape: str) -> tuple[Kind, bool]:
+    k = kind(name)
+    present = [api for api in apis if api in k.apis]
+    if not present:
+        raise KindError(
+            f"kind {name!r} is not registered for {apis[0]}; it allows {sorted(k.apis)}"
+        )
+    if k.anchor not in HOST_ANCHORS:
+        raise KindError(f"kind {name!r} is not a host kind; use its own accessor")
+    if k.shape != shape:
+        raise KindError(f"kind {name!r} is a {k.shape} kind; it needs a {shape} kind")
+    return k, present[0] == apis[0]
+
+
+def host_file(name: str, *, home: Path | str | None = None) -> HostFile:
+    """The file of the host kind *name*.
+
+    *home* replaces the home directory (for a test, or a caller that takes a ``home``
+    argument); when it is given the XDG and Claude environment variables are ignored, so a
+    test can never reach the real home. A path inside a store location is refused.
+    """
+    k, writable = _host_need(name, ("host_file", "host_file_read"), shape="file")
+    path = _host_location(k, home=home)
+    _guard(k, path)
+    return HostFile(k, path, writable=writable)
+
+
+def host_dir(
+    name: str, *, home: Path | str | None = None, root: Path | str | None = None
+) -> HostDir:
+    """The directory of the host kind *name*.
+
+    *root* replaces a read-only directory kind's location (a caller-supplied
+    ``projects_root``); a kind that can be written to, removed or ensured rejects it.
+    """
+    k, writable = _host_need(name, ("host_dir", "host_dir_read"), shape="dir")
+    if root is not None and writable:
+        raise KindError(f"kind {name!r} is writable; it does not accept root=")
+    path = _host_location(k, home=home, root=root)
+    _guard(k, path)
+    return HostDir(k, path, writable=writable)
