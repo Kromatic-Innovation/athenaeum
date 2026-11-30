@@ -138,16 +138,28 @@ class TestDropLedger:
     def test_count_for_run_and_latest_run_id(self, tmp_path: Path) -> None:
         cache_dir = tmp_path / "cache"
         record_drop(
-            cache_dir, raw_ref="a.md", content="x", stage=DROP_STAGE_CLASSIFY,
-            reason=None, run_id="run-1",
+            cache_dir,
+            raw_ref="a.md",
+            content="x",
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
         )
         record_drop(
-            cache_dir, raw_ref="b.md", content="y", stage=DROP_STAGE_CLASSIFY,
-            reason=None, run_id="run-1",
+            cache_dir,
+            raw_ref="b.md",
+            content="y",
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
         )
         record_drop(
-            cache_dir, raw_ref="c.md", content="z", stage=DROP_STAGE_CLASSIFY,
-            reason=None, run_id="run-2",
+            cache_dir,
+            raw_ref="c.md",
+            content="z",
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-2",
         )
         assert count_for_run(cache_dir, "run-1") == 2
         assert count_for_run(cache_dir, "run-2") == 1
@@ -236,6 +248,37 @@ class TestQuarantineAndRestore:
         assert not original_path.exists()
         assert dest.exists()
         assert dest.read_text(encoding="utf-8") == "cross-device content"
+
+    def test_quarantined_files_are_private(self, tmp_path: Path) -> None:
+        cache_dir = tmp_path / "cache"
+        raw = self._raw_file(tmp_path, "secret-ish")
+        dest = quarantine_raw_file(cache_dir, raw)
+        assert dest.stat().st_mode & 0o777 == 0o600
+        assert dest.parent.stat().st_mode & 0o777 == 0o700
+
+    def test_restore_normalises_line_endings_and_follows_the_umask(self, tmp_path: Path) -> None:
+        import os
+
+        cache_dir = tmp_path / "cache"
+        raw_root = tmp_path / "raw"
+        raw = self._raw_file(tmp_path, "x")
+        raw.path.write_bytes(b"one\r\ntwo\rthree\n")
+        record_drop(
+            cache_dir,
+            raw_ref=raw.ref,
+            content="x",
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
+        )
+        quarantine_raw_file(cache_dir, raw)
+        old = os.umask(0o027)
+        try:
+            dest = restore_drop(cache_dir, raw_root, raw.ref)
+        finally:
+            os.umask(old)
+        assert dest.read_bytes() == b"one\ntwo\nthree\n"
+        assert dest.stat().st_mode & 0o777 == 0o640
 
     def test_restore_raises_when_never_dropped(self, tmp_path: Path) -> None:
         with pytest.raises(LookupError):

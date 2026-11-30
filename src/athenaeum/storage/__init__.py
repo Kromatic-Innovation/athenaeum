@@ -198,6 +198,8 @@ __all__ = [
     "append_file",
     "dir_view",
     "facade_for",
+    "intake_roots_status",
+    "record_intake_roots",
     "read_file",
     "remove_file",
     "write_file",
@@ -319,6 +321,10 @@ _WAVE_NAMES: dict[str, str] = {
         "athenaeum.store",
     ),
     "DEFERRED_REPORT_SECONDS": "athenaeum.storage.txn",
+    # Declared external intake roots (athenaeum#3506).
+    **dict.fromkeys(
+        ("intake_roots_status", "record_intake_roots"), "athenaeum.storage.intake_roots"
+    ),
 }
 
 #: The repository handle gets its authorization step and its lease from the facade

@@ -29,11 +29,24 @@ name: CI
 # push has landed under the new trigger). `check_duplicate`'s duplicate
 # detection only ever fires on a `push` event (see `ci-detect-merged-pr.sh`),
 # so a dispatch run always executes the full suite.
+#
+# `merge_group` (athenaeum#3533) lets `develop` require a GitHub merge queue. A
+# queue runs this workflow on a temporary `gh-readonly-queue/develop/pr-N-<sha>`
+# branch holding develop plus the queued pull requests, and the required
+# `CI Required` check must report a conclusion there or every queued PR is
+# ejected. A merge_group payload has no `pull_request` key, `github.head_ref` and
+# `github.base_ref` are empty, and the branch name is not the PR's branch. Every
+# step that reads one of those is either restricted to `pull_request` (it already
+# ran on the PR) or reads `github.event.merge_group.*` instead.
+# tests/test_ci_merge_group_wiring.py pins each of them. No trigger carries a
+# `paths:` filter: a required check that does not run never resolves.
 on:
   push:
     branches: [develop]
   pull_request:
     branches: [develop]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 # Cancel a superseded run when a newer commit lands on the same ref (M23,
@@ -600,7 +613,9 @@ jobs:
   # skipped the whole run).
   #
   # Event handling: `pull_request` diffs the PR against its base; `push`
-  # diffs the pushed range; `workflow_dispatch` always runs.
+  # diffs the pushed range; `merge_group` diffs the queue branch against the
+  # `develop` commit it was built on (`merge_group.base_sha`); and
+  # `workflow_dispatch` always runs.
   storage-paths-changes:
     name: Storage paths changed
     needs: [check_duplicate]
@@ -618,6 +633,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PUSH_BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -u
           run=true
@@ -628,6 +644,10 @@ jobs:
               ;;
             push)
               files=$(git diff --name-only --no-renames "$PUSH_BEFORE" HEAD) || files="__diff_failed__"
+              ;;
+            merge_group)
+              # No base_ref on this event; an unset base fails the diff, which fails open.
+              files=$(git diff --name-only --no-renames "$MERGE_GROUP_BASE_SHA" HEAD) || files="__diff_failed__"
               ;;
             *)
               files="__always__"

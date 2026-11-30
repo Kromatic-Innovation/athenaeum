@@ -6433,6 +6433,37 @@ Any other value raises `StorageConfigError`. A single location can
 override this with ``storage.adapters.<name>.history``; unset, it follows
 the installation. Not seeded in ``_DEFAULTS``.
 
+### `resolve_storage_intake_roots`
+
+- **YAML path:** `storage.intake_roots`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``storage.intake_roots``: the outside folders ``raw/`` may link to.
+
+Each entry names one symlink under ``raw/`` and the directory it leads to:
+```
+storage:
+  intake_roots:
+    - link: raw/auto-memory/my-project
+      target: /path/to/that/project/memory
+```
+
+``link`` is relative to the knowledge directory and starts with ``raw/``;
+``target`` is an absolute path (``~`` is expanded). The store reads through a
+symlink at exactly that place, and only while it leads to exactly that
+directory, compared by device and inode; it never writes, moves or deletes
+through it. Every other symlinked directory is refused.
+
+Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
+means the installation has never recorded its linked folders: the first
+``athenaeum run`` does that once (`write_storage_intake_roots`), and
+until then nothing outside is trusted. A present key, even an empty list,
+is the whole list. A malformed entry raises `StorageConfigError`.
+Not seeded in ``_DEFAULTS``.
+
 ### `resolve_storage_mapping`
 
 - **YAML path:** `storage.mapping`
