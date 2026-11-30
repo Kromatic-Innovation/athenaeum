@@ -653,9 +653,24 @@ def test_new_private_kinds_resolve_to_todays_paths_and_modes(cache):
         assert mode(cache / ".vector-write.lock") == 0o600
 
 
+def test_audit_log_is_private_through_its_ledger_kind(tmp_path: Path) -> None:
+    from athenaeum import audit_log
+
+    assert local.kind("audit_log").private is True
+    fresh = tmp_path / "fresh.jsonl"
+    audit_log.append_audit_record(fresh, {"n": 1})
+    assert mode(fresh) == 0o600
+    loose = tmp_path / "loose.jsonl"
+    loose.write_text("", encoding="utf-8")
+    loose.chmod(0o644)
+    audit_log.append_audit_record(loose, {"n": 2})
+    assert mode(loose) == 0o600
+
+
 def test_private_flags_match_the_modes_the_writing_code_uses_today():
     private_writers = {
-        "audit_log": "audit_log",
+        # ``audit_log`` appends through ``local.ledger("audit_log")`` since athenaeum#3257, which
+        # makes the file 0600 itself; ``test_audit_log_is_private_through_its_ledger_kind`` pins it.
         # ``erasure_key`` is written through ``local.secret`` since athenaeum#3477, which
         # makes the file 0600 itself; tests/test_erasure_key_source.py pins the mode.
         "contact_index": "contact_index_cache",
