@@ -493,7 +493,8 @@ def render_markdown(
     ]
     if abstain_band is not None:
         lines.append(
-            f"| Brier score, scored rows only (`brier_scored`) | {_fmt(metrics.brier_scored, 4)} |"
+            f"| Brier score, scored rows only (`brier_scored`) | "
+            f"{_fmt(metrics.brier_scored, 4)} |"
         )
         lines.append(f"| Brier score, all rows (`brier_all`) | {_fmt(metrics.brier_all, 4)} |")
     else:

@@ -144,7 +144,9 @@ def module_name(path: Path, src: Path = SRC) -> str:
 def discover_modules(src: Path = SRC) -> dict[str, Path]:
     """Every ``.py`` file under ``src``, at any depth, keyed by module name."""
     return {
-        module_name(f, src): f for f in sorted(src.rglob("*.py")) if "__pycache__" not in f.parts
+        module_name(f, src): f
+        for f in sorted(src.rglob("*.py"))
+        if "__pycache__" not in f.parts
     }
 
 
@@ -487,7 +489,8 @@ def test_no_import_scc_outside_allowed_baseline() -> None:
     allowed_repr = "; ".join(str(sorted(a)) for a in ALLOWED_SCCS)
     assert not violations, (
         "New/grown import SCC(s) detected — the import graph regressed past the "
-        "pinned baseline:\n  " + "\n  ".join(violations) + f"\nAllowed baseline: {allowed_repr}"
+        "pinned baseline:\n  " + "\n  ".join(violations)
+        + f"\nAllowed baseline: {allowed_repr}"
     )
 
 
@@ -513,7 +516,9 @@ def test_a_module_inside_a_subpackage_is_a_graph_node(tmp_path: Path) -> None:
     (src / "models.py").write_text("")
     (src / "storage" / "__init__.py").write_text("")
     (src / "storage" / "backends" / "__init__.py").write_text("")
-    (src / "storage" / "routing.py").write_text("from athenaeum.storage.backends import files\n")
+    (src / "storage" / "routing.py").write_text(
+        "from athenaeum.storage.backends import files\n"
+    )
     (src / "storage" / "backends" / "files.py").write_text(
         "import importlib\n\n\ndef load():\n"
         "    return importlib.import_module('athenaeum.models')\n"
@@ -639,7 +644,7 @@ def test_unserved_storage_name_still_depends_on_the_package(tmp_path: Path) -> N
 
 
 def test_lazy_name_table_matches_the_package_lookup() -> None:
-    """The scanner's reading of the package tables agrees with ``athenaeum.storage`` itself."""
+    """Every name the scanner reads from the tables is defined, at runtime, in the module it names."""
     import importlib
 
     storage = importlib.import_module("athenaeum.storage")
@@ -647,5 +652,12 @@ def test_lazy_name_table_matches_the_package_lookup() -> None:
     assert served["dir_view"] == "storage.wiki_dir"
     assert served["Caller"] == "request_context"
     assert served["load_config"] == "storage.loading"
-    for name in ("dir_view", "Caller", "MemoryBackend", "RunLock", "load_config", "open_facade"):
-        assert hasattr(storage, name), name
+    mismatched: list[str] = []
+    for name, module in sorted(served.items()):
+        value = getattr(storage, name)
+        # Constants (``LEASE_HELD``) and aliases (``open_facade``) carry no ``__module__``
+        # of their own; ``open_facade`` is ``facade.open_store``, so it names its module.
+        defined = getattr(value, "__module__", None)
+        if defined is not None and defined != f"athenaeum.{module}":
+            mismatched.append(f"{name}: table says athenaeum.{module}, defined in {defined}")
+    assert not mismatched, mismatched

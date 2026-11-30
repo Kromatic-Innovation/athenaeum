@@ -69,25 +69,111 @@ def test_lane_filter_ignores_modules_no_lane_owns(tmp_path: Path) -> None:
     assert scoped.disk == []
 
 
+def _guard_names(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Names ``Guard`` and the ``support`` module go by in a file (imports and aliases)."""
+    guards = {"Guard"}
+    support = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "tests.storage_wave.support":
+            guards |= {a.asname or a.name for a in node.names if a.name == "Guard"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "tests.storage_wave":
+            support |= {a.asname or a.name for a in node.names if a.name == "support"}
+        elif isinstance(node, ast.Import):
+            support |= {a.asname for a in node.names if a.name == "tests.storage_wave.support"}
+    return guards, support
+
+
+def _is_guard_call(node: ast.Call, guards: set[str], support: set[str]) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in guards
+    return isinstance(func, ast.Attribute) and func.attr == "Guard"
+
+
+def _passes_lane(node: ast.Call) -> bool:
+    return any(
+        kw.arg == "lane" and isinstance(kw.value, ast.Name) and kw.value.id == "LANE"
+        for kw in node.keywords
+    )
+
+
 def test_every_lane_acceptance_test_passes_its_lane() -> None:
+    from tests.storage_wave.test_storage_boundary import _load_script
+
+    owners = _load_script("storage_wave_owners")
+    module_lanes = owners.read_module_lanes()
     offenders: list[str] = []
     files = sorted(Path(__file__).parent.glob("test_*_acceptance.py"))
     assert files
     for path in files:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "Guard"
-            ):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # LANE is the lane the file's name implies, as a literal: a lane cannot name another.
+        literals = [
+            n.value.value
+            for n in tree.body
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "LANE" for t in n.targets)
+            and isinstance(n.value, ast.Constant)
+        ]
+        expected = owners.acceptance_lane(path, module_lanes)
+        if expected is None or literals != [expected]:
+            offenders.append(f"{path.name}: LANE is {literals}, the file belongs to {expected}")
+        guards, support = _guard_names(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
                 continue
-            ok = any(
-                kw.arg == "lane" and isinstance(kw.value, ast.Name) and kw.value.id == "LANE"
-                for kw in node.keywords
-            )
-            if not ok:
-                offenders.append(f"{path.name}:{node.lineno}")
-    assert not offenders, f"Guard() built without lane=LANE: {offenders}"
+            if _is_guard_call(node, guards, support) and not _passes_lane(node):
+                offenders.append(f"{path.name}:{node.lineno}: Guard() built without lane=LANE")
+            func = node.func
+            callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if callee in {"assert_lane_clean", "lane_hits", "lane_modules"} and not (
+                node.args and isinstance(node.args[0], ast.Name) and node.args[0].id == "LANE"
+            ):
+                offenders.append(f"{path.name}:{node.lineno}: {callee}() not given LANE")
+    assert not offenders, offenders
+
+
+def test_guard_check_catches_a_foreign_lane_and_an_aliased_guard(tmp_path: Path) -> None:
+    """The check itself: a wrong literal and ``support.Guard()`` are both seen."""
+    tree = ast.parse(
+        "from tests.storage_wave import support as sup\nLANE = 'wa1-config'\nsup.Guard()\n"
+    )
+    guards, support = _guard_names(tree)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert [_is_guard_call(c, guards, support) for c in calls] == [True]
+    assert not _passes_lane(calls[0])
+
+
+def test_lane_filter_looks_through_legacy_and_unowned_modules(tmp_path: Path) -> None:
+    """``lane -> atomic_io -> open`` is the lane's; a foreign lane in between ends the walk."""
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"x")
+    own = lane_modules(LANE_A)[0]
+    foreign = lane_modules(LANE_B)[0]
+
+    def chain(*modules: str) -> Any:
+        """A call stack ``modules[0] -> modules[1] -> ... -> open`` of synthetic frames."""
+        scope: dict[str, Any] = {"fn": lambda p: open(p, "rb").close()}  # test frame: skipped
+        fn = scope["fn"]
+        for module in reversed(modules):
+            code = compile("def hop(f, p):\n    return f(p)\n", str(SRC / f"{module}.py"), "exec")
+            ns: dict[str, Any] = {}
+            exec(code, ns)
+            fn = (lambda hop, inner: lambda p: hop(inner, p))(ns["hop"], fn)
+        return fn
+
+    with Guard(lane=LANE_A).active() as g:
+        chain(own, "atomic_io")(target)
+    assert len(g.disk) == 1 and own in g.disk[0]
+    with Guard(lane=LANE_A).active() as g:
+        chain(own, "no_such_module_in_any_lane")(target)
+    assert len(g.disk) == 1 and own in g.disk[0]
+    with Guard(lane=LANE_A).active() as g:
+        chain(own, foreign)(target)  # the foreign lane is the nearer culprit
+    assert g.disk == []
+    with Guard(lane=LANE_A).active() as g:
+        chain(foreign, "atomic_io")(target)
+    assert g.disk == []
 
 
 class _WatchedGuard(Guard):
