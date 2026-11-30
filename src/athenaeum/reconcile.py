@@ -67,14 +67,21 @@ commit) restores the exact bytes.
 
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EntityIndex, parse_frontmatter
-from athenaeum.storage import load_config, load_entity_index
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    HistoryError,
+    dir_view,
+    load_config,
+    load_entity_index,
+    local,
+)
 
 # Disposition labels — one is the removal outcome, the rest are retention
 # reasons (issue's "removed / retained / genuinely-new" report contract,
@@ -124,28 +131,44 @@ class ReconcileReport:
     errors: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _git(knowledge_root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-        check=check,
-    )
+def _versioned_repository(knowledge_root: Path) -> Any:
+    """The git repository whose top level IS *knowledge_root*, else ``None``.
 
-
-def _git_show_text(knowledge_root: Path, commit: str, rel_path: str) -> str | None:
-    """Return *rel_path*'s text at *commit*, or None if it doesn't exist there.
-
-    ``git show <commit>:<path>`` exits non-zero both for "path never existed
-    at that commit" and a handful of other lookup failures (bad commit,
-    detached-object issues) — all fold to "cannot prove identity", which is
-    the fail-closed (retain) branch every caller here takes on None.
+    Checked ONCE, upfront. A repository that merely CONTAINS the knowledge root (a
+    parent checkout) is not the knowledge root's own history, so it counts as none.
     """
-    proc = _git(knowledge_root, "show", f"{commit}:{rel_path}", check=False)
-    if proc.returncode != 0:
+    from athenaeum.storage import local, repository
+
+    repo = repository(knowledge_root)
+    if repo is None:
         return None
-    return proc.stdout
+    if local.probe(repo.root).resolved != local.probe(knowledge_root).resolved:
+        return None
+    return repo
+
+
+def _git_show_bytes(repo: Any, commit: str, rel_path: str) -> bytes | None:
+    """Return *rel_path*'s bytes at *commit*, or None if it doesn't exist there.
+
+    A path that never existed at that commit and a handful of other lookup
+    failures (bad commit, detached-object issues) all fold to "cannot prove
+    identity", which is the fail-closed (retain) branch every caller here
+    takes on None.
+    """
+    from athenaeum.storage import HistoryError
+
+    try:
+        return repo.read_path_at(rel_path, commit)
+    except HistoryError:
+        return None
+
+
+def _rel_to(root: Path, path: Path) -> str | None:
+    """*path* relative to *root* as a posix name, or ``None`` when it is not below it."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return None
 
 
 def resolve_entity_path(index: EntityIndex, meta: dict[str, Any]) -> Path | None:
@@ -189,29 +212,36 @@ def plan_reconcile(
     wiki_root = knowledge_root / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_root)
     index = load_entity_index(wiki_root)
-    kr = knowledge_root.resolve()
     # Checked ONCE, upfront — never inferred from a git command's exit code.
-    # A knowledge_root with no `.git` of its own could still sit inside a
-    # PARENT git repo (`git show` walks up), which would make the
-    # byte-identity checks below silently compare against the wrong
-    # repository's history. Recovery is git-only (mirrors
-    # athenaeum.retire's identical rule), so a missing `.git` here fails
-    # closed and explicitly (NOT_VERSIONED) rather than falling through to
-    # per-file git lookups that might resolve against the wrong tree.
-    is_versioned = (knowledge_root / ".git").is_dir()
+    # A knowledge_root that is not a repository's own top level could still sit
+    # inside a PARENT git repo, which would make the byte-identity checks below
+    # silently compare against the wrong repository's history. Recovery is
+    # git-only (mirrors athenaeum.retire's identical rule), so a missing
+    # repository here fails closed and explicitly (NOT_VERSIONED, reported per
+    # file) rather than falling through to per-file lookups against the wrong tree.
+    repo = _versioned_repository(knowledge_root)
+    files = dir_view(knowledge_root).files
 
     candidates = [
         raw for raw in discover_raw_files(raw_root, resolved_config) if raw.source == source
     ]
     for raw in sorted(candidates, key=lambda r: r.path):
-        try:
-            rel_raw = str(raw.path.resolve().relative_to(kr))
-        except ValueError:
+        rel_raw = _rel_to(knowledge_root, raw.path)
+        if rel_raw is None:
             report.errors.append((raw.ref, "raw file is outside knowledge_root"))
             continue
         try:
-            current_text = raw.path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            current_bytes = files.read(rel_raw)
+            if current_bytes is None:
+                raise FileNotFoundError(f"{rel_raw}: no such file")
+            current_text = current_bytes.decode("utf-8")
+        except (
+            OSError,
+            UnicodeDecodeError,
+            local.LocalRefusal,
+            BackendKeyError,
+            ConflictError,
+        ) as exc:
             report.errors.append((raw.ref, f"read failed: {exc}"))
             continue
 
@@ -233,7 +263,7 @@ def plan_reconcile(
             )
             continue
 
-        if not is_versioned:
+        if repo is None:
             report.retained.append(raw.ref)
             report.dispositions.append(
                 ReconcileDisposition(
@@ -247,7 +277,11 @@ def plan_reconcile(
             )
             continue
 
-        raw_at_import = _git_show_text(knowledge_root, import_commit, rel_raw)
+        try:
+            raw_at_import = _git_show_bytes(repo, import_commit, rel_raw)
+        except ValueError:  # the repository refuses a path that leaves it (e.g. by symlink)
+            report.errors.append((raw.ref, "raw file is outside knowledge_root"))
+            continue
         if raw_at_import is None:
             report.retained.append(raw.ref)
             report.dispositions.append(
@@ -261,7 +295,7 @@ def plan_reconcile(
                 )
             )
             continue
-        if raw_at_import != current_text:
+        if raw_at_import != current_bytes:
             report.retained.append(raw.ref)
             report.dispositions.append(
                 ReconcileDisposition(
@@ -275,13 +309,16 @@ def plan_reconcile(
             )
             continue
 
-        try:
-            rel_wiki = str(wiki_path.resolve().relative_to(kr))
-        except ValueError:
+        rel_wiki = _rel_to(knowledge_root, wiki_path)
+        if rel_wiki is None:
             report.errors.append((raw.ref, "resolved wiki path is outside knowledge_root"))
             continue
 
-        wiki_at_import = _git_show_text(knowledge_root, import_commit, rel_wiki)
+        try:
+            wiki_at_import = _git_show_bytes(repo, import_commit, rel_wiki)
+        except ValueError:
+            report.errors.append((raw.ref, "resolved wiki path is outside knowledge_root"))
+            continue
         if wiki_at_import is None:
             report.retained.append(raw.ref)
             report.dispositions.append(
@@ -352,17 +389,18 @@ def run_reconcile(
     if dry_run or not report.removed:
         return report
 
-    kr = knowledge_root.resolve()
     rel_paths = [
-        str(disp.path.resolve().relative_to(kr))
+        rel
         for disp in report.dispositions
-        if disp.disposition == REMOVED
+        if disp.disposition == REMOVED and (rel := _rel_to(knowledge_root, disp.path)) is not None
     ]
-    _git(knowledge_root, "rm", "--quiet", "--", *rel_paths)
-    _git(
-        knowledge_root,
-        "commit",
-        "-m",
+    repo = _versioned_repository(knowledge_root)
+    if repo is None:
+        # plan_reconcile only lists a removal for a versioned root; the repository
+        # vanished between the plan and now, so nothing is removed.
+        raise HistoryError(f"{knowledge_root} is no longer a git repository")
+    repo.remove_paths(
+        rel_paths,
         f"reconcile: retire {len(rel_paths)} {source} raw file(s) already "
         f"materialized in wiki at {import_commit}\n\n"
         "Removed because each file's bytes were byte-identical to its "
