@@ -3607,3 +3607,44 @@ class TestRememberWriteOpensTheConfiguredStore:
             )
         assert result.startswith("Saved to ")
         assert [p for p in (root / "raw").rglob("*") if p.is_file()] == []
+
+
+class TestNewestAssistantModelThroughHostDir:
+    """The transcript lookup goes through the Claude projects host directory."""
+
+    @staticmethod
+    def _transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        config_dir = tmp_path / "claude"
+        scope = config_dir / "projects" / "-scope"
+        scope.mkdir(parents=True)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        lines = [
+            {"type": "assistant", "message": {"model": "model-old"}},
+            {"type": "user", "message": {"content": "hi"}},
+            {"type": "assistant", "message": {"model": "model-new"}},
+        ]
+        path = scope / "sess-1.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        return path
+
+    def test_returns_the_newest_assistant_model(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._transcript(tmp_path, monkeypatch)
+        assert mcp_server._newest_assistant_model("sess-1") == "model-new"
+
+    def test_reads_only_the_tail_of_a_large_transcript(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._transcript(tmp_path, monkeypatch)
+        head = json.dumps({"type": "assistant", "message": {"model": "model-head"}}) + "\n"
+        filler = "x" * (mcp_server._INFERRED_MODEL_TAIL_READ_BYTES + 10) + "\n"
+        path.write_text(head + filler, encoding="utf-8")
+        assert mcp_server._newest_assistant_model("sess-1") == ""
+
+    @pytest.mark.parametrize("session_id", ["", "nope", "../sess-1", "a/b"])
+    def test_unknown_or_unsafe_session_ids_name_no_transcript(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str
+    ) -> None:
+        self._transcript(tmp_path, monkeypatch)
+        assert mcp_server._newest_assistant_model(session_id) == ""
