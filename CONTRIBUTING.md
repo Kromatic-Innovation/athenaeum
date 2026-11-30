@@ -68,8 +68,9 @@ What the suite assumes:
   file: the `case_folding_volume` and `normalisation_folding_volume` contract
   properties. macOS's default volume has both; Linux has neither, so those
   tests skip there, naming the property. CI's macOS job
-  (`.github/workflows/storage-paths-macos.yml`) runs them in strict mode, where
-  a skip is a failure.
+  (`storage-paths-macos` in `.github/workflows/ci.yml`, part of `CI Required`
+  when storage paths change) runs them in strict mode, where a skip is a
+  failure.
 - **You do NOT need to isolate `HOME`.** The suite redirects
   `ATHENAEUM_CACHE_DIR` and `ATHENAEUM_SPEND_LEDGER` to a throwaway directory
   (`tests/conftest.py`'s `pytest_configure` hook, narrowed per test by the

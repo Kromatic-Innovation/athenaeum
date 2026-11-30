@@ -225,8 +225,9 @@ jobs:
   # Combines the shards: proves every collected test ran in exactly one shard,
   # then merges their coverage data and enforces the 75% floor that the
   # single-runner job used to enforce itself. Runs only when every shard
-  # passed (explicit `needs.test.result == 'success'`, because `success()` is
-  # also true for a skipped need). `CI Required` treats this job's skip as
+  # passed (explicit `needs.test.result == 'success'`; with no status function
+  # GitHub prepends `success()`, which is FALSE when any needed job was
+  # skipped, so the explicit check is what states the intent). `CI Required` treats this job's skip as
   # green only when `test` itself was skipped by the dedup.
   coverage:
     name: Coverage (combined shards)
@@ -579,6 +580,128 @@ jobs:
           LANE: ${{ steps.lane.outputs.lane }}
         run: python3 scripts/storage_wave_check.py "$LANE"
 
+  # athenaeum#3513 — the macOS storage suite (athenaeum#3505), folded into
+  # `CI Required` by operator ruling. The case-alias and Unicode-normalisation
+  # tests of the storage path primitive need a volume that folds names; every
+  # other job here runs on ubuntu, where those tests skip, so only macOS
+  # enforces them. It used to be its own workflow (storage-paths-macos.yml)
+  # whose red check blocked nothing.
+  #
+  # It must NOT be a separately required check in branch protection: it is
+  # path-filtered, and a required check that does not run leaves every PR that
+  # does not touch storage waiting forever. Folded into the aggregate it blocks
+  # exactly the PRs it runs on and is invisible to the rest.
+  #
+  # `storage-paths-changes` decides whether the change touches anything that
+  # can break the macOS suite. It fails OPEN: any error resolving the diff, an
+  # unknown base, or a `workflow_dispatch` run means "run it". The aggregate
+  # below reads that same output, so a skipped macOS job is accepted only when
+  # this job positively said it was not needed (or when `check_duplicate`
+  # skipped the whole run).
+  #
+  # Event handling: `pull_request` diffs the PR against its base; `push`
+  # diffs the pushed range; `workflow_dispatch` always runs.
+  storage-paths-changes:
+    name: Storage paths changed
+    needs: [check_duplicate]
+    if: needs.check_duplicate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Decide whether the macOS storage suite is needed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          run=true
+          files=""
+          case "$EVENT" in
+            pull_request)
+              files=$(git diff --name-only --no-renames "origin/${BASE_REF}...HEAD") || files="__diff_failed__"
+              ;;
+            push)
+              files=$(git diff --name-only --no-renames "$PUSH_BEFORE" HEAD) || files="__diff_failed__"
+              ;;
+            *)
+              files="__always__"
+              ;;
+          esac
+          if [ -z "$files" ]; then
+            # An empty diff is not evidence that nothing relevant changed.
+            files="__empty__"
+          fi
+          echo "changed files:"
+          echo "$files"
+          run=false
+          while IFS= read -r f; do
+            case "$f" in
+              src/athenaeum/storage/*|tests/storage/*|tests/env_contract.py|tests/conftest.py|tests/fixtures/*|tests/store_fakes.py|tests/test_vault_read_grant.py|src/athenaeum/config.py|src/athenaeum/clock.py|src/athenaeum/request_context.py|src/athenaeum/init.py|pyproject.toml|requirements-ci.txt|.github/workflows/ci.yml)
+                run=true
+                break
+                ;;
+              __diff_failed__|__always__|__empty__)
+                run=true
+                break
+                ;;
+            esac
+          done <<< "$files"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "macOS storage suite needed: $run"
+
+  # The storage suite on a volume that folds case and Unicode normalisation
+  # (macOS's default). ATHENAEUM_TEST_ENV_CONTRACT=strict turns an
+  # environment-contract skip into a FAILURE (tests/env_contract.py), so a
+  # runner image whose volume stopped folding fails this job instead of
+  # passing with the folding tests silently skipped. Only tests/storage is
+  # named here; no other tier is selected, and none holds a folding test.
+  storage-paths-macos:
+    name: storage suite on a folding volume (macOS)
+    needs: [check_duplicate, storage-paths-changes]
+    if: needs.check_duplicate.outputs.skip != 'true' && needs.storage-paths-changes.outputs.run == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-ci.txt
+
+      # `[dev]` under the same lock the `test` job uses. The storage suite
+      # needs no vector extra.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" -c requirements-ci.txt
+
+      # The volume must fold, or this job proves nothing. Stated up front so a
+      # runner-image change reads as what it is rather than as test failures.
+      - name: The runner's temporary directory folds case and normalisation
+        run: |
+          python - <<'PY'
+          from tests import env_contract
+          for name in ("case_folding_volume", "normalisation_folding_volume"):
+              reason = env_contract.unmet(name)
+              assert reason is None, f"{name}: {reason}"
+              print(f"{name}: met")
+          PY
+
+      - name: Storage suite, folding tests required
+        env:
+          ATHENAEUM_TEST_ENV_CONTRACT: strict
+        run: pytest tests/storage -n auto --dist loadfile -q --tb=short --durations=15
+
   # athenaeum#2297 — prove the documented uv install path actually clears the
   # "pip silently resolves backwards on an old interpreter" trap that
   # README.md and docs/guides/install.md warn about, on exactly the
@@ -683,22 +806,29 @@ jobs:
   # just tested, so the next commit carrying an identical tree (a squash
   # merge, a rebase, a develop push whose tree a PR already tested) can reuse
   # this evidence instead of paying for it again. The condition is spelled out
-  # rather than `if: success()`, because `success()` is also true when a
-  # needed job was SKIPPED — exactly the dedup-hit case, where there is
-  # nothing new to attest. Deliberately NOT in `ci-required`'s `needs` (that
+  # rather than a bare `success()`, which is true only when EVERY needed job
+  # succeeded: a skipped need makes it false. That is the dedup-hit case, where
+  # there is nothing new to attest, but it is also the non-storage PR, where
+  # the macOS need is legitimately skipped (athenaeum#3513). So the condition
+  # opens with `!cancelled()` to stop GitHub prepending an implicit
+  # `success()`, and states every need's acceptable result itself. Deliberately NOT in `ci-required`'s `needs` (that
   # job is otherwise byte-unchanged by this): publishing is an optimisation, a
   # failure here must cost a future CI saving, never a merge.
   publish_attestation:
     name: Publish CI attestation
-    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity]
+    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-paths-changes, storage-paths-macos]
     if: >-
+      !cancelled() &&
       needs.check_duplicate.result == 'success' &&
       needs.test.result == 'success' &&
       needs.coverage.result == 'success' &&
       needs.types.result == 'success' &&
       needs.public-safe-lint.result == 'success' &&
       needs.clean-venv.result == 'success' &&
-      needs.pin-parity.result == 'success'
+      needs.pin-parity.result == 'success' &&
+      needs.storage-paths-changes.result == 'success' &&
+      (needs.storage-paths-macos.result == 'success' ||
+       (needs.storage-paths-macos.result == 'skipped' && needs.storage-paths-changes.outputs.run == 'false'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -742,7 +872,7 @@ jobs:
   # not-yet-tested PR head).
   ci-required:
     name: CI Required
-    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-wave-scope]
+    needs: [check_duplicate, test, coverage, types, public-safe-lint, clean-venv, pin-parity, storage-wave-scope, storage-paths-changes, storage-paths-macos]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -756,8 +886,11 @@ jobs:
           CLEAN_VENV_RESULT: ${{ needs.clean-venv.result }}
           PIN_PARITY_RESULT: ${{ needs.pin-parity.result }}
           STORAGE_WAVE_SCOPE_RESULT: ${{ needs.storage-wave-scope.result }}
+          STORAGE_PATHS_CHANGES_RESULT: ${{ needs.storage-paths-changes.result }}
+          STORAGE_PATHS_NEEDED: ${{ needs.storage-paths-changes.outputs.run }}
+          STORAGE_PATHS_MACOS_RESULT: ${{ needs.storage-paths-macos.result }}
         run: |
-          echo "check_duplicate=$DUP_RESULT test=$TEST_RESULT coverage=$COVERAGE_RESULT types=$TYPES_RESULT public-safe-lint=$PUBLIC_SAFE_LINT_RESULT clean-venv=$CLEAN_VENV_RESULT pin-parity=$PIN_PARITY_RESULT storage-wave-scope=$STORAGE_WAVE_SCOPE_RESULT"
+          echo "check_duplicate=$DUP_RESULT test=$TEST_RESULT coverage=$COVERAGE_RESULT types=$TYPES_RESULT public-safe-lint=$PUBLIC_SAFE_LINT_RESULT clean-venv=$CLEAN_VENV_RESULT pin-parity=$PIN_PARITY_RESULT storage-wave-scope=$STORAGE_WAVE_SCOPE_RESULT storage-paths-changes=$STORAGE_PATHS_CHANGES_RESULT storage-paths-needed=$STORAGE_PATHS_NEEDED storage-paths-macos=$STORAGE_PATHS_MACOS_RESULT"
           # The duplicate detector must itself have succeeded; otherwise we
           # cannot trust its skip decision and must fail closed.
           if [ "$DUP_RESULT" != "success" ]; then
@@ -772,11 +905,26 @@ jobs:
             echo "::error::coverage result '$COVERAGE_RESULT' with test result '$TEST_RESULT' — failing the aggregate gate."
             exit 1
           fi
+          # athenaeum#3513 — the macOS storage suite. Its `skipped` is green
+          # only when `storage-paths-changes` positively said the change does
+          # not touch storage ("false"), or when the whole run was deduped
+          # (`check_duplicate` skip, which also skips storage-paths-changes).
+          # Anything but a clean "false" counts as needed (an empty or garbled
+          # output fails closed), and then only `success` passes.
+          if [ "$STORAGE_PATHS_CHANGES_RESULT" = "success" ]; then
+            if [ "$STORAGE_PATHS_NEEDED" != "false" ] && [ "$STORAGE_PATHS_MACOS_RESULT" != "success" ]; then
+              echo "::error::macOS storage suite was needed but its result is '$STORAGE_PATHS_MACOS_RESULT' — failing the aggregate gate."
+              exit 1
+            fi
+          elif [ "$STORAGE_PATHS_CHANGES_RESULT" != "skipped" ]; then
+            echo "::error::storage-paths-changes result '$STORAGE_PATHS_CHANGES_RESULT' — failing the aggregate gate."
+            exit 1
+          fi
           # `success`  → the job ran and passed.
           # `skipped`  → check_duplicate verified this push's tree was already
           #              tested green on the PR head; nothing new to prove.
           # anything else (failure/cancelled) → fail the gate.
-          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT" "storage-wave-scope:$STORAGE_WAVE_SCOPE_RESULT"; do
+          for pair in "test:$TEST_RESULT" "coverage:$COVERAGE_RESULT" "types:$TYPES_RESULT" "public-safe-lint:$PUBLIC_SAFE_LINT_RESULT" "clean-venv:$CLEAN_VENV_RESULT" "pin-parity:$PIN_PARITY_RESULT" "storage-wave-scope:$STORAGE_WAVE_SCOPE_RESULT" "storage-paths-macos:$STORAGE_PATHS_MACOS_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             case "$result" in
