@@ -8173,8 +8173,9 @@ def tier4_escalate(
     # pair that re-fires deserves a fresh block (resurrection case).
     from athenaeum.answers import (
         _ID_SALT_PREFIX,
+        _parse_block,
+        _split_blocks,
         mint_unique_block_id,
-        parse_pending_questions,
         render_conflicting_claims_field,
         render_observation_field,
     )
@@ -8194,8 +8195,14 @@ def tier4_escalate(
     # as new blocks are minted (see the Path C mint call) so two items in
     # THIS batch can't collide with each other either.
     seen_ids: set[str] = set()
-    if _file_present(pending_path):
-        for pq in parse_pending_questions(pending_path):
+    # The text, and the version it is of, are read before it is parsed: the
+    # write at the end replaces only this version, so it covers the parse.
+    read_text, read_version = _read_text_versioned(pending_path)
+    if read_text is not None:
+        for idx, block_text in enumerate(_split_blocks(read_text), start=1):
+            pq = _parse_block(block_text, block_index=idx)
+            if pq is None:
+                continue
             seen_ids.add(pq.id)
             if pq.answered:
                 continue
@@ -8214,6 +8221,7 @@ def tier4_escalate(
     batch_index: dict[tuple[str, ...], int] = {}
     # File-merge plan: original raw_block -> list of entity names to append.
     file_merges: dict[str, list[str]] = {}
+    file_merge_items: dict[str, list[EscalationItem]] = {}
     # Per-key best proposal accumulator. auto-apply uses the
     # highest-confidence proposal seen for this source-pair key in this batch
     # (regression fix: previously a low-conf primary item could swallow a
@@ -8256,6 +8264,91 @@ def tier4_escalate(
     # separately from suppressed_count's issue athenaeum#198 reason so the
     # run-summary log line at the end of this function can name it explicitly.
     oversize_dedup_suppressed = 0
+
+    def _render_new_block(item: EscalationItem, item_fingerprint: str | None) -> str:
+        """The open block that escalates *item* (Path C's rendering)."""
+        proposal_for_q = getattr(item, "proposal", None)
+        disambig_opts = getattr(proposal_for_q, "disambiguation_options", None)
+        question = None
+        if isinstance(disambig_opts, list) and disambig_opts:
+            question = _disambiguation_question(disambig_opts)
+        if question is None:
+            question = _question_from_description(
+                item.description, item.entity_name, item.conflict_type
+            )
+        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
+        # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
+        # path (human ingest / auto-apply) can recover it and persist the
+        # adjudication to the cache.
+        fingerprint_line = (
+            f"**Fingerprint**: {item_fingerprint}\n" if item_fingerprint else ""
+        )
+        # Issue athenaeum#1993: a ``decision_kind`` other than the default
+        # ``"question"`` (today, only ``"coordinate"`` --
+        # :func:`athenaeum.verdict_effects.queue_coordinate_batch`) is
+        # rendered as its own ``**Decision kind**:`` line, the SAME line
+        # athenaeum#1290's agent-raised confirmation path already writes
+        # (:func:`athenaeum.answers.raise_pending_question`) and
+        # ``_parse_block`` already reads back generically (keyed off
+        # ``_CONFIRMATION_FIELD_PREFIXES``, despite that dict's name --
+        # it is not confirmation-specific). Omitted for the default, so
+        # every pre-athenaeum#1993 block (and every other verdict's escalation)
+        # renders byte-for-byte unchanged.
+        decision_kind_line = (
+            f"**Decision kind**: {item.decision_kind}\n"
+            if item.decision_kind and item.decision_kind != "question"
+            else ""
+        )
+        # Issue athenaeum#2078 AC4: the parked observation follows the first
+        # blank line of the description ("... follows so the fact is not
+        # lost:\n\n<text>"). The parser's description window closes at that
+        # blank line, so rendering it inline lost the text on read-back (it
+        # leaked into the block's answer lines). Everything after the first
+        # blank line goes into its own fenced ``**Observation**:`` field.
+        _desc_head, _blank, _desc_tail = item.description.partition("\n\n")
+        observation_field = (
+            f"{render_observation_field(_desc_tail)}\n" if _desc_tail.strip() else ""
+        )
+        # Issue athenaeum#2519: the durable write-back copy, when the raise
+        # site stamped one (today, only athenaeum.librarian's tier3-merge
+        # loop, via attach_contradiction_writeback_copy). Omitted entirely
+        # for every other item, so a pre-athenaeum#2519 block's rendering is
+        # byte-for-byte unchanged.
+        compiled_page_line = (
+            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
+        )
+        conflicting_claims_field = (
+            f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
+            if item.conflicting_claims.strip()
+            else ""
+        )
+        # Issue athenaeum#2517: mint a creation-time id disambiguator and
+        # persist it as `**Id salt**:` so two blocks that would otherwise
+        # share one id — same header (entity/date/raw_ref) AND same
+        # question (the collision this issue reports: a detector-raised
+        # generic question line that collapses two different field
+        # corrections to one line), different `**Description**:` — get
+        # different ids. `seen_ids` is primed from every id already on
+        # disk and grown below so two items minted in THIS batch can't
+        # collide with each other either.
+        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
+        id_salt, _new_block_id = mint_unique_block_id(
+            header_line, question, item.description, seen_ids
+        )
+        seen_ids.add(_new_block_id)
+        id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
+        return (
+            f"{header_line}\n"
+            f"- [ ] {question}\n\n"
+            f"**Conflict type**: {item.conflict_type}\n"
+            f"**Description**: {_desc_head}\n"
+            f"{observation_field}"
+            f"{compiled_page_line}"
+            f"{conflicting_claims_field}"
+            f"{fingerprint_line}"
+            f"{decision_kind_line}"
+            f"{id_salt_line}"
+        )
 
     for item in items:
         # Issue athenaeum#1430: an oversized page that keeps attracting merge
@@ -8473,6 +8566,7 @@ def tier4_escalate(
         # Path A: pair already lives in the file as an open block.
         if key is not None and key in open_index:
             file_merges.setdefault(open_index[key], []).append(item.entity_name)
+            file_merge_items.setdefault(open_index[key], []).append(item)
             continue
 
         # Path B: pair already rendered earlier in THIS batch.
@@ -8486,88 +8580,7 @@ def tier4_escalate(
         # candidate values, render an enumerated question instead of the
         # free-text first-line-of-description question. Falls back to the
         # free-text question when no (or too few) options are present.
-        proposal_for_q = getattr(item, "proposal", None)
-        disambig_opts = getattr(proposal_for_q, "disambiguation_options", None)
-        question = None
-        if isinstance(disambig_opts, list) and disambig_opts:
-            question = _disambiguation_question(disambig_opts)
-        if question is None:
-            question = _question_from_description(
-                item.description, item.entity_name, item.conflict_type
-            )
-        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
-        # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
-        # path (human ingest / auto-apply) can recover it and persist the
-        # adjudication to the cache.
-        fingerprint_line = (
-            f"**Fingerprint**: {item_fingerprint}\n" if item_fingerprint else ""
-        )
-        # Issue athenaeum#1993: a ``decision_kind`` other than the default
-        # ``"question"`` (today, only ``"coordinate"`` --
-        # :func:`athenaeum.verdict_effects.queue_coordinate_batch`) is
-        # rendered as its own ``**Decision kind**:`` line, the SAME line
-        # athenaeum#1290's agent-raised confirmation path already writes
-        # (:func:`athenaeum.answers.raise_pending_question`) and
-        # ``_parse_block`` already reads back generically (keyed off
-        # ``_CONFIRMATION_FIELD_PREFIXES``, despite that dict's name --
-        # it is not confirmation-specific). Omitted for the default, so
-        # every pre-athenaeum#1993 block (and every other verdict's escalation)
-        # renders byte-for-byte unchanged.
-        decision_kind_line = (
-            f"**Decision kind**: {item.decision_kind}\n"
-            if item.decision_kind and item.decision_kind != "question"
-            else ""
-        )
-        # Issue athenaeum#2078 AC4: the parked observation follows the first
-        # blank line of the description ("... follows so the fact is not
-        # lost:\n\n<text>"). The parser's description window closes at that
-        # blank line, so rendering it inline lost the text on read-back (it
-        # leaked into the block's answer lines). Everything after the first
-        # blank line goes into its own fenced ``**Observation**:`` field.
-        _desc_head, _blank, _desc_tail = item.description.partition("\n\n")
-        observation_field = (
-            f"{render_observation_field(_desc_tail)}\n" if _desc_tail.strip() else ""
-        )
-        # Issue athenaeum#2519: the durable write-back copy, when the raise
-        # site stamped one (today, only athenaeum.librarian's tier3-merge
-        # loop, via attach_contradiction_writeback_copy). Omitted entirely
-        # for every other item, so a pre-athenaeum#2519 block's rendering is
-        # byte-for-byte unchanged.
-        compiled_page_line = (
-            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
-        )
-        conflicting_claims_field = (
-            f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
-            if item.conflicting_claims.strip()
-            else ""
-        )
-        # Issue athenaeum#2517: mint a creation-time id disambiguator and
-        # persist it as `**Id salt**:` so two blocks that would otherwise
-        # share one id — same header (entity/date/raw_ref) AND same
-        # question (the collision this issue reports: a detector-raised
-        # generic question line that collapses two different field
-        # corrections to one line), different `**Description**:` — get
-        # different ids. `seen_ids` is primed from every id already on
-        # disk and grown below so two items minted in THIS batch can't
-        # collide with each other either.
-        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
-        id_salt, _new_block_id = mint_unique_block_id(
-            header_line, question, item.description, seen_ids
-        )
-        seen_ids.add(_new_block_id)
-        id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
-        block = (
-            f"{header_line}\n"
-            f"- [ ] {question}\n\n"
-            f"**Conflict type**: {item.conflict_type}\n"
-            f"**Description**: {_desc_head}\n"
-            f"{observation_field}"
-            f"{compiled_page_line}"
-            f"{conflicting_claims_field}"
-            f"{fingerprint_line}"
-            f"{decision_kind_line}"
-            f"{id_salt_line}"
-        )
+        block = _render_new_block(item, item_fingerprint)
         proposal = getattr(item, "proposal", None)
         item_members = getattr(item, "members", None)
         if auto_apply_enabled:
@@ -8626,11 +8639,11 @@ def tier4_escalate(
             sections[slot] = updated
 
     # Apply file-merges to the existing pending text (if any).
-    read_text, read_version = _read_text_versioned(pending_path)
     existing_text = read_text if read_text is not None else ""
-    # (open block as parsed, block rewritten for this batch), applied to the file's
-    # text at write time so a write that lost a race can be redone on a fresh read.
-    block_rewrites: list[tuple[str, str, list[str]]] = []
+    # (open block as parsed, block rewritten for this batch, the items merged into
+    # it), applied to the file's text at write time so a write that lost a race can
+    # be redone on a fresh read.
+    block_rewrites: list[tuple[str, str, list[EscalationItem]]] = []
 
     if file_merges:
         # Build a reverse map: raw_block -> key, so we can look up the
@@ -8683,25 +8696,49 @@ def tier4_escalate(
                             )
                         _record_auto(best, key_for_block)
                     updated_block = rewritten
-            block_rewrites.append((original_block, updated_block, list(new_entities)))
+            block_rewrites.append(
+                (original_block, updated_block, file_merge_items.get(original_block, []))
+            )
+
+    written_blocks = 0
+    written_merges = 0
 
     def _assembled(text: str) -> str:
+        nonlocal written_blocks, written_merges
+        written_merges = 0
+        extra_sections: list[str] = []
         # Replace verbatim — raw_block came from parse, so it lives
         # inside the text byte-for-byte. Guard with `count=1` to
         # avoid clobbering text that happens to repeat.
-        for original_block, updated_block, new_entities in block_rewrites:
+        for original_block, updated_block, merged_items in block_rewrites:
             if original_block in text:
                 text = text.replace(original_block, updated_block, 1)
+                written_merges += len(merged_items)
             else:
-                # Should not happen — log and skip the merge for this pair.
+                # Another writer changed or removed that open block after it
+                # was parsed. Never lose the escalation: each merged item is
+                # escalated as an open block of its own.
                 log.warning(
-                    "tier4 dedup: open block disappeared between parse and "
-                    "rewrite; dropping merge for entities=%s",
-                    new_entities,
+                    "tier4 dedup: open block changed since it was parsed; "
+                    "escalating %d merged item(s) as new block(s) instead, "
+                    "entities=%s",
+                    len(merged_items),
+                    [m.entity_name for m in merged_items],
                 )
+                for merged in merged_items:
+                    extra_sections.append(
+                        _render_new_block(
+                            merged,
+                            fingerprint_from_description(
+                                merged.description, merged.conflict_type
+                            ),
+                        )
+                    )
+        all_sections = [*sections, *extra_sections]
+        written_blocks = len(all_sections)
         # Assemble the final file content.
-        if sections:
-            new_section_text = "\n---\n\n".join(sections)
+        if all_sections:
+            new_section_text = "\n---\n\n".join(all_sections)
             if text.strip():
                 return text.rstrip() + "\n\n---\n\n" + new_section_text + "\n"
             return "# Pending Questions\n\n" + new_section_text + "\n"
@@ -8709,8 +8746,8 @@ def tier4_escalate(
         return text if text.endswith("\n") else text + "\n"
 
     if sections or file_merges:
-        # Replace only the version that was read; on a conflict, read the file
-        # again and redo the edit on that.
+        # Replace only the version that was read before the parse; on a
+        # conflict, read the file again and re-plan the merges against it.
         for attempt in range(_CAS_ATTEMPTS):
             try:
                 _write_text(pending_path, _assembled(existing_text), expect=read_version)
@@ -8726,8 +8763,8 @@ def tier4_escalate(
         "Escalated %d item(s) to %s (new_blocks=%d, file_merges=%d)",
         len(items),
         pending_path,
-        len(sections),
-        sum(len(v) for v in file_merges.values()),
+        written_blocks,
+        written_merges,
     )
 
     # Issue athenaeum#198: surface suppression once per pass (observable, not silent).
@@ -9432,8 +9469,11 @@ def _reresolve_open_questions_impl(
     # annotated blocks, preserve everything else verbatim.
     snapshot = list(questions)
     version: str | None = start_version
+    archived_blocks: list[str] = []
     for attempt in range(_CAS_ATTEMPTS):
-        archived_blocks: list[str] = []
+        archived_blocks = []
+        if not rewrites and not drops:
+            break
         primary_parts = ["# Pending Questions"]
         for pq in snapshot:
             if pq.raw_block in drops:
@@ -9459,6 +9499,23 @@ def _reresolve_open_questions_impl(
                 for idx, block in enumerate(_split_blocks(fresh or ""), start=1)
                 if (parsed := _parse_block(block, block_index=idx)) is not None
             ]
+            # A block another writer changed or removed is no longer the block
+            # that was resolved: leave it as it now is (the next run sees it
+            # again) and do not count it.
+            present = {parsed.raw_block for parsed in snapshot}
+            lost_drops = drops - present
+            lost_rewrites = set(rewrites) - present
+            if lost_drops or lost_rewrites:
+                log.warning(
+                    "reresolve: %d block(s) changed while the resolver ran; "
+                    "leaving them as the other writer left them",
+                    len(lost_drops) + len(lost_rewrites),
+                )
+                dropped -= len(lost_drops)
+                reresolved -= len(lost_rewrites)
+                drops -= lost_drops
+                for lost in lost_rewrites:
+                    del rewrites[lost]
 
     # Archive dropped (not_a_conflict) blocks — preserve the audit trail rather
     # than silently delete (mirrors ingest_answers' archive append, newest-first).

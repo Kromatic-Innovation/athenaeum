@@ -6385,3 +6385,110 @@ class TestPendingRewriteConflictRetry:
         assert "dropped block" in written
         assert "concurrent block" in written
         assert "older block" in written
+
+
+def _race_first_write(monkeypatch: pytest.MonkeyPatch, pending: Path, change: Any) -> list[bool]:
+    """Make *change(text) -> text* land on *pending* just before the first write to it."""
+    from athenaeum import tiers
+
+    real_write = tiers._write_text
+    raced: list[bool] = []
+
+    def racing_write(path: Path, text: str, *, expect: Any = None) -> None:
+        if path == pending and not raced:
+            raced.append(True)
+            pending.write_text(change(pending.read_text(encoding="utf-8")), encoding="utf-8")
+        real_write(path, text, expect=expect)
+
+    monkeypatch.setattr(tiers, "_write_text", racing_write)
+    return raced
+
+
+def _two_member_item(entity: str) -> Any:
+    from athenaeum.models import EscalationItem
+
+    return EscalationItem(
+        raw_ref="wiki/x.md",
+        entity_name=entity,
+        conflict_type="principled",
+        description="Passage 1: foo\nPassage 2: bar\nMembers involved: a.md, b.md",
+    )
+
+
+class TestTier4EscalateConflict:
+    def _open_block(self, pending: Path) -> None:
+        from athenaeum.tiers import tier4_escalate
+
+        tier4_escalate([_two_member_item("First")], pending)
+        assert "- [ ]" in pending.read_text(encoding="utf-8")
+
+    def test_unrelated_concurrent_append_is_kept_and_merge_applied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.tiers import tier4_escalate
+
+        pending = tmp_path / "_pending_questions.md"
+        self._open_block(pending)
+        raced = _race_first_write(
+            monkeypatch, pending, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
+        )
+        tier4_escalate([_two_member_item("Second")], pending)
+
+        text = pending.read_text(encoding="utf-8")
+        assert raced == [True]
+        assert "concurrent note" in text
+        assert "Also affects" in text and "Second" in text
+        assert text.count("## [") == 1  # merged into the open block, no new block
+
+    def test_changed_same_block_escalates_the_item_as_a_new_block(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.answers import parse_pending_questions
+        from athenaeum.tiers import tier4_escalate
+
+        pending = tmp_path / "_pending_questions.md"
+        self._open_block(pending)
+        _race_first_write(monkeypatch, pending, lambda t: t.replace("- [ ]", "- [x]", 1))
+        tier4_escalate([_two_member_item("Second")], pending)
+
+        parsed = parse_pending_questions(pending)
+        assert sorted((pq.entity, pq.answered) for pq in parsed) == [
+            ("First", True),
+            ("Second", False),
+        ]
+
+
+class TestReresolveConflict:
+    def _run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any
+    ) -> tuple[int, Path]:
+        from athenaeum.tiers import reresolve_open_questions
+        from tests.test_reresolve_open_questions import (
+            _escalate_proposalless,
+            _fake_client,
+            _payload,
+        )
+
+        pending = _escalate_proposalless(tmp_path)
+        _race_first_write(monkeypatch, pending, change)
+        client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
+        return reresolve_open_questions(pending, client=client, config={}), pending
+
+    def test_unrelated_concurrent_append_is_kept_and_drop_applied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        count, pending = self._run(
+            tmp_path, monkeypatch, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
+        )
+        assert count == 1
+        archive = tmp_path / "wiki" / "_pending_questions_archive.md"
+        assert "Auto-dropped" in archive.read_text(encoding="utf-8")
+        assert "- [ ]" not in pending.read_text(encoding="utf-8")
+
+    def test_changed_same_block_is_left_alone_and_not_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        count, pending = self._run(tmp_path, monkeypatch, lambda t: t.replace("- [ ]", "- [x]", 1))
+        assert count == 0
+        assert "- [x]" in pending.read_text(encoding="utf-8")
+        assert not (tmp_path / "wiki" / "_pending_questions_archive.md").exists()
