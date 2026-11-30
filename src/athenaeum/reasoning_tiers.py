@@ -158,6 +158,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
+from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.authority import (
     AuthorityManifest,
@@ -177,7 +178,7 @@ from athenaeum.pending_merges import PendingMerge
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
 
@@ -359,8 +360,11 @@ def build_bounded_source_view(path: str) -> BoundedSourceView:
     """
     p = Path(path)
     try:
-        text = p.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = storage.read_file(p)
+        if raw is None:
+            raise FileNotFoundError(path)
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return BoundedSourceView(
             path=path, title=p.stem, frontmatter={}, body_excerpt=""
         )
@@ -552,7 +556,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.store.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def record_reasoning_tier_decision(
@@ -603,12 +607,13 @@ def read_reasoning_tier_decisions(
     target = (
         log_path if log_path is not None else default_reasoning_tier_log_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(target)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
@@ -1262,8 +1267,11 @@ def _read_full_body(path: str) -> str:
     escalate), not blow up the whole batch.
     """
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = storage.read_file(Path(path))
+        if raw is None:
+            return ""
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return ""
     _meta, body = parse_frontmatter(text)
     return body.strip()
