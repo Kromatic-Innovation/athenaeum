@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from athenaeum.storage import BackendKeyError, dir_view, local
+
 #: A recorded push id: the 8- or 16-hex-char frontmatter ``uid`` every compiled page
 #: carries. Anchored and length-bounded because this value reaches
 #: :func:`resolve_path`, which is a filesystem lookup — a permissive pattern
@@ -100,29 +102,36 @@ def build_uid_index(wiki_root: Path) -> dict[str, list[str]]:
     """
     index: dict[str, list[str]] = {}
     root = Path(wiki_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return index
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for filename in filenames:
-            if not filename.endswith(".md"):
-                continue
-            full = os.path.join(dirpath, filename)
-            # EVERY candidate is kept, not just the first. A uid prefix is not
-            # unique in practice: `2dbd1b8c` matches both the real page
-            # `2dbd1b8c-verify-list-parity.md` and the merge artifact
-            # `2dbd1b8c-3ac82004-a90ce50f.md`, which carries no frontmatter at
-            # all. First-writer-wins silently picked the artifact and rendered
-            # a nameless row. :func:`load_page_info` disambiguates by looking
-            # for a usable page among the candidates -- which it can afford to
-            # do because it only ever runs for pages actually on screen.
-            match = _PAGE_RE.match(filename)
-            if match:
-                index.setdefault(match.group(1), []).append(full)
-            if _FILENAME_RE.match(filename):
-                index.setdefault(filename, []).append(full)
+    for meta in dir_view(root).pages.list(hidden=True):
+        filename = meta.key.name.rpartition("/")[2]
+        full = os.path.join(root, meta.key.name)
+        # EVERY candidate is kept, not just the first. A uid prefix is not
+        # unique in practice: `2dbd1b8c` matches both the real page
+        # `2dbd1b8c-verify-list-parity.md` and the merge artifact
+        # `2dbd1b8c-3ac82004-a90ce50f.md`, which carries no frontmatter at
+        # all. First-writer-wins silently picked the artifact and rendered
+        # a nameless row. :func:`load_page_info` disambiguates by looking
+        # for a usable page among the candidates -- which it can afford to
+        # do because it only ever runs for pages actually on screen.
+        match = _PAGE_RE.match(filename)
+        if match:
+            index.setdefault(match.group(1), []).append(full)
+        if _FILENAME_RE.match(filename):
+            index.setdefault(filename, []).append(full)
     for paths in index.values():
         paths.sort()
     return index
+
+
+def _page_lines(path: Path) -> list[str]:
+    """The page's lines with their ``\\n`` (universal newlines); none for a page not there."""
+    data = dir_view(path.parent).pages.read(path.name)
+    if data is None:
+        return []
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
 
 
 def _read_frontmatter_block(path: Path) -> list[str]:
@@ -134,17 +143,17 @@ def _read_frontmatter_block(path: Path) -> list[str]:
     """
     lines: list[str] = []
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            first = handle.readline()
-            if first.strip() != "---":
-                return []
-            for line in handle:
-                if line.strip() == "---":
-                    break
-                lines.append(line.rstrip("\n"))
-                if len(lines) > 400:  # pathological frontmatter; stop reading
-                    break
-    except OSError:
+        handle = iter(_page_lines(path))
+        first = next(handle, "")
+        if first.strip() != "---":
+            return []
+        for line in handle:
+            if line.strip() == "---":
+                break
+            lines.append(line.rstrip("\n"))
+            if len(lines) > 400:  # pathological frontmatter; stop reading
+                break
+    except (OSError, BackendKeyError):
         return []
     return lines
 
@@ -203,14 +212,10 @@ def _first_heading(path: Path) -> str:
     do open with a heading. Using it beats showing the operator a bare id.
     """
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            for _ in range(60):
-                line = handle.readline()
-                if not line:
-                    break
-                if line.startswith("# "):
-                    return line[2:].strip()[:_DESCRIPTION_LIMIT]
-    except OSError:
+        for line in _page_lines(path)[:60]:
+            if line.startswith("# "):
+                return line[2:].strip()[:_DESCRIPTION_LIMIT]
+    except (OSError, BackendKeyError):
         return ""
     return ""
 
@@ -279,13 +284,13 @@ def resolve_path(
     chosen = load_page_info(uid, lookup).path
     if not chosen:
         return None
-    try:
-        candidate = Path(chosen).resolve(strict=True)
-        root = Path(wiki_root).resolve(strict=True)
-    except (OSError, RuntimeError):
+    found = local.probe(chosen)
+    root_probe = local.probe(wiki_root)
+    if not (found.exists and root_probe.exists):
         return None
-    if not candidate.is_relative_to(root):
+    candidate = found.resolved
+    if not candidate.is_relative_to(root_probe.resolved):
         return None
-    if not candidate.is_file():
+    if not found.is_file:
         return None
     return candidate
