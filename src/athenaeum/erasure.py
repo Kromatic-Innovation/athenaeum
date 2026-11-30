@@ -168,8 +168,8 @@ class ErasureKeySource(Protocol):
     The seam both key consumers (the redaction-ledger fingerprint and
     :mod:`athenaeum.contact_index_cache`) resolve the key through, so a key held
     somewhere other than a local file (the macOS Keychain or the 1Password app, see
-    athenaeum#3498) is a new source, not a change to either consumer. Only :class:`LocalFileKeySource`
-    exists.
+    athenaeum#3498) is a new source, not a change to either consumer. Only
+    :class:`LocalFileKeySource` exists.
     """
 
     def load_or_create(self) -> bytes:
