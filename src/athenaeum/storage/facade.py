@@ -344,13 +344,25 @@ def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
     return modes
 
 
+#: For a namespace named here the mode applies ONLY to these files; every other file of
+#: the namespace keeps its own mode (``0600``). ``state`` holds personal data in its
+#: other files (``registry.json``, the ``_*.json`` ledgers), and init writes only its index.
+_MODE_FILE_ALLOWLIST: Mapping[str, tuple[str, ...]] = {"state": ("_index.md",)}
+
+
 def _with_modes(
     layout: Mapping[str, NamespaceLayout], modes: Mapping[str, int]
 ) -> Mapping[str, NamespaceLayout]:
-    return {
-        ns: dataclasses.replace(spec, mode=modes[ns]) if ns in modes else spec
-        for ns, spec in layout.items()
-    }
+    out: dict[str, NamespaceLayout] = {}
+    for ns, spec in layout.items():
+        if ns not in modes:
+            out[ns] = spec
+        elif ns in _MODE_FILE_ALLOWLIST:
+            pairs = tuple((name, modes[ns]) for name in _MODE_FILE_ALLOWLIST[ns])
+            out[ns] = dataclasses.replace(spec, name_modes=pairs)
+        else:
+            out[ns] = dataclasses.replace(spec, mode=modes[ns])
+    return out
 
 
 def open_store(
@@ -1366,17 +1378,24 @@ class StorageFacade:
         """
         caller = self._caller()
         own = ref.name in ("", ".")
-        targets = self._resolve(dataclasses.replace(ref, name="x") if own else ref, None)
-        if isinstance(targets, Discard):
-            return None
-        if len(targets) != 1:
-            raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
-        location, key = targets[0]
+        if own:
+            # A namespace's own directory is not a routed object: no page type, and the
+            # location is the one pinned or the default. (``resolve`` would build a Key.)
+            if ref.page_type is not None:
+                raise ValueError("a namespace's own directory takes no page type")
+            location, key = ref.location or DEFAULT_ADAPTER_NAME, None
+        else:
+            targets = self._resolve(ref, None)
+            if isinstance(targets, Discard):
+                return None
+            if len(targets) != 1:
+                raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
+            location, key = targets[0]
         self._gate(caller, op, [location])
         backend = self._locations[location].backend
         if not getattr(backend.capabilities, "directories", False):
             raise CapabilityError(f"location {location!r} declares no directories")
-        return backend, ref.namespace if own else key
+        return backend, ref.namespace if own else cast(Key, key)
 
     def ensure_dir(self, ref: Ref) -> bool:
         """Make the empty directory *ref* names; ``True`` when this call created it.

@@ -190,3 +190,160 @@ def test_a_rollback_leaves_a_pre_existing_raw_with_content_and_removes_the_rest(
         "raw",
         "raw/keep.md",
     ]
+
+
+# -- directory names are classified like files (review fixes) ---------------------------------
+
+
+@pytest.fixture(params=["files", "git"])
+def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
+    root = tmp_path / "loc"
+    root.mkdir()
+    if request.param == "files":
+        return FilesBackend(root)
+    return GitBackend.open(root, initialize=True)
+
+
+def _entries(backend: Any) -> list[str]:
+    root = Path(backend.root)
+    rels = (p.relative_to(root) for p in root.rglob("*"))
+    return sorted(str(r) for r in rels if ".git" not in r.parts)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("config", "_schema"),
+        ("config", "_abc"),
+        ("config", "_abcd"),
+        ("queue", "_verdicts"),
+        ("state", "_SCHEMA"),
+        ("ledgers", "_attribution"),
+        ("state", "_quarantine"),
+        ("queue", "_quarantine"),
+        ("config", "wiki"),
+        ("pages", "_hidden"),
+    ],
+)
+def test_a_directory_in_the_wrong_namespace_is_refused_and_nothing_is_made(
+    backend: Any, namespace: str, name: str
+) -> None:
+    before = _entries(backend)
+    with pytest.raises(BackendKeyError):
+        backend.ensure_dir(Key(namespace, name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key(namespace, name))
+    assert _entries(backend) == before
+
+
+def test_the_correct_form_of_a_wiki_config_directory_still_works(backend: Any) -> None:
+    key = Key("config", "wiki/_schema")
+    assert backend.ensure_dir(key) is True
+    assert (Path(backend.root) / "wiki" / "_schema").is_dir()
+    assert backend.ensure_dir(key) is False
+    assert backend.remove_empty_dir(key) is True
+    assert (Path(backend.root) / "wiki").is_dir()  # only the named directory goes
+    assert not (Path(backend.root) / "wiki" / "_schema").exists()
+
+
+def test_a_facade_directory_in_the_wrong_namespace_is_refused(
+    tmp_path: Path, as_cli: None
+) -> None:
+    root = tmp_path / "kb"
+    store = open_store(None, root, create=True, create_surfaces=False)
+    before = sorted(p.name for p in root.rglob("*"))
+    for ref in (Ref("config", "_schema"), Ref("config", "_abc"), Ref("queue", "_verdicts")):
+        with pytest.raises(BackendKeyError):
+            store.ensure_dir(ref)
+        with pytest.raises(BackendKeyError):
+            store.remove_empty_dir(ref)
+    assert sorted(p.name for p in root.rglob("*")) == before
+    assert store.ensure_dir(Ref("config", "wiki/_schema")) is True
+
+
+def test_remove_empty_dir_on_a_file_is_a_conflict(backend: Any) -> None:
+    backend.put(Key("raw", "afile"), b"mine")
+    with pytest.raises(ConflictError, match="not a directory"):
+        backend.remove_empty_dir(Key("raw", "afile"))
+    assert (Path(backend.root) / "raw" / "afile").read_bytes() == b"mine"
+
+
+def test_a_symlinked_namespace_directory_pointing_outside_is_never_followed(
+    backend: Any, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (Path(backend.root) / "wiki").symlink_to(outside)
+    with pytest.raises(BackendKeyError, match="outside"):
+        backend.ensure_dir("pages")
+    with pytest.raises(BackendKeyError, match="outside"):
+        backend.remove_empty_dir("pages")
+    assert list(outside.iterdir()) == []
+    assert outside.is_dir()
+
+
+def test_a_symlinked_namespace_directory_pointing_inside_is_a_conflict(backend: Any) -> None:
+    root = Path(backend.root)
+    (root / "real").mkdir()
+    (root / "raw").symlink_to(root / "real")
+    with pytest.raises(ConflictError, match="symlink"):
+        backend.remove_empty_dir("raw")
+    with pytest.raises(ConflictError, match="symlink"):
+        backend.ensure_dir("raw")
+    assert (root / "real").is_dir() and (root / "raw").is_symlink()
+
+
+# -- the state mode is only for the index ---------------------------------------------------------
+
+
+def test_only_the_index_gets_the_state_mode(tmp_path: Path, as_cli: None) -> None:
+    old = os.umask(0o022)
+    try:
+        root = tmp_path / "kb"
+        store = open_store(
+            None, root, create=True, create_surfaces=False, namespace_modes={"state": 0o666}
+        )
+        for name in ("_index.md", "registry.json", "_fold_evidence.json", "_other.json"):
+            ref = store.ref_for_path(root / ("" if name == "registry.json" else "wiki/") / name)
+            assert ref.namespace == "state", name
+            store.put(ref, b"x")
+    finally:
+        os.umask(old)
+    assert _mode(root / "wiki" / "_index.md") == 0o644
+    assert _mode(root / "registry.json") == 0o600
+    assert _mode(root / "wiki" / "_fold_evidence.json") == 0o600
+    assert _mode(root / "wiki" / "_other.json") == 0o600
+
+
+def test_namespace_modes_without_state_leaves_the_index_0600(
+    tmp_path: Path, as_cli: None
+) -> None:
+    old = os.umask(0o022)
+    try:
+        root = tmp_path / "kb"
+        modes = {"pages": 0o666}
+        open_store(None, root, create=True, create_surfaces=False, namespace_modes=modes)
+        # (the index is a state file; naming pages does not reach it)
+        store = open_store(None, root, namespace_modes={"pages": 0o666})
+        store.put(store.ref_for_path(root / "wiki" / "_index.md"), b"x")
+    finally:
+        os.umask(old)
+    assert _mode(root / "wiki" / "_index.md") == 0o600
+
+
+# -- an own-directory ref is resolved on its own ----------------------------------
+
+
+def test_an_own_directory_ref_takes_no_page_type_and_honours_a_pinned_location(
+    tmp_path: Path, as_cli: None
+) -> None:
+    root = tmp_path / "kb"
+    store = open_store(None, root, create=True)
+    with pytest.raises(ValueError, match="page type"):
+        store.ensure_dir(Ref("pages", "", "person"))
+    with pytest.raises(AccessDenied):
+        store.ensure_dir(Ref("raw", "", None, "no-such-location"))
+    # pinned to the surface: its own directory is the surface root, which is not removed
+    with pytest.raises(BackendKeyError):
+        store.remove_empty_dir(Ref("pages", "", None, "excluded"))
+    assert (root / "excluded").is_dir()
