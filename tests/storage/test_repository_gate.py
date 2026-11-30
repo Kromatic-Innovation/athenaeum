@@ -146,7 +146,7 @@ def test_a_root_that_can_no_longer_be_reopened_refuses(
         mine = {
             key: value
             for key, value in facade_module._DESCRIBED.items()
-            if value[0].knowledge_root.samefile(root)
+            if value[0].knowledge_root.resolve() == root.resolve()
         }
     assert mine
     kept = dict(facade_module._DESCRIBED)
