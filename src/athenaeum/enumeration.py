@@ -132,14 +132,14 @@ import json
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import is_page_authorized, parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.search import FTS5Backend
-from athenaeum.storage import IndexedRoot, as_indexed_surface
+from athenaeum.storage import BackendKeyError, IndexedRoot, as_indexed_surface, dir_view, local
 
 #: Default row limit when the caller doesn't specify one (matches
 #: ``athenaeum people``'s ``--limit`` default). ``0`` means unlimited,
@@ -327,8 +327,8 @@ def _sort_value(meta: dict[str, object], sort_key: str) -> tuple[int, float, str
 
 def _resolve_candidate_path(
     filename: str, wiki_root: Path, extra_roots: Sequence[IndexedRoot]
-) -> Path | None:
-    """Resolve an FTS5-indexed filename back to an on-disk path.
+) -> tuple[Path, str] | None:
+    """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
     Mirrors :func:`athenaeum.mcp_server._resolve_hit_path`'s two indexed
     filename shapes (bare wiki entry vs. ``<root_name>/<relpath>``) —
@@ -338,12 +338,12 @@ def _resolve_candidate_path(
     keep in sync by inspection.
     """
     if "/" not in filename:
-        return wiki_root / filename
+        return wiki_root, filename
     root_name, _, rel = filename.partition("/")
     for item in extra_roots:
         surface = as_indexed_surface(item)
         if surface.prefix == root_name:
-            return surface.root / rel
+            return surface.root, rel
     return None
 
 
@@ -486,7 +486,7 @@ def enumerate_entities(
             hits=(), next_cursor=None, known_classes=tuple(sorted(known_classes))
         )
 
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return EnumerationResult(hits=(), next_cursor=None)
 
     # Issue athenaeum#965 (AC amendment 3): read the converged filterable-metadata
@@ -518,12 +518,15 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        page_path = _resolve_candidate_path(filename, wiki_root, extra_roots_list)
-        if page_path is None or not page_path.is_file():
+        located = _resolve_candidate_path(filename, wiki_root, extra_roots_list)
+        if located is None:
             continue
         try:
-            text = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = dir_view(located[0]).pages.read(located[1])
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, BackendKeyError):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:
@@ -552,7 +555,7 @@ def enumerate_entities(
             # without parsing the filename") — a page with none cannot satisfy
             # that contract, so it is excluded rather than returned incomplete.
             continue
-        name = str(meta.get("name") or page_path.stem)
+        name = str(meta.get("name") or PurePosixPath(located[1]).stem)
         hit: dict[str, Any] = {"uid": uid, "type": entity_type, "name": name}
         for f in fields:
             hit[f] = _json_safe(meta.get(f))
