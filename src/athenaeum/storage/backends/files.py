@@ -351,6 +351,16 @@ class NamespaceLayout:
     descends: Callable[[str], bool] = _descend_all
     mode: int = 0o600
     mounts: tuple[Mount, ...] = ()
+    #: ``(name, mode)`` pairs: a file with exactly that name gets that mode instead of
+    #: ``mode`` (the rest of the namespace keeps ``mode``).
+    name_modes: tuple[tuple[str, int], ...] = ()
+
+    def mode_for(self, name: str) -> int:
+        """The mode a new file called *name* gets (before the umask)."""
+        for listed, mode in self.name_modes:
+            if listed == name:
+                return mode
+        return self.mode
 
     @property
     def all_mounts(self) -> tuple[Mount, ...]:
@@ -764,7 +774,7 @@ class FilesBackend:
             fd = os.open(
                 tmp,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600 if self._sensitive else layout.mode,
+                0o600 if self._sensitive else layout.mode_for(key.name),
             )
             try:
                 with os.fdopen(fd, "wb") as fh:
@@ -822,17 +832,29 @@ class FilesBackend:
 
     # -- optional: empty directories ---------------------------------------------------------
 
+    #: Children tried to ask a mount whether a directory belongs to it: a directory is
+    #: addressable when a file of any usual kind inside it would be accepted.
+    _PROBES = tuple("probe" + ext for ext in ("", ".md", ".json", ".jsonl", ".yaml"))
+
     def _dir_of_key(self, key: Key) -> str:
         """The path of the directory *key* names.
 
-        A directory is addressable when a mount accepts its name as an object, or walks
-        into it (``templates`` under ``config``: only ``templates/<file>`` is an object,
-        but the directory is part of the namespace).
+        A directory belongs to the namespace that would own a file inside it, decided by
+        the same ``accepts`` rule as for files (so ownership, the ``strip`` prefix and the
+        refusal of case variants are the files' own). The name itself being an accepted
+        name also counts (a directory named like a page). Never decided by ``descends``,
+        which only prunes a listing walk.
         """
         layout = self._layout_for(key.namespace)
         for mount in layout.all_mounts:
-            if mount.accepts(key.name) or mount.descends(key.name):
+            if not key.name.startswith(mount.strip):
+                continue
+            if mount.accepts(key.name) or any(
+                mount.accepts(f"{key.name}/{probe}") for probe in self._PROBES
+            ):
                 relative = key.name[len(mount.strip) :]
+                if not relative:
+                    continue
                 path = os.path.join(self._mount_dir(mount), *relative.split("/"))
                 if not self._inside(path):
                     raise BackendKeyError(f"{key} resolves outside the location")
@@ -891,6 +913,8 @@ class FilesBackend:
         path = self._dir_path(key, removing=True)
         if os.path.islink(path):
             raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+        if os.path.lexists(path) and not os.path.isdir(path):
+            raise ConflictError(f"remove_empty_dir({key}) refused: it is not a directory")
         if not os.path.isdir(path):
             return False
         parent = os.path.dirname(path)
@@ -942,7 +966,7 @@ class FilesBackend:
         fd = os.open(
             path,
             os.O_APPEND | os.O_CREAT | os.O_WRONLY,
-            0o600 if self._sensitive else layout.mode,
+            0o600 if self._sensitive else layout.mode_for(key.name),
         )
         try:
             view = memoryview(payload)

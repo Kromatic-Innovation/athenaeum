@@ -212,14 +212,20 @@ class BackendConformanceTests:
         if not getattr(self.backend.capabilities, "directories", False):
             return
         try:
-            created = self.backend.ensure_dir(self.ns)  # type: ignore[attr-defined]
+            self.backend.ensure_dir(self.ns)  # type: ignore[attr-defined]
         except b.BackendKeyError:
             return  # this namespace's directory is not addressable (a redirected mount)
-        assert created in (True, False)  # a location root, or a directory a peer namespace made
         assert self.backend.ensure_dir(self.ns) is False  # type: ignore[attr-defined]
+        try:
+            removed = self.backend.remove_empty_dir(self.ns)  # type: ignore[attr-defined]
+        except b.BackendKeyError:
+            return  # the location root is never removed
+        assert removed is True
+        assert self.backend.remove_empty_dir(self.ns) is False  # type: ignore[attr-defined]
+        assert self.backend.ensure_dir(self.ns) is True  # type: ignore[attr-defined]
         key = self.key("inside")
         self.backend.put(key, b"1")
-        with _raises(ConflictError, b.BackendKeyError):
+        with _raises(ConflictError):
             self.backend.remove_empty_dir(self.ns)  # type: ignore[attr-defined]
         assert self.backend.read(key) == b"1"
 
