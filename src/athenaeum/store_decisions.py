@@ -47,9 +47,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import available_adapters
-from athenaeum.store import append_line_durable
 from athenaeum.store_access import StoreDeclaration, is_store_id, load_store_declaration
 from athenaeum.store_rights import resolve_rights
 
@@ -187,7 +187,7 @@ def resolve_mounts(knowledge_root: Path, config: dict[str, Any] | None) -> dict[
         return mounts
     for name in sorted(adapters):
         root = adapters[name].resolve_root(knowledge_root)
-        if not root.is_dir():
+        if not storage.dir_view(root).present():
             continue
         declaration = load_store_declaration(root)
         if isinstance(declaration, StoreDeclaration):
@@ -220,6 +220,11 @@ def queue_path(knowledge_root: Path, store_id: str) -> Path:
     return Path(knowledge_root) / QUEUE_DIRNAME / f"{store_id}.jsonl"
 
 
+def _queue_name(store_id: str) -> str:
+    """The queue file's name under the knowledge root (what :func:`queue_path` joins)."""
+    return f"{QUEUE_DIRNAME}/{store_id}.jsonl"
+
+
 def load_queue(knowledge_root: Path, store_id: str) -> list[dict]:
     """Every record of one store's queue (``[]`` when it has none).
 
@@ -227,11 +232,12 @@ def load_queue(knowledge_root: Path, store_id: str) -> list[dict]:
     A resolution line (written by :func:`resolve_decision`) is folded into the
     record it names: that record's ``disposition`` becomes the resolution's.
     """
-    path = queue_path(knowledge_root, store_id)
-    if not path.is_file():
+    queue_path(knowledge_root, store_id)  # refuses a value that is not a store id
+    raw = storage.dir_view(knowledge_root).files.read(_queue_name(store_id))
+    if raw is None:
         return []
     records: list[dict] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -261,7 +267,10 @@ def resolve_decision(
     if not disposition or disposition == "pending":
         raise StoreDecisionRefused("a resolution needs a disposition other than pending")
     line = json.dumps({"resolves": decision_id, "disposition": disposition}, sort_keys=True)
-    append_line_durable(queue_path(knowledge_root, store_id), (line + "\n").encode("utf-8"))
+    queue_path(knowledge_root, store_id)  # refuses a value that is not a store id
+    storage.dir_view(knowledge_root).files.append(
+        _queue_name(store_id), (line + "\n").encode("utf-8")
+    )
 
 
 def file_decision(
@@ -291,7 +300,7 @@ def file_decision(
         raise StoreDecisionRefused(
             f"this install does not hold compile on {store_id}; it raises no decision about it"
         )
-    path = queue_path(knowledge_root, store_id)
+    queue_path(knowledge_root, store_id)
     quoted: list[dict[str, str]] = []
     others: list[dict[str, str]] = []
     seen_other: set[tuple[str, str]] = set()
@@ -330,23 +339,30 @@ def file_decision(
     # One O_APPEND write per record (review on PR athenaeum#2980): concurrent
     # filers never overwrite each other, and a torn trailing line is skipped by
     # :func:`load_queue`.
-    append_line_durable(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    storage.dir_view(knowledge_root).files.append(
+        _queue_name(store_id), (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    )
     return record
 
 
 # -- display ----------------------------------------------------------------
 
 
-def _find_page(root: Path, uid: str) -> Path | None:
-    """The page whose filename is ``<uid>.md`` or ``<uid>-<slug>.md`` under *root*."""
+def _find_page(root: Path, uid: str) -> str | None:
+    """The name (under *root*) of the page whose filename is ``<uid>.md`` or ``<uid>-<slug>.md``."""
     try:
-        for hit in sorted(root.rglob(f"{uid}*.md")):
-            if "_store" in hit.relative_to(root).parts or not hit.is_file():
-                continue
-            if hit.stem == uid or hit.stem.startswith(uid + "-"):
-                return hit
-    except OSError:
+        names = sorted(
+            (m.key.name for m in storage.dir_view(root).pages.list(hidden=True)),
+            key=lambda n: Path(n).parts,
+        )
+    except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
         return None
+    for name in names:
+        hit = Path(name)
+        if not hit.name.startswith(uid) or "_store" in hit.parts:
+            continue
+        if hit.stem == uid or hit.stem.startswith(uid + "-"):
+            return name
     return None
 
 
@@ -355,14 +371,17 @@ def _fill(root: Path, uid: str) -> dict[str, str] | None:
     if page is None:
         return None
     try:
-        meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        raw = storage.dir_view(root).pages.read(page)
+        if raw is None:
+            return None
+        meta, body = parse_frontmatter(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, storage.local.LocalRefusal):
         return None
     title = str(meta.get("name") or "") if isinstance(meta, dict) else ""
     gist = str(meta.get("description") or "") if isinstance(meta, dict) else ""
     if not gist:
         gist = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
-    return {"title": _one_line(title or page.stem), "gist": _one_line(gist)}
+    return {"title": _one_line(title or Path(page).stem), "gist": _one_line(gist)}
 
 
 def render_item(
@@ -430,7 +449,7 @@ def collect_store_decisions(
 
 def stores_with_queue(knowledge_root: Path) -> Sequence[str]:
     """Store ids that have a queue file (for diagnostics and tests)."""
-    base = Path(knowledge_root) / QUEUE_DIRNAME
-    if not base.is_dir():
-        return []
-    return sorted(p.stem for p in base.glob("st_*.jsonl"))
+    found = storage.dir_view(knowledge_root).files.list(
+        f"{QUEUE_DIRNAME}/", recursive=False, pattern="st_*.jsonl"
+    )
+    return sorted(Path(m.key.name).stem for m in found)

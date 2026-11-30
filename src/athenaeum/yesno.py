@@ -48,8 +48,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -65,7 +63,7 @@ DEFAULT_TIMEOUT_SECS = 300.0
 #: at call time (not import time) so a test can override it via the
 #: ``worker_path`` constructor argument without ever importing this file's
 #: module-scope torch-free guarantee into question.
-_DEFAULT_WORKER_PATH = Path(__file__).resolve().with_name("_yesno_worker.py")
+_DEFAULT_WORKER_PATH = local.probe(Path(__file__)).resolved.with_name("_yesno_worker.py")
 
 
 class YesNoScorerUnavailable(RuntimeError):
@@ -161,14 +159,14 @@ class SubprocessYesNoScorer:
         payload = "".join(json.dumps({"q": question, "t": text}) + "\n" for text in texts)
 
         try:
-            proc = subprocess.run(
+            proc = local.run(
                 argv,
                 input=payload,
                 capture_output=True,
                 text=True,
                 timeout=self._timeout_secs,
             )
-        except subprocess.TimeoutExpired as exc:
+        except local.TimeoutExpired as exc:
             raise YesNoScorerUnavailable(
                 f"yesno worker timed out after {self._timeout_secs}s"
             ) from exc
@@ -228,7 +226,7 @@ def preflight_yesno_scorer(*, interpreter: str | None, weights_path: str | None)
             "pii.hazard_classifier.weights_path (env ATHENAEUM_MAYA_WEIGHTS_PATH) is "
             "not set; PII hazard classifier falls back to regex-only"
         )
-    if not Path(weights_path).expanduser().is_dir():
+    if not local.probe(Path(weights_path).expanduser()).is_dir:
         return (
             f"pii.hazard_classifier.weights_path {weights_path!r} is not a directory; "
             "PII hazard classifier falls back to regex-only"
@@ -238,10 +236,10 @@ def preflight_yesno_scorer(*, interpreter: str | None, weights_path: str | None)
             "pii.hazard_classifier.interpreter (env ATHENAEUM_MAYA_PYTHON) is not set; "
             "PII hazard classifier falls back to regex-only"
         )
-    resolved = shutil.which(interpreter)
+    resolved = local.which(interpreter, executable=True)
     if resolved is None:
         candidate = Path(interpreter).expanduser()
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if local.probe(candidate).is_file and os.access(candidate, os.X_OK):
             resolved = str(candidate)
     if resolved is None:
         return (
