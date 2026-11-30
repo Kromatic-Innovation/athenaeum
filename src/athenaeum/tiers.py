@@ -7644,8 +7644,8 @@ def tier3_derive_actions(
             elif action.kind == "update" and action.existing_uid:
                 existing_path = index.get_by_uid(action.existing_uid)
 
-                text = _read_page_text(existing_path) if existing_path else None
-                if text is None:
+                text = None if existing_path is None else _read_page_text(existing_path)
+                if existing_path is None or text is None:
                     log.warning("Could not find existing page for uid %s", action.existing_uid)
                     continue
 
@@ -9431,7 +9431,7 @@ def _reresolve_open_questions_impl(
     # Rewrite the primary file: keep the header, drop dropped blocks, replace
     # annotated blocks, preserve everything else verbatim.
     snapshot = list(questions)
-    version = start_version
+    version: str | None = start_version
     for attempt in range(_CAS_ATTEMPTS):
         archived_blocks: list[str] = []
         primary_parts = ["# Pending Questions"]
@@ -9455,9 +9455,9 @@ def _reresolve_open_questions_impl(
             # same drops and rewrites (keyed by block text) to a fresh parse.
             fresh, version = _read_text_versioned(pending_path)
             snapshot = [
-                pq
+                parsed
                 for idx, block in enumerate(_split_blocks(fresh or ""), start=1)
-                if (pq := _parse_block(block, block_index=idx)) is not None
+                if (parsed := _parse_block(block, block_index=idx)) is not None
             ]
 
     # Archive dropped (not_a_conflict) blocks — preserve the audit trail rather
