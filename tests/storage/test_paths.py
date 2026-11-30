@@ -668,3 +668,35 @@ def test_make_dir_serialises_threads_and_lets_the_loser_wait(
     assert state["most"] == 1, "two threads were inside mkdir at once"
     assert sorted(results) == [False] * 5 + [True]
     assert len(waits) == 5, "each loser waits once for the winner's directory to settle"
+
+
+# -- open_at ----------------------------------------------------------------------------
+
+
+def test_open_at_retries_a_create_that_reports_a_missing_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS can report ENOENT for a racing ``openat(O_CREAT)``. A create is retried a
+    bounded number of times; an open that creates nothing is not retried at all."""
+    real_open = os.open
+    calls = {"n": 0, "fail": 2}
+
+    def flaky_open(name: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None):
+        if name == "f":
+            calls["n"] += 1
+            if calls["n"] <= calls["fail"]:
+                raise FileNotFoundError(2, "spurious", "f")
+        return real_open(name, flags, mode, dir_fd=dir_fd)  # type: ignore[arg-type]
+
+    with opened(tmp_path) as fd:
+        monkeypatch.setattr(os, "open", flaky_open)
+        os.close(paths.open_at("f", os.O_WRONLY | os.O_CREAT, 0o600, fd))
+        assert calls["n"] == 3 and (tmp_path / "f").exists()
+        calls.update(n=0, fail=1)
+        with pytest.raises(FileNotFoundError):
+            paths.open_at("f", os.O_RDONLY, 0, fd)
+        assert calls["n"] == 1, "an open without O_CREAT is not retried"
+        calls.update(n=0, fail=10_000)
+        with pytest.raises(FileNotFoundError):
+            paths.open_at("f", os.O_WRONLY | os.O_CREAT, 0o600, fd)
+        assert 1 < calls["n"] <= 50, "the retry is bounded"

@@ -164,11 +164,17 @@ def test_initialize_recreates_a_repository_removed_after_open(tmp_path: Path) ->
 
 @pytest.fixture
 def clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A git environment of its own: empty global config, no identity, no inherited hooks."""
+    """A git environment of its own: no identity, no inherited hooks.
+
+    ``user.useConfigOnly`` makes "no identity" true on every platform. Without it git
+    guesses one from the login name and host name where it can (macOS; a Linux host with
+    a fully qualified name), and the tests about a missing identity pass or fail by the
+    machine they run on.
+    """
     home = tmp_path / "home"
     home.mkdir()
     gitconfig = home / "gitconfig"
-    gitconfig.write_text("")
+    gitconfig.write_text("[user]\n\tuseConfigOnly = true\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
