@@ -2564,6 +2564,65 @@ class TestRetirement:
         assert "retired" in log
 
 
+class TestRetireHeldBatch:
+    """A batch the raw hold keeps out of history is adopted before it is retired;
+    if adoption does not release it the batch stays and is reported (the hold is
+    never bypassed)."""
+
+    def _held_batch(self, tmp: Path) -> Path:
+        from athenaeum import raw_screening
+
+        root = tmp / "knowledge"
+        root.mkdir()
+        _git_init(root)
+        config = {
+            "storage": {
+                "mapping": {"pii": "excluded"},
+                "routes": [
+                    {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
+                ],
+            }
+        }
+        (root / "athenaeum.yaml").write_text(
+            "storage:\n  mapping:\n    pii: excluded\n  routes:\n"
+            "    - page_type: person\n      fields: [emails, bounced]\n      to: [excluded]\n"
+        )
+        batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
+        batch.parent.mkdir(parents=True)
+        batch.write_text(json.dumps({"record": "correction"}) + "\n")
+        raw_screening.install_raw_hold(config, root)
+        hold = raw_screening.make_raw_hold(root, config)
+        assert hold(root, [f"raw/delivery-monitor/{batch.name}"])
+        return batch
+
+    def test_clean_held_batch_is_adopted_snapshotted_and_removed(self, tmp_path: Path) -> None:
+        batch = self._held_batch(tmp_path)
+        root = batch.parents[2]
+        assert retire_batch(root, batch) is True
+        assert not batch.exists()
+        log = _git(root, "log", "--oneline").stdout
+        assert "provenance snapshot" in log and "retired" in log
+
+    def test_batch_that_fails_screening_stays_and_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum.storage.facade import RawSpace
+        from athenaeum.storage.screen import AdoptionReport
+
+        batch = self._held_batch(tmp_path)
+        monkeypatch.setattr(
+            RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
+        )
+        with caplog.at_level("WARNING"):
+            assert retire_batch(batch.parents[2], batch) is False
+        assert batch.exists()
+        assert "held by the raw screen" in caplog.text
+        history = subprocess.run(
+            ["git", "log", "--oneline"], cwd=str(batch.parents[2]), capture_output=True, text=True
+        ).stdout
+        assert "retired" not in history and "provenance" not in history
+
+
 # ---------------------------------------------------------------------------
 # §3.1/§10.2 batch discovery + FIFO ordering
 # ---------------------------------------------------------------------------

@@ -161,6 +161,8 @@ from athenaeum.storage import (
     available_adapters,
     dir_view,
     discard_rule_for_field_any_type,
+    facade_for,
+    has_raw_hold,
     is_excluded,
     load_config,
     load_entity_index,
@@ -3722,6 +3724,34 @@ def retry_parked_corrections(
 # ---------------------------------------------------------------------------
 
 
+def _adopt_held_batch(knowledge_root: Path, rel: str) -> bool:
+    """Adopt (screen) the raw batch *rel* through the storage facade when it is unadopted,
+    so the raw hold lets it into the provenance snapshot; ``True`` when nothing is held or
+    the batch is now adopted, ``False`` when screening refused or left it held (the hold
+    is never bypassed)."""
+    if not rel.startswith("raw/") or not has_raw_hold(knowledge_root):
+        return True
+    name = rel[len("raw/") :]
+    try:
+        raw = facade_for(knowledge_root).raw
+        if name not in raw.unadopted():
+            return True
+        report = raw.adopt(name)
+        if name in report.needs_processing:
+            # It cannot be screened without being processed, and retirement runs only
+            # once every record in it has been processed: record that, as the librarian
+            # does for a raw file it has consumed.
+            from athenaeum import raw_screening
+
+            raw_screening.mark_processed(
+                knowledge_root, load_config(knowledge_root), knowledge_root / rel
+            )
+        return name not in raw.unadopted()
+    except (OSError, local.LocalRefusal, BackendKeyError, PermissionError) as exc:
+        log.warning("corrections: adopting held batch %s failed (%s)", rel, type(exc).__name__)
+        return False
+
+
 def retire_batch(
     knowledge_root: Path,
     batch_path: Path,
@@ -3774,6 +3804,13 @@ def retire_batch(
     except ValueError:
         rel = str(batch_path)
     repo = repository(knowledge_root)
+    if repo is not None and not _adopt_held_batch(knowledge_root, rel):
+        log.warning(
+            "corrections: batch %s is held by the raw screen and could not be adopted — "
+            "leaving it in place (not retired)",
+            batch_path,
+        )
+        return False
     try:
         if repo is None:
             raise HistoryError(f"{knowledge_root} is not inside a git repository")
