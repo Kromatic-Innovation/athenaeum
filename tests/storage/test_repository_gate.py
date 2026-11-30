@@ -401,6 +401,7 @@ def reopen_tables() -> Any:
         {root: set(uids) for root, uids in facade_module._FORGOTTEN.items()},
         list(facade_module._FORGOTTEN_TOKENS),
         {root: set(places) for root, places in facade_module._FORGOTTEN_PLACES.items()},
+        {key: set(places) for key, places in facade_module._DESCRIBED_PLACES.items()},
     )
     yield
     for table, was in zip(
@@ -409,6 +410,7 @@ def reopen_tables() -> Any:
             facade_module._FORGOTTEN,
             facade_module._FORGOTTEN_TOKENS,
             facade_module._FORGOTTEN_PLACES,
+            facade_module._DESCRIBED_PLACES,
         ),
         saved,
     ):
@@ -474,11 +476,12 @@ def test_a_forgotten_root_that_cannot_be_placed_at_all_still_refuses(
         # ... and with a record whose place cannot be resolved either.
         loop = tmp_path / "loop"
         loop.symlink_to(loop)
-        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {os.fspath(loop)})
+        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {(os.fspath(loop), None)})
         with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
             repo_elsewhere.head()
         # A record that places it somewhere else lifts the refusal.
-        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {os.fspath(tmp_path / "k")})
+        elsewhere = (os.fspath(tmp_path / "k"), None)
+        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {elsewhere})
         assert repo_elsewhere.head() is not None
 
 
@@ -504,3 +507,78 @@ def test_a_forgotten_root_stays_refused_when_its_store_is_opened_again(
         with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
             repo.head()
     assert held.locations()
+
+
+def _as_a_later_process() -> None:
+    """Drop what this process knows of the stores opened so far, as a new process would."""
+    gc.collect()
+    for table in (
+        facade_module._RETAINED,
+        facade_module._DESCRIBED,
+        facade_module._DESCRIBED_PLACES,
+        facade_module._FORGOTTEN,
+        facade_module._FORGOTTEN_PLACES,
+    ):
+        table.clear()
+    gc.collect()
+
+
+def test_a_forgotten_root_spelled_through_a_symlink_stays_refused_when_the_symlink_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """``t/link -> e/d``: a store opened as ``t/link/../k`` is at ``e/k``, where the
+    kernel resolves it, and not at ``t/k``, the textual collapse. Once it is forgotten
+    and ``link`` is removed the spelling resolves nowhere; the place it was at does."""
+    real = tmp_path / "e" / "k"
+    (tmp_path / "e" / "d").mkdir(parents=True)
+    facade_module.open_store(GIT, real, create=True, cache_dir=tmp_path / "cache")
+    _as_a_later_process()
+    (tmp_path / "t").mkdir()
+    link = tmp_path / "t" / "link"
+    link.symlink_to(tmp_path / "e" / "d")
+    spelled = link / ".." / "k"
+    assert os.path.samefile(spelled, real)
+    facade_module.open_store(GIT, spelled, cache_dir=tmp_path / "cache")
+    _forget_everything(tmp_path, monkeypatch)
+    there = _handle(real)
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+            there.head()
+        link.unlink()
+        for call in (there.head, lambda: there.tracked_paths("wiki")):
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                call()
+
+
+@pytest.mark.parametrize("left_behind", ["nothing", "loop", "directory"])
+def test_a_forgotten_root_is_followed_when_its_directory_is_renamed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reopen_tables: None,
+    repo_elsewhere: Any,
+    left_behind: str,
+) -> None:
+    """A renamed directory is the same directory. Whatever is left under the old name
+    (nothing, a link that resolves nowhere, another directory), the store's new name
+    is refused; a link that resolves nowhere leaves the store not provably anywhere."""
+    real = tmp_path / "a" / "k"
+    facade_module.open_store(GIT, real, create=True, cache_dir=tmp_path / "cache")
+    _forget_everything(tmp_path, monkeypatch)
+    moved = tmp_path / "a" / "K2"
+    real.rename(moved)
+    if left_behind == "loop":
+        real.symlink_to("k")
+    elif left_behind == "directory":
+        real.mkdir()
+    with acting_as(Caller.system("cli")):
+        alias = tmp_path / "a" / "k2"  # the same directory where the volume folds case
+        for spelling in [moved] + ([alias] if alias.exists() else []):
+            there = _handle(spelling)
+            for call in (there.head, lambda there=there: there.tracked_paths("wiki")):
+                with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                    call()
+        if left_behind == "loop":
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                repo_elsewhere.head()
+        else:
+            assert repo_elsewhere.head() is not None
