@@ -32,6 +32,7 @@ from athenaeum._cmd_import_memory import (
     _default_compile_batch,
     _is_imported,
     _pending_files,
+    _stage_file,
     check_provider_usable,
     load_state,
     run_import,
@@ -457,6 +458,31 @@ class TestRunImport:
         assert rc == 0
         staged = knowledge_root / "raw" / "auto-memory" / "proj-a" / "topic.md"
         assert staged.stat().st_mtime == pytest.approx(old_time, abs=1.0)
+
+    def test_staging_through_a_bridged_scope_symlink_keeps_source_mtime(
+        self, tmp_path: Path
+    ) -> None:
+        """The ``setup-symlinks.sh`` convention: the staged scope directory IS the
+        project's memory directory. Staging writes through the link, keeps the real
+        mtime and normalises CRLF text as the plain read it replaced did."""
+        root = tmp_path / "claude-projects"
+        source = root / "proj-a" / "memory" / "topic.md"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"line one\r\nline two\r\n")
+        old_time = time.time() - 7 * 86400
+        os.utime(source, (old_time, old_time))
+        knowledge_root = self._knowledge_root(tmp_path)
+        scope_dir = knowledge_root / "raw" / "auto-memory" / "proj-a"
+        scope_dir.parent.mkdir(parents=True, exist_ok=True)
+        scope_dir.symlink_to(source.parent)
+
+        discovered = discover_project_memories(root)
+        project = discovered[0]
+        staged = _stage_file(knowledge_root, project, project.files[0])
+
+        assert staged.read_text(encoding="utf-8") == "line one\nline two\n"
+        assert staged.stat().st_mtime == pytest.approx(old_time, abs=1.0)
+        assert scope_dir.is_symlink()
 
     def test_interrupted_run_reports_and_does_not_mark_imported(
         self, tmp_path: Path
