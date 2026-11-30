@@ -68,7 +68,6 @@ from athenaeum.config import (
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     STORE_RAW_DIRNAME,
-    AccessDenied,
     BackendKeyError,
     ConflictError,
     HistoryError,
@@ -694,7 +693,7 @@ def committed_raw_with_values(
             tracked.extend(repo.tracked_paths(prefix))
         except HistoryError:
             continue
-        except AccessDenied:
+        except PermissionError:  # storage's AccessDenied; importing it would grow an import cycle
             # Fail closed: history that cannot be read is reported, never read as clean.
             found.append((prefix, [REFUSED_CLASS]))
     for rel in sorted(tracked):
@@ -704,7 +703,7 @@ def committed_raw_with_values(
             raw = repo.read_path_at(rel, "HEAD")
         except HistoryError:
             continue
-        except AccessDenied:
+        except PermissionError:  # storage's AccessDenied; importing it would grow an import cycle
             found.append((rel, [REFUSED_CLASS]))
             continue
         text = "" if raw is None else raw.decode("utf-8", errors="replace")
