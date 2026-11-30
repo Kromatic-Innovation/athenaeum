@@ -61,7 +61,20 @@ from typing import Any
 from athenaeum.bounce_divergence import DivergenceEntry, SurfaceScan, SurfaceStatus
 from athenaeum.bounce_join import read_page_meta
 from athenaeum.pii import do_not_email_state, iter_contact_records, read_bounce_record
+from athenaeum.storage import BackendKeyError, local, read_file
 from athenaeum.storage_migrate import iter_entity_pages
+
+#: What a degrading read swallows: the old ``OSError`` and ``UnicodeDecodeError`` plus the
+#: storage refusals for a name or location it will not read.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_probe(path: Path) -> str:
+    """The text of *path*; a missing file raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8")
 
 
 def _scan_wiki_for_do_not_email(wiki_root: Path) -> tuple[SurfaceScan, set[str]]:
@@ -76,7 +89,7 @@ def _scan_wiki_for_do_not_email(wiki_root: Path) -> tuple[SurfaceScan, set[str]]
     and is reported separately rather than silently dropped.
     """
     root = Path(wiki_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return (
             SurfaceScan(
                 status=SurfaceStatus.MISSING,
@@ -99,8 +112,8 @@ def _scan_wiki_for_do_not_email(wiki_root: Path) -> tuple[SurfaceScan, set[str]]
     count = 0
     for page in pages:
         try:
-            text = page.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_probe(page)
+        except _READ_ERRORS:
             unreadable += 1
             continue
         meta = read_page_meta(page) if text else {}
@@ -143,7 +156,7 @@ def _scan_excluded_for_do_not_email(contacts_root: Path) -> tuple[SurfaceScan, s
     "empty is not unreadable" contract as :func:`_scan_wiki_for_do_not_email`.
     """
     root = Path(contacts_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return (
             SurfaceScan(
                 status=SurfaceStatus.MISSING,
@@ -169,8 +182,8 @@ def _scan_excluded_for_do_not_email(contacts_root: Path) -> tuple[SurfaceScan, s
     count = 0
     for record in records:
         try:
-            record.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            _read_probe(record)
+        except _READ_ERRORS:
             unreadable += 1
             continue
         meta = read_bounce_record(record)
