@@ -115,9 +115,13 @@ reaches outside is refused. ``append`` never writes through a symlinked file, an
 ``put`` replaces the link itself. ``external_roots`` (athenaeum#3517) names directories a
 symlinked directory component may lead into: such a link is then walked and listed,
 still judged by identity, and a symlinked file is never followed into one.
-``read_only_roots`` (athenaeum#3506) are external roots for ``read``, ``stat``,
-``read_stream`` and ``list`` only: a ``put``, ``append``, ``delete``, ``move`` or
-directory call addressed through one is refused.
+``read_only_roots`` (athenaeum#3506) is stricter: each entry is one symlink of this
+location, by its root-relative place, and the ``(st_dev, st_ino)`` of the one directory
+it is declared to lead to. Only that place is followed, only when the link reaches
+exactly that directory, and only by ``read``, ``stat``, ``read_stream`` and ``list``: a
+``put``, ``append``, ``delete``, ``move`` or directory call addressed through it is
+refused. Nothing below the link is followed further. The declared directory is never
+opened by its own path, so swapping it for another directory closes the link.
 
 Layering: tier 0 foundation. Standard library and
 :mod:`athenaeum.storage.backend` only.
@@ -477,16 +481,17 @@ class FilesBackend:
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         redirects: Mapping[str, str | os.PathLike[str]] | None = None,
         external_roots: Sequence[str | os.PathLike[str]] = (),
-        read_only_roots: Sequence[str | os.PathLike[str]] | None = None,
+        read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
     ) -> None:
         self._root = os.fspath(root)
         # Directories a symlinked directory component may lead into (athenaeum#3517):
         # the caller names them, :mod:`paths` judges each link by identity.
         self._external = tuple(os.fspath(p) for p in external_roots)
-        # The same, for reads and listings only (athenaeum#3506): declared intake roots.
-        # ``None`` means the location has no such notion; an empty list means it has,
-        # and none is declared (the refusal then says what would have to be declared).
-        self._read_only = tuple(os.fspath(p) for p in read_only_roots or ())
+        # Declared intake links (athenaeum#3506): ``(root-relative place of the symlink,
+        # identity of the directory it leads to)``, longest place first. ``None`` means
+        # the location has no such notion; an empty list means it has, and none is
+        # declared (the refusal then says what would have to be declared).
+        self._links = sorted(read_only_roots or (), key=lambda item: len(item[0]), reverse=True)
         self._declares_intake = read_only_roots is not None
         self._layout = dict(layout)
         # Mount directories that live at an absolute directory outside the
@@ -622,14 +627,10 @@ class FilesBackend:
                 roots[base] = stack.enter_context(_closing(fd))
         return roots
 
-    def _open_external(self, stack: ExitStack, *, write: bool = False) -> list[int]:
-        """Descriptors of the declared external roots that exist.
-
-        The read-only roots are left out for a *write*: a key that reaches one is then
-        refused by the walk itself, like any other symlinked directory.
-        """
+    def _open_external(self, stack: ExitStack) -> list[int]:
+        """Descriptors of the declared external roots that exist."""
         out: list[int] = []
-        for path in self._external if write else (*self._external, *self._read_only):
+        for path in self._external:
             try:
                 out.append(stack.enter_context(_closing(os.open(path, _DIR_FLAGS))))
             except (FileNotFoundError, NotADirectoryError):
@@ -690,9 +691,9 @@ class FilesBackend:
             raise
         return dfd, name, owned
 
-    def _refusal(self, key: Key | str, exc: paths.PathRefused, reads: bool) -> str:
-        """The message of a key the walk refused. *reads*: a read would have been allowed."""
-        if reads:
+    def _refusal(self, key: Key | str, exc: paths.PathRefused) -> str:
+        """The message of a key the walk refused."""
+        if isinstance(exc, _ReadOnlyRoot):
             return (
                 f"{key} is under a read-only intake root: it is read, never written, "
                 "moved or deleted through the store"
@@ -704,22 +705,93 @@ class FilesBackend:
             )
         return f"{key} resolves outside the location"
 
-    def _readable(self, base_fd: int, relative: str) -> bool:
-        """Whether a read of *relative* passes the walk (it leads through a read-only root)."""
-        if not self._read_only:
-            return False
-        with ExitStack() as stack:
+    def _enter_link(self, base: str, base_fd: int, relative: str) -> tuple[int, str] | None:
+        """``(descriptor of a declared link's directory, the rest of *relative*)``, or ``None``.
+
+        *relative* is entered only when it starts with the exact place of a declared
+        link (athenaeum#3506), that place is a symlink reached without following any
+        other link, and the link leads to exactly the directory recorded for it
+        (:func:`paths.open_link_dir`). The place is root-relative, so a name of another
+        namespace (``wiki/...``) never matches a link declared under ``raw/``. The
+        caller closes the descriptor.
+        """
+        if base != self._root:
+            return None
+        for place, want in self._links:
+            if relative == place:
+                rest = ""
+            elif relative.startswith(place + "/"):
+                rest = relative[len(place) + 1 :]
+            else:
+                continue
             try:
-                fd, _leaf = paths.resolve_beneath(
-                    base_fd,
-                    relative,
-                    external_roots=self._open_external(stack),
-                    stored_name=False,
-                )
+                parent_fd, leaf = paths.resolve_beneath(base_fd, place, stored_name=False)
             except (OSError, paths.PathRefused):
-                return False
-            os.close(fd)
-            return True
+                continue
+            try:
+                return paths.open_link_dir(parent_fd, leaf, want), rest
+            except (OSError, paths.PathRefused):
+                continue
+            finally:
+                os.close(parent_fd)
+        return None
+
+    def _resolve(
+        self,
+        base: str,
+        base_fd: int,
+        relative: str,
+        stack: ExitStack,
+        *,
+        create: bool,
+        stored_name: bool,
+        write: bool,
+    ) -> tuple[int, str]:
+        """:func:`paths.resolve_beneath` for this location: ``(parent descriptor, leaf)``.
+
+        A symlinked directory the walk refuses is entered when it is a declared intake
+        link (:meth:`_enter_link`) and the call is a read; below it nothing is followed
+        and nothing is created. A *write* that would pass through one raises
+        :class:`_ReadOnlyRoot`.
+        """
+        try:
+            return paths.resolve_beneath(
+                base_fd,
+                relative,
+                external_roots=self._open_external(stack),
+                create_mode=self._dir_mode() if create else None,
+                on_create=_fsync_fd,
+                stored_name=stored_name,
+            )
+        except paths.SymlinkRefused:
+            entered = self._enter_link(base, base_fd, relative)
+            if entered is None:
+                raise
+            link_fd, rest = entered
+            try:
+                if not rest:
+                    raise  # the link itself is not an object
+                if write:
+                    raise _ReadOnlyRoot("under a read-only intake root") from None
+                return paths.resolve_beneath(link_fd, rest, stored_name=stored_name)
+            finally:
+                os.close(link_fd)
+
+    def _open_dir(
+        self, base: str, base_fd: int, relative: str, external: Sequence[int]
+    ) -> int:
+        """:func:`paths.open_dir_beneath` for a listing, entering a declared intake link."""
+        try:
+            return paths.open_dir_beneath(base_fd, relative, external_roots=external)
+        except paths.SymlinkRefused:
+            entered = self._enter_link(base, base_fd, relative)
+            if entered is None:
+                raise
+            link_fd, rest = entered
+            try:
+                return paths.open_dir_beneath(link_fd, rest)
+            finally:
+                os.close(link_fd)
 
     @contextmanager
     def _target(
@@ -752,13 +824,14 @@ class FilesBackend:
             stack.enter_context(_closing(base_fd))
             mount_fd = self._mount_fd(stack, mount, base_fd)
             try:
-                parent_fd, leaf = paths.resolve_beneath(
+                parent_fd, leaf = self._resolve(
+                    base,
                     base_fd,
                     relative,
-                    external_roots=self._open_external(stack, write=write),
-                    create_mode=self._dir_mode() if create else None,
-                    on_create=_fsync_fd,
+                    stack,
+                    create=create,
                     stored_name=stored_name,
+                    write=write,
                 )
             except (FileNotFoundError, NotADirectoryError):
                 if create:
@@ -766,8 +839,7 @@ class FilesBackend:
                 yield _Target(key, layout, None, relative.rpartition("/")[2], mount, mount_fd)
                 return
             except paths.PathRefused as exc:
-                reads = write and self._readable(base_fd, relative)
-                raise BackendKeyError(self._refusal(key, exc, reads)) from exc
+                raise BackendKeyError(self._refusal(key, exc)) from exc
             stack.enter_context(_closing(parent_fd))
             yield _Target(key, layout, parent_fd, leaf, mount, mount_fd)
 
@@ -1014,7 +1086,7 @@ class FilesBackend:
         out: dict[str, Meta] = {}
         for (base, rel_dir), names in by_dir.items():
             try:
-                dfd = paths.open_dir_beneath(roots[base], rel_dir, external_roots=external)
+                dfd = self._open_dir(base, roots[base], rel_dir, external)
             except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
                 continue
             stack = ExitStack()
@@ -1072,7 +1144,7 @@ class FilesBackend:
             rel_dir = stack.pop()
             full = "/".join(p for p in (mount_dir, rel_dir) if p)
             try:
-                dfd = paths.open_dir_beneath(base_fd, full, external_roots=external)
+                dfd = self._open_dir(base, base_fd, full, external)
             except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
                 continue
             try:
@@ -1090,13 +1162,10 @@ class FilesBackend:
                     if entry.name == ".git" or _TEMP_RE.match(entry.name):
                         continue
                     if entry.is_symlink():
-                        if external and entry.is_dir():
+                        if (external or self._links) and entry.is_dir():
                             try:
-                                os.close(
-                                    paths.open_dir_beneath(
-                                        dfd, entry.name, external_roots=external
-                                    )
-                                )
+                                child = f"{full}/{entry.name}" if full else entry.name
+                                os.close(self._open_dir(base, base_fd, child, external))
                             except (paths.PathRefused, OSError):
                                 skipped.append(name)  # it leads nowhere that was declared
                                 continue
@@ -1307,13 +1376,8 @@ class FilesBackend:
                 return
             stack.enter_context(_closing(base_fd))
             try:
-                parent_fd, leaf = paths.resolve_beneath(
-                    base_fd,
-                    relative,
-                    external_roots=self._open_external(stack, write=True),
-                    create_mode=self._dir_mode() if create else None,
-                    on_create=_fsync_fd,
-                    stored_name=False,
+                parent_fd, leaf = self._resolve(
+                    base, base_fd, relative, stack, create=create, stored_name=False, write=True
                 )
             except (FileNotFoundError, NotADirectoryError):
                 if create:
@@ -1321,8 +1385,7 @@ class FilesBackend:
                 yield None, leaf, base_fd
                 return
             except paths.PathRefused as exc:
-                reads = self._readable(base_fd, relative)
-                raise BackendKeyError(self._refusal(target, exc, reads)) from exc
+                raise BackendKeyError(self._refusal(target, exc)) from exc
             stack.enter_context(_closing(parent_fd))
             yield parent_fd, leaf, base_fd
 
@@ -1498,6 +1561,10 @@ class FilesBackend:
                     _fsync_fd(d.parent_fd)
                     if paths.identity(s.parent_fd) != paths.identity(d.parent_fd):
                         _fsync_fd(s.parent_fd)
+
+
+class _ReadOnlyRoot(paths.PathRefused):
+    """A write, or a directory call, addressed through a declared read-only intake link."""
 
 
 @dataclass

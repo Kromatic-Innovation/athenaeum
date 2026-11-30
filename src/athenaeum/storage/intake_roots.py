@@ -3,9 +3,10 @@
 
 A supported layout has ``raw/auto-memory/<scope>`` (or ``raw/auto-memory`` itself)
 as a symlink to a directory outside the knowledge directory. The store follows a
-symlinked directory under ``raw/`` only when it leads to, or into, a directory
-listed in ``storage.intake_roots``; the comparison is by device and inode
-(:mod:`athenaeum.storage.paths`), and such a root is read, never written.
+symlinked directory under ``raw/`` only at a place listed in
+``storage.intake_roots``, and only while the link there leads to exactly the
+directory listed for it. The comparison is by device and inode
+(:mod:`athenaeum.storage.paths`), and such a folder is read, never written.
 
 Operator ruling (2026-11-29), "seed once, then declared":
 
@@ -13,14 +14,20 @@ Operator ruling (2026-11-29), "seed once, then declared":
   into ``storage.intake_roots`` and reports them (:func:`record_intake_roots`).
   It does this one time: once the key exists, even as an empty list, nothing is
   ever added to it by the program.
-* From then on only a listed folder is read. A linked folder that is not listed
-  is refused by the store and named by ``athenaeum doctor`` (:func:`intake_roots_status`).
+* From then on only a listed link is read. A linked folder that is not listed
+  is refused by the store and named by ``athenaeum doctor``
+  (:func:`intake_roots_status`).
 
 A listed target is not used (:func:`usable`) when it is not a directory, when it
-is the filesystem root or the home directory, when it is at or inside the
-machine-local cache, or when it is, is inside, or contains a store location:
-a link under ``raw/`` must never become a second, differently-authorized door to
-pages, vault records or keys.
+is or contains the home directory (which covers the filesystem root), or when it
+is, is inside, or contains the machine-local cache or a store location. A link
+under ``raw/`` must never become a second, differently-authorized door to pages,
+vault records, keys or credentials.
+
+The target is opened once, when it is validated, and every check is made on that
+open directory. Its ``(st_dev, st_ino)`` is what the backend is given: the
+target's path is never opened again, so a directory swapped in at that path
+later is a different object and the link stops being followed.
 
 Layering: imports :mod:`athenaeum.storage.paths`, ``local`` and ``routing``;
 :mod:`athenaeum.config` only inside functions.
@@ -31,7 +38,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -42,9 +49,9 @@ __all__ = [
     "IntakeRoot",
     "IntakeStatus",
     "Recorded",
+    "intake_roots_status",
     "linked_folders",
     "record_intake_roots",
-    "intake_roots_status",
     "usable",
 ]
 
@@ -52,6 +59,8 @@ _log = logging.getLogger(__name__)
 
 #: Unusable declared roots already logged by this process (a store is opened often).
 _WARNED: set[tuple[IntakeRoot, str]] = set()
+
+_DIR = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,8 @@ class IntakeRoot:
     link: str
     #: The absolute directory the link leads to.
     target: str
+    #: ``(st_dev, st_ino)`` of the target as it was when validated (:func:`usable`).
+    identity: tuple[int, int] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -73,8 +84,13 @@ class IntakeStatus:
     usable: tuple[IntakeRoot, ...]
     #: A declared root that is not used, with the reason.
     unusable: tuple[tuple[IntakeRoot, str], ...]
-    #: Linked folders found under the intake roots that no usable root covers.
+    #: Symlinked folders anywhere under ``raw/`` that no usable entry covers.
     undeclared: tuple[IntakeRoot, ...]
+    #: Usable entries whose place holds no link to their target: nothing is read.
+    unlinked: tuple[IntakeRoot, ...] = ()
+    #: Symlinked folders stored inside a listed folder (``link`` is their place as a
+    #: ``raw/`` path): they are never followed and cannot be listed.
+    nested: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,14 +108,6 @@ def _declared(config: dict[str, Any] | None) -> list[IntakeRoot] | None:
     return None if pairs is None else [IntakeRoot(link, target) for link, target in pairs]
 
 
-def _same(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bool:
-    try:
-        a, b = os.stat(one), os.stat(other)
-    except OSError:
-        return False
-    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-
-
 def _location_roots(config: dict[str, Any] | None, knowledge_root: Path) -> list[Path]:
     """The knowledge directory and the root of every other store location."""
     roots = [knowledge_root]
@@ -110,44 +118,97 @@ def _location_roots(config: dict[str, Any] | None, knowledge_root: Path) -> list
     return roots
 
 
-def _problem(target: str, config: dict[str, Any] | None, knowledge_root: Path) -> str | None:
-    """Why the directory *target* is not used as an intake root, or ``None``."""
-    if not os.path.isdir(target):
-        return "it is not a directory"
-    if _same(target, os.sep):
-        return "it is the filesystem root"
-    if _same(target, os.path.expanduser("~")):
-        return "it is the home directory"
+def _inside(fd: int, place: str | os.PathLike[str]) -> bool:
+    """Whether the open directory *fd* is *place* or inside it. A missing place holds nothing."""
     try:
-        if paths.is_within_path(target, local.cache_root()):
-            return "it is at or inside the machine-local cache"
-        for root in _location_roots(config, knowledge_root):
-            if paths.is_within_path(target, root):
-                return f"it is at or inside the store location {os.fspath(root)!r}"
-            if paths.is_within_path(root, target):
-                return f"it contains the store location {os.fspath(root)!r}"
+        place_fd = os.open(place, _DIR)
+    except OSError:
+        return False
+    try:
+        return paths.is_within(fd, place_fd)
+    finally:
+        os.close(place_fd)
+
+
+def _pin(
+    target: str,
+    config: dict[str, Any] | None,
+    knowledge_root: Path,
+    cache_dir: Path | str | None,
+) -> tuple[tuple[int, int] | None, str | None]:
+    """``(identity, None)`` of a usable *target*, or ``(None, why it is not used)``.
+
+    The directory is opened once and every check is made on that descriptor, so the
+    identity returned is the identity of the directory that was checked.
+    """
+    try:
+        fd = os.open(target, _DIR)
+    except OSError:
+        return None, "it is not a directory"
+    try:
+        if paths.is_within(os.path.expanduser("~"), fd):
+            return None, "it is, or contains, the home directory"
+        places = [("the machine-local cache", os.fspath(local.cache_root(cache_dir)))]
+        places += [
+            (f"the store location {os.fspath(root)!r}", os.fspath(root))
+            for root in _location_roots(config, knowledge_root)
+        ]
+        for what, place in places:
+            if paths.is_within(place, fd):
+                return None, f"it is, or contains, {what}"
+            if _inside(fd, place):
+                return None, f"it is inside {what}"
+        return paths.identity(fd), None
     except (paths.PathRefused, OSError):
-        return "it cannot be resolved"
-    return None
+        return None, "it cannot be resolved"
+    finally:
+        os.close(fd)
 
 
-def usable(config: dict[str, Any] | None, knowledge_root: Path | str) -> list[IntakeRoot]:
-    """The declared intake roots the store reads through (see the module docstring).
+def _checked(
+    config: dict[str, Any] | None, knowledge_root: Path, cache_dir: Path | str | None
+) -> tuple[list[IntakeRoot], list[tuple[IntakeRoot, str]]]:
+    good: list[IntakeRoot] = []
+    bad: list[tuple[IntakeRoot, str]] = []
+    for declared in _declared(config) or []:
+        pinned, problem = _pin(declared.target, config, knowledge_root, cache_dir)
+        if pinned is None:
+            bad.append((declared, problem or "it cannot be resolved"))
+        else:
+            good.append(IntakeRoot(declared.link, declared.target, pinned))
+    return good, bad
+
+
+def usable(
+    config: dict[str, Any] | None,
+    knowledge_root: Path | str,
+    cache_dir: Path | str | None = None,
+) -> list[IntakeRoot]:
+    """The declared intake roots the store reads through, each with its pinned identity.
 
     Empty when ``storage.intake_roots`` is absent: nothing outside is trusted until
-    the first run has recorded what is linked. A root that is not used is logged
-    once per process with the reason; ``athenaeum doctor`` reports it too.
+    the first run has recorded what is linked. *cache_dir* is the store's own cache
+    directory (the default cache root when ``None``). A root that is not used is
+    logged once per process with the reason; ``athenaeum doctor`` reports it too.
     """
-    root = Path(knowledge_root)
-    out: list[IntakeRoot] = []
-    for declared in _declared(config) or []:
-        problem = _problem(declared.target, config, root)
-        if problem is None:
-            out.append(declared)
-        elif (declared, problem) not in _WARNED:
+    good, bad = _checked(config, Path(knowledge_root), cache_dir)
+    for declared, problem in bad:
+        if (declared, problem) not in _WARNED:
             _WARNED.add((declared, problem))
             _log.warning("storage.intake_roots: %s is not used: %s", declared.link, problem)
-    return out
+    return good
+
+
+def leads_to(knowledge_root: Path | str, root: IntakeRoot) -> bool:
+    """Whether the symlink at *root*'s place leads, right now, to its pinned directory."""
+    place = Path(knowledge_root) / root.link
+    try:
+        if not os.path.islink(place):
+            return False
+        st = os.stat(place)
+    except OSError:
+        return False
+    return root.identity == (st.st_dev, st.st_ino)
 
 
 def _intake_positions(config: dict[str, Any] | None) -> list[str]:
@@ -164,83 +225,80 @@ def _intake_positions(config: dict[str, Any] | None) -> list[str]:
     return out
 
 
-def _covered(target: str, roots: Sequence[IntakeRoot]) -> bool:
-    """Whether the directory *target* is one of *roots*' targets or inside one (identity)."""
-    for root in roots:
-        try:
-            if paths.is_within_path(target, root.target):
-                return True
-        except (paths.PathRefused, OSError):
-            continue
-    return False
+def linked_folders(knowledge_root: Path | str) -> list[IntakeRoot]:
+    """Every symlinked directory stored under ``raw/``: its place and where it leads.
 
-
-def linked_folders(
-    config: dict[str, Any] | None,
-    knowledge_root: Path | str,
-    *,
-    trusted: Sequence[IntakeRoot] | None = None,
-) -> list[IntakeRoot]:
-    """The symlinked directories at the intake roots under ``raw/`` and one level below.
-
-    Looks at each ``recall.extra_intake_roots`` entry that is a place under ``raw/``
-    (``raw/auto-memory`` by default) and at the entries directly inside it, the
-    per-scope folders. Each result is the link's place and the directory it leads to,
-    with symlinks resolved. Nothing is read but directory entries and link targets.
-
-    With *trusted*, an intake root that is itself a symlink is looked into only when
-    it leads into one of those roots: the entries of a folder nobody declared are not
-    listed. ``None`` (the one-time recording) looks into every intake root.
+    Walks the real directories under ``raw/`` and follows no link, so a link stored
+    inside an outside folder is never seen here. Nothing is read but directory
+    entries and link targets. ``raw`` itself being a symlink yields nothing.
     """
     root = Path(knowledge_root)
-    found: dict[str, IntakeRoot] = {}
+    raw = root / "raw"
+    if os.path.islink(raw):
+        return []
+    found: list[IntakeRoot] = []
+    for directory, dirnames, filenames in os.walk(raw, followlinks=False):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        for name in sorted([*dirnames, *filenames]):
+            here = os.path.join(directory, name)
+            if os.path.islink(here) and os.path.isdir(here):
+                place = Path(here).relative_to(root).as_posix()
+                found.append(IntakeRoot(place, os.fspath(local.probe(here).resolved)))
+    return sorted(found, key=lambda item: item.link)
 
-    def note(position: str) -> str | None:
-        here = root / position
-        if not os.path.islink(here) or not os.path.isdir(here):
-            return None
-        target = os.fspath(local.probe(here).resolved)
-        found.setdefault(position, IntakeRoot(position, target))
-        return target
 
-    for position in _intake_positions(config):
-        target = note(position)
-        if target is not None and trusted is not None and not _covered(target, trusted):
-            continue
+def _nested(knowledge_root: Path, roots: Sequence[IntakeRoot]) -> list[str]:
+    """Places of the symlinked folders stored directly inside a listed, linked folder."""
+    out: list[str] = []
+    for root in roots:
         try:
-            names = sorted(os.listdir(root / position))
+            with os.scandir(knowledge_root / root.link) as entries:
+                out.extend(
+                    f"{root.link}/{entry.name}"
+                    for entry in entries
+                    if entry.is_symlink() and entry.is_dir()
+                )
         except OSError:
             continue
-        for name in names:
-            note(f"{position}/{name}")
-    return [found[position] for position in sorted(found)]
+    return sorted(out)
 
 
-def intake_roots_status(config: dict[str, Any] | None, knowledge_root: Path | str) -> IntakeStatus:
+def intake_roots_status(
+    config: dict[str, Any] | None,
+    knowledge_root: Path | str,
+    cache_dir: Path | str | None = None,
+) -> IntakeStatus:
     """What ``athenaeum doctor`` reports about linked intake folders. Reads no file content."""
     root = Path(knowledge_root)
-    declared = _declared(config)
-    good: list[IntakeRoot] = []
-    bad: list[tuple[IntakeRoot, str]] = []
-    for item in declared or []:
-        problem = _problem(item.target, config, root)
-        if problem is None:
-            good.append(item)
-        else:
-            bad.append((item, problem))
-    linked = linked_folders(config, root, trusted=good if declared is not None else None)
-    undeclared = [item for item in linked if not _covered(item.target, good)]
-    return IntakeStatus(declared is not None, tuple(good), tuple(bad), tuple(undeclared))
+    recorded = _declared(config) is not None
+    good, bad = _checked(config, root, cache_dir)
+    linked = [item for item in good if leads_to(root, item)]
+    covered = {item.link for item in linked}
+    undeclared = [item for item in linked_folders(root) if item.link not in covered]
+    return IntakeStatus(
+        recorded,
+        tuple(good),
+        tuple(bad),
+        tuple(undeclared),
+        tuple(item for item in good if item.link not in covered),
+        tuple(_nested(root, linked)),
+    )
 
 
-def record_intake_roots(knowledge_root: Path | str) -> Recorded | None:
+def record_intake_roots(
+    knowledge_root: Path | str, cache_dir: Path | str | None = None
+) -> Recorded | None:
     """Record the linked intake folders into ``storage.intake_roots``, one time.
 
     ``None`` when the key already exists (nothing is looked at or written). Otherwise
-    every linked folder found (:func:`linked_folders`) whose target can be used is
-    written to ``athenaeum.yaml`` and logged; an empty list is written when there is
-    none, so that this never runs a second time. A folder left out is logged with the
-    reason. When ``athenaeum.yaml`` cannot be edited without rewriting other lines,
+    each symlinked folder stored in the knowledge directory at an intake root
+    (``recall.extra_intake_roots`` under ``raw/``, ``raw/auto-memory`` by default) or
+    directly inside one is written to ``athenaeum.yaml`` and logged, when its target
+    can be used (:func:`usable`). A link stored inside an outside folder is not looked
+    at. An empty list is written when there is none, so that this never runs a second
+    time. A folder left out is logged with the reason. When ``athenaeum.yaml`` cannot
+    be edited without rewriting other lines,
     :class:`~athenaeum.config.StorageConfigError` is raised and nothing is trusted.
     """
     from athenaeum.config import write_storage_intake_roots
@@ -250,14 +308,17 @@ def record_intake_roots(knowledge_root: Path | str) -> Recorded | None:
     config = load_config(root)
     if _declared(config) is not None:
         return None
+    positions = set(_intake_positions(config))
     keep: list[IntakeRoot] = []
     skipped: list[tuple[IntakeRoot, str]] = []
-    for item in linked_folders(config, root):
-        problem = _problem(item.target, config, root)
-        if problem is None:
-            keep.append(item)
+    for item in linked_folders(root):
+        if item.link not in positions and item.link.rpartition("/")[0] not in positions:
+            continue
+        pinned, problem = _pin(item.target, config, root, cache_dir)
+        if pinned is None:
+            skipped.append((item, problem or "it cannot be resolved"))
         else:
-            skipped.append((item, problem))
+            keep.append(item)
     if not write_storage_intake_roots(root, [(item.link, item.target) for item in keep]):
         return None  # recorded by another process in the meantime
     for item in keep:

@@ -230,7 +230,7 @@ def _build_location(
     seed_message: str | None = None,
     created_dirs: list[_Created] | None = None,
     hooks_and_signing: bool | None = None,
-    read_only_roots: Sequence[str] | None = None,
+    read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -489,7 +489,8 @@ def open_store(
     memory_main = main_store_backend(config) == "memory"
     # athenaeum#3506: the outside folders a symlink under raw/ may lead to. Declared in
     # ``storage.intake_roots``, read only, and none until the first run has recorded them.
-    intake = _intake_roots.usable(config, root)
+    # Each is pinned to the directory it was when checked here (device and inode).
+    intake = _intake_roots.usable(config, root, cache_dir)
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -520,7 +521,9 @@ def open_store(
                 seed_message,
                 created_dirs,
                 hooks_and_signing,
-                [r.target for r in intake] if name == DEFAULT_ADAPTER_NAME else None,
+                [(r.link, r.identity) for r in intake if r.identity is not None]
+                if name == DEFAULT_ADAPTER_NAME
+                else None,
             )
         for location in locations.values():
             if location.root is not None:
@@ -1152,12 +1155,12 @@ class StorageFacade:
             key=lambda item: len(item[0]),
             reverse=True,
         )
-        #: ``(directory text, link)`` of each declared intake root (athenaeum#3506), under
+        #: ``(directory text, declared root)`` of each intake root (athenaeum#3506), under
         #: the text it was declared with and the text symlinks resolve it to, longest
         #: first: a path under one maps to the raw key the link gives it.
         self._intake_tokens = sorted(
             {
-                (text, declared.link)
+                (text, declared)
                 for declared in intake_roots
                 for text in (declared.target, os.fspath(local.probe(declared.target).resolved))
             },
@@ -2374,7 +2377,10 @@ class StorageFacade:
         ``<root>/raw/auto-memory/x/a.md`` and ``/outside/x/a.md`` are
         ``raw:auto-memory/x/a.md``. The text only chooses the name. Reading that
         name walks the link, and the walk decides by device and inode whether
-        the link still leads into the declared folder.
+        the link still leads to the declared folder. This one case does look at
+        the filesystem: an outside path is mapped only while the link at its
+        declared place leads to the declared folder, so a path under a folder
+        that is no longer linked maps to nothing.
         """
         text = os.path.normpath(os.fspath(path))
         if not os.path.isabs(text):
@@ -2388,10 +2394,12 @@ class StorageFacade:
                 if found is None:
                     raise ValueError(f"{os.fspath(path)!r} belongs to no namespace of {name!r}")
                 return Ref(found[0], found[1], None, name)
-        for target, link in self._intake_tokens:
+        for target, declared in self._intake_tokens:
             prefix = target.rstrip(os.sep) + os.sep
             if text.startswith(prefix):
-                relative = f"{link}/{text[len(prefix) :].replace(os.sep, '/')}"
+                if not _intake_roots.leads_to(self._knowledge_root, declared):
+                    continue
+                relative = f"{declared.link}/{text[len(prefix) :].replace(os.sep, '/')}"
                 layout = self._locations[DEFAULT_ADAPTER_NAME].layout or {}
                 found = _classify(layout, relative)
                 if found is None:

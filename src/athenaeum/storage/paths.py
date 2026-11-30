@@ -67,6 +67,7 @@ __all__ = [
     "names_beneath",
     "names_within",
     "open_at",
+    "open_link_dir",
     "open_dir_beneath",
     "physical_normalize",
     "remove_empty_dirs_under",
@@ -595,6 +596,29 @@ def _dir_within(fd: int, root_id: tuple[int, int]) -> bool:
             cur = parent
     finally:
         os.close(cur)
+
+
+def open_link_dir(parent_fd: int, name: str, want: tuple[int, int]) -> int:
+    """Open the symlinked directory *name* in *parent_fd* if it leads exactly to *want*.
+
+    *want* is the ``(st_dev, st_ino)`` the caller recorded for the one directory this
+    link is declared to lead to (athenaeum#3506). The link is followed by the kernel and
+    the directory it reaches is compared by identity, so the link's text, and whatever
+    now stands at the path it once named, do not matter: a target swapped for another
+    directory, or for a symlink to one, is a different object and is refused with
+    :class:`SymlinkRefused`. So is a *name* that is not a symlink. The caller owns the
+    returned descriptor. A missing name raises :class:`FileNotFoundError`.
+    """
+    if not _is_symlink_at(name, parent_fd):
+        raise SymlinkRefused(f"{name!r} is not a symlink")
+    try:
+        fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        raise SymlinkRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
+    if identity(fd) != want:
+        os.close(fd)
+        raise SymlinkRefused(f"{name!r} is a symlink that does not lead to its declared directory")
+    return fd
 
 
 def names_beneath(fd: int, root_fd: int) -> list[str] | None:

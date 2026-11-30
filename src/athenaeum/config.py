@@ -7262,9 +7262,9 @@ def resolve_storage_intake_roots(
 
     ``link`` is relative to the knowledge directory and starts with ``raw/``;
     ``target`` is an absolute path (``~`` is expanded). The store reads through a
-    symlinked directory under ``raw/`` only when it leads to, or into, a listed
-    target, compared by device and inode; it never writes, moves or deletes
-    through one. Every other symlinked directory is refused.
+    symlink at exactly that place, and only while it leads to exactly that
+    directory, compared by device and inode; it never writes, moves or deletes
+    through it. Every other symlinked directory is refused.
 
     Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
     means the installation has never recorded its linked folders: the first
@@ -7291,7 +7291,7 @@ def resolve_storage_intake_roots(
             raise StorageConfigError(
                 f"storage.intake_roots: each entry needs a 'link' and a 'target', got {item!r}"
             )
-        parts = link.strip().split("/")
+        parts = link.split("/")  # names are kept exactly as written
         if parts[0] != "raw" or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
             raise StorageConfigError(
                 f"storage.intake_roots: link {link!r} must be a path under raw/, "

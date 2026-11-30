@@ -6446,9 +6446,9 @@ storage:
 
 ``link`` is relative to the knowledge directory and starts with ``raw/``;
 ``target`` is an absolute path (``~`` is expanded). The store reads through a
-symlinked directory under ``raw/`` only when it leads to, or into, a listed
-target, compared by device and inode; it never writes, moves or deletes
-through one. Every other symlinked directory is refused.
+symlink at exactly that place, and only while it leads to exactly that
+directory, compared by device and inode; it never writes, moves or deletes
+through it. Every other symlinked directory is refused.
 
 Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
 means the installation has never recorded its linked folders: the first

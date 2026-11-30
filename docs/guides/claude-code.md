@@ -132,23 +132,30 @@ storage:
 - **Recorded once.** The first `athenaeum run` after you upgrade writes this list
   for you from the links it finds at each intake root (`raw/auto-memory` by
   default) and one level below it, and logs each one. It does that one time. If
-  it finds none it writes an empty list.
+  it finds none it writes an empty list. Read the list it wrote: every folder on
+  it will be read, so delete an entry you did not expect.
 - **Then only what is listed.** A link you add later, for example by re-running
   the script above for a new project, is refused until you add its entry.
   `athenaeum doctor` names every linked folder that is not listed, with the
   `link` and `target` to paste.
-- **Compared by identity.** A link is followed when it leads to a listed folder
-  or into one, judged by device and inode, not by the path text. Pointing a
-  listed link somewhere else closes it. `raw/auto-memory` itself may be the link.
+- **One place, one folder.** Only the link at the listed `link` place is
+  followed, and only while it leads to exactly the listed folder, judged by
+  device and inode, not by the path text. Another link to the same folder is
+  refused, and so is a link into a subfolder of it. Pointing the link somewhere
+  else, or replacing the folder with another one at the same path, closes it
+  until the store is reopened with the list corrected. `raw/auto-memory` itself
+  may be the link.
 - **Read only.** The store reads and lists files under a listed folder. It never
   writes, moves or deletes there.
-- **Never followed:** a symlinked folder that is not listed, a symlink inside a
-  listed folder that leads to a third folder (list that folder too if you want
-  it read), a symlinked file that leads into a listed folder, and a symlinked
-  folder anywhere outside `raw/`.
-- **Never used as a target:** the filesystem root, your home directory itself,
-  the machine-local cache, and any folder that is, is inside, or contains the
-  knowledge directory or another storage location.
+- **Never followed:** a symlinked folder that is not listed, any symlink stored
+  inside a listed folder (it cannot be listed either: link that folder from
+  `raw/` directly), a symlinked file that leads into a listed folder, and a
+  symlinked folder anywhere outside `raw/`.
+- **Never used as a target:** your home directory or any folder that contains it
+  (the filesystem root included), and any folder that is, is inside, or contains
+  the machine-local cache, the knowledge directory or another storage location.
+- **`athenaeum doctor`** also names a listed entry that no link leads to, and a
+  link stored inside a listed folder.
 - A symlinked *file* is followed only to a file of the same kind in the same
   directory tree (a raw file to a raw file, a page to a page), and nothing is
   appended through one.

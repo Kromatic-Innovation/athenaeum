@@ -11,6 +11,7 @@ refused and reported.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from athenaeum.config import (
     resolve_storage_intake_roots,
     write_storage_intake_roots,
 )
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import intake_roots, local
 from athenaeum.storage.backend import BackendKeyError, Key
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
@@ -62,8 +64,19 @@ def linked(root: Path, outside: Path) -> Path:
     return outside
 
 
-def _backend(root: Path, *declared: Path) -> FilesBackend:
-    return FilesBackend(root, KNOWLEDGE_ROOT_LAYOUT, read_only_roots=[str(p) for p in declared])
+PROJ = "raw/auto-memory/proj"
+
+
+def _pin(target: Path) -> tuple[int, int]:
+    st = os.stat(target)
+    return st.st_dev, st.st_ino
+
+
+def _backend(root: Path, *declared: tuple[str, Path]) -> FilesBackend:
+    """A backend with each ``(place of the link, folder it leads to)`` declared and pinned."""
+    return FilesBackend(
+        root, KNOWLEDGE_ROOT_LAYOUT, read_only_roots=[(link, _pin(t)) for link, t in declared]
+    )
 
 
 def _config(*pairs: tuple[str, Path]) -> dict[str, Any]:
@@ -93,7 +106,7 @@ def _store(tmp_path: Path, root: Path, config: dict[str, Any], **kw: Any) -> Sto
 def test_a_key_under_a_declared_linked_scope_reads_stats_and_lists(
     root: Path, linked: Path
 ) -> None:
-    backend = _backend(root, linked)
+    backend = _backend(root, (PROJ, linked))
     assert backend.read(NOTE) == b"remembered"
     assert b"".join(backend.read_stream(NOTE)) == b"remembered"
     meta = backend.stat(NOTE)
@@ -117,7 +130,7 @@ def test_an_undeclared_link_is_refused_and_the_same_tree_reads_once_declared(
     assert page.items == ()
     assert page.skipped == ("auto-memory/proj",)
     # the counter-example: the very same tree, with the target declared
-    assert _backend(root, linked).read(NOTE) == b"remembered"
+    assert _backend(root, (PROJ, linked)).read(NOTE) == b"remembered"
 
 
 def test_declaring_another_folder_does_not_open_this_link(
@@ -125,7 +138,7 @@ def test_declaring_another_folder_does_not_open_this_link(
 ) -> None:
     other = tmp_path / "other"
     other.mkdir()
-    backend = _backend(root, other)
+    backend = _backend(root, ("raw/auto-memory/other", other))
     with pytest.raises(BackendKeyError, match="not a declared intake root"):
         backend.read(NOTE)
     assert backend.list("raw").skipped == ("auto-memory/proj",)
@@ -135,7 +148,7 @@ def test_a_link_is_judged_by_where_it_leads_now_not_by_its_place(
     root: Path, linked: Path, tmp_path: Path
 ) -> None:
     """Retargeting a declared link to another folder closes it: identity, not position."""
-    backend = _backend(root, linked)
+    backend = _backend(root, (PROJ, linked))
     assert backend.read(NOTE) == b"remembered"
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -150,24 +163,87 @@ def test_a_link_is_judged_by_where_it_leads_now_not_by_its_place(
 def test_a_symlink_inside_a_declared_root_to_a_third_folder_is_refused(
     root: Path, linked: Path, tmp_path: Path
 ) -> None:
+    """Nothing below a declared link is followed, even when the third folder is declared."""
     third = tmp_path / "third"
     third.mkdir()
     (third / "deep.md").write_bytes(b"third")
     (linked / "more").symlink_to(third, target_is_directory=True)
     deep = Key("raw", "auto-memory/proj/more/deep.md")
-    backend = _backend(root, linked)
+    for backend in (
+        _backend(root, (PROJ, linked)),
+        _backend(root, (PROJ, linked), (f"{PROJ}/more", third)),
+        _backend(root, (PROJ, linked), (PROJ, third)),
+    ):
+        with pytest.raises(BackendKeyError, match="outside the location"):
+            backend.read(deep)
+        page = backend.list("raw")
+        assert [m.key for m in page.items] == [NOTE]
+        assert page.skipped == ("auto-memory/proj/more",)
+
+
+def test_only_the_declared_place_leads_into_a_declared_folder(root: Path, linked: Path) -> None:
+    """The entry is not advisory: another link to the same folder is not followed."""
+    (linked / "people").mkdir()
+    (linked / "people" / "evil.md").write_bytes(b"planted page")
+    (root / "raw" / "other").symlink_to(linked, target_is_directory=True)
+    (root / "raw" / "auto-memory" / "twin").symlink_to(linked, target_is_directory=True)
+    (root / "wiki" / "people").symlink_to(linked / "people", target_is_directory=True)
+    (root / "wiki" / "all").symlink_to(linked, target_is_directory=True)
+    backend = _backend(root, (PROJ, linked))
+    for key in (
+        Key("raw", "other/note.md"),
+        Key("raw", "auto-memory/twin/note.md"),
+        Key("pages", "people/evil.md"),
+        Key("pages", "all/people/evil.md"),
+    ):
+        with pytest.raises(BackendKeyError, match="outside the location"):
+            backend.read(key)
+    assert backend.list("pages").items == ()  # outside content is never served as pages
+    raw = backend.list("raw")
+    assert sorted(m.key.name for m in raw.items) == [
+        "auto-memory/proj/note.md",
+        "auto-memory/proj/people/evil.md",
+    ]
+    assert raw.skipped == ("auto-memory/twin", "other")
+
+
+def test_a_link_into_a_subfolder_of_a_declared_folder_is_not_followed(
+    root: Path, outside: Path
+) -> None:
+    (outside / "sub").mkdir()
+    (outside / "sub" / "note.md").write_bytes(b"sub")
+    (root / "raw" / "auto-memory" / "proj").symlink_to(outside / "sub", target_is_directory=True)
     with pytest.raises(BackendKeyError, match="not a declared intake root"):
-        backend.read(deep)
+        _backend(root, (PROJ, outside)).read(NOTE)
+    assert _backend(root, (PROJ, outside / "sub")).read(NOTE) == b"sub"
+
+
+@pytest.mark.parametrize("swap", ["another folder", "a symlink to another folder"])
+def test_a_folder_swapped_in_at_the_declared_path_is_not_followed(
+    root: Path, linked: Path, tmp_path: Path, swap: str
+) -> None:
+    """The backend holds the folder's identity, not its path: a swap closes the link."""
+    backend = _backend(root, (PROJ, linked))
+    assert backend.read(NOTE) == b"remembered"
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "note.md").write_bytes(b"SECRET")
+    linked.rename(tmp_path / "moved-away")
+    if swap == "another folder":
+        secret.rename(linked)
+    else:
+        linked.symlink_to(secret, target_is_directory=True)
+    assert (root / PROJ / "note.md").read_bytes() == b"SECRET"  # the kernel follows it
+    for call in (backend.read, backend.stat):
+        with pytest.raises(BackendKeyError, match="not a declared intake root"):
+            call(NOTE)
     page = backend.list("raw")
-    assert [m.key for m in page.items] == [NOTE]
-    assert page.skipped == ("auto-memory/proj/more",)
-    # counter-example: the third folder is declared too
-    assert _backend(root, linked, third).read(deep) == b"third"
+    assert page.items == () and page.skipped == ("auto-memory/proj",)
 
 
 def test_a_symlinked_file_is_never_followed_into_a_declared_root(root: Path, linked: Path) -> None:
     (root / "raw" / "auto-memory" / "direct.md").symlink_to(linked / "note.md")
-    backend = _backend(root, linked)
+    backend = _backend(root, (PROJ, linked))
     with pytest.raises(BackendKeyError, match="outside the location"):
         backend.read(Key("raw", "auto-memory/direct.md"))
     assert "auto-memory/direct.md" in backend.list("raw").skipped
@@ -180,7 +256,7 @@ def test_the_intake_root_itself_may_be_the_declared_link(root: Path, tmp_path: P
     (memory / "proj").mkdir(parents=True)
     (memory / "proj" / "note.md").write_bytes(b"remembered")
     (root / "raw" / "auto-memory").symlink_to(memory, target_is_directory=True)
-    assert _backend(root, memory).read(NOTE) == b"remembered"
+    assert _backend(root, ("raw/auto-memory", memory)).read(NOTE) == b"remembered"
     with pytest.raises(BackendKeyError, match="not a declared intake root"):
         _backend(root).read(NOTE)
 
@@ -189,7 +265,7 @@ def test_the_intake_root_itself_may_be_the_declared_link(root: Path, tmp_path: P
 
 
 def test_every_write_addressed_under_a_declared_root_is_refused(root: Path, linked: Path) -> None:
-    backend = _backend(root, linked)
+    backend = _backend(root, (PROJ, linked))
     inside = Key("raw", "auto-memory/_unscoped/local.md")
     backend.put(inside, b"local")
     new = Key("raw", "auto-memory/proj/new.md")
@@ -359,18 +435,51 @@ def test_a_declared_target_that_is_or_holds_store_content_is_not_used(
 def test_the_home_directory_the_filesystem_root_and_the_cache_are_never_used(
     root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    home = tmp_path / "home"
-    cache = tmp_path / "cache"
+    """Nor a folder that holds one of them: ``~/.cache`` holds the cache and its key file."""
+    home = tmp_path / "users" / "me"
+    cache = home / ".cache" / "athenaeum"
     (cache / "sub").mkdir(parents=True)
-    home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    for target in (home, Path("/"), cache, cache / "sub"):
-        assert intake_roots.usable(_config(("raw/auto-memory/proj", target)), root) == []
+    refused = (
+        home,
+        home.parent,  # the parent of the home directory
+        Path("/"),
+        cache,
+        cache / "sub",
+        cache.parent,  # the parent of the cache
+    )
+    for target in refused:
+        assert intake_roots.usable(_config((PROJ, target)), root) == [], target
     (home / "memory").mkdir()
-    assert intake_roots.usable(_config(("raw/auto-memory/proj", home / "memory")), root) == [
-        IntakeRoot("raw/auto-memory/proj", str(home / "memory"))
-    ]
+    (used,) = intake_roots.usable(_config((PROJ, home / "memory")), root)
+    assert used == IntakeRoot(PROJ, str(home / "memory"))
+    assert used.identity == _pin(home / "memory")
+
+
+def test_a_cache_that_does_not_exist_yet_still_protects_its_place(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "state").mkdir()
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "state" / "cache"))
+    assert intake_roots.usable(_config((PROJ, tmp_path / "state")), root) == []
+
+
+def test_the_store_s_own_cache_directory_is_the_one_protected(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store opened with ``cache_dir`` protects that directory, not the default one."""
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "default-cache"))
+    own = tmp_path / "own" / "cache"
+    own.mkdir(parents=True)
+    (own / "config.env").write_text("KEY=value")
+    (root / PROJ).symlink_to(own.parent, target_is_directory=True)
+    config = _config((PROJ, own.parent))
+    assert intake_roots.usable(config, root, own) == []
+    with acting_as(Caller.system("cli")):
+        store = open_store(config, root, cache_dir=own)
+        with pytest.raises(BackendKeyError, match="not a declared intake root"):
+            store.raw.read("auto-memory/proj/cache/config.env")
 
 
 # -- configuration --------------------------------------------------------------------------
@@ -512,9 +621,10 @@ def test_a_first_run_with_no_links_records_an_empty_list(root: Path, outside: Pa
     assert resolve_storage_intake_roots(local_config(root)) == []
 
 
-def test_the_first_run_records_a_linked_intake_root_and_the_links_inside_it(
+def test_the_first_run_records_a_linked_intake_root_but_no_link_stored_outside(
     root: Path, tmp_path: Path
 ) -> None:
+    """A link kept inside the outside folder is not looked at: it is never followed."""
     (root / "raw" / "auto-memory").rmdir()
     memory = tmp_path / "all-memory"
     third = tmp_path / "third"
@@ -524,10 +634,47 @@ def test_the_first_run_records_a_linked_intake_root_and_the_links_inside_it(
     (root / "raw" / "auto-memory").symlink_to(memory, target_is_directory=True)
     result = intake_roots.record_intake_roots(root)
     assert result is not None
-    assert result.recorded == (
-        IntakeRoot("raw/auto-memory", str(memory)),
-        IntakeRoot("raw/auto-memory/proj", str(third)),
-    )
+    assert result.recorded == (IntakeRoot("raw/auto-memory", str(memory)),)
+    found = intake_roots.intake_roots_status(local_config(root), root)
+    assert found.undeclared == () and found.unlinked == ()
+    assert found.nested == ("raw/auto-memory/proj",)  # doctor says it is never followed
+
+
+def test_the_first_run_records_only_links_at_an_intake_root_or_one_level_below(
+    root: Path, outside: Path, tmp_path: Path
+) -> None:
+    deep = root / "raw" / "auto-memory" / "plain" / "deeper"
+    deep.parent.mkdir()
+    deep.symlink_to(outside, target_is_directory=True)
+    (root / "raw" / "elsewhere").symlink_to(outside, target_is_directory=True)
+    result = intake_roots.record_intake_roots(root)
+    assert result is not None and result.recorded == () and result.skipped == ()
+    found = intake_roots.intake_roots_status(local_config(root), root)
+    assert [item.link for item in found.undeclared] == [
+        "raw/auto-memory/plain/deeper",
+        "raw/elsewhere",
+    ]
+
+
+@pytest.mark.parametrize("planted", [".ssh", ".cache", "."])
+def test_the_first_run_does_not_record_a_link_to_the_home_directory_or_what_holds_secrets(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str
+) -> None:
+    home = tmp_path / "users" / "me"
+    (home / ".cache" / "athenaeum").mkdir(parents=True)
+    (home / ".ssh").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(home / ".cache" / "athenaeum"))
+    (root / PROJ).symlink_to(home / planted, target_is_directory=True)
+    result = intake_roots.record_intake_roots(root)
+    assert result is not None
+    if planted == ".ssh":
+        # Not refused by any rule: it is an ordinary folder. It is recorded and logged,
+        # which is why the recorded list must be read by the operator.
+        assert [item.link for item in result.recorded] == [PROJ]
+    else:
+        assert result.recorded == ()
+        assert [item.link for item, _why in result.skipped] == [PROJ]
 
 
 def test_the_first_run_does_not_record_a_link_into_store_content(root: Path) -> None:
@@ -545,11 +692,7 @@ def test_a_link_to_a_file_or_to_nothing_is_not_a_linked_folder(root: Path, tmp_p
     (tmp_path / "file").write_text("x")
     (root / "raw" / "auto-memory" / "a-file").symlink_to(tmp_path / "file")
     (root / "raw" / "auto-memory" / "dangling").symlink_to(tmp_path / "nowhere")
-    assert intake_roots.linked_folders(None, root) == []
-    assert (
-        intake_roots.linked_folders({"recall": {"extra_intake_roots": ["raw/auto-memory"]}}, root)
-        == []
-    )
+    assert intake_roots.linked_folders(root) == []
 
 
 def test_an_undeclared_linked_intake_root_is_not_looked_into_after_recording(
@@ -617,3 +760,91 @@ def test_doctor_is_quiet_when_nothing_is_linked(root: Path) -> None:
     assert doctor.check_intake_roots(NEVER_RECORDED, root).status == "ok"
     assert doctor.check_intake_roots(_config(), root).status == "ok"
     assert local.read_config(root) is None  # doctor writes nothing
+
+
+# -- review follow-ups: position, verification, screening -------------------------------------
+
+
+@pytest.mark.usefixtures("as_owner")
+def test_an_outside_path_maps_only_while_its_link_leads_to_the_declared_folder(
+    tmp_path: Path, root: Path, linked: Path
+) -> None:
+    store = _store(tmp_path, root, _config((PROJ, linked)))
+    assert store.ref_for_path(linked / "note.md").name == "auto-memory/proj/note.md"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (root / PROJ).unlink()
+    (root / PROJ).symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ValueError, match="under no registered location root"):
+        store.ref_for_path(linked / "note.md")
+    (root / PROJ).unlink()
+    with pytest.raises(ValueError, match="under no registered location root"):
+        store.ref_for_path(linked / "note.md")
+
+
+def test_a_link_name_is_kept_exactly_as_written() -> None:
+    spaced = {"storage": {"intake_roots": [{"link": "raw/auto-memory/ p ", "target": "/m"}]}}
+    assert resolve_storage_intake_roots(spaced) == [("raw/auto-memory/ p ", "/m")]
+    with pytest.raises(StorageConfigError):
+        resolve_storage_intake_roots(
+            {"storage": {"intake_roots": [{"link": " raw/auto-memory/p", "target": "/m"}]}}
+        )
+
+
+def test_doctor_reports_an_entry_no_link_leads_to_and_a_link_inside_a_listed_folder(
+    root: Path, linked: Path, tmp_path: Path
+) -> None:
+    third = tmp_path / "third"
+    third.mkdir()
+    (linked / "inner").symlink_to(third, target_is_directory=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    config = _config((PROJ, linked), ("raw/auto-memory/gone", other))
+    found = intake_roots.intake_roots_status(config, root)
+    assert [item.link for item in found.unlinked] == ["raw/auto-memory/gone"]
+    assert found.nested == (f"{PROJ}/inner",)
+    result = doctor.check_intake_roots(config, root)
+    assert result.status == "warn"
+    assert "raw/auto-memory/gone is listed but no link there leads to its target" in result.detail
+    assert f"{PROJ}/inner is a link stored inside a listed folder" in result.detail
+
+
+def test_doctor_reports_a_link_deeper_than_the_first_run_records(root: Path, outside: Path) -> None:
+    deep = root / "raw" / "sessions" / "2026" / "linked"
+    deep.parent.mkdir(parents=True)
+    deep.symlink_to(outside, target_is_directory=True)
+    for config in (NEVER_RECORDED, _config()):
+        result = doctor.check_intake_roots(config, root)
+        assert result.status == "warn" and "raw/sessions/2026/linked" in result.detail
+
+
+@pytest.mark.usefixtures("as_owner")
+def test_unscreened_intake_under_a_read_only_root_is_held_not_ingested(
+    tmp_path: Path, root: Path, linked: Path
+) -> None:
+    """Screening cannot rewrite a file it may not write: the file stays held, unlisted."""
+    from athenaeum.storage.screen import Span
+
+    private = "zz-private-3506-token"
+    (linked / "secret.md").write_text(f"- token {private}\n")
+
+    class Finder:
+        def classify(self, text: str, *, page_type: Any, source: Any) -> list[Span]:
+            at = text.find(private)
+            return [] if at == -1 else [Span("tokenish", at, at + len(private))]
+
+    config = _config((PROJ, linked))
+    config["storage"]["routes"] = [{"sensitivity_class": "tokenish", "to": []}]
+    store = _store(tmp_path, root, config, classifier=Finder())
+    assert store._screening.active
+    assert store.raw.list() == []  # nothing under the link is visible before adoption
+    assert sorted(store.raw.unadopted()) == [
+        "auto-memory/proj/note.md",
+        "auto-memory/proj/secret.md",
+    ]
+    report = store.raw.adopt()
+    assert report.adopted == ["auto-memory/proj/note.md"]  # nothing to rewrite: no write
+    assert report.failed == ["auto-memory/proj/secret.md"]
+    assert (linked / "secret.md").read_text() == f"- token {private}\n"  # never rewritten
+    assert [x.meta.key.name for x in store.raw.list()] == ["auto-memory/proj/note.md"]
+    assert store.raw.unadopted() == ["auto-memory/proj/secret.md"]
