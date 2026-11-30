@@ -18,7 +18,12 @@ Two files are generated, both committed:
     test file. The owner is
     the lane of the module the test is named after (``test_config_x.py`` ->
     ``config``), else the lane whose modules the test imports most (ties go to
-    the lane name that sorts first), else ``unassigned``. The one exception is a lane's own
+    the lane name that sorts first; ``legacy-removal``, whose modules are deleted rather
+    than migrated, never competes), else ``legacy-removal`` when the test imports one of
+    its modules, else the shared lane ``wx-shared`` (athenaeum#3464, athenaeum#3496;
+    ``unassigned`` remains only for a file that does not parse). A test listed in
+    ``legacy_removal.txt`` is ``legacy-removal``'s. A ``test_promptwitness_*`` file is
+    always ``wx-shared``: promptwitness is outside the boundary. The one exception is a lane's own
     ``tests/storage_wave/test_<lane>_acceptance.py`` (lane id, hyphens as underscores),
     which is owned by that lane (athenaeum#3242).
 
@@ -47,11 +52,20 @@ SRC = REPO / "src" / "athenaeum"
 TESTS = REPO / "tests"
 WAVE_DIR = TESTS / "storage_wave"
 MODULE_LANES = WAVE_DIR / "module_lanes.csv"
+LEGACY_REMOVAL = WAVE_DIR / "legacy_removal.txt"
 OWNERS = WAVE_DIR / "owners.csv"
 
 EPIC_REPO = "Kromatic-Innovation/athenaeum"
-WAVE_ISSUES = range(3243, 3275)  # athenaeum#3243 .. athenaeum#3274
+#: athenaeum#3243 .. athenaeum#3274 and the raw screening issue (athenaeum#3495, added by
+#: athenaeum#3464). athenaeum#3225 is not read: ``legacy_removal.txt`` lists what it owns.
+WAVE_ISSUES = (*range(3243, 3275), 3495)
 UNASSIGNED = "unassigned"
+#: Owns the test files that import no module a wave issue claims (athenaeum#3496).
+SHARED_LANE = "wx-shared"
+#: athenaeum#3225: its modules are deleted or shimmed, so they never win an import vote.
+LEGACY_LANE = "legacy-removal"
+#: Modules whose name prefixes tests of other modules: a longer test name needs an import.
+IMPORT_CONFIRMED_PREFIXES = frozenset({"cli"})
 
 #: Test directories that belong to the storage epic itself, not to a wave lane.
 _SKIPPED_TEST_DIRS = frozenset({"storage", "storage_wave"})
@@ -76,7 +90,9 @@ def parse_wave_body(body: str) -> tuple[str | None, list[str]]:
     lane = re.search(r"assigned to `([^`]+)`", body)
     scope = re.search(r"## Scope\n(.*?)\n## ", body, re.S)
     modules = re.findall(r"`src/athenaeum/([^`]+)\.py`", scope.group(1)) if scope else []
-    return (lane.group(1) if lane else None), [m.replace("/", ".") for m in modules]
+    names = [m.replace("/", ".") for m in modules]
+    # ``storage/`` is the package the wave migrates to, not a module of the lint.
+    return (lane.group(1) if lane else None), [n for n in names if not n.startswith("storage.")]
 
 
 def fetch_module_lanes() -> list[tuple[str, str]]:
@@ -95,7 +111,25 @@ def fetch_module_lanes() -> list[tuple[str, str]]:
         for module in modules:
             if rows.setdefault(module, lane) != lane:
                 raise SystemExit(f"{module} is claimed by {rows[module]} and {lane}")
+    for module in read_legacy_modules():
+        if rows.setdefault(module, LEGACY_LANE) != LEGACY_LANE:
+            raise SystemExit(f"{module} is claimed by {rows[module]} and {LEGACY_LANE}")
     return sorted(rows.items())
+
+
+def _legacy_entries(path: Path = LEGACY_REMOVAL) -> list[str]:
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def read_legacy_modules(path: Path = LEGACY_REMOVAL) -> list[str]:
+    """The bare module names ``legacy_removal.txt`` gives to athenaeum#3225."""
+    return [e for e in _legacy_entries(path) if "/" not in e and not e.endswith(".py")]
+
+
+def read_legacy_tests(path: Path = LEGACY_REMOVAL) -> frozenset[str]:
+    """The test files (repository-relative paths) ``legacy_removal.txt`` gives to athenaeum#3225."""
+    return frozenset(e for e in _legacy_entries(path) if "/" in e or e.endswith(".py"))
 
 
 def render_csv(header: tuple[str, str], rows: list[tuple[str, str]]) -> str:
@@ -160,22 +194,45 @@ def acceptance_lane(path: Path, module_lanes: dict[str, str]) -> str | None:
     return None
 
 
-def owner_of(path: Path, module_lanes: dict[str, str], known: set[str]) -> str:
+def owner_of(
+    path: Path,
+    module_lanes: dict[str, str],
+    known: set[str],
+    legacy_tests: frozenset[str] | None = None,
+) -> str:
     if is_acceptance_file(path):
         return acceptance_lane(path, module_lanes) or UNASSIGNED
+    legacy_tests = read_legacy_tests() if legacy_tests is None else legacy_tests
+    if path.relative_to(REPO).as_posix() in legacy_tests:
+        return LEGACY_LANE
     stem = path.stem.removeprefix("test_")
-    named = [
-        m for m in module_lanes if stem == m.lstrip("_") or stem.startswith(m.lstrip("_") + "_")
-    ]
-    if named:
-        return module_lanes[max(named, key=len)]
+    if stem.startswith("promptwitness"):
+        # promptwitness is outside the storage boundary (to be extracted, athenaeum#2162).
+        return SHARED_LANE
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError:
         return UNASSIGNED
-    votes = Counter(module_lanes[m] for m in imported_modules(tree, known) if m in module_lanes)
+    imported = [m for m in imported_modules(tree, known) if m in module_lanes]
+    # ``test_<module>.py`` names its module outright; ``test_<module>_x.py`` does too, except for
+    # a name that is a prefix of unrelated tests (``cli`` prefixes ``test_cli_tool_*``), which only
+    # counts when the test also imports the module. ``legacy-removal`` modules match exactly only.
+    named = [
+        m
+        for m, lane in module_lanes.items()
+        if stem == m.lstrip("_")
+        or (
+            lane != LEGACY_LANE
+            and stem.startswith(m.lstrip("_") + "_")
+            and (m not in IMPORT_CONFIRMED_PREFIXES or m in imported)
+        )
+    ]
+    if named:
+        return module_lanes[max(named, key=len)]
+    votes = Counter(module_lanes[m] for m in imported if module_lanes[m] != LEGACY_LANE)
     if not votes:
-        return UNASSIGNED
+        legacy = any(module_lanes[m] == LEGACY_LANE for m in imported)
+        return LEGACY_LANE if legacy else SHARED_LANE
     top = max(votes.values())
     return min(lane for lane, count in votes.items() if count == top)
 
