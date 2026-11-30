@@ -1858,7 +1858,8 @@ def which(name: str, *, path: str | None = None, executable: bool = False) -> st
     ``executable=True`` only what :func:`shutil.which` finds counts: an executable regular
     file, never a plain file that merely exists.
     """
-    found = shutil.which(name, path=path)
+    # ``path`` is passed only when given: callers' tests stub ``shutil.which`` with one argument.
+    found = shutil.which(name) if path is None else shutil.which(name, path=path)
     if found is not None or executable:
         return found
     return name if os.path.exists(name) else None

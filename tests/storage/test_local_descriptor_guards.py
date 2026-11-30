@@ -125,7 +125,7 @@ def test_a_directory_swapped_for_a_symlink_after_the_check_cannot_redirect_a_tem
     store: Path, swap_before_the_open: Callable[[Path], None]
 ) -> None:
     scratch = local.temp()
-    directory = Path(scratch._dir.name)
+    directory = scratch.path
     try:
         swap_before_the_open(directory)
         with pytest.raises(local.LocalRefusal, match="store location"):

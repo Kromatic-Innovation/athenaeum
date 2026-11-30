@@ -543,7 +543,7 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
 
 
 #: The kinds athenaeum#3518 registered, with the file each one's writer names. Every one has
-#: a registry row (its own, or the interim one of a store row that waits for #3227), and no
+#: a registry row (its own, or the interim one of a store row that waits for athenaeum#3227), and no
 #: row for such a file is still ``kind_pending``.
 _TABLE_FILES = {
     "kill_switch": "disabled",
