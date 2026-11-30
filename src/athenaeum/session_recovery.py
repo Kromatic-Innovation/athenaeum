@@ -486,9 +486,17 @@ class SessionRecoverer:
         session_models: dict[str, str] = {}
         windows: list[tuple[datetime, datetime, str]] = []
         scope_dir = self._root / scope
-        scope_host = local.host_dir("claude_projects", root=scope_dir)
-        if scope_host.probe().is_dir:
-            for jsonl in (scope_dir / name for name in scope_host.list("*.jsonl")):
+        try:
+            scope_host = local.host_dir("claude_projects", root=scope_dir)
+            transcripts = (
+                [scope_dir / name for name in scope_host.list("*.jsonl")]
+                if scope_host.probe().is_dir
+                else []
+            )
+        except (OSError, local.LocalRefusal):
+            transcripts = []  # discovery never raises: no readable transcripts
+        if transcripts:
+            for jsonl in transcripts:
                 session_id = jsonl.stem
                 if not session_id:
                     continue

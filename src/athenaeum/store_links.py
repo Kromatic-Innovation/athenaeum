@@ -156,10 +156,17 @@ def _page_uid(path: Path) -> str:
 
 
 def _page_present(root: Path, name: str) -> bool:
-    """Whether *root* holds the page *name* (a name that is no page is not there)."""
+    """Whether *root* holds the page *name* (a name that is no page is not there).
+
+    A refusal is never read as absence: this decides whether a link into a vault is
+    refused, so ``AccessDenied`` propagates and ``LocalRefusal`` counts as present."""
     try:
         return storage.dir_view(root).pages.meta(name) is not None
-    except (OSError, local.LocalRefusal, storage.BackendKeyError):
+    except storage.AccessDenied:
+        raise
+    except local.LocalRefusal:
+        return True  # fail closed: a refused page may exist, so a link to it is judged
+    except (OSError, storage.BackendKeyError):
         return False
 
 

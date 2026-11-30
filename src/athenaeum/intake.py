@@ -154,8 +154,9 @@ class OriginSessionWriteNotLocked(RuntimeError):
 #: another writer replaced the file between its read and its write.
 _STAMP_ATTEMPTS = 3
 
-#: Errors that make a read "fail": best-effort callers skip the file. A refusal
-#: from the access layer (``AccessDenied``) is deliberately not here.
+#: Errors that make a best-effort read "fail": the caller skips the file. This includes
+#: ``AccessDenied`` (a ``PermissionError``); only ``_stamp_in_place``, whose read
+#: precedes a write, lets ``AccessDenied`` and ``LocalRefusal`` propagate.
 _READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError)
 
 
@@ -197,8 +198,8 @@ def _stamp_in_place(path: Path, plan: Callable[[str], str | None]) -> bool:
     The version is read before the text and handed back to ``put``: a file replaced in
     between is a ``ConflictError``, and the stamp is PLANNED AGAIN against a fresh read
     (never replayed from the stale text), up to :data:`_STAMP_ATTEMPTS` times. A read
-    that fails, or a file that is gone, is ``False``; a refusal on the write
-    propagates.
+    that fails, or a file that is gone, is ``False``; a refusal (``AccessDenied``,
+    ``LocalRefusal``) on the read or the write propagates.
     """
     files = storage.dir_view(path.parent).files
     for _attempt in range(_STAMP_ATTEMPTS):
@@ -206,6 +207,8 @@ def _stamp_in_place(path: Path, plan: Callable[[str], str | None]) -> bool:
             found = files.meta(path.name)
             data = files.read(path.name)
             text = None if data is None else data.decode("utf-8")
+        except (storage.AccessDenied, local.LocalRefusal):
+            raise
         except _READ_ERRORS:
             return False
         if found is None or text is None:

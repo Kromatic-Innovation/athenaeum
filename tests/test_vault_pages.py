@@ -357,3 +357,40 @@ def test_record_placement_places_a_record_about_a_vault_page_in_its_vault(
     got = pii.record_placement(tmp_path, cfg, "ref-0001")
     assert (got.kind, got.targets) == ("vault", ("vault",))
     assert pii.record_placement(tmp_path, cfg, "no-such-uid", field="x").kind == "unplaceable"
+
+
+class TestPageProbeFailsClosed:
+    """``_page_present`` decides whether a link into a vault is refused."""
+
+    @staticmethod
+    def _refusing(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+        from athenaeum import storage
+
+        def view(*_a: object, **_k: object) -> object:
+            raise error
+
+        monkeypatch.setattr(storage, "dir_view", view, raising=False)
+
+    def test_a_local_refusal_counts_as_present(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import store_links
+        from athenaeum.storage import local
+
+        self._refusing(monkeypatch, local.LocalRefusal("refused"))
+        assert store_links._page_present(tmp_path, "secret.md") is True
+
+    def test_access_denied_propagates(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import store_links
+        from athenaeum.storage import AccessDenied
+
+        self._refusing(monkeypatch, AccessDenied("read", "vault", "no"))
+        with pytest.raises(AccessDenied):
+            store_links._page_present(tmp_path, "secret.md")
+
+    def test_a_missing_page_is_absent(self, tmp_path: Path) -> None:
+        from athenaeum import store_links
+
+        assert store_links._page_present(tmp_path, "nothing.md") is False

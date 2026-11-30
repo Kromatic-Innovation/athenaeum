@@ -1263,3 +1263,37 @@ class TestSymlinkedScopeDirectories:
         with RunLock(knowledge_root) as lock:
             assert persist_recovered_origin_session_id(files[0].path, "s-1", lock=lock) is True
         assert "originSessionId: s-1" in (native / MEMORY_NAME).read_text(encoding="utf-8")
+
+
+class TestRefusalsOnStampAndDiscovery:
+    def test_a_refused_read_is_not_swallowed_by_a_stamp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import storage
+
+        knowledge_root = tmp_path / "knowledge"
+        scope_dir = knowledge_root / "raw" / "auto-memory" / SCOPE
+        scope_dir.mkdir(parents=True)
+        path = scope_dir / MEMORY_NAME
+        path.write_text("---\nname: n\n---\nbody\n", encoding="utf-8")
+
+        def view(*_a: object, **_k: object) -> object:
+            raise storage.AccessDenied("read", "raw", "refused")
+
+        monkeypatch.setattr(storage, "dir_view", view, raising=False)
+        with RunLock(knowledge_root) as lock:
+            with pytest.raises(storage.AccessDenied):
+                persist_recovered_origin_session_id(path, "s", lock=lock)
+
+    def test_a_refused_projects_directory_means_no_transcripts_not_a_crash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.session_recovery as sr
+        from athenaeum.storage import local
+
+        def refuse(*_a: object, **_k: object) -> object:
+            raise local.LocalRefusal("refused")
+
+        monkeypatch.setattr(sr.local, "host_dir", refuse)
+        recoverer = sr.SessionRecoverer(tmp_path / "projects")
+        assert recoverer.recover(Path(MEMORY_NAME), SCOPE) is None
