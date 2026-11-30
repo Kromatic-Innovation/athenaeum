@@ -631,7 +631,7 @@ def scan_unmarked_sentences(
 
 
 def _top_level_page_names(wiki_root: Path) -> list[str]:
-    """Sorted names of the pages directly inside *wiki_root* (no ``_`` files, no sub-directories)."""
+    """Sorted names of the pages directly inside *wiki_root* (no sub-directories)."""
     listed = dir_view(wiki_root).pages.list()
     return sorted(m.key.name for m in listed if "/" not in m.key.name)
 

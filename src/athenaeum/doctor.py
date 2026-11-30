@@ -72,13 +72,14 @@ import json
 import os
 import re
 import shlex
-import shutil
-import subprocess
+import sqlite3
 import sys
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
+
+from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
 Status = Literal["ok", "warn", "fail", "skip"]
@@ -132,13 +133,13 @@ def _read_cached_config_env(cache_dir: Path) -> dict[str, str]:
     being run. ``KEY=VALUE`` lines only; blank lines and ``#``-comments are
     skipped; a missing or unreadable file returns ``{}``.
     """
-    path = cache_dir / "config.env"
     out: dict[str, str] = {}
     try:
-        if not path.is_file():
+        raw = local.secret("config_env", cache_dir=cache_dir).read()
+        if raw is None:
             return out
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        lines = raw.decode("utf-8").splitlines()
+    except (OSError, local.LocalRefusal):
         return out
     for raw_line in lines:
         line = raw_line.strip()
@@ -271,6 +272,11 @@ def _mcp_candidate_paths(claude_config_dir: Path, home: Path | None) -> list[Pat
     return deduped
 
 
+def _claude_file(path: Path) -> local.Export:
+    """A file of a Claude Code configuration directory, read-only (athenaeum#3257)."""
+    return local.host_dir("claude_settings", root=path.parent).file(path.name)
+
+
 def check_mcp_registered(claude_config_dir: Path, *, home: Path | None = None) -> CheckResult:
     """Whether ``athenaeum`` is registered under ``.claude.json``'s
     ``mcpServers`` (issue athenaeum#2298 AC1, extended by athenaeum#2594 to
@@ -281,7 +287,7 @@ def check_mcp_registered(claude_config_dir: Path, *, home: Path | None = None) -
     directory when not given.
     """
     candidates = _mcp_candidate_paths(claude_config_dir, home)
-    claude_json_path = next((p for p in candidates if p.is_file()), None)
+    claude_json_path = next((p for p in candidates if local.probe(p).is_file), None)
     if claude_json_path is None:
         locations = " or ".join(str(p) for p in candidates)
         return CheckResult(
@@ -291,8 +297,8 @@ def check_mcp_registered(claude_config_dir: Path, *, home: Path | None = None) -
             fix=_MCP_FIX,
         )
     try:
-        data = json.loads(claude_json_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = json.loads(_claude_file(claude_json_path).read().decode("utf-8"))
+    except (OSError, local.LocalRefusal, json.JSONDecodeError) as exc:
         return CheckResult(
             name="mcp",
             status="fail",
@@ -592,10 +598,10 @@ def _resolve_hook_target(command: str) -> str | None:
 def _hook_target_exists(target: str) -> bool:
     expanded = Path(target).expanduser()
     if expanded.is_absolute() or "/" in target:
-        return expanded.exists()
+        return local.probe(expanded).exists
     # A bare command name (no path component) resolves via PATH, same as the
     # shell would resolve it.
-    return shutil.which(target) is not None
+    return local.which(target, executable=True) is not None
 
 
 def check_hooks_present(claude_config_dir: Path) -> CheckResult:
@@ -609,7 +615,7 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
     """
     settings_path = claude_config_dir / "settings.json"
     fix = _HOOKS_FIX.format(settings_path=settings_path)
-    if not settings_path.is_file():
+    if not local.probe(settings_path).is_file:
         return CheckResult(
             name="hooks",
             status="warn",
@@ -617,8 +623,8 @@ def check_hooks_present(claude_config_dir: Path) -> CheckResult:
             fix=fix,
         )
     try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        settings = json.loads(_claude_file(settings_path).read().decode("utf-8"))
+    except (OSError, local.LocalRefusal, json.JSONDecodeError) as exc:
         return CheckResult(
             name="hooks",
             status="fail",
@@ -704,14 +710,14 @@ def _claude_login_missing() -> bool:
     """
     binary = os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude"
     try:
-        proc = subprocess.run(
+        proc = local.run(
             [binary, "auth", "status"],
             capture_output=True,
             text=True,
             timeout=_LOGIN_PROBE_TIMEOUT,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, local.SubprocessError, local.LocalRefusal):
         return False
     if proc.returncode != 0:
         return True
@@ -792,7 +798,7 @@ def check_key_mode(
             status="ok",
             detail="ANTHROPIC_API_KEY is set; topic extraction uses the API",
         )
-    if shutil.which(os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude") is None:
+    if local.which(os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude", executable=True) is None:
         return CheckResult(
             name="key_mode",
             status="warn",
@@ -828,17 +834,13 @@ def _fts5_unreadable_reason(cache_dir: Path) -> str | None:
     """``None`` when the fts5 DB opens read-only and answers a trivial query,
     else the reason it does not (a present-but-corrupt index is breakage, not
     pending setup -- issue athenaeum#2906). Read-only: ``mode=ro`` URI."""
-    import sqlite3
-
-    from athenaeum.search import _DB_NAME
-
     try:
-        conn = sqlite3.connect(f"file:{cache_dir / _DB_NAME}?mode=ro", uri=True)
+        conn = local.sqlite("wiki_index", cache_dir=cache_dir, read_only=True)
         try:
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         finally:
             conn.close()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         return str(exc)
     return None
 
@@ -892,7 +894,8 @@ def check_search_index(
         from athenaeum.search import _VECTOR_DIR
 
         vector_dir = cache_dir / _VECTOR_DIR
-        if vector_dir.is_dir() and any(vector_dir.iterdir()):
+        vector_info = local.dir_info("wiki_vectors", cache_dir=cache_dir)
+        if vector_info.exists and not vector_info.empty:
             return CheckResult(
                 name="search_index",
                 status="ok",
@@ -1050,7 +1053,7 @@ def check_page_relations(wiki_root: Path) -> CheckResult:
     """
     from athenaeum.page_relations import count_one_sided_relations
 
-    if not wiki_root.is_dir():
+    if not dir_view(wiki_root).present():
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
     count = count_one_sided_relations(wiki_root)
     if count == 0:
@@ -1084,18 +1087,21 @@ def check_merge_rejected_with_targets(wiki_root: Path) -> CheckResult:
     )
     from athenaeum.models import parse_frontmatter
 
-    if not wiki_root.is_dir():
+    wiki_view = dir_view(wiki_root)
+    if not wiki_view.present():
         return CheckResult(
             name="merge_rejected_with_targets", status="ok", detail="0 dangling link(s)"
         )
 
     facts: list[DeclaredRelationshipFacts] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    top_level = sorted(m.key.name for m in wiki_view.pages.list() if "/" not in m.key.name)
+    for page_name in top_level:
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            raw = wiki_view.pages.read(page_name)
+            if raw is None:
+                continue
+            meta, _ = parse_frontmatter(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         if not isinstance(meta, dict):
             continue
@@ -1344,7 +1350,7 @@ def check_storage_history(config: dict, knowledge_root: Path) -> CheckResult:
             "history: none (plain files; no restore point, no undo, no "
             f"history-based commands){suffix}",
         )
-    if (knowledge_root / ".git").exists():
+    if has_repository(knowledge_root):
         return CheckResult("storage_history", "ok", f"history: git (repository present){suffix}")
     return CheckResult(
         "storage_history",
@@ -1362,12 +1368,19 @@ def _vault_records(root: Path, scope: str | None) -> dict[str, dict[str, Any]]:
 
     base = root / scope if scope else root
     records: dict[str, dict[str, Any]] = {}
-    if not base.is_dir():
+    view = dir_view(base)
+    if not view.present():
         return records
-    for path in sorted(base.rglob("*.md")):
+    for path in sorted(base / m.key.name for m in view.pages.list(hidden=True)):
+        name = path.relative_to(base).as_posix()
         try:
-            meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            # A hidden listing also returns ``_schema/*.md``, which only ``schema`` reads.
+            head, _, rest = name.partition("/")
+            raw = view.schema.read(rest) if head.casefold() == "_schema" else view.pages.read(name)
+            if raw is None:
+                continue
+            meta, _body = parse_frontmatter(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         records[str(path.relative_to(root))] = meta if isinstance(meta, dict) else {}
     return records
@@ -1492,8 +1505,7 @@ def check_deferred_journals(
     ``txn`` lease could reach. A permission error is set aside after a few attempts
     (see ``quarantined_journals``). Read-only (athenaeum#3453).
     """
-    from athenaeum.storage import deferred_journals
-    from athenaeum.storage.txn import DEFERRED_REPORT_SECONDS
+    from athenaeum.storage import DEFERRED_REPORT_SECONDS, deferred_journals
 
     limit = DEFERRED_REPORT_SECONDS if threshold is None else threshold
     stuck = deferred_journals(knowledge_root, now=now, threshold=limit)
@@ -1533,10 +1545,10 @@ def run_checks(
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import load_config
 
-    resolved_cache_dir = resolve_cache_dir(cache_dir).resolve()
-    resolved_claude_dir = (
-        claude_config_dir or default_claude_config_dir()
-    ).expanduser().resolve()
+    resolved_cache_dir = local.probe(resolve_cache_dir(cache_dir)).resolved
+    resolved_claude_dir = local.probe(
+        (claude_config_dir or default_claude_config_dir()).expanduser()
+    ).resolved
     config = load_config(knowledge_root)
 
     return [
