@@ -90,8 +90,12 @@ def test_the_timeout_kills_what_git_started(
     )
     started = time.monotonic()
     with pytest.raises(gitexec.GitTimeoutError):
-        gitexec.run_git(tmp_path, "fetch", timeout=1)
-    assert time.monotonic() - started < 6, "a grandchild held the pipes open"
+        # Roomy enough that a loaded machine starts the fake git (and it writes its
+        # pidfile) before the timeout fires; the bound below moves with it and stays
+        # far under the 30 s the grandchild would hold the pipes for.
+        gitexec.run_git(tmp_path, "fetch", timeout=4)
+    assert time.monotonic() - started < 12, "a grandchild held the pipes open"
+    assert pidfile.exists(), "the fake git did not start inside the timeout"
     pid = int(pidfile.read_text())
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
@@ -589,8 +593,18 @@ def test_an_inherited_git_dir_does_not_redirect_a_read(
         repo = tmp_path / name
         repo.mkdir()
         git(repo, "init", "-q")
-        git(repo, "-c", "user.name=x", "-c", "user.email=x@y", "commit", "-q",
-            "--allow-empty", "-m", name)
+        git(
+            repo,
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@y",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            name,
+        )
         return repo, git(repo, "rev-parse", "HEAD")
 
     a, head_a = make("a")
@@ -654,13 +668,41 @@ def test_the_child_is_handed_dev_null_even_when_the_parents_stdin_is_live(
 
 
 _PROCESS_STARTERS = {
-    "run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
+    "run",
+    "Popen",
+    "call",
+    "check_call",
+    "check_output",
+    "getoutput",
+    "getstatusoutput",
 }
 _OS_STARTERS = {
-    "system", "popen", "posix_spawn", "posix_spawnp",
-    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
-    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "system",
+    "popen",
+    "posix_spawn",
+    "posix_spawnp",
+    "execl",
+    "execle",
+    "execlp",
+    "execlpe",
+    "execv",
+    "execve",
+    "execvp",
+    "execvpe",
+    "spawnl",
+    "spawnle",
+    "spawnlp",
+    "spawnlpe",
+    "spawnv",
+    "spawnve",
+    "spawnvp",
+    "spawnvpe",
 }
+
+
+#: ``athenaeum.storage.local`` entry points that start a process (they refuse git by name,
+#: but a storage module must not lean on that: the scanner flags them like subprocess).
+_LOCAL_STARTERS = {"run", "spawn"}
 
 
 def _git_start_sites(source: str) -> list[int]:
@@ -689,8 +731,12 @@ def _git_start_sites(source: str) -> list[int]:
             return True  # nothing to read the command from
         if isinstance(arg, (ast.List, ast.Tuple)):
             head = arg.elts[0] if arg.elts else None
-            return not (isinstance(head, ast.Constant) and isinstance(head.value, str)
-                        and head.value != "git" and "git" not in head.value)
+            return not (
+                isinstance(head, ast.Constant)
+                and isinstance(head.value, str)
+                and head.value != "git"
+                and "git" not in head.value
+            )
         if isinstance(arg, ast.Constant):
             return isinstance(arg.value, str) and "git" in arg.value
         if isinstance(arg, ast.Name) and arg.id in literal_heads:
@@ -709,6 +755,7 @@ def _git_start_sites(source: str) -> list[int]:
             and (
                 (func.value.id == "subprocess" and func.attr in _PROCESS_STARTERS)
                 or (func.value.id == "os" and func.attr in _OS_STARTERS)
+                or (func.value.id == "local" and func.attr in _LOCAL_STARTERS)
             )
         ) or (isinstance(func, ast.Name) and func.id in imported | os_imported)
         if not starter:
@@ -750,6 +797,9 @@ def test_no_storage_module_starts_git_except_through_the_runner() -> None:
         "import os\nos.execvp('git', ['git', 'status'])",
         "import os\nos.posix_spawn('/usr/bin/git', ['git'], {})",
         "import os\nos.popen('git log')",
+        "from athenaeum.storage import local\nlocal.run(['git', 'status'])",
+        "from athenaeum.storage import local\nlocal.run(build())",
+        "from athenaeum.storage import local\nlocal.spawn(['git', 'fetch'])",
     ],
 )
 def test_the_guard_catches_every_way_to_start_git(snippet: str) -> None:
@@ -758,6 +808,7 @@ def test_the_guard_catches_every_way_to_start_git(snippet: str) -> None:
 
 def test_the_guard_leaves_alone_a_command_that_is_not_git() -> None:
     assert _git_start_sites("import subprocess\nsubprocess.run(['sysctl', '-n', 'x'])") == []
+    assert _git_start_sites("local.run(['sysctl', '-n', 'x'])") == []
 
 
 # -- the per-root setting is found by identity (athenaeum#3505) ---------------------------
@@ -797,6 +848,24 @@ def test_the_nearest_registered_root_decides(tmp_path: Path, outer_first: bool) 
     assert gitexec.hooks_and_signing_enabled(inner / "deep") is False
     assert gitexec.hooks_and_signing_enabled(inner) is False
     assert gitexec.hooks_and_signing_enabled(outer) is True
+
+
+def test_a_nested_path_inherits_a_registered_parent_root(tmp_path: Path) -> None:
+    """The ancestor walk in ``_registered``: only the parent is registered, and a path
+    below it (however deep, and not itself a registered root) takes its setting."""
+    parent = tmp_path / "kb"
+    (parent / "wiki" / "people" / "deep").mkdir(parents=True)
+    sibling = tmp_path / "other"
+    sibling.mkdir()
+    gitexec.set_repo_hooks_and_signing(parent, True)
+    assert gitexec._registered(parent / "wiki") is True
+    assert gitexec.hooks_and_signing_enabled(parent / "wiki" / "people" / "deep") is True
+    gitexec.set_repo_hooks_and_signing(parent, False)
+    assert gitexec.hooks_and_signing_enabled(parent / "wiki" / "people") is False
+    assert gitexec._registered(parent / "wiki") is False  # registered False, not "unset"
+    assert gitexec._registered(sibling) is None
+    gitexec.set_repo_hooks_and_signing(parent, None)
+    assert gitexec._registered(parent / "wiki") is None
 
 
 def test_a_lookup_that_fails_is_an_error_not_the_default_setting(

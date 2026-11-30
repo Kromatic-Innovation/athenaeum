@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.tiers.PERSON_HINT_VERIFY_NOTE`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.tiers.PERSON_HINT_VERIFY_NOTE`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 This observation was proposed for this page because a name/alias search
 matched it to a raw file, not because a reasoning step confirmed the raw

@@ -67,6 +67,15 @@ LEGACY_LANE = "legacy-removal"
 #: Modules whose name prefixes tests of other modules: a longer test name needs an import.
 IMPORT_CONFIRMED_PREFIXES = frozenset({"cli"})
 
+#: Harness files of the wave (athenaeum#3520): owned by the shared lane, so no lane's
+#: scope covers them and a lane cannot edit the harness it is judged by.
+HARNESS_FILES = (
+    "tests/storage_wave/support.py",
+    "tests/storage_wave/e2e/pipeline.py",
+    "tests/storage_wave/e2e/test_whole_pipeline.py",
+    "tests/storage_wave/test_support_guard.py",
+)
+
 #: Test directories that belong to the storage epic itself, not to a wave lane.
 _SKIPPED_TEST_DIRS = frozenset({"storage", "storage_wave"})
 
@@ -182,7 +191,8 @@ def test_files() -> list[Path]:
         if rel.parts[0] in _SKIPPED_TEST_DIRS and not is_acceptance_file(path):
             continue
         result.append(path)
-    return result
+    result.extend(REPO / name for name in HARNESS_FILES)
+    return sorted(result)
 
 
 def acceptance_lane(path: Path, module_lanes: dict[str, str]) -> str | None:
@@ -200,6 +210,8 @@ def owner_of(
     known: set[str],
     legacy_tests: frozenset[str] | None = None,
 ) -> str:
+    if path.relative_to(REPO).as_posix() in HARNESS_FILES:
+        return SHARED_LANE
     if is_acceptance_file(path):
         return acceptance_lane(path, module_lanes) or UNASSIGNED
     legacy_tests = read_legacy_tests() if legacy_tests is None else legacy_tests

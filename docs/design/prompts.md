@@ -1,5 +1,5 @@
 <!-- GENERATED FILE — do not edit by hand.
-     Regenerate with: python -m athenaeum.prompt_registry --write
+     Regenerate with: python scripts/regen_prompt_goldens.py
      Source of truth: src/athenaeum/prompt_registry.py plus each prompt's
      home-module constant. This file is verified byte-current by
      tests/test_prompt_goldens.py, so a stale copy fails CI. -->
