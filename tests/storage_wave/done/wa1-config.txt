@@ -2,5 +2,6 @@
 _cmd_schema
 config
 entity_schema
+init
 schema_migrate
 schema_text
