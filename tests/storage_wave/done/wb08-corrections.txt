@@ -1,0 +1,7 @@
+# Storage wave lane WB08: corrections and receipts (athenaeum#3254).
+_cmd_correct_notes
+corrections
+note_corrections
+receipt_sealers
+transcript_receipts
+transcript_verify

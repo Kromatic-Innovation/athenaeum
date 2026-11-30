@@ -606,9 +606,8 @@ def _write_text(path: Path, text: str) -> None:
 
 def append_note_corrections_ledger(wiki_root: Path, outcome: CorrectionOutcome) -> None:
     record = build_ledger_record(outcome)
-    dir_view(wiki_root).files.append(
-        NOTE_CORRECTIONS_LEDGER_FILENAME, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    )
+    line = json.dumps(record, sort_keys=True) + "\n"
+    dir_view(wiki_root).files.append(NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8"))
 
 
 # --- body arithmetic ---------------------------------------------------------
