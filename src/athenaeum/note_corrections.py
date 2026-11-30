@@ -124,7 +124,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex
 from athenaeum.page_decompose import (
@@ -139,8 +138,15 @@ from athenaeum.page_decompose import (
     parse_bullets,
     parse_definitions,
 )
-from athenaeum.storage import load_entity_index
-from athenaeum.store import append_line_durable
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    dir_view,
+    load_entity_index,
+    local,
+    read_file,
+    write_file,
+)
 
 #: Filename this pass's ledger lives under, in the wiki root (issue athenaeum#1976).
 NOTE_CORRECTIONS_LEDGER_FILENAME = "_note_corrections_applied.jsonl"
@@ -267,7 +273,7 @@ def load_batch(path: Path) -> BatchEnvelope:
     ``drop`` (there is no section ``move``).
     """
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_text = local.export(path).read().decode("utf-8")
     except OSError as exc:
         raise NoteCorrectionError(f"reading batch failed: {exc}") from exc
     try:
@@ -536,23 +542,24 @@ def previously_applied(wiki_root: Path, batch_id: str) -> bool:
     (the one torn-write case :func:`athenaeum.store.append_line_durable`'s
     own docstring allows) never blocks a fresh batch.
     """
-    path = default_note_corrections_ledger_path(wiki_root)
-    if not path.exists():
-        return False
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    rec = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if rec.get("batch_id") == batch_id:
-                    return True
-    except OSError:
+        data = dir_view(wiki_root).files.read(NOTE_CORRECTIONS_LEDGER_FILENAME)
+    except (OSError, local.LocalRefusal, BackendKeyError, ConflictError):
         return False
+    if data is None:
+        return False
+    # Universal newlines, as the text-mode read this replaced split lines.
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            rec = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("batch_id") == batch_id:
+            return True
     return False
 
 
@@ -584,10 +591,24 @@ def build_ledger_record(outcome: CorrectionOutcome) -> dict[str, Any]:
     }
 
 
+def _read_text(path: Path) -> str:
+    """The page at *path* as text; a missing page is the ``FileNotFoundError`` it always was."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    return data.decode("utf-8")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the page at *path* with *text* through storage's atomic write."""
+    write_file(path, text.encode("utf-8"))
+
+
 def append_note_corrections_ledger(wiki_root: Path, outcome: CorrectionOutcome) -> None:
     record = build_ledger_record(outcome)
-    path = default_note_corrections_ledger_path(wiki_root)
-    append_line_durable(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    dir_view(wiki_root).files.append(
+        NOTE_CORRECTIONS_LEDGER_FILENAME, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    )
 
 
 # --- body arithmetic ---------------------------------------------------------
@@ -793,7 +814,7 @@ def dry_run_report(
     threshold_chars = resolve_page_size_threshold_chars(config)
     flag_bytes = resolve_page_flag_bytes(config)
     meta, body = _read_page(source_path)
-    text_before = source_path.read_text(encoding="utf-8")
+    text_before = _read_text(source_path)
     bytes_before = len(text_before.encode("utf-8"))
 
     if previously_applied(wiki_root, envelope.batch_id):
@@ -993,8 +1014,8 @@ def apply_batch(
     # immediately clobber that with new_source_body, silently destroying
     # the moved line; the two refusals above are what make this loop safe.
     for target_path, (t_meta, t_body) in target_cache.items():
-        atomic_write_text(target_path, _bump_and_render(dict(t_meta), t_body, stamp))
-    atomic_write_text(source_path, _bump_and_render(dict(meta), new_source_body, stamp))
+        _write_text(target_path, _bump_and_render(dict(t_meta), t_body, stamp))
+    _write_text(source_path, _bump_and_render(dict(meta), new_source_body, stamp))
 
     outcome = CorrectionOutcome(
         batch_id=envelope.batch_id,
