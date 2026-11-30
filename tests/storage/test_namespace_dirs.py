@@ -397,3 +397,61 @@ def test_the_directories_init_needs_are_still_addressable(backend: Any) -> None:
     ):
         assert backend.ensure_dir(key) is True, key
     assert backend.ensure_dir("raw") is False and backend.ensure_dir("pages") is False
+
+
+# -- an unseeded create when git is missing -------------------------------------------------------
+
+
+def test_a_missing_git_is_history_unavailable_not_a_raw_error_and_leaves_no_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.backends.git import GIT_MISSING_MESSAGE, HistoryUnavailable
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-bin"))
+    with pytest.raises(HistoryUnavailable) as raised:
+        open_store(None, fresh / "a" / "kb", create=True, create_surfaces=False)
+    assert raised.value.reason == GIT_MISSING_MESSAGE
+    assert sorted(p.name for p in fresh.iterdir()) == []  # root and ancestors taken back
+
+
+def test_an_unseeded_backend_create_without_git_is_history_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.backends.git import HistoryUnavailable
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-bin"))
+    with pytest.raises(HistoryUnavailable):
+        GitBackend.open(kb, initialize=True)
+    assert not (kb / ".git").exists()
+
+
+def test_a_failing_git_init_is_history_unavailable_naming_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from athenaeum.storage.backends.git import HistoryUnavailable
+
+    real = shutil.which("git")
+    assert real
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    wrapper = bindir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = init ]; then echo "fatal: simulated init failure" >&2; exit 1; fi\n'
+        "done\n"
+        f'exec "{real}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    with pytest.raises(HistoryUnavailable, match="git init -q failed: .*simulated init failure"):
+        GitBackend.open(kb, initialize=True)
+    assert not (kb / ".git").exists()
