@@ -283,40 +283,41 @@ def test_snapshot_and_restore(repo: Repository, root: Path) -> None:
 # -- pull -----------------------------------------------------------------------------------
 
 
+def _three_line_page(one: Path, two: Path) -> None:
+    """Give both clones a three-line ``ada.md``, so two edits can touch different lines."""
+    write(one / "wiki" / "ada.md", "first\nmiddle\nlast\n")
+    commit_all(one, "three lines")
+    git(one, "push", "-q", "origin", "main")
+    git(two, "pull", "-q", "origin", "main")
+
+
 def test_pull_fast_forwards_with_autostash_and_reports_returncode(
     pair: tuple[Path, Path, Path],
 ) -> None:
     one, two, _ = pair
-    write(one / "wiki" / "bob.md", "from one\n")
-    tip = commit_all(one, "one adds bob")
+    _three_line_page(one, two)
+    write(one / "wiki" / "ada.md", "first\nmiddle\nlast, from one\n")
+    tip = commit_all(one, "one edits the last line")
     git(one, "push", "-q", "origin", "main")
-    write(two / "wiki" / "ada.md", "shared\nlocal edit, not committed\n")
+    # The dirty file is the very file the pull updates: without a stash git refuses.
+    write(two / "wiki" / "ada.md", "first, local and not committed\nmiddle\nlast\n")
 
     repo = opened(two)
+    before = repo.head()
+    refused = repo.pull(autostash=False)
+    assert not refused.ok and refused.returncode != 0 and repo.head() == before
+
     result = repo.pull()  # no branch: the checkout's configured upstream
     assert isinstance(result, storage.PullResult)
     assert result.ok and result.returncode == 0
     assert repo.head() == tip
-    assert (two / "wiki" / "bob.md").read_text() == "from one\n"
-    assert (two / "wiki" / "ada.md").read_text().endswith("not committed\n")
+    assert (two / "wiki" / "ada.md").read_text() == (
+        "first, local and not committed\nmiddle\nlast, from one\n"
+    )
     assert git(two, "stash", "list") == ""
 
     again = repo.pull(branch="main")
     assert again.ok and again.returncode == 0 and repo.head() == tip
-
-
-def test_pull_without_autostash_refuses_a_dirty_tree_it_would_overwrite(
-    pair: tuple[Path, Path, Path],
-) -> None:
-    one, two, _ = pair
-    write(one / "wiki" / "ada.md", "shared\nfrom one\n")
-    commit_all(one, "one edits ada")
-    git(one, "push", "-q", "origin", "main")
-    write(two / "wiki" / "ada.md", "shared\nlocal\n")
-    repo = opened(two)
-    head = repo.head()
-    result = repo.pull(autostash=False)
-    assert not result.ok and result.returncode != 0 and repo.head() == head
 
 
 def test_pull_non_fast_forward_returns_not_ok_without_raising(
@@ -324,10 +325,12 @@ def test_pull_non_fast_forward_returns_not_ok_without_raising(
 ) -> None:
     one, two, _ = pair
     write(one / "wiki" / "bob.md", "from one\n")
-    commit_all(one, "one adds bob")
+    remote_tip = commit_all(one, "one adds bob")
     git(one, "push", "-q", "origin", "main")
     write(two / "wiki" / "cy.md", "from two\n")
     local = commit_all(two, "two adds cy")
+    # With this setting a pull that is not told ``--ff-only`` rewrites the local commit.
+    git(two, "config", "pull.rebase", "true")
 
     repo = opened(two)
     result = repo.pull()
@@ -337,7 +340,14 @@ def test_pull_non_fast_forward_returns_not_ok_without_raising(
     assert not (two / "wiki" / "bob.md").exists()
 
     missing = opened(two, remote="nowhere").pull()
-    assert not missing.ok and missing.returncode != 0
+    assert not missing.ok and missing.returncode != 0 and repo.head() == local
+
+    # The counter-example: asked not to insist on a fast-forward, git reconciles the
+    # histories its own way (here a rebase, so the local commit is rewritten).
+    rebased = repo.pull(ff_only=False)
+    assert rebased.ok and rebased.returncode == 0
+    assert repo.head() != local and git(two, "rev-parse", "HEAD~1") == remote_tip
+    assert (two / "wiki" / "bob.md").exists() and (two / "wiki" / "cy.md").exists()
 
 
 # -- push -----------------------------------------------------------------------------------
@@ -368,6 +378,29 @@ def test_push_upstream_follows_the_configured_upstream_branch(
     assert repo.push(upstream=True, branch="work").ok
     assert git(remote, "rev-parse", "refs/heads/main") == newer
     assert git(remote, "rev-parse", "refs/heads/work") == tip
+
+
+def test_push_upstream_under_gits_default_is_a_bare_git_push(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    """``push(upstream=True)`` is ``git push <remote> [branch]`` and nothing more: under
+    git's default ``push.default = simple`` it does exactly what that command does."""
+    _, two, remote = pair
+    main_before = git(remote, "rev-parse", "refs/heads/main")
+    git(two, "checkout", "-q", "-b", "work", "--track", "origin/main")
+    git(two, "config", "push.default", "simple")
+    write(two / "wiki" / "cy.md", "from two\n")
+    tip = commit_all(two, "two adds cy")
+
+    repo = opened(two)
+    # No branch: ``simple`` refuses a branch whose upstream has another name.
+    refused = repo.push(upstream=True)
+    assert not refused.ok and refused.returncode != 0
+    assert refused.reason is storage.PushFailureReason.OTHER
+    # A named branch: ``git push origin work`` updates the branch of the same name.
+    assert repo.push(upstream=True, branch="work").ok
+    assert git(remote, "rev-parse", "refs/heads/work") == tip
+    assert git(remote, "rev-parse", "refs/heads/main") == main_before
 
 
 def test_push_result_carries_returncode(pair: tuple[Path, Path, Path]) -> None:
@@ -483,9 +516,14 @@ def test_integrate_writes_one_merge_commit(pair: tuple[Path, Path, Path]) -> Non
 
 
 def test_held_raw_path_is_not_committed_and_blocks_remove(repo: Repository, root: Path) -> None:
+    # ``tracked.txt`` is committed and clean, so git itself would remove or move it:
+    # only the hold stops that. ``held.txt`` was never committed.
+    write(root / "raw" / "tracked.txt", "committed before it was screened\n")
+    commit_all(root, "a raw file")
     write(root / "raw" / "held.txt", "not screened yet\n")
     write(root / "raw" / "free.txt", "screened\n")
-    storage.set_raw_hold(root, lambda _repo, changed: [p for p in changed if p == "raw/held.txt"])
+    held = {"raw/held.txt", "raw/tracked.txt"}
+    storage.set_raw_hold(root, lambda _repo, named: [p for p in named if p in held])
     try:
         assert storage.has_raw_hold(root)
         assert repo.commit_paths(["raw/held.txt"], "only held") is None
@@ -495,9 +533,24 @@ def test_held_raw_path_is_not_committed_and_blocks_remove(repo: Repository, root
         write(root / "wiki" / "bob.md", "bob\n")
         assert repo.snapshot("whole tree") is not None
         assert "raw/held.txt" not in repo.tracked_paths()
-        with pytest.raises(storage.HistoryError):
-            repo.remove_paths(["raw/free.txt", "raw/held.txt"], "remove")
+
+        head = repo.head()
+        assert repo.uncommitted(["raw/tracked.txt"]) == []
+        for refused in (
+            lambda: repo.remove_paths(["raw/tracked.txt"], "remove"),
+            lambda: repo.remove_paths(["raw/free.txt", "raw/tracked.txt"], "remove"),
+            lambda: repo.remove_paths(["raw/free.txt", "raw/held.txt"], "remove"),
+            lambda: repo.move_path("raw/tracked.txt", "raw/moved.txt", "move"),
+            lambda: repo.move_path("raw/tracked.txt", "raw/moved.txt"),
+        ):
+            with pytest.raises(storage.HistoryError, match="held"):
+                refused()
+        assert (root / "raw" / "tracked.txt").read_text() == "committed before it was screened\n"
         assert (root / "raw" / "free.txt").exists() and (root / "raw" / "held.txt").exists()
+        assert not (root / "raw" / "moved.txt").exists()
+        assert "raw/tracked.txt" in repo.tracked_paths("raw")
+        assert repo.head() == head and git(root, "diff", "--cached", "--name-only") == ""
+
         base = git(root, "rev-parse", "HEAD~1")
         repo.restore(base)
         assert (root / "raw" / "held.txt").read_text() == "not screened yet\n"
@@ -589,6 +642,252 @@ def test_pin_refuses_a_ref_outside_refs_athenaeum(repo: Repository, root: Path) 
     assert repo.read_blob(blob) == b"payload"
     default = repo.pin(b"other")
     assert git(root, "rev-parse", f"refs/athenaeum/pins/{default}") == default
+
+
+# -- hardening (review of athenaeum#3528) -----------------------------------------------------
+
+
+def _deny_all_store(knowledge: Path, cache: Path) -> RecordingAuthorizer:
+    authorizer = RecordingAuthorizer(deny_all=True)
+    storage.open_facade(
+        {"storage": {"history": "none"}},
+        knowledge,
+        create=True,
+        cache_dir=cache,
+        authorizer=authorizer,
+    )
+    return authorizer
+
+
+@pytest.mark.parametrize("geometry", ["at", "inside", "above"])
+def test_a_handle_is_gated_on_the_repository_top_level(tmp_path: Path, geometry: str) -> None:
+    """A store location at, inside or above the repository's top level is asked, however
+    the handle was built and whichever directory of the repository it was built from."""
+    top = init_repo(tmp_path / "outer" / "top")
+    write(top / "kb" / "wiki" / "secret.md", "kept\n")
+    write(top / "other" / "x.md", "x\n")
+    commit_all(top, "one")
+    write(top / "kb" / "wiki" / "secret.md", "kept, second version\n")
+    head = commit_all(top, "two")
+    knowledge = {"at": top, "inside": top / "kb", "above": tmp_path / "outer"}[geometry]
+    authorizer = _deny_all_store(knowledge, tmp_path / "cache")
+    held = authorizer  # keep the facade's authorizer (and so the test's intent) in view
+    assert held.asked == []
+
+    builders = (
+        lambda: storage.Repository(top / "other"),
+        lambda: storage.Repository(top),
+        lambda: storage.repository(top / "other" / "x.md"),
+    )
+    for build in builders:
+        handle = build()
+        assert handle is not None and handle.root.samefile(top)
+        for refused in (
+            lambda: handle.restore("HEAD~1"),
+            lambda: handle.snapshot("x"),
+            lambda: handle.pull(),
+            lambda: handle.push(),
+            lambda: handle.integrate("a", "b", "c", {}),
+            lambda: handle.fast_forward("HEAD"),
+            lambda: handle.head(),
+        ):
+            asked = len(authorizer.asked)
+            with pytest.raises(storage.AccessDenied):
+                refused()
+            assert len(authorizer.asked) > asked
+    assert (top / "kb" / "wiki" / "secret.md").read_text() == "kept, second version\n"
+    assert git(top, "rev-parse", "HEAD") == head
+
+
+def test_a_handle_cannot_be_built_outside_a_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(ValueError):
+        storage.Repository(plain)
+
+
+#: Every public call of a handle and the operation it asks the authorizer about.
+_OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
+    "history.read": [
+        ("head", ()),
+        ("head_info", ()),
+        ("current_branch", ()),
+        ("is_clean", ()),
+        ("uncommitted", ([],)),
+        ("tracked_paths", ()),
+        ("is_ignored", ("x",)),
+        ("is_ancestor", ("a", "b")),
+        ("merge_base", ("a", "b")),
+        ("merges_between", ("a", "b")),
+        ("changed_paths", ("a", "b")),
+        ("list_paths_at", ("HEAD",)),
+        ("read_path_at", ("x", "HEAD")),
+        ("content_id", ("x",)),
+        ("content_id_at", ("x", "HEAD")),
+        ("content_id_of", (b"",)),
+        ("read_blob", ("0" * 40,)),
+        ("first_commit", ("x",)),
+        ("log", ("x",)),
+        ("added_paths", ("x",)),
+        ("deletion_messages", ("x", "a", "b")),
+    ],
+    "history.commit": [
+        ("snapshot", ("label",)),
+        ("commit_paths", (["x"], "message")),
+        ("remove_paths", (["x"], "message")),
+        ("move_path", ("x", "y")),
+        ("restore", ("HEAD",)),
+        ("pin", (b"",)),
+    ],
+    "sync.fetch": [
+        ("remote_url", ()),
+        ("fetch", ()),
+        ("rewritten_since", (None,)),
+        ("pull", ()),
+    ],
+    "sync.push": [
+        ("push", ()),
+        ("integrate", ("a", "b", "c", {})),
+        ("fast_forward", ("a",)),
+    ],
+}
+
+
+def test_each_call_asks_about_its_own_operation(tmp_path: Path) -> None:
+    loc = storage.DEFAULT_ADAPTER_NAME
+    authorizer = RecordingAuthorizer()
+    storage.open_facade(
+        {"storage": {"history": "git"}},
+        tmp_path / "knowledge",
+        create=True,
+        cache_dir=tmp_path / "cache",
+        authorizer=authorizer,
+    )
+    repo = storage.repository(tmp_path / "knowledge")
+    assert repo is not None
+    listed = {name for calls in _OPERATIONS.values() for name, _ in calls}
+    public = {name for name in vars(Repository) if not name.startswith("_")}
+    assert public - listed == {"lease", "release_lease"}  # the lease is not a data call
+
+    with acting_as(Caller.system("cli")):
+        for op, calls in _OPERATIONS.items():
+            # Only this operation is denied: a call that asked about another one, or
+            # about none, would go through to git instead of being refused.
+            authorizer.deny = {(op, loc)}
+            for name, args in calls:
+                authorizer.asked.clear()
+                with pytest.raises(storage.AccessDenied) as refusal:
+                    getattr(repo, name)(*args)
+                assert refusal.value.op == op, name
+                assert [(asked_op, where) for _, asked_op, where in authorizer.asked] == [
+                    (op, loc)
+                ], name
+    assert repo.head() is None  # nothing was committed along the way
+
+
+def test_a_path_through_a_symlink_that_leaves_the_repository_is_refused(
+    repo: Repository, root: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    write(outside / "outside.txt", "not in the repository\n")
+    (root / "lnk").symlink_to(Path("..") / "outside")
+    head = commit_all(root, "a link that leaves the repository")
+    for refused in (
+        lambda: repo.move_path("wiki/ada.md", "lnk/newdir/y.md"),
+        lambda: repo.move_path(root / "wiki" / "ada.md", root / "lnk" / "newdir" / "y.md"),
+        lambda: repo.move_path("lnk/outside.txt", "wiki/taken.md"),
+        lambda: repo.content_id("lnk/outside.txt"),
+        lambda: repo.content_id(root / "lnk" / "outside.txt"),
+        lambda: repo.read_path_at("lnk/outside.txt", "HEAD"),
+        lambda: repo.is_ignored("lnk/outside.txt"),
+        lambda: repo.commit_paths(["lnk/outside.txt"], "x"),
+        lambda: repo.remove_paths(["lnk/outside.txt"], "x"),
+        lambda: repo.uncommitted(["lnk/newdir/y.md"]),
+    ):
+        with pytest.raises(ValueError):
+            refused()
+    assert sorted(p.name for p in outside.iterdir()) == ["outside.txt"]
+    assert (outside / "outside.txt").read_text() == "not in the repository\n"
+    assert (root / "wiki" / "ada.md").exists() and not (root / "wiki" / "taken.md").exists()
+    assert repo.is_clean() and repo.head() == head
+
+
+def test_path_arguments_are_never_patterns(repo: Repository, root: Path) -> None:
+    write(root / "wiki" / "bob.md", "bob\n")
+    head = commit_all(root, "bob")
+    for pattern in (":(top)*.md", ":(glob)**/*.md", "wiki/*.md", "wiki/*"):
+        with pytest.raises(storage.HistoryError):
+            repo.remove_paths([pattern], "a pattern, not a path")
+        assert repo.first_commit(pattern) is None and repo.log(pattern) == []
+        assert repo.deletion_messages(pattern, "HEAD~1", "HEAD") == []
+    assert repo.tracked_paths("wiki/*") == [] and repo.tracked_paths("wiki") == [
+        "wiki/ada.md",
+        "wiki/bob.md",
+    ]
+    write(root / "wiki" / "bob.md", "bob, edited\n")
+    assert repo.commit_paths(["wiki/*.md"], "a pattern") is None
+    assert repo.uncommitted(["wiki/bob.md"]) == ["wiki/bob.md"]
+    assert (root / "wiki" / "ada.md").exists() and repo.head() == head
+    assert git(root, "diff", "--cached", "--name-only") == ""
+    # A file really named like a pattern is still reachable, and only that file.
+    write(root / "wiki" / "*.md", "odd\n")
+    assert repo.commit_paths(["wiki/*.md"], "the odd file") is not None
+    assert git(root, "show", "--name-only", "--format=", "HEAD") == "wiki/*.md"
+    repo.remove_paths(["wiki/*.md"], "remove the odd file")
+    assert (root / "wiki" / "ada.md").exists() and (root / "wiki" / "bob.md").exists()
+
+
+def _failing_on(verb: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = git_module.run_git
+
+    def run(where: Any, *args: str, **kwargs: Any) -> Any:
+        if verb in args:
+            raise GitCommandError(1, ["git", verb], b"", b"refused", argv=["git", verb])
+        return real(where, *args, **kwargs)
+
+    monkeypatch.setattr(git_module, "run_git", run)
+
+
+def test_remove_paths_puts_the_files_back_when_the_commit_fails(
+    repo: Repository, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "wiki" / "bob.md", "bob\n")
+    head = commit_all(root, "bob")
+    with monkeypatch.context() as patched:
+        _failing_on("commit", patched)
+        with pytest.raises(storage.HistoryError):
+            repo.remove_paths(["wiki/ada.md", "wiki/bob.md"], "retire both")
+    assert (root / "wiki" / "ada.md").read_text() == "ada\n"
+    assert (root / "wiki" / "bob.md").read_text() == "bob\n"
+    assert repo.is_clean() and repo.head() == head
+
+
+def test_a_refused_move_leaves_nothing_behind(
+    repo: Repository, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = repo.head()
+    write(root / "wiki" / "new.md", "not tracked\n")
+
+    def nothing_changed() -> None:
+        assert git(root, "status", "--porcelain") == "?? wiki/new.md"
+        assert not (root / "wiki" / "deep").exists()
+        assert (root / "wiki" / "ada.md").read_text() == "ada\n" and repo.head() == head
+
+    with pytest.raises(storage.HistoryError):  # the destination exists: never overwritten
+        repo.move_path("wiki/new.md", "wiki/ada.md")
+    nothing_changed()
+    with pytest.raises(storage.HistoryError):  # no such source
+        repo.move_path("wiki/absent.md", "wiki/deep/dir/y.md")
+    nothing_changed()
+    for verb in ("mv", "commit"):  # git itself refuses, after the source was staged
+        with monkeypatch.context() as patched:
+            _failing_on(verb, patched)
+            with pytest.raises(storage.HistoryError):
+                repo.move_path("wiki/new.md", "wiki/deep/dir/y.md", "move")
+        nothing_changed()
+    repo.move_path("wiki/new.md", "wiki/deep/dir/y.md", "move")
+    assert (root / "wiki" / "deep" / "dir" / "y.md").read_text() == "not tracked\n"
+    assert repo.is_clean()
 
 
 # -- the repository lease -------------------------------------------------------------------
