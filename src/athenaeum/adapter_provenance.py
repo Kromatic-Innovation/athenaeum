@@ -109,7 +109,7 @@ from typing import Any
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import parse_frontmatter
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -242,7 +242,7 @@ def write_adapter_provenance(
         json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records
     )
     try:
-        append_line_durable(path, lines.encode("utf-8"))
+        local.ledger("adapter_provenance", cache_dir=cache_dir).append_line(lines)
     except OSError:
         log.warning(
             "adapter-provenance: failed to append %d record(s) to %s "
@@ -303,25 +303,10 @@ def read_adapter_provenance(cache_dir: Path | None = None) -> list[dict[str, Any
     see :func:`athenaeum.decay_sweep.read_sweep_ledger`) and an absent file
     (fresh install, or a knowledge base with no adapter provenance yet).
     """
-    path = provenance_ledger_path(cache_dir)
-    if not path.is_file():
-        return []
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        return local.ledger("adapter_provenance", cache_dir=cache_dir).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return []
-    out: list[dict[str, Any]] = []
-    for raw_line in text.splitlines():
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            row = json.loads(raw_line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            out.append(row)
-    return out
 
 
 def resolve_source_for_page(

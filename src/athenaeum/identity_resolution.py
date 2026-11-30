@@ -604,7 +604,13 @@ def _finish(
     changes what a lookup costs, never what it is permitted to see.
     """
     from athenaeum.models import is_page_authorized, parse_frontmatter
-    from athenaeum.storage import is_recallable, storage_policy_configured
+    from athenaeum.storage import (
+        BackendKeyError,
+        is_recallable,
+        local,
+        read_file,
+        storage_policy_configured,
+    )
 
     if walk.kind == "unresolvable":
         return _unresolved(handle, walk, with_pii=with_pii)
@@ -617,8 +623,12 @@ def _finish(
         return _orphan_uid(handle, with_pii=with_pii)
 
     try:
-        text = page_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        data = read_file(page_path)
+        if data is None:
+            return _orphan_uid(handle, with_pii=with_pii)
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
         return _orphan_uid(handle, with_pii=with_pii)
     page_fm, _ = parse_frontmatter(text)
 

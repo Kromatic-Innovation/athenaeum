@@ -18,7 +18,7 @@ Rules this module holds to:
   with a warning and is never read for a command.
 * **Off by default.** ``decisions.attention`` defaults to ``poll``; only
   ``push`` or ``both`` enables this module.
-* **No shell.** The argv is passed to :func:`subprocess.run` as a list with
+* **No shell.** The argv is passed to :func:`athenaeum.storage.local.run` as a list with
   ``shell=False``; nothing is interpolated into it.
 * **Digest only.** The payload is the digest dict and nothing else, never page
   bodies. ``payload: counts`` additionally strips each offered item's summary.
@@ -41,7 +41,6 @@ import copy
 import json
 import logging
 import os
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -49,9 +48,9 @@ from typing import Any
 
 import yaml
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
 from athenaeum.decision_digest import queue_digest
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -138,8 +137,16 @@ def load_settings(path: Path | None = None) -> NotifySettings:
     cfg_path = path or user_config_path()
     settings = NotifySettings()
     try:
-        raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None
-    except (OSError, yaml.YAMLError) as exc:
+        data: bytes | None = None
+        if local.probe(cfg_path).is_file:
+            # The default location is the registered kind; a path the caller named is an export.
+            data = (
+                local.export(cfg_path).read()
+                if path is not None
+                else local.host_file("notify_config").read()
+            )
+        raw = yaml.safe_load(data.decode("utf-8")) if data is not None else None
+    except (OSError, local.LocalRefusal, yaml.YAMLError) as exc:
         log.warning("decision notify: cannot read %s: %s; push stays off", cfg_path, exc)
         return settings
     section = raw.get("decisions") if isinstance(raw, dict) else None
@@ -221,33 +228,56 @@ def build_payload(digest: dict[str, Any], mode: str) -> dict[str, Any]:
     return payload
 
 
-def _state_path() -> Path:
-    return resolve_cache_dir() / STATE_FILENAME
+def _state() -> local.State:
+    return local.state("decision_notify_state", cache_dir=resolve_cache_dir())
 
 
 def _load_state(wiki_root: Path) -> dict[str, Any]:
     try:
-        data = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        stored = _state().get()
+    except (OSError, ValueError, local.LocalRefusal):
         return {}
+    data = stored.value if stored is not None else None
     entry = data.get(str(wiki_root)) if isinstance(data, dict) else None
     return entry if isinstance(entry, dict) else {}
 
 
+#: Bounded retries for the read-modify-write of the shared state file.
+_SAVE_ATTEMPTS = 5
+
+
 def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
-    path = _state_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+    state = _state()
+    for _attempt in range(_SAVE_ATTEMPTS):
+        # Re-plan on every attempt: another repo's notifier may have written its own
+        # key since our read, and that key must survive our write.
+        read_failed = False
+        try:
+            stored = state.get()
+            data = stored.value if stored is not None else None
+        except (OSError, ValueError):
+            # Unreadable or malformed state: overwrite it (below), or the notifier
+            # would conflict forever and re-send on every run.
+            stored, data, read_failed = None, None, True
         if not isinstance(data, dict):
             data = {}
-    except (OSError, ValueError):
-        data = {}
-    data[str(wiki_root)] = entry
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True))
-    except OSError as exc:
-        log.warning("decision notify: cannot persist state to %s: %s", path, exc)
+        data[str(wiki_root)] = entry
+        try:
+            state.put(
+                data,
+                expect=local.ANY
+                if read_failed
+                else (stored.version if stored is not None else None),
+                indent=2,
+                sort_keys=True,
+            )
+        except local.VersionConflict:
+            continue
+        except OSError as exc:
+            log.warning("decision notify: cannot persist state: %s", exc)
+            return
+        return
+    log.warning("decision notify: state file kept changing; not persisted this run")
 
 
 def _parse_ts(raw: Any) -> datetime | None:
@@ -263,8 +293,9 @@ def _parse_ts(raw: Any) -> datetime | None:
 def run_command(argv: list[str], payload: dict[str, Any]) -> bool:
     """Run one notifier argv with the payload JSON on stdin; never via a shell."""
     try:
-        proc = subprocess.run(
+        proc = local.run(
             argv,
+            operator_command=True,
             input=json.dumps(payload),
             capture_output=True,
             text=True,
@@ -272,7 +303,7 @@ def run_command(argv: list[str], payload: dict[str, Any]) -> bool:
             timeout=COMMAND_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, local.SubprocessError, local.LocalRefusal) as exc:
         log.warning("decision notify: command %r failed to run: %s", argv[0], exc)
         return False
     if proc.returncode != 0:

@@ -225,20 +225,30 @@ class TestOneWalkNotTwo:
     def test_each_wiki_page_is_read_exactly_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """AC3, measured rather than argued: instrument ``Path.read_text``
-        and assert the page-size walk reads each ``wiki/*.md`` page exactly
+        """AC3, measured rather than argued: instrument both page-read seams
+        (``Path.read_text`` and storage's ``dir_view(...).pages.read``) and
+        assert the page-size walk reads each ``wiki/*.md`` page exactly
         once. Two scans over the same tree (the shape this AC forbids)
         would score 2 for every page."""
+        from athenaeum.storage.wiki_dir import _Pages
+
         root = _seed(tmp_path)
         reads: dict[str, int] = {}
         real_read_text = Path.read_text
+        real_pages_read = _Pages.read
 
         def counting_read_text(self: Path, *args: object, **kwargs: object) -> str:
             if self.suffix == ".md" and self.parent.name == "wiki":
                 reads[self.name] = reads.get(self.name, 0) + 1
             return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
+        def counting_pages_read(self: _Pages, name: str) -> bytes | None:
+            if name.endswith(".md") and "/" not in name:
+                reads[name] = reads.get(name, 0) + 1
+            return real_pages_read(self, name)
+
         monkeypatch.setattr(Path, "read_text", counting_read_text)
+        monkeypatch.setattr(_Pages, "read", counting_pages_read)
         scan = scan_page_backlog(
             root / "wiki",
             warn_bytes=8192,
