@@ -522,6 +522,20 @@ def archive_via_two_commit_git_rm(
 
     # The hook rebuilds files from the state after the removal, and its changes join the
     # removal's commit, so the pages go first and one scoped commit takes everything.
+    # All or nothing, as ``git rm`` was: a page the snapshot does not hold (a held raw file)
+    # is never deleted, because history could not bring it back.
+    try:
+        unheld = repo.uncommitted(rel_paths)
+    except HistoryError as exc:
+        unheld = [f"(status failed: {exc})"]
+    if unheld:
+        msg = "archive removal refused, the provenance commit does not hold: " + ", ".join(
+            sorted(unheld)
+        )
+        log.error("archive: %s", msg)
+        result.errors.append(msg)
+        return result
+
     removed = 0
     view = dir_view(knowledge_root)
     try:
@@ -545,13 +559,13 @@ def archive_via_two_commit_git_rm(
     commit_paths.extend(extra_paths)
 
     try:
-        repo.commit_paths(commit_paths, archive_message)
+        made = repo.commit_paths(commit_paths, archive_message)
     except HistoryError as exc:
         msg = f"archive commit failed: {exc}"
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
-    result.committed = True
+    result.committed = made is not None
     return result
 
 

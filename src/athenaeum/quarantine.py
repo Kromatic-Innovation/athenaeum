@@ -70,7 +70,7 @@ import os
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import Store, StoreKey, dir_view
+from athenaeum.storage import Store, StoreKey, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -218,10 +218,13 @@ class _ViewOps:
         if shared is not None:
             common, wiki_prefix, raw_prefix = shared
             prefixes = {self._wiki_root: wiki_prefix, self._raw_root: raw_prefix}
-            dir_view(common).files.move(
-                prefixes[source_root] + source_key, prefixes[dest_root] + dest_key
-            )
-            return
+            try:
+                dir_view(common).files.move(
+                    prefixes[source_root] + source_key, prefixes[dest_root] + dest_key
+                )
+                return
+            except local.LocalRefusal:
+                pass  # a view over that directory is refused (the home directory, say)
         source = dir_view(source_root).files
         data = source.read(source_key)
         if data is None:

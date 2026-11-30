@@ -990,6 +990,14 @@ def run_retire_pass(
             snapshot_rel + index_backup_rel,
             "librarian: auto-memory raw intake provenance snapshot",
         )
+        # All or nothing, as ``git rm`` was: a member the snapshot does not hold (a held raw
+        # file, an untracked one) is never deleted, because history could not bring it back.
+        unheld = _repository(knowledge_root).uncommitted([kr / rel for rel in snapshot_rel])
+        if unheld:
+            raise HistoryError(
+                "refusing to retire raw files the provenance snapshot does not hold: "
+                + ", ".join(sorted(unheld))
+            )
 
     # Move: enrich each retiring entry's wiki page (verified footnotes +
     # per-fact markers + retired flag) and overwrite it.
@@ -1048,12 +1056,12 @@ def run_retire_pass(
     # recoverable commit). Scoped staging (Quine C2): exactly the deleted members,
     # the wiki entries and the indexes we rewrote, not ``-A``.
     if not no_history:
-        _repository(knowledge_root).commit_paths(
+        made = _repository(knowledge_root).commit_paths(
             [kr / rel for rel in (*del_rel, *wiki_rel, *index_rel)],
             f"librarian: move-then-retire ({len(report.moved)} moved, "
             f"{len(report.held)} held)",
         )
-        report.committed = True
+        report.committed = made is not None
     log.info(
         "retire: moved %d raw file(s) into %d wiki entr(y/ies); held %d; committed",
         len(report.moved),
