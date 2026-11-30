@@ -849,6 +849,28 @@ def test_storage_api_names_are_not_lint_hits() -> None:
     assert not offenders, offenders
 
 
+def test_every_public_name_of_the_local_face_is_clean_in_every_call_shape() -> None:
+    """Each name in ``local.__all__``, used the four ways a lane uses it, is not a hit."""
+    from athenaeum.storage import local
+
+    storage = storage_all() | {"local"}
+    shapes = (
+        "from athenaeum.storage import local\nlocal.{n}(a)\nlocal.{n}(a, b=1)",
+        "from athenaeum.storage import local\nx = local.{n}",
+        "from athenaeum.storage import local\ntry:\n    pass\nexcept local.{n}:\n    pass",
+        "from athenaeum.storage.local import {n}\n{n}(a)\nvalue = {n}",
+        "import athenaeum.storage.local as loc\nloc.{n}(a)",
+    )
+    offenders = []
+    for name in local.__all__:
+        for shape in shapes:
+            hits = scan_source(shape.format(n=name), storage_names=storage)
+            if hits:
+                offenders.append(f"{name}: {[str(h) for h in hits]}")
+    assert len(local.__all__) >= 60
+    assert not offenders, offenders
+
+
 def test_storage_api_name_scan_would_catch_a_path_method_name() -> None:
     assert [h.rule for h in scan_source("x.glob('*')")] == ["R2"]
     assert [h.rule for h in scan_source("local.ledger('a').read_text()")] == ["R2"]

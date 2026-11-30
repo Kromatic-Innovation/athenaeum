@@ -2319,7 +2319,8 @@ def _glob_segments(pattern: str, *, most: int, what: str) -> list[str]:
 
 
 class HostDir:
-    """A directory of a host kind. Listing is one or two levels deep and never follows out."""
+    """A directory of a host kind. Listing is one or two levels deep; links are followed as
+    they are for the readers of these directories today (a linked project directory counts)."""
 
     def __init__(self, k: Kind, path: Path, *, writable: bool) -> None:
         self._k = k

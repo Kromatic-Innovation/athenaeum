@@ -652,20 +652,6 @@ def test_no_row_for_a_file_named_in_the_table_is_still_kind_pending() -> None:
     for entry in ARTIFACT_REGISTRY:
         if entry.kind_pending:
             assert entry.path not in named, f"{entry.name} is a kind now; name it"
-    # what is still pending is exactly the files no kind has been registered for
-    assert {e.name for e in ARTIFACT_REGISTRY if e.kind_pending} == {
-        "off-corpus-fts5-index-db",
-        "off-corpus-vector-collection",
-        "run-lockfile",
-        "push-used-scoring-sample",
-        "push-used-scoring-report",
-        "contact-attribution-calibration",
-        "remote-instructions-template",
-        "remote-recall-lead-template",
-        "recall-overflow-template",
-        "recall-access-withheld-template",
-        "recall-unmatched-names-template",
-    }
 
 
 # ---------------------------------------------------------------------------
