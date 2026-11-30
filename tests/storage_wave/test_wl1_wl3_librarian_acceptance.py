@@ -36,7 +36,7 @@ def test_part_one_run_gate_needs_no_git_on_plain_files(tmp_path: Path) -> None:
 
     root = tmp_path / "knowledge"
     root.mkdir()
-    guard = Guard()
+    guard = Guard(lane=LANE)
     error = PHASES["compile"](root, files_no_git_config(), guard)
     assert not guard.git and not guard.processes and not guard.disk, (
         f"{LANE}: process/disk call(s) outside athenaeum.storage in the run gate: "
@@ -49,7 +49,7 @@ def test_part_two_compile_writes_leave_memory_root_absent(tmp_path: Path) -> Non
     from tests.storage_wave.e2e.pipeline import PHASES
 
     token = tmp_path / "knowledge-root-token"
-    guard = Guard()
+    guard = Guard(lane=LANE)
     error = PHASES["compile"](token, memory_config(), guard)
     assert not token.exists() and not guard.disk, (
         f"{LANE}: token exists={token.exists()}, {len(guard.disk)} disk call(s); "
