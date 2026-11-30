@@ -229,8 +229,22 @@ def raw_screen_ledger_path(knowledge_root: Path, cache_dir: Path | None = None) 
 def _load_ledger(knowledge_root: Path, cache_dir: Path | None = None) -> dict[str, dict[str, str]]:
     area, name = _ledger_object(knowledge_root, cache_dir)
     try:
-        data = json.loads(area.read(name).decode("utf-8"))
-    except (OSError, ValueError, local.LocalRefusal):
+        raw = _read_ledger_bytes(area, name)
+    except (OSError, local.LocalRefusal):
+        return {}
+    return _parse_ledger(raw)
+
+
+#: Bounded retries for a conflicting read-modify-write (ledger, raw file rewrite).
+_MAX_RETRIES = 5
+
+
+def _parse_ledger(raw: bytes | None) -> dict[str, dict[str, str]]:
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
         return {}
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
@@ -242,12 +256,57 @@ def _load_ledger(knowledge_root: Path, cache_dir: Path | None = None) -> dict[st
     }
 
 
+def _read_ledger_bytes(area: local.Area, name: str) -> bytes | None:
+    try:
+        return area.read(name)
+    except FileNotFoundError:
+        return None
+
+
 def _save_ledger(
-    knowledge_root: Path, cache_dir: Path | None, ledger: dict[str, dict[str, str]]
+    knowledge_root: Path,
+    cache_dir: Path | None,
+    ledger: dict[str, dict[str, str]],
+    *,
+    expect: bytes | None,
 ) -> None:
+    """Write *ledger* only if the stored ledger still holds *expect* (``None``: absent).
+
+    The raw-screened area has no versioned put, so this re-reads and compares just
+    before the write (the version is the bytes themselves). Raises ``ConflictError``
+    when the ledger changed since it was read. Storage gap: see the PR note on
+    ``Area.put(expect=...)``; until then a write landing inside the re-read-to-write
+    window is not detected.
+    """
     area, name = _ledger_object(knowledge_root, cache_dir)
+    if _read_ledger_bytes(area, name) != expect:
+        raise ConflictError(f"the raw-screened ledger {name} changed since it was read")
     text = json.dumps({"version": 1, "files": ledger}, sort_keys=True, indent=0) + "\n"
     area.put(name, text.encode("utf-8"))
+
+
+def _update_ledger(
+    knowledge_root: Path,
+    cache_dir: Path | None,
+    apply: Callable[[dict[str, dict[str, str]]], None],
+) -> None:
+    """Read the ledger, ``apply`` the change to it, and write it back versioned.
+
+    On a conflicting write the ledger is re-read and *apply* runs again against the
+    fresh content (never a replay of the stale copy), up to ``_MAX_RETRIES`` times;
+    then ``ConflictError`` propagates. Refusals (``LocalRefusal``) propagate too.
+    """
+    area, name = _ledger_object(knowledge_root, cache_dir)
+    for attempt in range(_MAX_RETRIES):
+        raw = _read_ledger_bytes(area, name)
+        ledger = _parse_ledger(raw)
+        apply(ledger)
+        try:
+            _save_ledger(knowledge_root, cache_dir, ledger, expect=raw)
+            return
+        except ConflictError:
+            if attempt == _MAX_RETRIES - 1:
+                raise
 
 
 def _sha(data: bytes) -> str:
@@ -434,9 +493,10 @@ def screen_raw_intake(
 
     present: set[str] = set()
     prefixes = _prefixes(knowledge_root)
-    for rel in _iter_raw_files(knowledge_root, excluded, prefixes):
-        present.add(rel)
-        report.scanned += 1
+    marked: dict[str, dict[str, str]] = {}
+
+    def screen_one(rel: str) -> bool:
+        """One plan-and-apply pass over *rel*; ``True`` means re-plan (it changed under us)."""
         try:
             meta_now = view.files.meta(rel)
             data = view.files.read(rel)
@@ -445,26 +505,27 @@ def screen_raw_intake(
         except _STORAGE_ERRORS:
             report.failed.append(rel)
             log.warning("raw screening: %s could not be read; it stays unscreened", rel)
-            continue
+            return False
         digest = _sha(data)
         entry = ledger.get(rel)
         if entry is not None and entry.get("sha") == digest:
             report.already += 1
-            continue
+            return False
         if max_bytes and len(data) > max_bytes:
             report.failed.append(rel)
             log.warning("raw screening: %s is over the per-file limit; it stays unscreened", rel)
-            continue
+            return False
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             report.failed.append(rel)
             log.warning("raw screening: %s is not UTF-8 text; it stays unscreened", rel)
-            continue
+            return False
         meta, _body = parse_frontmatter(text)
         if _needs_processing(meta, whole):
             report.needs_processing.append(rel)
-            continue
+            return False
+        rewrite: RawRewrite | None = None
         try:
             screened_text = screen_intake_content(
                 text, raw_ref=f"raw:{rel}", config=config, knowledge_root=knowledge_root
@@ -472,17 +533,19 @@ def screen_raw_intake(
             if screened_text != text:
                 old_fp = _fingerprint(knowledge_root, rel)
                 atomic_write_text(knowledge_root, rel, screened_text, expect=meta_now.version)
-                report.rewritten.append(
-                    RawRewrite(
-                        rel=rel,
-                        ref=_ref_for(rel, prefixes),
-                        old_text=text,
-                        new_text=screened_text,
-                        old_fingerprint=old_fp,
-                        new_fingerprint=_fingerprint(knowledge_root, rel),
-                    )
+                rewrite = RawRewrite(
+                    rel=rel,
+                    ref=_ref_for(rel, prefixes),
+                    old_text=text,
+                    new_text=screened_text,
+                    old_fingerprint=old_fp,
+                    new_fingerprint=_fingerprint(knowledge_root, rel),
                 )
                 digest = _sha(screened_text.encode("utf-8"))
+        except (ConflictError, local.LocalRefusal) as exc:
+            if isinstance(exc, ConflictError):
+                return True  # the file changed since it was read: re-plan on a fresh read
+            raise  # a refusal on a write path is surfaced, not recorded as a failed file
         except Exception as exc:  # noqa: BLE001 - any failure leaves the file unscreened
             report.failed.append(rel)
             log.warning(
@@ -490,15 +553,35 @@ def screen_raw_intake(
                 rel,
                 type(exc).__name__,
             )
-            continue
-        ledger[rel] = {"sha": digest, "state": STATE_SCREENED}
+            return False
+        if rewrite is not None:
+            report.rewritten.append(rewrite)
+        ledger[rel] = marked[rel] = {"sha": digest, "state": STATE_SCREENED}
         report.screened += 1
+        return False
 
-    for rel in [r for r in ledger if r not in present]:
-        del ledger[rel]
+    for rel in _iter_raw_files(knowledge_root, excluded, prefixes):
+        present.add(rel)
+        report.scanned += 1
+        for _attempt in range(_MAX_RETRIES):
+            if not screen_one(rel):
+                break
+        else:
+            report.failed.append(rel)
+            log.warning("raw screening: %s kept changing while screened; it stays unscreened", rel)
+
+    gone = [r for r in ledger if r not in present]
+
+    def apply(fresh: dict[str, dict[str, str]]) -> None:
+        # Re-applied on every fresh read: only this pass's own changes, so a
+        # concurrent mark_processed entry is kept.
+        fresh.update(marked)
+        for rel in gone:
+            fresh.pop(rel, None)
+
     try:
-        _save_ledger(knowledge_root, cache_dir, ledger)
-    except _STORAGE_ERRORS:
+        _update_ledger(knowledge_root, cache_dir, apply)
+    except OSError:
         log.warning("raw screening: the screened-state ledger could not be written")
     return report
 
@@ -569,11 +652,14 @@ def mark_processed(
     meta, _body = parse_frontmatter(text)
     if not _needs_processing(meta, whole_page_types(config)):
         return False
-    ledger = _load_ledger(knowledge_root, cache_dir)
-    ledger[rel] = {"sha": _sha(data), "state": STATE_PROCESSED}
+    entry = {"sha": _sha(data), "state": STATE_PROCESSED}
+
+    def apply(fresh: dict[str, dict[str, str]]) -> None:
+        fresh[rel] = entry
+
     try:
-        _save_ledger(knowledge_root, cache_dir, ledger)
-    except _STORAGE_ERRORS:
+        _update_ledger(knowledge_root, cache_dir, apply)
+    except OSError:
         return False
     return True
 
