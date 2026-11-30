@@ -164,6 +164,8 @@ def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
         if text is None:
             raise FileNotFoundError(f"No such file or directory: {str(path)!r}")
         raw = yaml.safe_load(text)
+    except local.LocalRefusal as exc:
+        raise VersionDriftError(f"cannot read config {path}: refused: {exc}") from exc
     except (OSError, yaml.YAMLError) as exc:
         raise VersionDriftError(f"cannot read config {path}: {exc}") from exc
     if not isinstance(raw, dict):

@@ -321,6 +321,29 @@ class TestHookStatus:
         latest = read_latest_degradation(tmp_path)
         assert latest is not None and latest["detail"] == "second"
 
+    def test_a_local_refusal_never_breaks_the_hook_status_path(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """record/read/notice are never-fail: a refusal from the local face degrades quietly."""
+        from athenaeum import hook_status
+        from athenaeum.storage import local
+
+        hook_status.record_degradation(tmp_path, "session-start", "no_api_key", "x")
+
+        def refuse(*_a, **_kw):
+            raise local.LocalRefusal("refused")
+
+        monkeypatch.setattr(local.Ledger, "append_line", refuse)
+        hook_status.record_degradation(tmp_path, "session-start", "no_api_key", "y")
+
+        monkeypatch.setattr(local.Area, "present", refuse)
+        monkeypatch.setattr(local.Area, "put", refuse)
+        assert hook_status.maybe_session_notice(tmp_path, "session-a") is not None
+
+        monkeypatch.setattr(local.Ledger, "read", refuse)
+        assert hook_status.read_latest_degradation(tmp_path) is None
+        assert hook_status.maybe_session_notice(tmp_path, "session-a") is None
+
     @staticmethod
     def _write_event(cache_dir: Path, event: str, ts: object) -> None:
         line = {"hook": "session-start", "event": event, "detail": "x"}

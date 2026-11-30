@@ -73,6 +73,11 @@ DegradationEvent = Literal[
     "no_api_key", "index_not_ready", "step_timeout", "credential_fetch_failed"
 ]
 
+#: What a degradation read or write may fail with and still be swallowed: a refusal
+#: from the local face (a cache directory inside a store, an unusable kind) is as
+#: much "never block a turn/session" as an ``OSError``.
+_NEVER_FAIL = (OSError, local.LocalRefusal)
+
 _DEGRADATION_FILENAME = "hook_degradation.jsonl"
 _NOTICE_SHOWN_DIRNAME = "hook_notice_shown"
 
@@ -145,7 +150,7 @@ def record_degradation(
         local.ledger("hook_degradation", cache_dir=cache_dir).append_line(
             json.dumps(record) + "\n"
         )
-    except OSError:
+    except _NEVER_FAIL:
         pass
 
 
@@ -159,7 +164,7 @@ def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
     """
     try:
         rows = local.ledger("hook_degradation", cache_dir=cache_dir).read(tolerant=True)
-    except OSError:
+    except _NEVER_FAIL:
         return None
     return rows[-1] if rows else None
 
@@ -228,13 +233,13 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     latest = read_latest_degradation(cache_dir)
     if latest is None or _is_stale(latest, datetime.now(timezone.utc)):
         return None
-    markers = local.area("hook_notice_shown", cache_dir=cache_dir)
     marker = _sanitize_session_id(session_id)
-    if markers.present(marker):
-        return None
     try:
+        markers = local.area("hook_notice_shown", cache_dir=cache_dir)
+        if markers.present(marker):
+            return None
         markers.put(marker, b"", create_only=True)
-    except (OSError, local.VersionConflict):
+    except (*_NEVER_FAIL, local.VersionConflict):
         # Couldn't claim the marker (lost a race against a concurrent
         # caller for the SAME session id, or a read-only cache dir) --
         # show the notice anyway. A rare duplicate is a smaller defect
