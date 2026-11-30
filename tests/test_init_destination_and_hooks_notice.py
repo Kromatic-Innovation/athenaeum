@@ -86,7 +86,7 @@ def test_git_history_prints_the_hooks_and_signing_notice_after_the_success_line(
     assert out.index("Initialized knowledge directory") < out.index(_NOTICE_MARKER)
     assert "storage.git.hooks_and_signing: true" in out
     assert "ATHENAEUM_GIT_HOOKS_AND_SIGNING=1" in out
-    assert "docs/guides/git-hooks-and-signing.md" in out
+    assert "/blob/main/docs/guides/git-hooks-and-signing.md" in out
 
 
 def test_no_history_prints_no_notice(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

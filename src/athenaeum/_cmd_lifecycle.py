@@ -305,7 +305,8 @@ def _print_git_hooks_notice(target: Path) -> None:
         "on them.\n"
         "  To run your hooks and signing, set `storage.git.hooks_and_signing: true` in "
         f"{target / 'athenaeum.yaml'} or export ATHENAEUM_GIT_HOOKS_AND_SIGNING=1.\n"
-        "  See docs/guides/git-hooks-and-signing.md."
+        "  See https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/guides/"
+        "git-hooks-and-signing.md"
     )
 
 
