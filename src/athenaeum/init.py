@@ -304,14 +304,50 @@ def _owning_store(dest: Path) -> StorageFacade | None:
     return open_facade(load_config(root), root, namespace_modes=_FILE_MODES)
 
 
+def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], what: str) -> None:
+    """Exit with one line when *store* has no namespace for the files *names* under *dest*.
+
+    Such a directory (``<knowledge_root>/my-templates``, ``<knowledge_root>/.git/x``)
+    is inside the store but nothing in it is the store's to write.
+    """
+    try:
+        for fname in names:
+            store.ref_for_path(dest / fname)
+    except ValueError:
+        raise SystemExit(
+            f"athenaeum init: {what} destination must be outside the knowledge directory "
+            f"or under its templates/ or rules/ directory: {dest}"
+        ) from None
+
+
+def check_copy_destination(dest: Path, knowledge_root: Path, *, what: str = "templates") -> None:
+    """Refuse a templates or rules destination the knowledge directory cannot hold.
+
+    For a caller to run BEFORE :func:`init_knowledge_dir`: nothing is read from or
+    written to disk, so a refused destination leaves nothing behind. A destination
+    outside *knowledge_root* is always accepted. *what* names the destination in the
+    message (``"templates"`` or ``"rules"``).
+    """
+    from athenaeum.storage import local, open_facade
+
+    root = local.probe(knowledge_root.expanduser()).resolved
+    dest = local.probe(dest.expanduser()).resolved
+    if not dest.is_relative_to(root):
+        return
+    names = _RULE_EXAMPLE_FILES if what == "rules" else _TEMPLATE_FILES
+    _refuse_unaddressable(open_facade(None, root), dest, names, what)
+
+
 def _copy_bundled(
-    package: str, names: list[str], dest: Path, *, force: bool
+    package: str, names: list[str], dest: Path, *, force: bool, what: str
 ) -> tuple[list[str], list[str]]:
     """Copy the resources *names* of *package* into *dest*: ``(written, skipped)``."""
     from athenaeum.storage import local, place_file
 
     dest = local.probe(dest.expanduser()).resolved
     store = _owning_store(dest)
+    if store is not None:
+        _refuse_unaddressable(store, dest, names, what)  # before anything is written
     written: list[str] = []
     skipped: list[str] = []
     for fname in names:
@@ -329,9 +365,13 @@ def copy_templates(dest: Path, *, force: bool = False) -> tuple[list[str], list[
 
     Returns ``(written, skipped)`` lists of filenames. Without ``force``,
     pre-existing destination files are skipped (not overwritten). With
-    ``force``, existing files are overwritten.
+    ``force``, existing files are overwritten. A *dest* inside an open knowledge
+    directory that is not one of its own directories (``templates/``, ``rules/``)
+    is refused with a one-line ``SystemExit`` before anything is copied.
     """
-    return _copy_bundled("athenaeum.templates", _TEMPLATE_FILES, dest, force=force)
+    return _copy_bundled(
+        "athenaeum.templates", _TEMPLATE_FILES, dest, force=force, what="templates"
+    )
 
 
 def copy_example_rules(dest: Path, *, force: bool = False) -> tuple[list[str], list[str]]:
@@ -344,4 +384,6 @@ def copy_example_rules(dest: Path, *, force: bool = False) -> tuple[list[str], l
     copied example ships ``mode: observe`` (`docs/design/shape-rules.md` §5); this
     function only copies bytes, it never activates anything.
     """
-    return _copy_bundled("athenaeum.rule_examples", _RULE_EXAMPLE_FILES, dest, force=force)
+    return _copy_bundled(
+        "athenaeum.rule_examples", _RULE_EXAMPLE_FILES, dest, force=force, what="rules"
+    )

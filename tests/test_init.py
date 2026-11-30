@@ -502,14 +502,20 @@ def test_init_never_rewrites_an_existing_search_backend(
     assert (root / "athenaeum.yaml").read_text(encoding="utf-8") == "search_backend: vector\n"
 
 
-def test_init_written_files_keep_ordinary_permissions(tmp_path: Path) -> None:
-    """athenaeum#3473: through the storage layer, init's files stay 0644, not 0600."""
+@pytest.mark.parametrize(
+    ("umask", "file_mode", "dir_mode"), [(0o022, 0o644, 0o755), (0o077, 0o600, 0o700)]
+)
+def test_init_written_files_keep_ordinary_permissions(
+    tmp_path: Path, umask: int, file_mode: int, dir_mode: int
+) -> None:
+    """athenaeum#3473: through the storage layer, init's files follow the umask
+    (0644 under 022), not the facade's fixed 0600."""
     import gc
     import os
 
     from athenaeum.init import copy_example_rules, copy_templates
 
-    previous = os.umask(0o022)
+    previous = os.umask(umask)
     try:
         root = init_knowledge_dir(tmp_path / "kb")
         gc.collect()  # the copies must not depend on init's store still being alive
@@ -524,6 +530,92 @@ def test_init_written_files_keep_ordinary_permissions(tmp_path: Path) -> None:
         "templates/person.md",
         "rules/contact-bounce.yaml",
     ):
-        assert (root / relative).stat().st_mode & 0o777 == 0o644, relative
+        assert (root / relative).stat().st_mode & 0o777 == file_mode, relative
     for relative in ("raw/sessions", "wiki/_schema", "templates", "rules"):
-        assert (root / relative).stat().st_mode & 0o777 == 0o755, relative
+        assert (root / relative).stat().st_mode & 0o777 == dir_mode, relative
+
+
+def test_a_failing_rollback_step_does_not_mask_the_original_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rollback is best effort: when one of its steps raises, the failure that
+    started it is still the one reported, and the later steps still run."""
+    from athenaeum.storage import StorageFacade
+
+    def broken(self, ref):
+        raise RuntimeError("rollback step broke")
+
+    monkeypatch.setattr(StorageFacade, "remove_empty_dir", broken)
+    _failing_git(tmp_path, monkeypatch, "commit", "boom")
+    target = tmp_path / "knowledge"
+    with pytest.raises(SystemExit, match="boom"):
+        init_knowledge_dir(target)
+    # The steps after the broken ones ran: every file and the repository are gone.
+    assert [p for p in target.rglob("*") if not p.is_dir()] == []
+    assert not (target / ".git").exists()
+
+
+_INSIDE_ROOT_DESTINATIONS = ["my-templates", "config/rules", ".git/tpl", ".athenaeum/tpl"]
+
+
+@pytest.mark.parametrize("relative", _INSIDE_ROOT_DESTINATIONS)
+@pytest.mark.parametrize("what", ["templates", "rules"])
+def test_a_destination_the_knowledge_directory_cannot_hold_is_refused_before_init(
+    tmp_path: Path, relative: str, what: str
+) -> None:
+    """A custom destination inside the root but in none of its own directories is
+    refused with one line, and the check itself creates nothing."""
+    from athenaeum.init import check_copy_destination
+
+    root = tmp_path / "knowledge"
+    with pytest.raises(SystemExit) as excinfo:
+        check_copy_destination(root / relative, root, what=what)
+    message = str(excinfo.value.code)
+    assert message.startswith(f"athenaeum init: {what} destination must be outside")
+    assert "\n" not in message
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("relative", ["templates", "rules", "templates/mine"])
+def test_a_destination_in_the_roots_own_directories_or_outside_it_is_accepted(
+    tmp_path: Path, relative: str
+) -> None:
+    from athenaeum.init import check_copy_destination
+
+    root = tmp_path / "knowledge"
+    check_copy_destination(root / relative, root)
+    check_copy_destination(tmp_path / "elsewhere", root, what="rules")
+    assert not root.exists() and not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.parametrize("relative", _INSIDE_ROOT_DESTINATIONS)
+def test_copying_into_a_refused_destination_exits_cleanly_and_writes_nothing(
+    tmp_path: Path, relative: str
+) -> None:
+    """Without the up-front check the copy itself refuses: one line, no traceback,
+    nothing created (develop wrote the files; a raw ValueError escaped before)."""
+    from athenaeum.init import copy_example_rules, copy_templates
+
+    root = init_knowledge_dir(tmp_path / "knowledge")
+    before = _snapshot(root)
+    for copy, what in ((copy_templates, "templates"), (copy_example_rules, "rules")):
+        with pytest.raises(SystemExit) as excinfo:
+            copy(root / relative)
+        assert str(excinfo.value.code).startswith(f"athenaeum init: {what} destination")
+    assert _snapshot(root) == before
+
+
+def test_copying_outside_the_knowledge_directory_still_works(tmp_path: Path) -> None:
+    from athenaeum.init import (
+        _RULE_EXAMPLE_FILES,
+        _TEMPLATE_FILES,
+        copy_example_rules,
+        copy_templates,
+    )
+
+    init_knowledge_dir(tmp_path / "knowledge")
+    written, skipped = copy_templates(tmp_path / "elsewhere" / "tpl")
+    assert (written, skipped) == (_TEMPLATE_FILES, [])
+    assert (tmp_path / "elsewhere" / "tpl" / "person.md").is_file()
+    written, skipped = copy_example_rules(tmp_path / "elsewhere" / "rules")
+    assert (written, skipped) == (_RULE_EXAMPLE_FILES, [])
