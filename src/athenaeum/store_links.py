@@ -44,11 +44,11 @@ from athenaeum.storage import (
     PageLocator,
     load_config,
     load_entity_index,
+    local,
     resolve_locator_surfaces,
     surface_visibility,
     vault_page_roots,
 )
-from athenaeum.storage import local
 from athenaeum.store_boundary import (
     StoreBoundaryLinkError,
     link_forbidden,

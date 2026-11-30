@@ -1170,3 +1170,96 @@ class TestPersistRecoveredOriginSessionId:
             persist_recovered_origin_session_id(path, "some-session", lock=unacquired_lock)
         # And nothing was written.
         assert path.read_text(encoding="utf-8") == "---\nname: unlocked\n---\nbody\n"
+
+
+class TestStampReplansOnConflict:
+    """A stamp races another writer: it re-plans against a fresh read (never replays)."""
+
+    @staticmethod
+    def _racing(monkeypatch: pytest.MonkeyPatch, path: Path, *, times: int) -> list[int]:
+        """Make another writer replace *path* right after the stamp reads it, *times* times.
+
+        The returned counter is the number of planning passes the stamp made."""
+        import athenaeum.intake as intake
+
+        real = intake.parse_frontmatter
+        raced = [0]
+
+        def parse(text: str):  # type: ignore[no-untyped-def]
+            raced[0] += 1  # one call per planning pass
+            if raced[0] <= times:
+                path.write_text(
+                    f"---\nname: raced\n---\nedited by another writer {raced[0]}\n",
+                    encoding="utf-8",
+                )
+            return real(text)
+
+        monkeypatch.setattr(intake, "parse_frontmatter", parse)
+        return raced
+
+    def test_a_lost_race_is_planned_again_and_keeps_the_other_writers_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        knowledge_root = tmp_path / "knowledge"
+        scope_dir = knowledge_root / "raw" / "auto-memory" / SCOPE
+        scope_dir.mkdir(parents=True)
+        path = scope_dir / MEMORY_NAME
+        path.write_text("---\nname: first\n---\noriginal body\n", encoding="utf-8")
+        raced = self._racing(monkeypatch, path, times=1)
+
+        with RunLock(knowledge_root) as lock:
+            changed = persist_recovered_origin_session_id(path, "recovered-session", lock=lock)
+
+        assert changed is True
+        assert raced[0] == 2  # planned against the stale text, then again against the fresh one
+        after = path.read_text(encoding="utf-8")
+        assert "edited by another writer 1" in after  # the other writer's edit survived
+        assert "original body" not in after
+        assert after.count("originSessionId: recovered-session") == 1
+
+    def test_a_writer_that_never_stops_leaves_the_file_unstamped_and_reports_false(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        knowledge_root = tmp_path / "knowledge"
+        scope_dir = knowledge_root / "raw" / "auto-memory" / SCOPE
+        scope_dir.mkdir(parents=True)
+        path = scope_dir / MEMORY_NAME
+        path.write_text("---\nname: first\n---\noriginal body\n", encoding="utf-8")
+        raced = self._racing(monkeypatch, path, times=99)
+
+        with caplog.at_level(logging.WARNING, logger="athenaeum.intake"):
+            with RunLock(knowledge_root) as lock:
+                changed = persist_recovered_origin_session_id(path, "recovered-session", lock=lock)
+
+        assert changed is False
+        assert raced[0] == 3  # bounded: three attempts, no unbounded loop
+        assert "originSessionId" not in path.read_text(encoding="utf-8")
+        assert any("left unstamped" in record.message for record in caplog.records)
+
+
+class TestSymlinkedScopeDirectories:
+    """A scope directory is a symlink into the projects directory, as in production."""
+
+    def test_a_scope_linked_into_the_projects_root_is_discovered_and_stamped(
+        self, tmp_path: Path
+    ) -> None:
+        knowledge_root = tmp_path / "knowledge"
+        auto_memory = knowledge_root / "raw" / "auto-memory"
+        auto_memory.mkdir(parents=True)
+        projects_root = tmp_path / "projects"
+        native = projects_root / SCOPE / "memory"
+        native.mkdir(parents=True)
+        (native / MEMORY_NAME).write_text(
+            "---\nname: linked\ndescription: d\nmetadata:\n  type: feedback\n---\nbody\n",
+            encoding="utf-8",
+        )
+        (auto_memory / SCOPE).symlink_to(native, target_is_directory=True)
+        (tmp_path / "elsewhere").mkdir()
+        (auto_memory / "other-scope").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+
+        assert [f.origin_scope for f in files] == [SCOPE]  # the link leading elsewhere is skipped
+        with RunLock(knowledge_root) as lock:
+            assert persist_recovered_origin_session_id(files[0].path, "s-1", lock=lock) is True
+        assert "originSessionId: s-1" in (native / MEMORY_NAME).read_text(encoding="utf-8")
