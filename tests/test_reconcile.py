@@ -347,3 +347,74 @@ class TestDryRunDefault:
         assert report.removed == ["drive/aaaa0010-ru-s.md"]
         assert report.committed is False
         assert raw_path.exists()
+
+
+# -- parked recovery reaches git and raw files through the storage package ----------------
+
+
+class TestParkedRecoveryRestore:
+    """``athenaeum.parked_recovery.restore_raw_files`` (storage wave wb15)."""
+
+    @staticmethod
+    def _row(commit: str | None, raw_path: str = "raw/drive/lost.md") -> object:
+        from athenaeum.parked_recovery import ManifestRow
+
+        return ManifestRow("q1", "oversize", "Lost", raw_path, commit)
+
+    def test_restores_a_file_from_history_and_tracks_it(self, kr: Path, tmp_path: Path) -> None:
+        from athenaeum.parked_recovery import restore_raw_files
+
+        _write(kr / "raw" / "drive" / "lost.md", "parked text\n")
+        commit = _commit_all(kr, "add lost")
+        (kr / "raw" / "drive" / "lost.md").unlink()
+        _commit_all(kr, "consume lost")
+        state = tmp_path / "state.json"
+
+        counts = restore_raw_files(kr, [self._row(commit)], state, apply=True)  # type: ignore[list-item]
+
+        assert counts["restored"] == 1
+        assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "parked text\n"
+        assert "q1" in state.read_text(encoding="utf-8")
+
+    def test_a_file_created_in_the_meantime_is_not_overwritten_or_counted(
+        self, kr: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Conflict injection: the file appears between the presence check and the write."""
+        from athenaeum import parked_recovery
+
+        _write(kr / "raw" / "drive" / "lost.md", "parked text\n")
+        commit = _commit_all(kr, "add lost")
+        (kr / "raw" / "drive" / "lost.md").unlink()
+        _commit_all(kr, "consume lost")
+        real = parked_recovery._git_show
+
+        def racing(repo: object, rev: str, path: str) -> bytes | None:
+            data = real(repo, rev, path)
+            _write(kr / "raw" / "drive" / "lost.md", "newer text\n")
+            return data
+
+        monkeypatch.setattr(parked_recovery, "_git_show", racing)
+        counts = parked_recovery.restore_raw_files(
+            kr,
+            [self._row(commit)],  # type: ignore[list-item]
+            tmp_path / "state.json",
+            apply=True,
+        )
+
+        assert counts["restored"] == 0
+        assert counts["already_present"] == 1
+        assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "newer text\n"
+
+    def test_refuses_to_restore_without_git_history(self, tmp_path: Path) -> None:
+        from athenaeum.parked_recovery import RecoveryError, restore_raw_files
+
+        root = tmp_path / "plain"
+        (root / "raw" / "drive").mkdir(parents=True)
+
+        with pytest.raises(RecoveryError, match="no git history"):
+            restore_raw_files(
+                root,
+                [self._row("abc123")],  # type: ignore[list-item]
+                tmp_path / "state.json",
+                apply=False,
+            )

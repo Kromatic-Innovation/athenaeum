@@ -33,11 +33,9 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-
-from athenaeum.atomic_io import atomic_write_text
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -57,9 +55,11 @@ class ManifestRow:
 
 def load_manifest(path: Path) -> list[ManifestRow]:
     """Load and validate the manifest. Raises :class:`RecoveryError`."""
+    from athenaeum.storage import local
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        data = json.loads(local.export(path).read().decode("utf-8"))
+    except (OSError, ValueError, local.LocalRefusal) as exc:
         raise RecoveryError(f"cannot read manifest {path}: {exc}") from exc
     if not isinstance(data, list):
         raise RecoveryError("manifest must be a JSON list of row objects")
@@ -85,42 +85,90 @@ def load_manifest(path: Path) -> list[ManifestRow]:
     return rows
 
 
-def _safe_raw_target(knowledge_root: Path, raw_path: str) -> Path:
-    """Resolve *raw_path* under ``<root>/raw``, refusing anything that escapes."""
+def _safe_raw_target(raw_path: str) -> str:
+    """Validate *raw_path* as a name under ``raw/`` and return it as a relative name.
+
+    The knowledge-root directory view refuses a name that leaves the tree through a
+    symlink; :func:`_raw_present` and :func:`_write_raw` report that as a
+    :class:`RecoveryError`.
+    """
     rel = PurePosixPath(raw_path)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "raw":
         raise RecoveryError("manifest raw_path must be a relative path under raw/")
-    target = (knowledge_root / Path(*rel.parts)).resolve()
-    if not target.is_relative_to((knowledge_root / "raw").resolve()):
-        raise RecoveryError("manifest raw_path escapes the raw/ tree")
-    return target
+    return rel.as_posix()
 
 
-def _git_show(knowledge_root: Path, commit: str, raw_path: str) -> bytes | None:
+def _raw_present(knowledge_root: Path, name: str) -> bool:
+    from athenaeum.storage import BackendKeyError, dir_view
+
+    try:
+        return dir_view(knowledge_root).files.meta(name) is not None
+    except BackendKeyError as exc:
+        raise RecoveryError("manifest raw_path escapes the raw/ tree") from exc
+
+
+def _write_raw(knowledge_root: Path, name: str, data: bytes) -> bool:
+    """Create *name* with *data*; ``False`` when the file appeared in the meantime."""
+    from athenaeum.storage import BackendKeyError, ConflictError, dir_view
+
+    try:
+        # The old ``write_bytes`` created the file under the umask (0644).
+        dir_view(knowledge_root).files.put(name, data, expect=None, mode=0o644)
+    except ConflictError:
+        return False
+    except BackendKeyError as exc:
+        raise RecoveryError("manifest raw_path escapes the raw/ tree") from exc
+    return True
+
+
+def _git_show(repository: Any, commit: str, raw_path: str) -> bytes | None:
     """File bytes at *commit*, or just before it (a deleting commit), else None."""
-    for rev in (f"{commit}:{raw_path}", f"{commit}^:{raw_path}"):
-        proc = subprocess.run(
-            ["git", "-C", str(knowledge_root), "show", rev],
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return proc.stdout
+    from athenaeum.storage import HistoryError
+
+    for rev in (commit, f"{commit}^"):
+        try:
+            data = repository.read_path_at(raw_path, rev)
+        except HistoryError:
+            continue
+        if data is not None:
+            return data
     return None
 
 
+def _history(knowledge_root: Path) -> Any:
+    """The knowledge root's git history; recovery refuses to run without one."""
+    from athenaeum.storage import repository
+
+    repo = repository(knowledge_root)
+    if repo is None:
+        raise RecoveryError(f"{knowledge_root} has no git history to restore from")
+    return repo
+
+
 def _load_state(path: Path) -> set[str]:
-    if not path.exists():
-        return set()
+    from athenaeum.storage import local
+
+    state = local.export(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = state.read()
+    except FileNotFoundError:
+        return set()
+    except (OSError, local.LocalRefusal) as exc:
+        raise RecoveryError(f"cannot read recovery state {path}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
         return {x for x in data.get("tracked", []) if isinstance(x, str)}
-    except (OSError, ValueError, AttributeError) as exc:
+    except (ValueError, AttributeError) as exc:
         raise RecoveryError(f"cannot read recovery state {path}: {exc}") from exc
 
 
 def _save_state(path: Path, tracked: set[str]) -> None:
-    atomic_write_text(path, json.dumps({"tracked": sorted(tracked)}, indent=2) + "\n")
+    from athenaeum.storage import local
+
+    # ``atomic_write_text`` made a new file 0600 and kept an existing file's mode.
+    local.export(path).write(
+        json.dumps({"tracked": sorted(tracked)}, indent=2) + "\n", private=True
+    )
 
 
 def restore_raw_files(
@@ -138,23 +186,29 @@ def restore_raw_files(
         "not_in_git": 0,
     }
     tracked = _load_state(state_path)
+    repo: Any = None
     for row in rows:
-        target = _safe_raw_target(knowledge_root, row.raw_path)
-        if target.exists():
+        target = _safe_raw_target(row.raw_path)
+        if _raw_present(knowledge_root, target):
             counts["already_present"] += 1
             tracked.add(row.question_id)
             continue
         if row.last_commit is None:
             counts["needs_refetch"] += 1
             continue
-        data = _git_show(knowledge_root, row.last_commit, row.raw_path)
+        if repo is None:
+            repo = _history(knowledge_root)
+        data = _git_show(repo, row.last_commit, row.raw_path)
         if data is None:
             counts["not_in_git"] += 1
             continue
+        if apply and not _write_raw(knowledge_root, target, data):
+            # Someone created the file since the check: nothing was written here.
+            counts["already_present"] += 1
+            tracked.add(row.question_id)
+            continue
         counts["restored"] += 1
         if apply:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
             tracked.add(row.question_id)
     if apply:
         _save_state(state_path, tracked)
@@ -186,7 +240,7 @@ def resolve_recovered(
         if pq is None:
             counts["not_open"] += 1
             continue
-        if _safe_raw_target(knowledge_root, row.raw_path).exists():
+        if _raw_present(knowledge_root, _safe_raw_target(row.raw_path)):
             counts["awaiting_ingest"] += 1
             continue
         counts["closed"] += 1

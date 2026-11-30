@@ -64,7 +64,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -78,7 +77,6 @@ from athenaeum.pii import (
     is_service_address,
     mask_contact_address,
 )
-from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
 
@@ -188,6 +186,20 @@ def quarantine_dir(cache_dir: Path) -> Path:
     return Path(cache_dir) / DROP_QUARANTINE_DIRNAME
 
 
+def _ledger(cache_dir: Path) -> Any:
+    """The drop ledger of *cache_dir* (``drop_ledger`` kind)."""
+    from athenaeum.storage import local
+
+    return local.ledger("drop_ledger", cache_dir=cache_dir)
+
+
+def _quarantine(cache_dir: Path) -> Any:
+    """The quarantine area of *cache_dir* (``drop_quarantine`` kind)."""
+    from athenaeum.storage import local
+
+    return local.area("drop_quarantine", cache_dir=cache_dir)
+
+
 def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
     """Build a drop-ledger-safe excerpt of *content*.
 
@@ -249,7 +261,7 @@ def record_drop(
         excerpt=safe_excerpt(content),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
-    append_line_durable(drop_ledger_path(cache_dir), (line + "\n").encode("utf-8"))
+    _ledger(cache_dir).append_line(line + "\n")
     return record
 
 
@@ -261,26 +273,17 @@ def iter_drops(cache_dir: Path) -> list[DropRecord]:
     codebase (e.g. :func:`athenaeum.pii._read_jsonl`). Returns ``[]`` when
     the ledger does not exist.
     """
-    path = drop_ledger_path(cache_dir)
-    if not path.exists():
-        return []
+    from athenaeum.storage import local
+
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        rows = _ledger(cache_dir).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return []
     records: list[DropRecord] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict):
-            rec = DropRecord.from_dict(data)
-            if rec is not None:
-                records.append(rec)
+    for data in rows:
+        rec = DropRecord.from_dict(data)
+        if rec is not None:
+            records.append(rec)
     return records
 
 
@@ -329,10 +332,17 @@ def quarantine_raw_file(cache_dir: Path, raw: Any) -> Path:
     permission error, full destination disk, etc.) never leaves the ledger
     claiming a quarantine that did not happen.
     """
-    target = quarantine_dir(cache_dir) / raw.source / raw.path.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(raw.path), str(target))
-    return target
+    from athenaeum.storage import dir_view
+
+    source = dir_view(raw.path.parent).files
+    name = f"{raw.source}/{raw.path.name}"
+    data = source.read(raw.path.name)
+    if data is None:
+        raise FileNotFoundError(f"{raw.path}: no such raw file to quarantine")
+    area = _quarantine(cache_dir)
+    area.put(name, data)
+    source.delete(raw.path.name)
+    return area.locate(name)
 
 
 def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
@@ -366,20 +376,21 @@ def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
         raise LookupError(f"{raw_ref!r} has no recorded drop in {drop_ledger_path(cache_dir)}")
 
     source = raw_ref.split("/", 1)[0]
-    quarantined = quarantine_dir(cache_dir) / raw_ref
-    if quarantined.is_file():
-        content = quarantined.read_text(encoding="utf-8")
-    else:
-        content = record.excerpt
+    from athenaeum.storage import dir_view
 
-    dest_dir = Path(raw_root) / source
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    area = _quarantine(cache_dir)
+    held = area.present(raw_ref)
+    content = area.read(raw_ref).decode("utf-8") if held else record.excerpt
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = dest_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.md"
-    dest.write_text(content, encoding="utf-8")
+    dest = Path(raw_root) / source / f"{stamp}-{uuid.uuid4().hex[:8]}.md"
+    # The old write was ``Path.write_text`` under the umask (0644), not the 0600 default.
+    dir_view(raw_root).files.put(
+        f"{source}/{dest.name}", content.encode("utf-8"), expect=None, mode=0o644
+    )
 
-    if quarantined.is_file():
-        quarantined.unlink()
+    if held:
+        area.delete(raw_ref)
 
     log.info("drops restore: %s -> %s", raw_ref, dest)
     return dest
