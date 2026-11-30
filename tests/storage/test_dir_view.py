@@ -272,21 +272,27 @@ def _linked(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_symlinked_directory_is_refused_without_external_root(tmp_path: Path) -> None:
     root, ext = _linked(tmp_path)
+    (root / "auto-memory" / "x").write_bytes(b"x")
     view = storage.dir_view(root)
     assert view.files.read("auto-memory/scope/m.md") is None
     assert view.files.meta("auto-memory/scope/m.md") is None
-    assert view.files.list() == [] and view.pages.list(hidden=True) == []
+    assert names(view.files.list()) == ["auto-memory/x"] and view.pages.list(hidden=True) == []
     with pytest.raises(BackendKeyError):
         view.files.put("auto-memory/scope/new.md", b"x")
     with pytest.raises(BackendKeyError):
         view.files.append("auto-memory/scope/m.md", b"x")
-    assert view.files.delete("auto-memory/scope/m.md") is False
+    with pytest.raises(BackendKeyError):
+        view.files.delete("auto-memory/scope/m.md")
+    with pytest.raises(NotFoundError):  # the source reads as absent: nothing is moved
+        view.files.move("auto-memory/scope/m.md", "m.md")
+    with pytest.raises(BackendKeyError):
+        view.files.move("auto-memory/x", "auto-memory/scope/y")
     assert sorted(p.name for p in (ext / "scope" / "memory").iterdir()) == ["m.md"]
     assert (ext / "scope" / "memory" / "m.md").read_bytes() == b"memory"
     # an external root that is some other directory changes nothing
     other = tmp_path / "other"
     other.mkdir()
-    assert storage.dir_view(root, external_roots=[other]).files.list() == []
+    assert names(storage.dir_view(root, external_roots=[other]).files.list()) == ["auto-memory/x"]
 
 
 def test_symlinked_directory_is_followed_into_declared_external_root(tmp_path: Path) -> None:
@@ -405,11 +411,12 @@ def test_bound_view_passes_with_no_ambient_caller(tmp_path: Path) -> None:
     root = tmp_path / "knowledge"
     (root / "vault" / "s.md").write_bytes(b"secret")
     wiki = storage.dir_view(root / "wiki")
-    wiki.files.put("_pending_merges.md", b"x")
-    assert wiki.files.read("_pending_merges.md") == b"x"
-    assert wiki.files.delete("_pending_merges.md") is True
-    # ... and is audited where the facade audits: a sensitive location.
-    assert storage.dir_view(root / "vault").files.read("s.md") == b"secret"
+    with acting_as(None):
+        wiki.files.put("_pending_merges.md", b"x")
+        assert wiki.files.read("_pending_merges.md") == b"x"
+        assert wiki.files.delete("_pending_merges.md") is True
+        # ... and is audited where the facade audits: a sensitive location.
+        assert storage.dir_view(root / "vault").files.read("s.md") == b"secret"
     (row,) = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
     assert row["principal"] == "system:unattributed" and row["op"] == "read"
     assert (row["location"], row["outcome"]) == ("vault", "granted")
@@ -422,10 +429,12 @@ def test_bound_view_passes_with_no_ambient_caller(tmp_path: Path) -> None:
 def test_a_facade_that_requires_a_caller_refuses_an_unattributed_view_call(tmp_path: Path) -> None:
     store = facade(tmp_path, require_caller=True)
     view = storage.dir_view(tmp_path / "knowledge" / "wiki")
-    with pytest.raises(storage.NoCallerError):
-        view.files.put("x.md", b"x")
-    with pytest.raises(storage.NoCallerError):
-        view.files.read("x.md")
+    with acting_as(None):
+        with pytest.raises(storage.NoCallerError):
+            view.files.put("x.md", b"x")
+        with pytest.raises(storage.NoCallerError):
+            view.files.read("x.md")
+    assert view.files.read("x.md") is None  # the suite's ambient test caller is named
     del store
 
 

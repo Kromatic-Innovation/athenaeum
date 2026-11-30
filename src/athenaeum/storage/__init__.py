@@ -165,6 +165,14 @@ __all__ = [
     "place_file",
     "WikiView",
     "wiki_view",
+    "DirView",
+    "Stamp",
+    "append_file",
+    "dir_view",
+    "facade_for",
+    "read_file",
+    "remove_file",
+    "write_file",
 ]
 
 
@@ -227,6 +235,12 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
     "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
     "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),
+    # athenaeum#3517: the directory view, the file sugar and the facade lookup.
+    **dict.fromkeys(
+        ("DirView", "Stamp", "append_file", "dir_view", "read_file", "remove_file", "write_file"),
+        ("athenaeum.storage.wiki_dir", ""),
+    ),
+    "facade_for": ("athenaeum.storage.facade", "facade_for"),
 }
 
 
@@ -239,7 +253,7 @@ def __getattr__(name: str) -> Any:
         return importlib.import_module("athenaeum.storage.paths")
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
-        return getattr(importlib.import_module(module), attr)
+        return getattr(importlib.import_module(module), attr or name)
     if name in _BACKEND_MODULES:
         return getattr(importlib.import_module(_BACKEND_MODULES[name]), name)
     if name in _LOADING_NAMES:
