@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, exit_when_compile_disabled
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -162,7 +163,9 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         )
         return 2
 
-    wiki_root = (args.wiki_root or Path("~/knowledge/wiki")).expanduser().resolve()
+    wiki_root = _local_storage.probe(
+        (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
+    ).resolved
 
     if args.find and args.apply:
         print("error: pass either --find or --apply, not both", file=sys.stderr)
@@ -172,7 +175,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         return 2
 
     if args.find:
-        if not wiki_root.is_dir():
+        if not _local_storage.probe(wiki_root).is_dir:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
         from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
@@ -196,8 +199,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         )
         report = pairs_to_yaml(pairs)
         if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(report, encoding="utf-8")
+            _local_storage.export(args.out).write(report)
             print(f"Wrote {len(pairs)} pair(s) → {args.out}", file=sys.stderr)
         else:
             sys.stdout.write(report)
@@ -205,7 +207,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
     if args.from_path:
-        text = args.from_path.read_text(encoding="utf-8")
+        text = (
+            _local_storage.export(args.from_path)
+            .read()
+            .decode("utf-8")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
     else:
         text = sys.stdin.read()
     pairs = pairs_from_yaml(text)
@@ -279,9 +287,9 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not _local_storage.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -364,9 +372,9 @@ def cmd_claims(args: argparse.Namespace) -> int:
         print("usage: athenaeum claims --find ...", file=sys.stderr)
         return 2
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not _local_storage.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
