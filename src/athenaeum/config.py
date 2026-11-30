@@ -66,7 +66,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
@@ -6927,6 +6927,11 @@ spend:
 #     hooks_and_signing: false     # false (default): athenaeum's own git commands run with
 #                                  #   hooks and commit/tag signing off; true: your own git
 #                                  #   hooks and signing configuration applies
+#   intake_roots:                  # outside folders a symlink under raw/ may lead to. Read
+#     - link: raw/auto-memory/my-project   # only. Every other symlinked folder is refused.
+#       target: /path/to/project/memory    # The first `athenaeum run` records the links it
+#                                  #   finds, once; after that only listed ones are read
+#                                  #   (`athenaeum doctor` names any that are not listed).
 #   mapping:
 #     pii: excluded
 
@@ -7241,6 +7246,142 @@ def resolve_storage_git_hooks_and_signing(config: dict[str, Any] | None) -> bool
             f"storage.git.hooks_and_signing must be true or false, got {raw!r}"
         )
     return raw
+
+
+def resolve_storage_intake_roots(
+    config: dict[str, Any] | None,
+) -> list[tuple[str, str]] | None:
+    """Resolve ``storage.intake_roots``: the outside folders ``raw/`` may link to (athenaeum#3506).
+
+    Each entry names one symlink under ``raw/`` and the directory it leads to::
+
+        storage:
+          intake_roots:
+            - link: raw/auto-memory/my-project
+              target: /path/to/that/project/memory
+
+    ``link`` is relative to the knowledge directory and starts with ``raw/``;
+    ``target`` is an absolute path (``~`` is expanded). The store reads through a
+    symlinked directory under ``raw/`` only when it leads to, or into, a listed
+    target, compared by device and inode; it never writes, moves or deletes
+    through one. Every other symlinked directory is refused.
+
+    Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
+    means the installation has never recorded its linked folders: the first
+    ``athenaeum run`` does that once (:func:`write_storage_intake_roots`), and
+    until then nothing outside is trusted. A present key, even an empty list,
+    is the whole list. A malformed entry raises :class:`StorageConfigError`.
+    Not seeded in ``_DEFAULTS`` (issue athenaeum#187).
+    """
+    if not isinstance(config, dict):
+        return None
+    storage_cfg = config.get("storage")
+    if not isinstance(storage_cfg, dict) or "intake_roots" not in storage_cfg:
+        return None
+    raw = storage_cfg.get("intake_roots")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise StorageConfigError("storage.intake_roots must be a list of {link, target} entries")
+    out: list[tuple[str, str]] = []
+    for item in raw:
+        link = item.get("link") if isinstance(item, dict) else None
+        target = item.get("target") if isinstance(item, dict) else None
+        if not isinstance(link, str) or not isinstance(target, str):
+            raise StorageConfigError(
+                f"storage.intake_roots: each entry needs a 'link' and a 'target', got {item!r}"
+            )
+        parts = link.strip().split("/")
+        if parts[0] != "raw" or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+            raise StorageConfigError(
+                f"storage.intake_roots: link {link!r} must be a path under raw/, "
+                "relative to the knowledge directory"
+            )
+        expanded = os.path.expanduser(target.strip())
+        if not os.path.isabs(expanded):
+            raise StorageConfigError(
+                f"storage.intake_roots: target {target!r} must be an absolute path"
+            )
+        out.append(("/".join(parts), os.path.normpath(expanded)))
+    return out
+
+
+def write_storage_intake_roots(
+    knowledge_root: Path, roots: Sequence[tuple[str, str]]
+) -> bool:
+    """Record *roots* (``(link, target)`` pairs) as ``storage.intake_roots``, once.
+
+    Returns ``False`` and writes nothing when ``athenaeum.yaml`` already has the
+    key: the list is recorded one time and is the operator's from then on. An
+    empty *roots* is recorded as an empty list, which is what marks the
+    installation as recorded.
+
+    The edit is surgical, like :func:`write_owner_config`: the new lines go
+    directly under an existing block-style ``storage:`` line (indented like its
+    other keys), or a new ``storage:`` block is appended at the end of the file.
+    Every other line stays byte-identical. The result is parsed before it is
+    written: unless it differs from the old configuration by exactly this key,
+    nothing is written and :class:`StorageConfigError` says to add the entries by
+    hand (a ``storage:`` section written in flow style, for example).
+    """
+    text = local.read_config(knowledge_root) or ""
+    before = (yaml.safe_load(text) if text.strip() else None) or {}
+    if not isinstance(before, dict):
+        raise StorageConfigError(
+            "athenaeum.yaml is not a mapping; storage.intake_roots was not recorded"
+        )
+    storage_before = before.get("storage")
+    if isinstance(storage_before, dict) and "intake_roots" in storage_before:
+        return False
+    wanted = [{"link": link, "target": target} for link, target in roots]
+    lines = text.splitlines(keepends=True)
+    span = _find_top_level_block(lines, "storage")
+    by_hand = (
+        "storage.intake_roots could not be recorded in athenaeum.yaml without "
+        "rewriting other lines; add it by hand under storage:"
+    )
+    if span is None:
+        if storage_before is not None:
+            raise StorageConfigError(by_hand)
+        indent = "  "
+    else:
+        child = next(
+            (
+                line
+                for line in lines[span[0] + 1 : span[1]]
+                if line.strip() and not line.lstrip().startswith("#")
+            ),
+            None,
+        )
+        indent = "  " if child is None else child[: len(child) - len(child.lstrip())]
+        if not indent or indent.strip(" "):
+            raise StorageConfigError(by_hand)
+    rendered = yaml.safe_dump(
+        {"intake_roots": wanted}, sort_keys=False, allow_unicode=True, default_flow_style=False
+    )
+    block = "".join(indent + line for line in rendered.splitlines(keepends=True))
+    if span is None:
+        new_text = text
+        if new_text and not new_text.endswith("\n"):
+            new_text += "\n"
+        if new_text and not new_text.endswith("\n\n"):
+            new_text += "\n"
+        new_text += "storage:\n" + block
+    else:
+        new_text = "".join(lines[: span[0] + 1]) + block + "".join(lines[span[0] + 1 :])
+    expected = dict(before)
+    expected["storage"] = {
+        "intake_roots": wanted,
+        **(storage_before if isinstance(storage_before, dict) else {}),
+    }
+    try:
+        after = yaml.safe_load(new_text)
+    except yaml.YAMLError as exc:
+        raise StorageConfigError(by_hand) from exc
+    if after != expected:
+        raise StorageConfigError(by_hand)
+    local.write_config(knowledge_root, new_text)
+    return True
 
 
 def resolve_storage_mapping(config: dict[str, Any] | None) -> dict[str, str]:

@@ -51,6 +51,7 @@ from athenaeum.request_context import (
     current_caller,
 )
 from athenaeum.storage import backend as _backend
+from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
 from athenaeum.storage import paths as _paths
@@ -68,6 +69,7 @@ from athenaeum.storage.authz import (
 from athenaeum.storage.backend import (
     ANY,
     Backend,
+    BackendKeyError,
     Capabilities,
     ConflictError,
     Key,
@@ -228,6 +230,7 @@ def _build_location(
     seed_message: str | None = None,
     created_dirs: list[_Created] | None = None,
     hooks_and_signing: bool | None = None,
+    read_only_roots: Sequence[str] | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -251,10 +254,13 @@ def _build_location(
                 seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
                 sensitive=adapter.sensitive,
                 hooks_and_signing=hooks_and_signing,
+                read_only_roots=read_only_roots,
             ),
         )
     else:
-        built = FilesBackend(root, layout, sensitive=adapter.sensitive)
+        built = FilesBackend(
+            root, layout, sensitive=adapter.sensitive, read_only_roots=read_only_roots
+        )
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
@@ -481,6 +487,9 @@ def open_store(
     locations: dict[str, _Location] = {}
     created_dirs: list[_Created] = []
     memory_main = main_store_backend(config) == "memory"
+    # athenaeum#3506: the outside folders a symlink under raw/ may lead to. Declared in
+    # ``storage.intake_roots``, read only, and none until the first run has recorded them.
+    intake = _intake_roots.usable(config, root)
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -511,6 +520,7 @@ def open_store(
                 seed_message,
                 created_dirs,
                 hooks_and_signing,
+                [r.target for r in intake] if name == DEFAULT_ADAPTER_NAME else None,
             )
         for location in locations.values():
             if location.root is not None:
@@ -530,6 +540,7 @@ def open_store(
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
+            intake_roots=intake,
         )
         if store._screening.active and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
@@ -1106,6 +1117,7 @@ class StorageFacade:
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
         caller_audience: CallerAudience | None = None,
+        intake_roots: Sequence[_intake_roots.IntakeRoot] = (),
     ) -> None:
         self._config = config
         self._classifier = classifier
@@ -1137,6 +1149,18 @@ class StorageFacade:
                 for loc in self._locations.values()
                 if (root := loc.root if loc.root is not None else loc.token) is not None
             ),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+        #: ``(directory text, link)`` of each declared intake root (athenaeum#3506), under
+        #: the text it was declared with and the text symlinks resolve it to, longest
+        #: first: a path under one maps to the raw key the link gives it.
+        self._intake_tokens = sorted(
+            {
+                (text, declared.link)
+                for declared in intake_roots
+                for text in (declared.target, os.fspath(local.probe(declared.target).resolved))
+            },
             key=lambda item: len(item[0]),
             reverse=True,
         )
@@ -1640,7 +1664,13 @@ class StorageFacade:
                     current = backend.stat(key)
                     if current is None or current.version != meta.version:
                         raise ConflictError("rewritten while being screened")
-            except (ScreeningError, ConflictError, NotFoundError, OSError) as exc:
+            except (
+                ScreeningError,
+                ConflictError,
+                NotFoundError,
+                OSError,
+                BackendKeyError,  # under a read-only intake root: it cannot be rewritten
+            ) as exc:
                 _log.warning("raw adoption: %s stays unadopted (%s)", item, type(exc).__name__)
                 report.failed.append(item)
                 continue
@@ -2337,6 +2367,14 @@ class StorageFacade:
         touches the filesystem: no ``stat``, no ``resolve``, no symlink
         following. Raises ``ValueError`` for a path that is relative, outside
         every root, a root itself, or in no namespace.
+
+        A path under a declared intake root (``storage.intake_roots``,
+        athenaeum#3506) maps to the ``raw`` name its link gives it: with
+        ``raw/auto-memory/x`` linked to ``/outside/x``, both
+        ``<root>/raw/auto-memory/x/a.md`` and ``/outside/x/a.md`` are
+        ``raw:auto-memory/x/a.md``. The text only chooses the name. Reading that
+        name walks the link, and the walk decides by device and inode whether
+        the link still leads into the declared folder.
         """
         text = os.path.normpath(os.fspath(path))
         if not os.path.isabs(text):
@@ -2350,6 +2388,15 @@ class StorageFacade:
                 if found is None:
                     raise ValueError(f"{os.fspath(path)!r} belongs to no namespace of {name!r}")
                 return Ref(found[0], found[1], None, name)
+        for target, link in self._intake_tokens:
+            prefix = target.rstrip(os.sep) + os.sep
+            if text.startswith(prefix):
+                relative = f"{link}/{text[len(prefix) :].replace(os.sep, '/')}"
+                layout = self._locations[DEFAULT_ADAPTER_NAME].layout or {}
+                found = _classify(layout, relative)
+                if found is None:
+                    break
+                return Ref(found[0], found[1], None, DEFAULT_ADAPTER_NAME)
         raise ValueError(f"{os.fspath(path)!r} is under no registered location root")
 
     # -- recall --------------------------------------------------------------------
