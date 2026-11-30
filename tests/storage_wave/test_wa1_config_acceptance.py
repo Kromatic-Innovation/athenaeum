@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Acceptance test for lane wa1-config (athenaeum#3242).
 
-Part of the storage epic, athenaeum#3221. Red until the lane's modules reach
-files, git and processes only through ``athenaeum.storage``. The lane removes
-the ``storage_wave`` marker from the tests it makes pass. Helpers:
-``tests/storage_wave/support.py``.
+Part of the storage epic, athenaeum#3221. The lane's modules reach files, git
+and processes only through ``athenaeum.storage``; the last one, ``init``,
+landed in athenaeum#3473, so the ``storage_wave`` marker is gone and this test
+runs in the default suite. Helpers: ``tests/storage_wave/support.py``.
 """
 
 from __future__ import annotations
 
-import pytest
-
 from tests.storage_wave.support import assert_lane_clean
-
-pytestmark = pytest.mark.storage_wave
 
 LANE = "wa1-config"
 
