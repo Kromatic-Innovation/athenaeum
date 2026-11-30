@@ -277,7 +277,11 @@ def plan_reconcile(
             )
             continue
 
-        raw_at_import = _git_show_bytes(repo, import_commit, rel_raw)
+        try:
+            raw_at_import = _git_show_bytes(repo, import_commit, rel_raw)
+        except ValueError:  # the repository refuses a path that leaves it (e.g. by symlink)
+            report.errors.append((raw.ref, "raw file is outside knowledge_root"))
+            continue
         if raw_at_import is None:
             report.retained.append(raw.ref)
             report.dispositions.append(
@@ -310,7 +314,11 @@ def plan_reconcile(
             report.errors.append((raw.ref, "resolved wiki path is outside knowledge_root"))
             continue
 
-        wiki_at_import = _git_show_bytes(repo, import_commit, rel_wiki)
+        try:
+            wiki_at_import = _git_show_bytes(repo, import_commit, rel_wiki)
+        except ValueError:
+            report.errors.append((raw.ref, "resolved wiki path is outside knowledge_root"))
+            continue
         if wiki_at_import is None:
             report.retained.append(raw.ref)
             report.dispositions.append(

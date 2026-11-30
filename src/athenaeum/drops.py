@@ -381,12 +381,15 @@ def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
     area = _quarantine(cache_dir)
     held = area.present(raw_ref)
     content = area.read(raw_ref).decode("utf-8") if held else record.excerpt
+    # ``Path.read_text`` / ``write_text`` translated line endings to ``\n``; keep that.
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = Path(raw_root) / source / f"{stamp}-{uuid.uuid4().hex[:8]}.md"
-    # The old write was ``Path.write_text`` under the umask (0644), not the 0600 default.
+    # The old write was ``Path.write_text``: a new file took the umask (mode is applied
+    # before it), not the 0600 default.
     dir_view(raw_root).files.put(
-        f"{source}/{dest.name}", content.encode("utf-8"), expect=None, mode=0o644
+        f"{source}/{dest.name}", content.encode("utf-8"), expect=None, mode=0o666
     )
 
     if held:
