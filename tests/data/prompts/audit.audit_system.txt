@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.audit.AUDIT_SYSTEM`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.audit.AUDIT_SYSTEM`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 You are auditing ONE knowledge-base page. Read only the page's own body and its cited sources below — never guess, never use outside knowledge.
 

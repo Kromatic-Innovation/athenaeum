@@ -2204,7 +2204,7 @@ def resource(package: str, name: str) -> bytes:
 
 
 #: Shells and ``env`` run any command, so they would carry a refused tool past the check.
-_REFUSED_LAUNCHERS: frozenset[str] = frozenset({"sh", "bash", "zsh", "env"})
+_REFUSED_LAUNCHERS: frozenset[str] = frozenset({"sh", "bash", "zsh", "env", "xcrun"})
 
 
 def _tool_name(argument: object) -> str:
@@ -2222,7 +2222,8 @@ def _vet_argv(who: str, argv: Any, executable: object, *, allow_launchers: bool 
         raise LocalRefusal(f"{who} needs argv[0] to be a string or path")
     for candidate in (argv[0], executable):
         tool = _tool_name(candidate)
-        if tool in REFUSED_TOOLS:
+        # ``git-<cmd>`` (``libexec/git-core/git-fetch``) is git under another name.
+        if tool in REFUSED_TOOLS or tool.startswith("git-"):
             raise LocalRefusal(
                 f"{who} refuses {tool!r}: files are reached through the store or a kind"
             )
@@ -2241,8 +2242,8 @@ def run(
 
     Refuses ``shell=True``, a string in place of an argument list, an
     ``argv[0]`` that is not a string or path, the file tools ``git``, ``cp``,
-    ``mv``, ``rm`` and ``tar`` (files are reached through the store or a kind),
-    and the launchers ``sh``, ``bash``, ``zsh`` and ``env``.
+    ``mv``, ``rm`` and ``tar`` and any ``git-<cmd>`` tool (files are reached through the
+    store or a kind), and the launchers ``sh``, ``bash``, ``zsh``, ``env`` and ``xcrun``.
 
     ``operator_command=True`` lifts only the launcher refusal. It is for an argv read from
     operator configuration (``decision_notify``) and nothing else: a test pins the one
