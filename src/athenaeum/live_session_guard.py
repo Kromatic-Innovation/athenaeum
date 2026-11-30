@@ -67,10 +67,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
 from athenaeum.session_recovery import SessionRecoverer, written_at_from_frontmatter
+from athenaeum.storage import BackendKeyError, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ MARKER_DIRNAME = "live-session-markers"
 
 def marker_path(cache_dir: Path, scope: str) -> Path:
     """Path to *scope*'s session-end marker under *cache_dir*."""
-    return cache_dir / MARKER_DIRNAME / f"{scope}.json"
+    return local.area("live_session_markers", cache_dir=cache_dir).locate(f"{scope}.json")
 
 
 def record_session_end(
@@ -109,17 +109,21 @@ def record_session_end(
     if not session_id:
         return None
     try:
-        matches = sorted(projects_root.glob(f"*/{session_id}.jsonl"))
-    except OSError:
+        matches = local.host_dir("claude_projects", root=projects_root).find(
+            f"*/{session_id}.jsonl"
+        )
+    except (OSError, local.LocalRefusal):
         return None
     if len(matches) != 1:
         return None
-    scope = matches[0].parent.name
+    scope = matches[0].partition("/")[0]
     try:
-        path = marker_path(cache_dir, scope)
-        atomic_write_text(
-            path,
-            json.dumps({"session": session_id, "ts": now_iso()}, sort_keys=True) + "\n",
+        markers = local.area("live_session_markers", cache_dir=cache_dir)
+        markers.put(
+            f"{scope}.json",
+            (json.dumps({"session": session_id, "ts": now_iso()}, sort_keys=True) + "\n").encode(
+                "utf-8"
+            ),
         )
     except OSError:
         log.warning(
@@ -147,10 +151,10 @@ def _read_marker(cache_dir: Path, scope: str) -> dict[str, object] | None:
     "no signal from this rung" -- it never raises and never blocks the
     fallback quiet-window check.
     """
-    path = marker_path(cache_dir, scope)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = local.area("live_session_markers", cache_dir=cache_dir).read(f"{scope}.json")
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, local.LocalRefusal):
         return None
     if not isinstance(data, dict):
         return None
@@ -192,8 +196,12 @@ def resolve_owning_session_id(
     never a guess. Unreadable file content degrades the same way.
     """
     try:
-        text = member.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = read_file(member)
+        if raw is None:
+            return None
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
         return None
     meta, _body = parse_frontmatter(text)
     origin_session_id = meta.get("originSessionId") if meta else None
@@ -263,21 +271,21 @@ def is_live(
     # the owner itself is unknown) -- fall back to whether ANY transcript in
     # the scope is still active, regardless of which session it belongs to.
     scope_dir = projects_root / scope
-    if not scope_dir.is_dir():
-        return False, ""
     try:
-        transcripts = list(scope_dir.glob("*.jsonl"))
-    except OSError:
+        transcripts_dir = local.host_dir("claude_projects", root=scope_dir)
+        if not transcripts_dir.probe().is_dir:
+            return False, ""
+        transcripts = transcripts_dir.find("*.jsonl")
+    except (OSError, local.LocalRefusal):
         return False, ""
     for transcript in transcripts:
-        try:
-            mtime = transcript.stat().st_mtime
-        except OSError:
+        mtime = local.probe(scope_dir / transcript).mtime
+        if mtime is None:
             continue
         age = resolved_now - mtime
         if age < quiet_window_seconds:
             return True, (
-                f"live session — transcript {transcript.name} modified "
+                f"live session — transcript {transcript} modified "
                 f"{age:.0f}s ago (quiet window {quiet_window_seconds}s)"
             )
     return False, ""
