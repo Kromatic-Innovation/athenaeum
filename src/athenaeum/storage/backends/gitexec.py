@@ -101,10 +101,14 @@ def _key(path: str | os.PathLike[str]) -> str:
 
 def _within(path: str, root: str) -> bool:
     """Whether *path* is *root* or below it, by identity (a case alias or a symlinked
-    spelling of a root is that root; no path text is compared)."""
+    spelling of a root is that root; no path text is compared).
+
+    A root that cannot be resolved or traversed is no match. Any other error is raised
+    rather than read as "no setting", which would silently run git with the default.
+    """
     try:
         return paths.is_within_path(path, root)
-    except (OSError, paths.PathRefused):
+    except (PermissionError, paths.PathRefused):
         return False
 
 

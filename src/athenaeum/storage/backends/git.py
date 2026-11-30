@@ -104,11 +104,17 @@ _RAW_HOLDS: dict[Path, RawHold] = {}
 
 
 def _same_place(one: Path, other: Path) -> bool:
-    """Whether two paths name one directory, by identity (never by comparing their text)."""
+    """Whether two paths name one directory, by identity (never by comparing their text).
+
+    A path the kernel cannot resolve, or that this process may not traverse, is not a
+    repository git can commit in, so it is no match. Any other error (descriptors
+    exhausted, an I/O error) is raised: a hold that could not be looked up must stop the
+    commit, never let it through unheld.
+    """
     try:
         return paths.is_within_path(one, other) and paths.is_within_path(other, one)
-    except (OSError, paths.PathRefused):
-        return False  # a path the kernel cannot reach is not a repository git can commit in
+    except (PermissionError, paths.PathRefused):
+        return False
 
 
 def _raw_hold_for(repo: str | os.PathLike[str]) -> RawHold | None:

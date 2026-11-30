@@ -549,3 +549,29 @@ def test_a_directory_is_never_made_or_removed_through_a_symlinked_parent(
         backend.remove_empty_dir(Key("raw", "link/sub"))
     assert (outside / "sub").is_dir()
     assert not (outside / "new").exists() and not (root / "new").exists()
+
+
+def test_a_record_that_is_a_link_leaving_the_location_is_refused_by_every_operation(
+    backend: FilesBackend, root: Path, tmp_path: Path
+) -> None:
+    """A link is judged by where it leads before anything is decided from it: a stat
+    through the link would call it an existing record and let delete and move act on it."""
+    secret = tmp_path / "secret"
+    secret.write_text("keep")
+    people = root / "wiki" / "people"
+    people.mkdir(parents=True)
+    (people / "ada.md").symlink_to(secret)
+    other = Key("pages", "people/bob.md")
+    operations = {
+        "delete": lambda: backend.delete(PAGE),
+        "move": lambda: backend.move(PAGE, other),
+        "put": lambda: backend.put(PAGE, b"x", expect=None),
+        "read": lambda: backend.read(PAGE),
+        "stat": lambda: backend.stat(PAGE),
+    }
+    for name, operation in operations.items():
+        with pytest.raises(BackendKeyError):
+            operation()
+            pytest.fail(f"{name} acted on a link that leaves the location")
+    assert secret.read_text() == "keep"
+    assert (people / "ada.md").is_symlink() and not (people / "bob.md").exists()

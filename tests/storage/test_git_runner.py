@@ -797,3 +797,27 @@ def test_the_nearest_registered_root_decides(tmp_path: Path, outer_first: bool) 
     assert gitexec.hooks_and_signing_enabled(inner / "deep") is False
     assert gitexec.hooks_and_signing_enabled(inner) is False
     assert gitexec.hooks_and_signing_enabled(outer) is True
+
+
+def test_a_lookup_that_fails_is_an_error_not_the_default_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of descriptors is not "no root registered": the opted-in setting would be
+    silently dropped. A root that may not be traversed is simply not a match."""
+    import errno
+
+    root = tmp_path / "kb"
+    root.mkdir()
+    gitexec.set_repo_hooks_and_signing(root, True)
+
+    def exhausted(*_: object) -> bool:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    def forbidden(*_: object) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(gitexec.paths, "is_within_path", exhausted)
+    with pytest.raises(OSError, match="Too many open files"):
+        gitexec.hooks_and_signing_enabled(root)
+    monkeypatch.setattr(gitexec.paths, "is_within_path", forbidden)
+    assert gitexec.hooks_and_signing_enabled(root) is False

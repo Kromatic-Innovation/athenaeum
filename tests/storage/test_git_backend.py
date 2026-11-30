@@ -964,3 +964,31 @@ def test_a_raw_hold_does_not_apply_to_another_repository(repo: Path, tmp_path: P
         assert git_module.held_raw_paths_for_commit(other, [HELD_REL]) == []
     finally:
         git_module.set_raw_hold(repo, None)
+
+
+def test_a_hold_lookup_that_fails_stops_the_commit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of descriptors is not "no hold registered": the held files would be committed.
+    A registered root that may not be traversed is simply not this repository."""
+    import errno
+
+    from athenaeum.storage.backends import git as git_module
+
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+
+        def exhausted(*_: object) -> bool:
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        def forbidden(*_: object) -> bool:
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(git_module.paths, "is_within_path", exhausted)
+        with pytest.raises(OSError, match="Too many open files"):
+            git_module.held_raw_paths_for_commit(repo, [HELD_REL])
+        monkeypatch.setattr(git_module.paths, "is_within_path", forbidden)
+        assert git_module.held_raw_paths_for_commit(repo, [HELD_REL]) == []
+    finally:
+        monkeypatch.undo()
+        git_module.set_raw_hold(repo, None)
