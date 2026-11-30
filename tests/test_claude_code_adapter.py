@@ -1336,7 +1336,7 @@ class TestPeriodicAnchorSpawn:
 
         calls: list[dict] = []
         monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: True)
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen(calls))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1355,9 +1355,9 @@ class TestPeriodicAnchorSpawn:
         assert argv[:4] == [sys.executable, "-m", "promptwitness.cli", "anchor"]
         assert "--dir" in argv
         kwargs = calls[0]["kwargs"]
-        assert kwargs["stdin"] is adapter.subprocess.DEVNULL
-        assert kwargs["stdout"] is adapter.subprocess.DEVNULL
-        assert kwargs["stderr"] is adapter.subprocess.DEVNULL
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdout"] is subprocess.DEVNULL
+        assert kwargs["stderr"] is subprocess.DEVNULL
         assert kwargs["start_new_session"] is True
         # No error log -- the spawn itself did not fail.
         assert not (tmp_path / "witness_hook_errors.jsonl").exists()
@@ -1377,7 +1377,7 @@ class TestPeriodicAnchorSpawn:
 
         calls: list[dict] = []
         monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: False)
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen(calls))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1404,7 +1404,7 @@ class TestPeriodicAnchorSpawn:
         (here, its hook-time env form) must still spawn nothing."""
         adapter, _context_mod = imported_adapter
         calls: list[dict] = []
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen(calls))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1432,7 +1432,7 @@ class TestPeriodicAnchorSpawn:
         immediately."""
         adapter, _context_mod = imported_adapter
         calls: list[dict] = []
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen(calls))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1460,7 +1460,7 @@ class TestPeriodicAnchorSpawn:
         `anchor` line yet, must spawn at most one process between them."""
         adapter, _context_mod = imported_adapter
         calls: list[dict] = []
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen(calls))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1495,7 +1495,7 @@ class TestPeriodicAnchorSpawn:
             sys.path.remove(SRC)
 
         monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: True)
-        monkeypatch.setattr(adapter.subprocess, "Popen", _fake_popen([]))
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen([]))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
