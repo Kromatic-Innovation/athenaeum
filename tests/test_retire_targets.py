@@ -232,13 +232,13 @@ class TestOneCommandEveryStore:
         invalidated: list[Path] = []
         import athenaeum.retire_targets as rt
 
-        real = rt.invalidate_cached_record
+        real = rt.invalidate_with_key_source
 
-        def _spy(contacts_root, cache_dir, path):
+        def _spy(contacts_root, cache_dir, path, key_source):
             invalidated.append(Path(path))
-            return real(contacts_root, cache_dir, path)
+            return real(contacts_root, cache_dir, path, key_source)
 
-        monkeypatch.setattr(rt, "invalidate_cached_record", _spy)
+        monkeypatch.setattr(rt, "invalidate_with_key_source", _spy)
         code = _retire(kr, tmp_path, "--uids", "aaaa1111", "cccc3333", "dddd4444", "--apply")
         assert code == 0
 

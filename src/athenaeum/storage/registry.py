@@ -39,8 +39,9 @@ another:
 today (``anchor`` is one of :data:`ANCHORS`; ``path`` is relative to it). Nothing in
 this module moves a file. A row with ``target_anchor`` and ``target_path`` is
 declared a store artifact whose home is the store but that stays where it is until
-athenaeum#3227: the raise, raise-acceptance, decay-sweep and drop ledgers and the drop
-quarantine. Every other row's target is its current location.
+athenaeum#3227: the rows listed in ``MOVES_WITH_3227`` in
+``tests/storage/test_registry_complete.py`` (the test is the one list, so this prose
+cannot go stale). Every other row's target is its current location.
 
 Layering: pure data over the standard library, no import of any other athenaeum module.
 """
@@ -136,6 +137,15 @@ class ArtifactDeclaration:
     #: Where it goes, when that differs from where it is (athenaeum#3227).
     target_anchor: str = ""
     target_path: str = ""
+    #: Holds personal data (prompt text, identifiers, records about people). A ``local``
+    #: row that does must be ``private``, so a file written later through its kind is
+    #: created ``0600`` (athenaeum#3477).
+    personal_data: bool = False
+    #: The ``"<module path relative to src/athenaeum>:<CONSTANT>"`` entries that name this
+    #: artifact in the source. The completeness test judges a constant by membership here,
+    #: not by the bare file name, so a second constant naming an owned file is still
+    #: flagged (athenaeum#3477).
+    owners: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.persistence_class not in PERSISTENCE_CLASSES:
@@ -185,6 +195,10 @@ class ArtifactDeclaration:
                 )
             if self.target_anchor or self.target_path:
                 raise ValueError(f"artifact {self.name!r}: only store rows have a target")
+            if self.personal_data and not self.private:
+                raise ValueError(
+                    f"artifact {self.name!r}: a local row holding personal data must be private"
+                )
         if bool(self.target_anchor) != bool(self.target_path):
             raise ValueError(f"artifact {self.name!r}: target_anchor and target_path go together")
         if self.target_anchor and self.target_anchor not in ANCHORS:
@@ -217,6 +231,10 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="raw",
         shape="dir",
         free_text=True,
+        owners=(
+            "raw_screening.py:RAW_DIRNAME",
+            "storage/screen.py:RAW_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="compiled-wiki-pages",
@@ -257,6 +275,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="wiki-index.db",
         private=False,
+        owners=(
+            "search.py:_DB_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="vector-collection",
@@ -282,6 +303,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="fts5-manifest.json",
         private=False,
+        owners=(
+            "search.py:_FTS5_MANIFEST",
+        ),
     ),
     ArtifactDeclaration(
         name="vector-manifest",
@@ -294,6 +318,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="vector-manifest.json",
         private=False,
+        owners=(
+            "search.py:_VECTOR_MANIFEST",
+        ),
     ),
     ArtifactDeclaration(
         name="vector-generation-stamp",
@@ -319,6 +346,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="ingest-manifest.json",
         private=False,
+        owners=(
+            "librarian.py:INGEST_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="auto-memory-manifest",
@@ -331,6 +361,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="auto-memory-manifest.json",
         private=False,
+        owners=(
+            "librarian.py:AUTO_MEMORY_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pending-questions",
@@ -370,6 +403,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_pending_merges.md",
         free_text=True,
         hand_edited=True,
+        owners=(
+            "prior_rulings.py:PENDING_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pending-merges-archive",
@@ -383,6 +419,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_pending_merges_archive.md",
         free_text=True,
         hand_edited=True,
+        owners=(
+            "prior_rulings.py:ARCHIVE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="quarantine-ledger",
@@ -394,6 +433,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_quarantine.jsonl",
+        owners=(
+            "quarantine.py:QUARANTINE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="merge-provenance-ledger",
@@ -405,6 +447,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_merge_provenance.jsonl",
+        owners=(
+            "provenance.py:MERGE_PROVENANCE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pending-retractions-ledger",
@@ -416,6 +461,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_pending_retractions.jsonl",
+        owners=(
+            "retraction_cascade.py:RETRACTION_REVIEW_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="calibration-ledger",
@@ -427,6 +475,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_calibration.jsonl",
+        owners=(
+            "calibration.py:CALIBRATION_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="reasoning-tier-decisions-ledger",
@@ -438,6 +489,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_reasoning_tier_decisions.jsonl",
+        owners=(
+            "reasoning_tiers.py:REASONING_TIER_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="axiom-governance-ledger",
@@ -450,6 +504,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_axiom_governance.jsonl",
         free_text=True,
+        owners=(
+            "axiom_governance.py:AXIOM_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="corrections-applied-ledger",
@@ -462,6 +519,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_corrections_applied.jsonl",
         free_text=True,
+        owners=(
+            "corrections.py:CORRECTIONS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="note-corrections-applied-ledger",
@@ -474,6 +534,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_note_corrections_applied.jsonl",
         free_text=True,
+        owners=(
+            "note_corrections.py:NOTE_CORRECTIONS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="shape-rules-applied-ledger",
@@ -485,6 +548,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_shape_rules_applied.jsonl",
+        owners=(
+            "rules.py:SHAPE_RULES_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="shape-rule-dispositions-ledger",
@@ -496,6 +562,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_shape_rule_dispositions.jsonl",
+        owners=(
+            "rules.py:SHAPE_RULE_DISPOSITIONS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="rule-proposals-ledger",
@@ -508,6 +577,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_rule_proposals.jsonl",
         free_text=True,
+        owners=(
+            "rule_proposals.py:RULE_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="resolved-contradictions-ledger",
@@ -534,6 +606,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_observations.jsonl",
         private=True,
         free_text=True,
+        owners=(
+            "pii.py:OBSERVATION_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="observation-supersessions-ledger",
@@ -547,6 +622,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_observation_supersessions.jsonl",
         private=True,
         free_text=True,
+        owners=(
+            "pii.py:SUPERSESSION_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="spend-ledger",
@@ -559,6 +637,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="spend.jsonl",
         private=False,
+        owners=(
+            "spend.py:LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="push-records-ledger",
@@ -571,6 +652,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="_push_records.jsonl",
         private=False,
+        owners=(
+            "push_metrics.py:PUSH_RECORDS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="push-references-ledger",
@@ -583,6 +667,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="_push_references.jsonl",
         private=False,
+        owners=(
+            "push_metrics.py:REFERENCE_RECORDS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="raise-acceptance-ledger",
@@ -596,6 +683,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_raise_acceptance.jsonl",
         target_anchor="knowledge-root",
         target_path="wiki/_raise_acceptance.jsonl",
+        owners=(
+            "raise_acceptance_ledger.py:ACCEPTANCE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="raise-ledger",
@@ -609,6 +699,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_raise_ledger.jsonl",
         target_anchor="knowledge-root",
         target_path="wiki/_raise_ledger.jsonl",
+        owners=(
+            "raise_ledger.py:RAISE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-review-state",
@@ -621,6 +714,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="_store_reviews",
         shape="dir",
+        owners=(
+            "store_reviews.py:REVIEW_STATE_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="drop-ledger",
@@ -635,6 +731,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         free_text=True,
         target_anchor="knowledge-root",
         target_path="wiki/_drops.jsonl",
+        owners=(
+            "drops.py:DROP_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="drop-quarantine",
@@ -650,6 +749,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         free_text=True,
         target_anchor="knowledge-root",
         target_path="wiki/_quarantine/drop-quarantine",
+        owners=(
+            "drops.py:DROP_QUARANTINE_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decay-sweep-records-ledger",
@@ -663,6 +765,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_decay_sweep_records.jsonl",
         target_anchor="knowledge-root",
         target_path="wiki/_decay_sweep_records.jsonl",
+        owners=(
+            "decay_sweep.py:SWEEP_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="corrections-entity-registry",
@@ -685,6 +790,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="compiled-exempt.json",
+        owners=(
+            "compiled_exempt.py:COMPILED_EXEMPT_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="zero-yield-state",
@@ -698,6 +806,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="zero_yield_state.json",
         private=False,
+        owners=(
+            "zero_yield.py:STATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="killswitch-state",
@@ -723,6 +834,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="store_access_evidence.json",
         private=False,
+        owners=(
+            "store_access_evidence.py:STATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="shape-rules",
@@ -788,6 +902,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_store/access.yaml",
         names=("_store/access.yaml",),
         hand_edited=True,
+        owners=(
+            "store_access.py:DECLARATION_RELPATH",
+        ),
     ),
     ArtifactDeclaration(
         name="store-review-criteria",
@@ -814,6 +931,8 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="off-corpus derived index shard; no kind registered for the off-corpus cache subdirectory",
         anchor="cache",
         path="off-corpus/wiki-index.db",
+        private=True,
+        personal_data=True,
     ),
     ArtifactDeclaration(
         name="off-corpus-vector-collection",
@@ -827,6 +946,8 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="off-corpus/wiki-vectors",
         shape="dir",
+        private=True,
+        personal_data=True,
     ),
     ArtifactDeclaration(
         name="off-corpus-ledger-shard",
@@ -840,6 +961,26 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_verdicts",
         shape="dir",
         names=(),
+        private=True,
+        owners=(
+            "off_corpus.py:LEDGER_DIRNAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="off-corpus-retirements-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="off-corpus purgeable surface (storage.adapters.<off_corpus.adapter>.surface_root)",
+        source_ref="retire_targets.py OFF_CORPUS_RETIREMENT_LEDGER (issue athenaeum#3477) — each off-corpus retirement and its reason: uid, relative path and reason, never content. Found by the widened completeness scan",
+        face="store",
+        namespace="pages",
+        anchor="off-corpus-surface",
+        path="_retirements.jsonl",
+        private=True,
+        personal_data=True,
+        owners=(
+            "retire_targets.py:OFF_CORPUS_RETIREMENT_LEDGER",
+        ),
     ),
     # -- rows added by athenaeum#3240 ---------------------------------------
     ArtifactDeclaration(
@@ -852,6 +993,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_auto_apply_proposals.jsonl",
+        owners=(
+            "auto_apply_proposals.py:AUTO_APPLY_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decision-budget-events-ledger",
@@ -863,6 +1007,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_decision_budget_events.jsonl",
+        owners=(
+            "decision_budget.py:DECISION_BUDGET_EVENTS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decision-budget-shapes-ledger",
@@ -874,6 +1021,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_decision_budget_shapes.jsonl",
+        owners=(
+            "decision_budget.py:DECISION_BUDGET_SHAPES_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decision-presentations-ledger",
@@ -885,6 +1035,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_decision_presentations.jsonl",
+        owners=(
+            "decision_presentations.py:PRESENTATIONS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decisions-migrated-queue",
@@ -896,6 +1049,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_decisions_queue.jsonl",
+        owners=(
+            "decisions.py:MIGRATED_QUEUE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="dimension-proposals-ledger",
@@ -907,6 +1063,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_dimension_proposals.jsonl",
+        owners=(
+            "dimension_proposals.py:DIMENSION_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="rename-provenance-ledger",
@@ -918,6 +1077,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_rename_provenance.jsonl",
+        owners=(
+            "entity_rename.py:RENAME_PROVENANCE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="field-constraint-violations-ledger",
@@ -929,6 +1091,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_field_constraint_violations.jsonl",
+        owners=(
+            "field_constraints.py:FIELD_CONSTRAINT_LEDGER_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="page-recompiles-ledger",
@@ -940,6 +1105,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_page_recompiles.jsonl",
+        owners=(
+            "page_recompile_plan.py:PAGE_RECOMPILE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="policy-pack-edit-proposals-ledger",
@@ -951,6 +1119,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_policy_pack_edit_proposals.jsonl",
+        owners=(
+            "policy_pack_edit_proposals.py:POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="relevance-policy-audit-ledger",
@@ -962,6 +1133,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_relevance_policy_audit.jsonl",
+        owners=(
+            "relevance_policy_edit.py:AUDIT_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="relevance-policy-edit-proposals-ledger",
@@ -973,6 +1147,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_relevance_policy_edit_proposals.jsonl",
+        owners=(
+            "relevance_policy_edit.py:PROPOSALS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="resolution-claims-ledger",
@@ -984,6 +1161,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_resolution_claims.jsonl",
+        owners=(
+            "resolution_claims.py:RESOLUTION_CLAIMS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="schema-amendment-proposals-ledger",
@@ -995,6 +1175,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_schema_amendment_proposals.jsonl",
+        owners=(
+            "schema_amendment_proposals.py:SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-link-rejected-ledger",
@@ -1006,6 +1189,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_store_link_rejected.jsonl",
+        owners=(
+            "store_links.py:STORE_LINK_REJECTED_LEDGER_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="supersessions-ledger",
@@ -1017,6 +1203,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_supersessions.jsonl",
+        owners=(
+            "supersession.py:SUPERSESSION_LEDGER_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="tier-movement-proposals-ledger",
@@ -1028,6 +1217,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_tier_movement_proposals.jsonl",
+        owners=(
+            "tier_movement_proposals.py:TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="type-rejected-ledger",
@@ -1039,6 +1231,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_type_rejected.jsonl",
+        owners=(
+            "wiki_write_guard.py:TYPE_REJECTED_LEDGER_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="verdicts-ledger",
@@ -1052,6 +1247,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_verdicts",
         shape="dir",
         free_text=True,
+        owners=(
+            "verdicts.py:LEDGER_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="verdicts-history-ledger",
@@ -1063,6 +1261,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_verdicts/_verdicts_history.jsonl",
+        owners=(
+            "verdicts.py:HISTORY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="verdict-epoch-registry",
@@ -1074,6 +1275,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_verdicts/_verdicts_epochs.json",
+        owners=(
+            "verdicts.py:EPOCH_REGISTRY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="receipt-seals",
@@ -1086,6 +1290,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_verdicts/_seals",
         shape="dir",
+        owners=(
+            "receipt_sealers.py:SEALS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="receipt-seal-anchors",
@@ -1098,6 +1305,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_verdicts/_seals/anchors",
         shape="dir",
+        owners=(
+            "receipt_sealers.py:ANCHORS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="transcript-receipts",
@@ -1111,6 +1321,10 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_transcript_receipts",
         shape="dir",
         names=("_transcript_receipts",),
+        owners=(
+            "corrections.py:_RECEIPTS_DIRNAME",
+            "transcript_receipts.py:RECEIPTS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="witness-anchors",
@@ -1123,6 +1337,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_witness_anchors",
         shape="dir",
+        owners=(
+            "witness_anchor.py:WITNESS_ANCHORS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="witness-anchor-proofs",
@@ -1135,6 +1352,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_witness_anchors/proofs",
         shape="dir",
+        owners=(
+            "witness_anchor.py:WITNESS_ANCHOR_PROOFS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-decisions-queue",
@@ -1148,6 +1368,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_store_decisions",
         shape="dir",
         free_text=True,
+        owners=(
+            "store_decisions.py:QUEUE_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="parked-corrections",
@@ -1160,6 +1383,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_corrections_parked.json",
         free_text=True,
+        owners=(
+            "corrections.py:PARKED_CORRECTIONS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="quarantine-candidates",
@@ -1171,6 +1397,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_quarantine_candidates.json",
+        owners=(
+            "librarian.py:QUARANTINE_CANDIDATE_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="stuck-files-ledger",
@@ -1182,6 +1411,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_stuck_files.json",
+        owners=(
+            "stuck_ledger.py:STUCK_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="never-ingest-holdouts",
@@ -1193,6 +1425,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_never_ingest_holdouts.json",
+        owners=(
+            "stuck_ledger.py:NEVER_INGEST_HOLDOUT_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="subject-registry",
@@ -1204,6 +1439,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_subject_registry.json",
+        owners=(
+            "subject_population.py:SUBJECT_REGISTRY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="retired-names",
@@ -1215,6 +1453,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_retired_names.yaml",
+        owners=(
+            "tiers.py:_RETIRED_NAMES_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="fold-evidence",
@@ -1228,6 +1469,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_fold_evidence",
         shape="dir",
         free_text=True,
+        owners=(
+            "verdict_effects.py:FOLD_EVIDENCE_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="page-recompile-apply-journal",
@@ -1239,6 +1483,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_page_recompile_apply.journal.json",
+        owners=(
+            "page_recompile_apply.py:JOURNAL_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="deferred-work-manifest",
@@ -1252,6 +1499,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_deferred_work.md",
         free_text=True,
         hand_edited=True,
+        owners=(
+            "librarian.py:DEFERRED_MANIFEST_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pii-allowlist",
@@ -1264,6 +1514,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_pii-allowlist.yml",
         hand_edited=True,
+        owners=(
+            "pii.py:PII_ALLOWLIST_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="field-constraints",
@@ -1277,6 +1530,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_schema/field-constraints.md",
         free_text=True,
         hand_edited=True,
+        owners=(
+            "field_constraints.py:FIELD_CONSTRAINTS_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="relevance-policy",
@@ -1290,6 +1546,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_schema/relevance-policy.md",
         free_text=True,
         hand_edited=True,
+        owners=(
+            "relevance_policy.py:POLICY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="quarantine-area",
@@ -1303,6 +1562,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_quarantine",
         shape="dir",
         free_text=True,
+        owners=(
+            "quarantine.py:QUARANTINE_DIR_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="type-rejected-pages",
@@ -1316,6 +1578,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_type_rejected",
         shape="dir",
         free_text=True,
+        owners=(
+            "wiki_write_guard.py:TYPE_REJECTED_DIR_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="field-constraint-rejected-pages",
@@ -1329,6 +1594,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_field_constraint_rejected",
         shape="dir",
         free_text=True,
+        owners=(
+            "field_constraints.py:FIELD_CONSTRAINT_REJECTED_DIR_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-link-rejected-pages",
@@ -1342,6 +1610,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_store_link_rejected",
         shape="dir",
         free_text=True,
+        owners=(
+            "store_links.py:STORE_LINK_REJECTED_DIR_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-raw-intake",
@@ -1355,6 +1626,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="raw/_stores",
         shape="dir",
         free_text=True,
+        owners=(
+            "storage/routing.py:STORE_RAW_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="contact-record-retirements-ledger",
@@ -1369,6 +1643,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_contact_record_retirements.jsonl",),
         private=True,
         free_text=True,
+        owners=(
+            "pii.py:RECORD_RETIREMENT_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-log",
@@ -1383,6 +1660,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution_log.jsonl",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-key",
@@ -1397,6 +1677,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution/_key",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_KEY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-suspects",
@@ -1412,6 +1695,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution/suspects",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_SUSPECTS_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-memo",
@@ -1426,6 +1712,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution_memo.jsonl",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_MEMO_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-observe-reports",
@@ -1440,6 +1729,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution_observe_reports.jsonl",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_OBSERVE_REPORT_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="attribution-observe-report-acks",
@@ -1454,6 +1746,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         names=("_attribution_observe_report_acks.jsonl",),
         private=True,
         free_text=True,
+        owners=(
+            "pii_attribution.py:ATTRIBUTION_OBSERVE_REPORT_ACK_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="remote-audit-log",
@@ -1466,6 +1761,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="remote-audit.jsonl",
         private=True,
+        owners=(
+            "audit_log.py:AUDIT_LOG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="access-audit-log",
@@ -1490,6 +1788,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="_erasure_hmac_key",
         private=True,
+        owners=(
+            "erasure.py:ERASURE_KEY_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="config-env",
@@ -1514,6 +1815,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="wiki-dedupe-embeddings.sqlite",
         private=False,
+        owners=(
+            "wiki_dedupe.py:WIKI_EMBED_CACHE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="contact-index",
@@ -1565,6 +1869,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="raw-screened",
         shape="dir",
         private=True,
+        owners=(
+            "raw_screening.py:LEDGER_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="batch-reservations-ledger",
@@ -1577,6 +1884,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="batch_reservations.jsonl",
         private=False,
+        owners=(
+            "spend.py:RESERVATION_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="batch-reconcile-ledger",
@@ -1589,6 +1899,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="batch_reconcile.jsonl",
         private=False,
+        owners=(
+            "batch_state.py:RECONCILE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="run-summary-ledger",
@@ -1601,6 +1914,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="run_summary.jsonl",
         private=False,
+        owners=(
+            "run_summary_log.py:RUN_SUMMARY_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="hook-degradation-ledger",
@@ -1613,6 +1929,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="hook_degradation.jsonl",
         private=False,
+        owners=(
+            "hook_status.py:_DEGRADATION_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="witness-hook-errors-ledger",
@@ -1625,6 +1944,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="witness_hook_errors.jsonl",
         private=True,
+        owners=(
+            "witness_readout.py:HOOK_ERROR_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pending-batches-state",
@@ -1637,6 +1959,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="pending_batches.json",
         private=False,
+        owners=(
+            "batch_state.py:_STORE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="decision-notify-state",
@@ -1649,6 +1974,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="decision-notify-state.json",
         private=False,
+        owners=(
+            "decision_notify.py:STATE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="push-failure-state",
@@ -1661,6 +1989,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="push_failure_state.json",
         private=False,
+        owners=(
+            "push_state.py:STATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="recovery-yield-state",
@@ -1673,6 +2004,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="recovery_yield_state.json",
         private=False,
+        owners=(
+            "recovery_yield.py:STATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="import-memory-state",
@@ -1685,6 +2019,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="import_memory_state.json",
         private=False,
+        owners=(
+            "_cmd_import_memory.py:STATE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="full-rebuild-marker",
@@ -1697,6 +2034,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="full-rebuild-required.json",
         private=False,
+        owners=(
+            "index_rebuild_marker.py:MARKER_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="full-compile-stamp",
@@ -1709,6 +2049,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="full-compile-stamp.json",
         private=False,
+        owners=(
+            "librarian.py:FULL_COMPILE_STAMP_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="reasoning-trigger-stamp",
@@ -1721,6 +2064,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="reasoning-trigger-stamp.json",
         private=False,
+        owners=(
+            "librarian.py:REASONING_TRIGGER_STAMP_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="spend-limit-notice",
@@ -1733,6 +2079,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="spend-limit-notice.json",
         private=False,
+        owners=(
+            "_cmd_index.py:SPEND_LIMIT_NOTICE_STAMP_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="repair-debt-counters",
@@ -1745,6 +2094,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="repair_debt_counters.json",
         private=False,
+        owners=(
+            "unfold.py:REPAIR_DEBT_COUNTERS_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="topics-trace",
@@ -1757,30 +2109,43 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
         anchor="cache",
         path="_last_turn_topics.jsonl",
+        private=True,
+        personal_data=True,
+        owners=(
+            "_cmd_viewer.py:TOPICS_TRACE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="adapter-provenance-records",
         persistence_class="operational",
-        operational_scope="machine-local",
+        operational_scope="store-durable",
         location="cache dir",
-        source_ref="adapter_provenance.py PROVENANCE_LEDGER_FILENAME",
-        face="local",
-        kind=None,
-        kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
+        source_ref="adapter_provenance.py PROVENANCE_LEDGER_FILENAME '_adapter_provenance_records.jsonl' (issue athenaeum#3477) — the join from a page uid to the raw record it came from. The module unlinks the raw record once it is consumed, \"so after that the join is gone for good\", so nothing can rebuild this ledger from raw frontmatter: it is store content, not a cache. Stays in the cache dir until athenaeum#3227 moves it",
+        face="store",
+        namespace="ledgers",
         anchor="cache",
         path="_adapter_provenance_records.jsonl",
+        target_anchor="knowledge-root",
+        target_path="wiki/_adapter_provenance_records.jsonl",
+        owners=(
+            "adapter_provenance.py:PROVENANCE_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="redaction-ledger",
         persistence_class="operational",
-        operational_scope="machine-local",
+        operational_scope="store-durable",
         location="cache dir",
-        source_ref="erasure.py REDACTION_LEDGER_FILENAME",
-        face="local",
-        kind=None,
-        kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
+        source_ref="erasure.py REDACTION_LEDGER_FILENAME '_redaction_ledger.jsonl' (issue athenaeum#3477) — the only record that an erasure happened (that, why, opaque subject reference and an HMAC content hash; never what), and nothing rebuilds it afterwards: store content. It defaults to the store (``erasure.redaction_ledger: store``), written through the ledgers namespace; ``machine`` keeps the cache file. The cache file stays here until athenaeum#3227 moves it",
+        face="store",
+        namespace="ledgers",
         anchor="cache",
         path="_redaction_ledger.jsonl",
+        target_anchor="knowledge-root",
+        target_path="wiki/_redaction_ledger.jsonl",
+        owners=(
+            "erasure.py:REDACTION_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="store-intake-dispatch-ledger",
@@ -1793,6 +2158,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="underscore-named cache ledger; no storage.local kind registered yet",
         anchor="cache",
         path="_store_intake_dispatch.jsonl",
+        owners=(
+            "store_intake_dispatch.py:DISPATCH_LEDGER_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="pii-hazard-shadow-ledger",
@@ -1806,6 +2174,11 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="pii_hazard_shadow",
         shape="dir",
+        private=True,
+        personal_data=True,
+        owners=(
+            "pii_hazard_classifier.py:LEDGER_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="hook-notice-markers",
@@ -1819,6 +2192,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="hook_notice_shown",
         shape="dir",
+        owners=(
+            "hook_status.py:_NOTICE_SHOWN_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="live-session-markers",
@@ -1832,6 +2208,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="live-session-markers",
         shape="dir",
+        owners=(
+            "live_session_guard.py:MARKER_DIRNAME",
+        ),
     ),
     ArtifactDeclaration(
         name="storage-move-records",
@@ -1845,6 +2224,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="storage_moves",
         shape="dir",
+        owners=(
+            "storage_move.py:MOVE_RECORD_DIR_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="run-lockfile",
@@ -1857,6 +2239,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="lock file at the knowledge root; the lock accessor needs a store-side anchor first",
         anchor="knowledge-root",
         path=".athenaeum.lock",
+        owners=(
+            "runlock.py:LOCKFILE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="quiesce-marker",
@@ -1869,18 +2254,64 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="control marker at the knowledge root; no storage.local anchor for it yet",
         anchor="knowledge-root",
         path=".athenaeum-quiesce",
+        owners=(
+            "quiesce.py:QUIESCE_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="body-email-index",
         persistence_class="derived",
         operational_scope=None,
-        location="knowledge root",
-        source_ref="registry.py BODY_EMAIL_INDEX_NAME",
+        location="cache dir",
+        source_ref="registry.py BODY_EMAIL_INDEX_NAME (issue athenaeum#3477) — an unsalted sha256 of every address found in a wiki page body, recomputed from those pages by ``athenaeum registry`` on each machine. A dictionary attack on it gains nothing over reading the pages, but a world-readable file inside the store would still hand them out, so it is a private cache file, never written at the knowledge root",
+        face="local",
+        kind="body_email_index",
+        anchor="cache",
+        path="registry-body-emails.json",
+        private=True,
+        personal_data=True,
+        owners=(
+            "registry.py:BODY_EMAIL_INDEX_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="push-used-scoring-sample",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir (push_used_scoring/ subdirectory)",
+        source_ref="push_used_scoring.py default_sample_output_path (issue athenaeum#3477) — the worksheet of sampled pushed pages an operator labels by hand; session and push ids with the page sample. Recomputed by the sampling command. Under the cache directory, never the working tree",
         face="local",
         kind=None,
-        kind_pending="recomputable from the entity registry; written beside it at the knowledge root, outside the files layout",
-        anchor="knowledge-root",
-        path="registry-body-emails.json",
+        kind_pending="derived report directory; no storage.local kind registered for the push_used_scoring subdirectory",
+        anchor="cache",
+        path="push_used_scoring/sample-for-labelling.jsonl",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
+        name="push-used-scoring-report",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir (push_used_scoring/ subdirectory)",
+        source_ref="push_used_scoring.py default_score_output_path (issue athenaeum#3477) — the score report computed from the labelled worksheet; recomputed by the scoring command. Under the cache directory, never the working tree",
+        face="local",
+        kind=None,
+        kind_pending="derived report directory; no storage.local kind registered for the push_used_scoring subdirectory",
+        anchor="cache",
+        path="push_used_scoring/score-report.json",
+    ),
+    ArtifactDeclaration(
+        name="stopwords-cache",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="context.py _STOPWORDS_CACHE_FILE (issue athenaeum#3477) — the canonical stopword list, cached once per session by the shell hook (session-start-recall.sh) from `athenaeum stopwords`; no Python writer. Recomputable",
+        face="local",
+        kind=None,
+        kind_pending="written by the shell hook, not by a Python writer, so no accessor to bind a kind to",
+        anchor="cache",
+        path="stopwords.txt",
+        owners=("context.py:_STOPWORDS_CACHE_FILE",),
     ),
     ArtifactDeclaration(
         name="decision-notify-config",
@@ -1894,6 +2325,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="home",
         path="athenaeum/notify.yaml",
         names=("notify.yaml",),
+        owners=(
+            "decision_notify.py:NOTIFY_CONFIG_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="contact-attribution-calibration",
@@ -1906,6 +2340,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="contact_attribution.yaml",
+        owners=(
+            "pii_attribution.py:CALIBRATION_RECORD_FILENAME",
+        ),
     ),
     ArtifactDeclaration(
         name="remote-instructions-template",
@@ -1918,6 +2355,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="remote_server_instructions.md",
+        owners=(
+            "mcp_server.py:REMOTE_INSTRUCTIONS_TEMPLATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="remote-recall-lead-template",
@@ -1930,6 +2370,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="remote_recall_lead.md",
+        owners=(
+            "mcp_server.py:REMOTE_RECALL_LEAD_TEMPLATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="recall-overflow-template",
@@ -1942,6 +2385,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="recall_overflow_breadcrumb.md",
+        owners=(
+            "recall_overflow.py:OVERFLOW_TEMPLATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="recall-access-withheld-template",
@@ -1954,6 +2400,9 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="recall_access_withheld_breadcrumb.md",
+        owners=(
+            "recall_overflow.py:ACCESS_WITHHELD_TEMPLATE_NAME",
+        ),
     ),
     ArtifactDeclaration(
         name="recall-unmatched-names-template",
@@ -1966,5 +2415,8 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind_pending="package data read through importlib.resources; storage.local.resource is not a kind",
         anchor="package",
         path="recall_unmatched_names_breadcrumb.md",
+        owners=(
+            "recall_overflow.py:UNMATCHED_NAMES_TEMPLATE_NAME",
+        ),
     ),
 )
