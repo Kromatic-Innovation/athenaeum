@@ -656,7 +656,8 @@ def test_new_private_kinds_resolve_to_todays_paths_and_modes(cache):
 def test_private_flags_match_the_modes_the_writing_code_uses_today():
     private_writers = {
         "audit_log": "audit_log",
-        "erasure_key": "erasure",
+        # ``erasure_key`` is written through ``local.secret`` since athenaeum#3477, which
+        # makes the file 0600 itself; tests/test_erasure_key_source.py pins the mode.
         "contact_index": "contact_index_cache",
         "entity_index": "entity_index_cache",
         "vector_write_lock": "search",
@@ -1066,6 +1067,7 @@ CATALOG = {
     "spend_limit_notice": ("spend-limit-notice.json", False, "state"),
     "repair_debt_counters": ("repair_debt_counters.json", False, "state"),
     "store_access_evidence": ("store_access_evidence.json", False, "state"),
+    "body_email_index": ("registry-body-emails.json", True, "state"),
 }
 
 #: (module, constant) that names each catalog file in the writing code today.
@@ -1091,6 +1093,7 @@ SOURCE_CONSTANTS = {
     "spend_limit_notice": ("_cmd_index", "SPEND_LIMIT_NOTICE_STAMP_NAME"),
     "repair_debt_counters": ("unfold", "REPAIR_DEBT_COUNTERS_NAME"),
     "store_access_evidence": ("store_access_evidence", "STATE_NAME"),
+    "body_email_index": ("registry", "BODY_EMAIL_INDEX_NAME"),
 }
 
 #: Files that look machine-local but are deliberately not kinds, and why.
@@ -1102,7 +1105,6 @@ OUT_OF_SCOPE = {
     "schedule-run.log": "under the home directory, outside the cache root",
     "athenaeum-run.log": "under the home directory, outside the cache root",
     "registry.json": "store-side",
-    "registry-body-emails.json": "store-side",
     "compiled-exempt.json": "store-side",
     "athenaeum-sync.lock": "store-side lease",
     "recovery-state.json": "operator-named path beside the manifest",
@@ -2239,7 +2241,7 @@ def test_ensure_cache_root_creates_it_private_once_and_never_tightens(tmp_path):
 _TABLE = {
     "kill_switch": ("cache", "disabled", "file", False),
     "stopwords_cache": ("cache", "stopwords.txt", "file", False),
-    "topics_trace": ("cache", "_last_turn_topics.jsonl", "file", False),
+    "topics_trace": ("cache", "_last_turn_topics.jsonl", "file", True),
     "context_seen": ("cache", "context-seen-{key}.txt", "file", False),
     "adapter_provenance": ("cache", "_adapter_provenance_records.jsonl", "file", False),
     "decay_sweep_records": ("cache", "_decay_sweep_records.jsonl", "file", False),
@@ -2248,7 +2250,7 @@ _TABLE = {
     "store_intake_dispatch": ("cache", "_store_intake_dispatch.jsonl", "file", False),
     "raise_ledger": ("cache", "_raise_ledger.jsonl", "file", False),
     "raise_acceptance_ledger": ("cache", "_raise_acceptance.jsonl", "file", False),
-    "pii_hazard_shadow": ("cache", "pii_hazard_shadow/{key}.jsonl", "file", False),
+    "pii_hazard_shadow": ("cache", "pii_hazard_shadow/{key}.jsonl", "file", True),
     "subject_population_reports": ("cache", "1944/subject-population-{key}.jsonl", "file", False),
     "hook_notice_shown": ("cache", "hook_notice_shown", "dir", False),
     "live_session_markers": ("cache", "live-session-markers", "dir", True),

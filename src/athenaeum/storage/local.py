@@ -404,7 +404,16 @@ register_kind(
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
 register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
 register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
-register_kind("erasure_key", private=True, relpath="_erasure_hmac_key", apis=("secret",))
+# ``overridable`` so the ``erasure.key_source.path`` an operator names is accepted
+# (athenaeum#3477); the file is still private, and ``_locate`` still refuses a path
+# inside a registered store location.
+register_kind(
+    "erasure_key",
+    private=True,
+    relpath="_erasure_hmac_key",
+    apis=("secret",),
+    overridable=True,
+)
 register_kind("config_env", private=True, relpath="config.env", apis=("secret",))
 register_kind(
     "auto_memory_manifest", private=False, relpath="auto-memory-manifest.json", apis=("state",)
@@ -488,6 +497,11 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("repair_debt_counters", "repair_debt_counters.json"),
     ("store_access_evidence", "store_access_evidence.json"),
 )
+# The body-address index (athenaeum#3477): a hash of every address in a wiki page
+# body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
+register_kind(
+    "body_email_index", private=True, relpath="registry-body-emails.json", apis=("state",)
+)
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
 del _name, _relpath
@@ -511,21 +525,23 @@ register_kind(
 )
 # Ledgers. Several are store content that still lives in the cache until
 # athenaeum#3227 moves it; the registry rows say which.
-_LEDGER_KINDS: tuple[tuple[str, str], ...] = (
-    ("topics_trace", "_last_turn_topics.jsonl"),
-    ("adapter_provenance", "_adapter_provenance_records.jsonl"),
-    ("decay_sweep_records", "_decay_sweep_records.jsonl"),
-    ("redaction_ledger", "_redaction_ledger.jsonl"),
-    ("drop_ledger", "_drops.jsonl"),
-    ("store_intake_dispatch", "_store_intake_dispatch.jsonl"),
-    ("raise_ledger", "_raise_ledger.jsonl"),
-    ("raise_acceptance_ledger", "_raise_acceptance.jsonl"),
-    ("pii_hazard_shadow", "pii_hazard_shadow/{key}.jsonl"),
-    ("subject_population_reports", "1944/subject-population-{key}.jsonl"),
+_LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (
+    # Private, though the writers create these with the umask today: the registry rows hold
+    # personal data (athenaeum#3477), and a row that does must name a private kind.
+    ("topics_trace", "_last_turn_topics.jsonl", True),
+    ("pii_hazard_shadow", "pii_hazard_shadow/{key}.jsonl", True),
+    ("adapter_provenance", "_adapter_provenance_records.jsonl", False),
+    ("decay_sweep_records", "_decay_sweep_records.jsonl", False),
+    ("redaction_ledger", "_redaction_ledger.jsonl", False),
+    ("drop_ledger", "_drops.jsonl", False),
+    ("store_intake_dispatch", "_store_intake_dispatch.jsonl", False),
+    ("raise_ledger", "_raise_ledger.jsonl", False),
+    ("raise_acceptance_ledger", "_raise_acceptance.jsonl", False),
+    ("subject_population_reports", "1944/subject-population-{key}.jsonl", False),
 )
-for _name, _relpath in _LEDGER_KINDS:
-    register_kind(_name, private=False, relpath=_relpath, apis=("ledger",))
-del _name, _relpath
+for _name, _relpath, _private in _LEDGER_KINDS:
+    register_kind(_name, private=_private, relpath=_relpath, apis=("ledger",))
+del _name, _relpath, _private
 # Directories of named objects.
 register_kind(
     "hook_notice_shown", private=False, relpath="hook_notice_shown", shape="dir", apis=("area",)
