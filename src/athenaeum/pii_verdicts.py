@@ -96,7 +96,7 @@ from athenaeum.pii_classification_decision import (
     NOT_PII_CLASSES,
     PII_CLASSES,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage import BackendKeyError, RunLock, dir_view, local
 from athenaeum.verdicts import (
     Basis,
     VerdictEntry,
@@ -271,9 +271,7 @@ def ledger_scan_exclusions(wiki_root: Path) -> list[Path]:
     This is that same exclusion, extended to this ledger's directory.
     """
     d = ledger_dir(wiki_root)
-    if not d.is_dir():
-        return []
-    return sorted(d.glob("*"))
+    return [d / listed.key.name for listed in dir_view(d).files.list(recursive=False)]
 
 
 def load_not_pii_allowlist(wiki_root: Path) -> dict[str, str]:
@@ -322,22 +320,23 @@ def _iter_off_corpus_pii_entries(
         return []
     if root is None:
         return []
-    ledger_dir = root / "_verdicts"
-    if not ledger_dir.is_dir():
-        return []
+    files = dir_view(root).files
     out: list[VerdictEntry] = []
-    for path in sorted(ledger_dir.glob("*.jsonl")):
+    for listed in files.list("_verdicts/", recursive=False, pattern="*.jsonl"):
         try:
             import json
 
-            for line in path.read_text(encoding="utf-8").splitlines():
+            raw = files.read(listed.key.name)
+            if raw is None:
+                continue
+            for line in raw.decode("utf-8").splitlines():
                 line = line.strip()
                 if not line:
                     continue
                 record = json.loads(line)
                 if record.get("verdict") in PII_CLASSES:
                     out.append(VerdictEntry.from_dict(record))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError, BackendKeyError, local.LocalRefusal):
             continue
     return out
 

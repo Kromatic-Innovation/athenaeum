@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import local
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 #: List-valued source-handle keys — each holds zero or more string handles.
 LIST_HANDLE_KEYS: tuple[str, ...] = (
@@ -186,6 +186,28 @@ def assert_handles_placed(
         )
 
 
+def _top_level_pages(wiki_root: Path) -> list[tuple[str, str]]:
+    """``(file name, text)`` of each readable top-level ``*.md`` page, sorted by name.
+
+    A leading-underscore file is not a page and is left out; an unreadable or
+    non-UTF-8 file is skipped. A missing *wiki_root* yields nothing.
+    """
+    files = dir_view(wiki_root).files
+    found: list[tuple[str, str]] = []
+    for listed in files.list(recursive=False, pattern="*.md"):
+        name = listed.key.name
+        if name.startswith("_"):
+            continue
+        try:
+            raw = files.read(name)
+            if raw is None:
+                continue
+            found.append((name, raw.decode("utf-8")))
+        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
+            continue
+    return found
+
+
 def build_registry(wiki_root: Path) -> dict[str, Any]:
     """Compile the source-handle registry from a wiki tree.
 
@@ -204,28 +226,21 @@ def build_registry(wiki_root: Path) -> dict[str, Any]:
     ``entity_count`` is ``0``.
     """
     entities: dict[str, dict[str, Any]] = {}
-    if wiki_root.is_dir():
-        for path in sorted(wiki_root.glob("*.md")):
-            if path.name.startswith("_"):
-                continue
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            meta, _ = parse_frontmatter(text)
-            if not meta:
-                continue
-            uid = _clean_scalar(meta.get("uid"))
-            if not uid:
-                continue
-            handles = collect_handles(meta)
-            if not handles:
-                continue
-            entities[uid] = {
-                "type": _clean_scalar(meta.get("type")),
-                "name": _clean_scalar(meta.get("name")),
-                "handles": handles,
-            }
+    for _name, text in _top_level_pages(wiki_root):
+        meta, _ = parse_frontmatter(text)
+        if not meta:
+            continue
+        uid = _clean_scalar(meta.get("uid"))
+        if not uid:
+            continue
+        handles = collect_handles(meta)
+        if not handles:
+            continue
+        entities[uid] = {
+            "type": _clean_scalar(meta.get("type")),
+            "name": _clean_scalar(meta.get("name")),
+            "handles": handles,
+        }
 
     ordered = {uid: entities[uid] for uid in sorted(entities)}
     return {
@@ -280,20 +295,13 @@ def build_body_email_index(wiki_root: Path) -> dict[str, Any]:
     Deterministic: sorted keys and entries.
     """
     index: dict[str, set[tuple[str, str]]] = {}
-    if wiki_root.is_dir():
-        for path in sorted(wiki_root.glob("*.md")):
-            if path.name.startswith("_"):
-                continue
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            meta, body = parse_frontmatter(text)
-            uid = _clean_scalar(meta.get("uid")) if meta else ""
-            if not uid or not _is_person_page(meta):
-                continue
-            for address in _BODY_EMAIL_RE.findall(body):
-                index.setdefault(body_email_key(address), set()).add((uid, path.name))
+    for name, text in _top_level_pages(wiki_root):
+        meta, body = parse_frontmatter(text)
+        uid = _clean_scalar(meta.get("uid")) if meta else ""
+        if not uid or not _is_person_page(meta):
+            continue
+        for address in _BODY_EMAIL_RE.findall(body):
+            index.setdefault(body_email_key(address), set()).add((uid, name))
     return {
         "version": REGISTRY_VERSION,
         "addresses": {k: [list(e) for e in sorted(index[k])] for k in sorted(index)},
@@ -328,8 +336,11 @@ def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
         if not (isinstance(uid, str) and isinstance(filename, str)) or "/" in filename:
             continue
         try:
-            text = (knowledge_root / "wiki" / filename).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw_page = dir_view(knowledge_root / "wiki").files.read(filename)
+            if raw_page is None:
+                continue
+            text = raw_page.decode("utf-8")
+        except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
             continue
         meta, body = parse_frontmatter(text)
         if _clean_scalar(meta.get("uid") if meta else "") != uid or not _is_person_page(meta):

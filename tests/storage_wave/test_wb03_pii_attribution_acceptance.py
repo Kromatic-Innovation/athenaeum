@@ -9,11 +9,7 @@ the ``storage_wave`` marker from the tests it makes pass. Helpers:
 
 from __future__ import annotations
 
-import pytest
-
 from tests.storage_wave.support import assert_lane_clean
-
-pytestmark = pytest.mark.storage_wave
 
 LANE = "wb03-pii-attribution"
 
