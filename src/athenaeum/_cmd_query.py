@@ -43,6 +43,7 @@ from athenaeum._cli_shared import (
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 if TYPE_CHECKING:
     # Annotation-only (issue athenaeum#886): every `pii` import in this module stays
@@ -426,10 +427,10 @@ def cmd_recall(args: argparse.Namespace) -> int:
     from athenaeum.search import get_backend
     from athenaeum.storage import is_recallable, load_config, storage_policy_configured
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
 
-    if not wiki_root.exists():
+    if not local.probe(wiki_root).exists:
         print(f"Wiki directory not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -444,7 +445,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # Issue athenaeum#2458: resolved through `resolve_search_backend` (yaml >
     # shipped default) so every recall surface answers on the same backend.
     backend_name = args.backend or resolve_search_backend(cfg)
-    cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
     extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
@@ -505,8 +506,8 @@ def cmd_recall(args: argparse.Namespace) -> int:
     as_of = getattr(args, "as_of", None)
     query_cache = cache_dir
     if as_of is not None:
+        # The index backends create this scratch directory when they build into it.
         query_cache = cache_dir / "_asof" / as_of.isoformat()
-        query_cache.mkdir(parents=True, exist_ok=True)
         try:
             backend.build_index(
                 wiki_root,
@@ -611,13 +612,16 @@ def cmd_recall(args: argparse.Namespace) -> int:
         preview = ""
         fm: dict[str, object] = {}
         readable = False
-        if page_path is not None and page_path.is_file():
+        if page_path is not None:
             try:
-                text = page_path.read_text(encoding="utf-8")
+                raw_page = dir_view(page_path.parent).pages.read(page_path.name)
+                if raw_page is None:
+                    raise FileNotFoundError(page_path.name)
+                text = raw_page.decode("utf-8")
                 fm, body = parse_frontmatter(text)
                 preview = " ".join(body.split())[:80]
                 readable = True
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError, BackendKeyError):
                 pass
         # Layer C fail-closed re-check against fresh on-disk frontmatter.
         if caller_audience is not None and (
@@ -701,20 +705,22 @@ def _recall_index_unusable(backend_name: str, cache_dir: Path, wiki_root: Path) 
     from athenaeum import search
 
     if backend_name == "keyword":
-        return not any(wiki_root.rglob("*.md"))
+        return not dir_view(wiki_root).pages.list(hidden=True)
     if backend_name == "fts5":
-        db = cache_dir / search._DB_NAME
-        if not db.is_file():
+        if not local.probe(cache_dir / search._DB_NAME).is_file:
             return True
         import sqlite3
 
         try:
-            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            conn = local.sqlite("wiki_index", cache_dir=cache_dir, read_only=True)
+            try:
                 return conn.execute("SELECT count(*) FROM wiki").fetchone()[0] == 0
-        except sqlite3.Error:
+            finally:
+                conn.close()
+        except (sqlite3.Error, FileNotFoundError):
             return True
-    vec = cache_dir / search._VECTOR_DIR
-    return not vec.is_dir() or not any(vec.iterdir())
+    vectors = local.dir_info("wiki_vectors", cache_dir=cache_dir)
+    return not vectors.exists or vectors.empty
 
 
 def _excluded_suffix_for_hit(
@@ -860,13 +866,13 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     from athenaeum.entity_rename import apply_rename, build_rename_preview
     from athenaeum.storage import load_config
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
-    cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
     preview = build_rename_preview(
         wiki_root,
@@ -941,7 +947,7 @@ def _read_entity_to_stdout(
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
     from athenaeum.storage import load_config
 
-    knowledge_root = path.expanduser().resolve()
+    knowledge_root = local.probe(path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     result = read_entity(
@@ -1009,7 +1015,7 @@ def cmd_query_topics(args: argparse.Namespace) -> int:
     # call. --knowledge-root covers non-default roots; when omitted,
     # load_config falls back to ~/knowledge.
     knowledge_root = (
-        args.knowledge_root.expanduser().resolve()
+        local.probe(args.knowledge_root.expanduser()).resolved
         if args.knowledge_root is not None
         else None
     )
@@ -1039,24 +1045,26 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
       3. create_server   — verifies FastMCP is importable and the server
                            factory returns a configured instance
     """
-    import shutil
-    import tempfile
-
     from athenaeum.mcp_server import recall_search, remember_write
 
-    tmp_root = Path(tempfile.mkdtemp(prefix="athenaeum-test-mcp-"))
+    scratch = local.temp(prefix="athenaeum-test-mcp-", keep=args.keep)
+    tmp_root = scratch.path
+    scratch_files = dir_view(tmp_root)
+    scratch_files.ensure_dir("raw")
+    scratch_files.ensure_dir("wiki")
     raw_root = tmp_root / "raw"
     wiki_root = tmp_root / "wiki"
-    raw_root.mkdir()
-    wiki_root.mkdir()
 
-    (wiki_root / "test-page.md").write_text(
-        "---\n"
-        "name: Athenaeum Test Page\n"
-        "tags: [smoke-test]\n"
-        "description: Seeded page used by `athenaeum test-mcp` to exercise recall.\n"
-        "---\n\n"
-        "This page contains the keyword ATHENAEUMSMOKETEST for recall verification.\n"
+    scratch_files.pages.put(
+        "wiki/test-page.md",
+        (
+            "---\n"
+            "name: Athenaeum Test Page\n"
+            "tags: [smoke-test]\n"
+            "description: Seeded page used by `athenaeum test-mcp` to exercise recall.\n"
+            "---\n\n"
+            "This page contains the keyword ATHENAEUMSMOKETEST for recall verification.\n"
+        ).encode("utf-8"),
     )
 
     passed: list[str] = []
@@ -1081,7 +1089,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
             # trip the issue-athenaeum#90 "no `sources` supplied" warning.
             sources="cli:athenaeum-test-mcp",
         )
-        written = list((raw_root / "test-mcp").glob("*.md"))
+        written = dir_view(raw_root).files.list("test-mcp/", recursive=False, pattern="*.md")
         ok = result.startswith("Saved to ") and len(written) == 1
         _record("remember_write", ok, f"unexpected result: {result!r}")
 
@@ -1104,8 +1112,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
     finally:
         if args.keep:
             print(f"\nTemp dir preserved at: {tmp_root}")
-        else:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+        scratch.close()
 
     print(f"\n{len(passed)} passed, {len(failed)} failed")
     return 0 if not failed else 1
