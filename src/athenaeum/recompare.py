@@ -82,7 +82,12 @@ from athenaeum.config import (
 )
 from athenaeum.dimensions import DEFAULT_REGISTRY, DimensionRegistry
 from athenaeum.models import TokenUsage, parse_frontmatter
-from athenaeum.pending_merges import PendingMerge, parse_pending_merges
+from athenaeum.pending_merges import (
+    PendingMerge,
+    _is_file,
+    _read_text,
+    parse_pending_merges,
+)
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
     PiiAllowlistEntry,
@@ -105,10 +110,11 @@ from athenaeum.pii_hazard_classifier import (
     summarize_prefilter,
 )
 from athenaeum.pii_verdicts import load_is_pii_values, load_not_pii_allowlist
+from athenaeum.storage import BackendKeyError, local
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
 
@@ -198,13 +204,13 @@ def resolve_source_path(source: str, wiki_root: Path) -> Path | None:
     guessing at a rename.
     """
     candidate = Path(source)
-    if candidate.is_absolute() and candidate.is_file():
+    if candidate.is_absolute() and _is_file(candidate):
         return candidate
     basename = wiki_root / candidate.name
-    if basename.is_file():
+    if _is_file(basename):
         return basename
     relative = wiki_root / source
-    if relative.is_file():
+    if _is_file(relative):
         return relative
     return None
 
@@ -272,8 +278,8 @@ def identify_pii_hazards(
     reasons: list[str] = []
     for path in paths:
         try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as exc:  # pragma: no cover - unreadable source
+            text = _read_text(path)
+        except (OSError, local.LocalRefusal, BackendKeyError) as exc:  # pragma: no cover
             reasons.append(f"{path.name}: unreadable ({exc})")
             continue
         meta, body = parse_frontmatter(text)

@@ -68,8 +68,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
-from athenaeum.pending_merges import _parse_block, _split_blocks
+from athenaeum.pending_merges import (
+    _CAS_ATTEMPTS,
+    _file_present,
+    _parse_block,
+    _read_text_versioned,
+    _split_blocks,
+    _write_text,
+)
 from athenaeum.pii import (
     PII_ALLOWLIST_FILENAME,
     PiiAllowlistEntry,
@@ -78,6 +84,7 @@ from athenaeum.pii import (
     is_service_address,
     load_pii_allowlist,
 )
+from athenaeum.storage import ConflictError
 from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
 
 log = logging.getLogger(__name__)
@@ -314,47 +321,60 @@ def scrub_pending_merges(
     can actually reach exit 0.
     """
     result = PendingMergeScrubResult()
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         return result
 
     value_list = [v for v in values] if values is not None else None
     allowed = _resolve_allowed(merges_path, allowlist_path, consult=value_list is None)
 
-    text = merges_path.read_text(encoding="utf-8")
-    blocks = _split_blocks(text)
-    result.blocks_scanned = len(blocks)
+    # The write replaces only the version that was scanned; a queue another writer
+    # changed meanwhile is scanned again from its new text (bounded), never
+    # overwritten with a stale scrub.
+    for attempt in range(_CAS_ATTEMPTS):
+        text, version = _read_text_versioned(merges_path)
+        if text is None:
+            return result
+        result = PendingMergeScrubResult()
+        blocks = _split_blocks(text)
+        result.blocks_scanned = len(blocks)
 
-    rewritten: list[str] = []
-    changed = False
-    for block_text in blocks:
-        new_text, redacted, residual = _scrub_one_block(
-            block_text, values=value_list, allowed=allowed
-        )
-        rewritten.append(new_text)
-        if not (redacted or residual):
+        rewritten: list[str] = []
+        changed = False
+        for block_text in blocks:
+            new_text, redacted, residual = _scrub_one_block(
+                block_text, values=value_list, allowed=allowed
+            )
+            rewritten.append(new_text)
+            if not (redacted or residual):
+                continue
+            pm = _parse_block(block_text)
+            block_id = pm.id if pm is not None else ""
+            target = pm.merge_target_name if pm is not None else block_text.split("\n", 1)[0][:80]
+            if redacted:
+                changed = True
+                result.scrubbed.append(
+                    ScrubbedProposal(
+                        id=block_id, merge_target_name=target, values=tuple(redacted)
+                    )
+                )
+            if residual:
+                result.residual.append(
+                    ProposalPiiResidual(
+                        id=block_id, merge_target_name=target, values=tuple(residual)
+                    )
+                )
+
+        if not apply or not changed:
+            return result
+
+        new_text = "\n\n---\n\n".join(["# Pending Merges", *rewritten]) + "\n"
+        try:
+            _write_text(merges_path, new_text, expect=version)
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
             continue
-        pm = _parse_block(block_text)
-        block_id = pm.id if pm is not None else ""
-        target = pm.merge_target_name if pm is not None else block_text.split("\n", 1)[0][:80]
-        if redacted:
-            changed = True
-            result.scrubbed.append(
-                ScrubbedProposal(
-                    id=block_id, merge_target_name=target, values=tuple(redacted)
-                )
-            )
-        if residual:
-            result.residual.append(
-                ProposalPiiResidual(
-                    id=block_id, merge_target_name=target, values=tuple(residual)
-                )
-            )
-
-    if not apply or not changed:
-        return result
-
-    new_text = "\n\n---\n\n".join(["# Pending Merges", *rewritten]) + "\n"
-    atomic_write_text(merges_path, new_text)
+        break
     result.applied = True
     log.info(
         "pending_merges_pii: redacted %d contact value(s) across %d proposal(s) in %s",
