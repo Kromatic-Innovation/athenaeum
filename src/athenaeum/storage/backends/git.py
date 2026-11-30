@@ -1404,7 +1404,7 @@ class GitBackend(FilesBackend):
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         branch: str | None = None,
         remote: str = "origin",
-        read_only_roots: Sequence[str | os.PathLike[str]] | None = None,
+        read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
     ) -> None:
         root_text = os.fspath(root)
         if history not in _HISTORY_VALUES:
