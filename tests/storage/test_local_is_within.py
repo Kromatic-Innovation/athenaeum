@@ -7,15 +7,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.storage import local
-
-
-def _case_insensitive(tmp: Path) -> bool:
-    probe = tmp / "CaseProbe"
-    probe.mkdir()
-    try:
-        return (tmp / "caseprobe").exists()
-    finally:
-        probe.rmdir()
+from tests import env_contract
 
 
 def test_inside_root_and_root_itself(tmp_path: Path) -> None:
@@ -70,8 +62,7 @@ def test_root_not_yet_created(tmp_path: Path) -> None:
 
 
 def test_case_alias_is_the_same_directory_on_a_case_insensitive_volume(tmp_path: Path) -> None:
-    if not _case_insensitive(tmp_path):
-        pytest.skip("case-sensitive volume")
+    env_contract.require("case_folding_volume")
     root = tmp_path / "knowledge"
     root.mkdir()
     assert local.is_within(tmp_path / "KNOWLEDGE" / "k", root)
