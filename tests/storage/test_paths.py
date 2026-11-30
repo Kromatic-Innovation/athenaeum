@@ -115,6 +115,25 @@ def test_a_symlink_to_any_other_directory_is_refused_even_with_external_roots(
         paths.resolve_beneath(rfd, "link/x", external_roots=[efd])
 
 
+def test_a_symlink_into_a_directory_inside_an_allowed_root_is_followed(tmp_path: Path) -> None:
+    """athenaeum#3517: the link may lead to the external root or to a directory inside it."""
+    root, ext = tmp_path / "root", tmp_path / "ext"
+    (ext / "scope" / "memory").mkdir(parents=True)
+    root.mkdir()
+    (tmp_path / "x").write_bytes(b"outside")
+    (root / "link").symlink_to(ext / "scope" / "memory", target_is_directory=True)
+    with opened(root) as rfd, opened(ext) as efd:
+        fd, leaf = paths.resolve_beneath(rfd, "link/m.md", external_roots=[efd])
+        try:
+            with opened(ext / "scope" / "memory") as target:
+                assert paths.identity(fd) == paths.identity(target) and leaf == "m.md"
+        finally:
+            os.close(fd)
+        # ``..`` stops at the directory the link named, even though the root is higher
+        with pytest.raises(PathRefused):
+            paths.resolve_beneath(rfd, "link/../x", external_roots=[efd])
+
+
 def test_a_symlink_inside_an_allowed_root_that_points_back_out_is_refused(tmp_path: Path) -> None:
     root, ext, other = tmp_path / "root", tmp_path / "ext", tmp_path / "other"
     for d in (root, ext, other):
@@ -714,3 +733,53 @@ def test_open_at_retries_a_create_that_reports_a_missing_name(
         with pytest.raises(FileNotFoundError):
             paths.open_at("f", os.O_WRONLY | os.O_CREAT, 0o600, fd)
         assert 1 < calls["n"] <= 50, "the retry is bounded"
+
+
+# -- names_within (athenaeum#3517) ------------------------------------------------------
+
+
+def test_names_within_finds_each_root_by_identity_whatever_the_spelling(tmp_path: Path) -> None:
+    root = tmp_path / "k"
+    (root / "wiki" / "people").mkdir(parents=True)
+    (root / "wiki" / "people" / "a.md").write_bytes(b"a")
+    (tmp_path / "alias").symlink_to(root, target_is_directory=True)
+    file = root / "wiki" / "people" / "a.md"
+    roots = [root, root / "wiki", tmp_path / "other", root / "excluded"]
+    assert paths.names_within(file, roots) == [
+        ["wiki", "people", "a.md"],
+        ["people", "a.md"],
+        None,
+        None,
+    ]
+    assert paths.names_within(root, [root, tmp_path]) == [[], ["k"]]
+    # through a symlink to the root: the same directories, found by identity
+    through = tmp_path / "alias" / "wiki" / "people" / "new.md"
+    assert paths.names_within(through, [root, root / "wiki"]) == [
+        ["wiki", "people", "new.md"],
+        ["people", "new.md"],
+    ]
+    # a symlinked leaf is followed to where it leads
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "link.md").symlink_to(file)
+    assert paths.names_within(tmp_path / "other" / "link.md", [root, tmp_path / "other"]) == [
+        ["wiki", "people", "a.md"],
+        None,
+    ]
+    if (tmp_path / "K").exists():  # a case-folding volume: an alias is the same root
+        assert paths.names_within(tmp_path / "K" / "WIKI" / "x.md", [root / "wiki"]) == [["x.md"]]
+
+
+def test_names_within_a_root_that_does_not_exist_yet(tmp_path: Path) -> None:
+    planned = tmp_path / "k" / "vault"
+    assert paths.names_within(planned / "c" / "x.md", [planned, tmp_path / "k", tmp_path]) == [
+        ["c", "x.md"],
+        ["vault", "c", "x.md"],
+        ["k", "vault", "c", "x.md"],
+    ]
+    assert paths.names_within(planned, [planned]) == [[]]
+    assert paths.names_within(tmp_path / "k" / "wiki" / "x.md", [planned]) == [None]
+    assert paths.names_within(tmp_path / "x.md", [planned]) == [None]
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    with pytest.raises(PathRefused):
+        paths.names_within(loop / "x", [tmp_path])
