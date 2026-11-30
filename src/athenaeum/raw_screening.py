@@ -68,6 +68,7 @@ from athenaeum.config import (
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     STORE_RAW_DIRNAME,
+    AccessDenied,
     BackendKeyError,
     ConflictError,
     HistoryError,
@@ -125,6 +126,8 @@ HOLD_OFF_WARNING_TEXT = (
     "librarian.hold_unscreened_raw is off and raw intake is kept in a git working "
     "tree: routed or discarded values can leak into that history."
 )
+#: The class listed for a committed raw path whose history this caller may not read.
+REFUSED_CLASS = "history not readable by this caller: run as the owner"
 REACH_TEXT = (
     "Anything else that commits or copies the knowledge directory can capture a raw "
     "file before it is screened, and a value already committed stays in history."
@@ -691,12 +694,18 @@ def committed_raw_with_values(
             tracked.extend(repo.tracked_paths(prefix))
         except HistoryError:
             continue
+        except AccessDenied:
+            # Fail closed: history that cannot be read is reported, never read as clean.
+            found.append((prefix, [REFUSED_CLASS]))
     for rel in sorted(tracked):
         if not _in_scope(rel, excluded, prefixes):
             continue
         try:
             raw = repo.read_path_at(rel, "HEAD")
         except HistoryError:
+            continue
+        except AccessDenied:
+            found.append((rel, [REFUSED_CLASS]))
             continue
         text = "" if raw is None else raw.decode("utf-8", errors="replace")
         if not text:
