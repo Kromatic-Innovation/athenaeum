@@ -6923,6 +6923,10 @@ spend:
 #   history: git                   # git (default) | none: plain files, no repository
 #                                  #   (`athenaeum init --no-history`); no restore point,
 #                                  #   no undo, no history-based commands
+#   git:
+#     hooks_and_signing: false     # false (default): athenaeum's own git commands run with
+#                                  #   hooks and commit/tag signing off; true: your own git
+#                                  #   hooks and signing configuration applies
 #   mapping:
 #     pii: excluded
 
@@ -7209,6 +7213,34 @@ def resolve_storage_history(config: dict[str, Any] | None) -> str:
     if not isinstance(raw, str) or raw.strip() not in HISTORY_VALUES:
         raise StorageConfigError(f"storage.history must be 'git' or 'none', got {raw!r}")
     return raw.strip()
+
+
+def resolve_storage_git_hooks_and_signing(config: dict[str, Any] | None) -> bool:
+    """Resolve ``storage.git.hooks_and_signing``: whether athenaeum's git uses hooks and signing.
+
+    ``False`` (the default, operator ruling 2026-11-29) means every git command
+    the storage seam starts runs with ``core.hooksPath`` pointed at an empty
+    directory and ``commit.gpgsign`` / ``tag.gpgsign`` off, so athenaeum's own
+    commits never run a hook or wait for a signing key. ``True`` leaves the
+    operator's own git configuration in force. The environment variable
+    ``ATHENAEUM_GIT_HOOKS_AND_SIGNING`` overrides it at run time. Anything but a
+    YAML boolean raises :class:`StorageConfigError`. Not seeded in ``_DEFAULTS``
+    (issue athenaeum#187).
+    """
+    if not isinstance(config, dict):
+        return False
+    storage_cfg = config.get("storage")
+    if not isinstance(storage_cfg, dict):
+        return False
+    git_cfg = storage_cfg.get("git")
+    if not isinstance(git_cfg, dict) or "hooks_and_signing" not in git_cfg:
+        return False
+    raw = git_cfg.get("hooks_and_signing")
+    if not isinstance(raw, bool):
+        raise StorageConfigError(
+            f"storage.git.hooks_and_signing must be true or false, got {raw!r}"
+        )
+    return raw
 
 
 def resolve_storage_mapping(config: dict[str, Any] | None) -> dict[str, str]:
@@ -9147,9 +9179,6 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
             raise StorageConfigError(
                 f"erasure.key_source.path must be absolute (after ~ expansion), got {path_raw!r}"
             )
-        # Collapsed once, here, the way the local face collapses an override path before it
-        # opens the file, so the co-location check and the writer see the same path.
-        path = Path(os.path.normpath(path))
     return ErasureKeySourceSpec(source_type, path)
 
 

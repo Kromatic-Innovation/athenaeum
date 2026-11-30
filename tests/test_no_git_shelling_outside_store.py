@@ -231,11 +231,11 @@ def test_a_baseline_module_with_fewer_sites_passes(monkeypatch: pytest.MonkeyPat
 
     def fewer(path: Path) -> list[int]:
         lines = real(path)
-        return lines[:-1] if path.stem == "init" else lines
+        return lines[:-1] if path.stem == "pending_merges" else lines
 
     monkeypatch.setattr(sys.modules[__name__], "_git_argv_lines", fewer)
     found = _git_argv_counts()
-    assert found["init"] == KNOWN_GIT_ARGV_MODULES["init"] - 1
+    assert found["pending_merges"] == KNOWN_GIT_ARGV_MODULES["pending_merges"] - 1
     assert _baseline_violations(found, KNOWN_GIT_ARGV_MODULES) == []
 
 

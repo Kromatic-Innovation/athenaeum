@@ -24,6 +24,7 @@ Layering: the storage seam (tier 3). It must not import an access module.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import importlib
 import logging
 import os
@@ -46,6 +47,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
+from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
@@ -73,7 +75,7 @@ from athenaeum.storage.backends.files import (
     FilesBackend,
     NamespaceLayout,
 )
-from athenaeum.storage.backends.git import _RAW_HOLDS, GitBackend, set_raw_hold
+from athenaeum.storage.backends.git import GitBackend, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
@@ -208,13 +210,15 @@ def _build_location(
     history: str,
     create: bool,
     seed_message: str | None = None,
+    created_dirs: list[_Created] | None = None,
+    hooks_and_signing: bool | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
         return _Location(name, adapter, MemoryBackend(), None, None, declared)
     if create:
-        root.mkdir(parents=True, exist_ok=True)
+        root = _make_root(root, name, created_dirs if created_dirs is not None else [])
     built: Backend
     if kind == "git":
         built = cast(
@@ -226,6 +230,7 @@ def _build_location(
                 initialize=create,
                 seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
                 sensitive=adapter.sensitive,
+                hooks_and_signing=hooks_and_signing,
             ),
         )
     else:
@@ -233,8 +238,115 @@ def _build_location(
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
+_Created = tuple[Path, str]  # a directory this open made, and the location it belongs to
+
+
+def _make_root(root: Path, location: str, created: list[_Created]) -> Path:
+    """Create *root* and its missing ancestors one level at a time, shallowest first.
+
+    Each level is made with ``mkdir`` (no ``exist_ok``) and recorded in *created*
+    right after its own ``mkdir`` succeeds, so a failure part-way still leaves every
+    level made so far on the list, and a level a peer made in the meantime
+    (``FileExistsError``) is never taken for ours. Paths are recorded as
+    ``normpath(absolute())``, never resolved: a relative root survives a later
+    ``chdir`` and ``a/../b`` names ``b``'s real parent chain. Returns that path, which
+    the location is then built on.
+    """
+    chain: list[Path] = []
+    root = Path(os.path.normpath(root.absolute()))
+    probe = root
+    while not probe.exists():
+        chain.append(probe)
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+    for level in reversed(chain):
+        try:
+            os.mkdir(level)
+        except FileExistsError:
+            continue
+        created.append((level, location))
+    if not os.path.isdir(root):
+        raise FileExistsError(errno.EEXIST, "not a directory", os.fspath(root))
+    return root
+
+
+def _deepest_first(dirs: Sequence[_Created]) -> list[_Created]:
+    return sorted(dict.fromkeys(dirs), key=lambda d: len(d[0].parts), reverse=True)
+
+
+def _preflight_created_dirs(dirs: Sequence[Path]) -> None:
+    """Refuse, before anything is removed, when a recorded directory holds anything else.
+
+    A recorded directory may hold only other recorded directories (they go first).
+    A repository this open created and that still exists is named as such.
+    """
+    recorded = set(dirs)
+    for path in dirs:
+        try:
+            entries = os.listdir(path)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ConflictError(f"{path} is not a directory now; nothing is removed") from exc
+        extra = [e for e in entries if path / e not in recorded]
+        if ".git" in extra:
+            raise ConflictError(
+                f"{path} still holds the repository this open created; discard it first "
+                "(history(...).discard_created_repository()). Nothing is removed"
+            )
+        if extra:
+            raise ConflictError(f"{path} is not empty; nothing is removed")
+
+
+def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> None:
+    """Remove *dirs* (deepest first) each only if empty; never recursive.
+
+    Refused before anything is removed, with :class:`ConflictError`, when one is a
+    symlink (a path swapped in since: removing under it would follow it) and, with
+    *preflight*, when one holds anything that is not itself being removed. Otherwise
+    stops at the first non-empty directory with :class:`ConflictError` naming it. A
+    directory already gone is fine; one that is a file now is a ``ConflictError``.
+    """
+    for path in dirs:
+        if os.path.islink(path):
+            raise ConflictError(f"{path} is a symlink now; the created directories are not removed")
+    if preflight:
+        _preflight_created_dirs(dirs)
+    recorded = set(dirs)
+    for path in dirs:
+        # Walk from the nearest ancestor this open did not make, with no-follow
+        # descriptors: a created directory swapped for a symlink after the check
+        # above can never redirect the removal (athenaeum#3505).
+        anchor = path.parent
+        while anchor in recorded and anchor.parent != anchor:
+            anchor = anchor.parent
+        try:
+            anchor_fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ConflictError(f"{anchor} is not a directory now; {path} is not removed") from exc
+        try:
+            _paths.remove_empty_dirs_under(
+                anchor_fd, path.relative_to(anchor).parts, last_only=True
+            )
+        except _paths.PathRefused as exc:
+            raise ConflictError(
+                f"{path} is behind a symlink now; the created directories are not removed"
+            ) from exc
+        except OSError as exc:
+            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                raise ConflictError(f"{path} is not empty; it is not removed") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ConflictError(f"{path} is not a directory now; it is not removed") from exc
+            raise
+        finally:
+            os.close(anchor_fd)
+
+
 #: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.
-_MODE_NAMESPACES = frozenset({"pages", "raw", "config"})
+_MODE_NAMESPACES = frozenset({"pages", "raw", "config", "state"})
 
 
 def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
@@ -254,13 +366,25 @@ def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
     return modes
 
 
+#: For a namespace named here the mode applies ONLY to these files; every other file of
+#: the namespace keeps its own mode (``0600``). ``state`` holds personal data in its
+#: other files (``registry.json``, the ``_*.json`` ledgers), and init writes only its index.
+_MODE_FILE_ALLOWLIST: Mapping[str, tuple[str, ...]] = {"state": ("_index.md",)}
+
+
 def _with_modes(
     layout: Mapping[str, NamespaceLayout], modes: Mapping[str, int]
 ) -> Mapping[str, NamespaceLayout]:
-    return {
-        ns: dataclasses.replace(spec, mode=modes[ns]) if ns in modes else spec
-        for ns, spec in layout.items()
-    }
+    out: dict[str, NamespaceLayout] = {}
+    for ns, spec in layout.items():
+        if ns not in modes:
+            out[ns] = spec
+        elif ns in _MODE_FILE_ALLOWLIST:
+            pairs = tuple((name, modes[ns]) for name in _MODE_FILE_ALLOWLIST[ns])
+            out[ns] = dataclasses.replace(spec, name_modes=pairs)
+        else:
+            out[ns] = dataclasses.replace(spec, mode=modes[ns])
+    return out
 
 
 def open_store(
@@ -307,10 +431,15 @@ def open_store(
     namespace's own mode (``0600``). A sensitive location stays ``0600`` whatever is
     asked. All three default to today's behaviour.
     """
-    from athenaeum.config import resolve_storage_history
+    from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
     history = resolve_storage_history(config)
+    # athenaeum#3507: the git hooks-and-signing setting of this config, carried by each git
+    # backend. No config means no setting: nothing is recorded, nothing else is changed.
+    hooks_and_signing = (
+        None if config is None else resolve_storage_git_hooks_and_signing(config)
+    )
     modes = _checked_modes(namespace_modes)
     if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
         raise ValueError(
@@ -318,6 +447,7 @@ def open_store(
             "unscreened raw files; open without it and call history(...).seed(message)"
         )
     locations: dict[str, _Location] = {}
+    created_dirs: list[_Created] = []
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -333,6 +463,8 @@ def open_store(
                 history,
                 create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
                 seed_message,
+                created_dirs,
+                hooks_and_signing,
             )
         for location in locations.values():
             if location.root is not None:
@@ -353,10 +485,11 @@ def open_store(
             classifier=classifier,
             caller_audience=caller_audience,
         )
-        if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
+        if store._screening.active and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
+        store._created_root_dirs = tuple(_deepest_first(created_dirs))
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -364,6 +497,12 @@ def open_store(
             made = getattr(built.backend, "init_result", None)
             if made is not None and made.created and built.root is not None:
                 shutil.rmtree(Path(built.root) / ".git", ignore_errors=True)
+        try:
+            _remove_created_dirs(
+                [d for d, _ in _deepest_first(created_dirs)], preflight=False
+            )
+        except (ConflictError, OSError):
+            pass  # best effort: the original failure is the one to report
         raise
     return store
 
@@ -657,6 +796,7 @@ class StorageFacade:
         self.quarantine = Space(self, "quarantine")
         self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
+        self._created_root_dirs: tuple[_Created, ...] = ()
         self._tokens = sorted(
             ((loc.root, loc.name) for loc in self._locations.values() if loc.root is not None),
             key=lambda item: len(item[0]),
@@ -1257,20 +1397,33 @@ class StorageFacade:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
-    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key] | None:
-        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded."""
+    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key | str] | None:
+        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded.
+
+        A *ref* named ``""`` or ``"."`` addresses its namespace's own directory (``raw/``,
+        ``wiki/``): the target is then the namespace name. Only the directory operations
+        accept it; every other operation still refuses an empty name.
+        """
         caller = self._caller()
-        targets = self._resolve(ref, None)
-        if isinstance(targets, Discard):
-            return None
-        if len(targets) != 1:
-            raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
-        location, key = targets[0]
+        own = ref.name in ("", ".")
+        if own:
+            # A namespace's own directory is not a routed object: no page type, and the
+            # location is the one pinned or the default. (``resolve`` would build a Key.)
+            if ref.page_type is not None:
+                raise ValueError("a namespace's own directory takes no page type")
+            location, key = ref.location or DEFAULT_ADAPTER_NAME, None
+        else:
+            targets = self._resolve(ref, None)
+            if isinstance(targets, Discard):
+                return None
+            if len(targets) != 1:
+                raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
+            location, key = targets[0]
         self._gate(caller, op, [location])
         backend = self._locations[location].backend
         if not getattr(backend.capabilities, "directories", False):
             raise CapabilityError(f"location {location!r} declares no directories")
-        return backend, key
+        return backend, ref.namespace if own else cast(Key, key)
 
     def ensure_dir(self, ref: Ref) -> bool:
         """Make the empty directory *ref* names; ``True`` when this call created it.
@@ -1490,6 +1643,40 @@ class StorageFacade:
         self._invalidators.append(fn)
 
     # -- leases, transactions and the sweep ---------------------------------------------
+
+    def created_root_dirs(self) -> tuple[Path, ...]:
+        """The directories ``open_store(create=True)`` made, deepest first.
+
+        The knowledge root and each ancestor that did not exist, then any surface
+        root made inside it. Empty when everything already existed, or after
+        :meth:`discard_created_root`.
+        """
+        return tuple(path for path, _ in self._created_root_dirs)
+
+    def discard_created_root(self) -> None:
+        """Remove exactly the directories :meth:`created_root_dirs` lists, each only if empty.
+
+        The rollback of an init, run after ``history(...).discard_created_repository()``
+        (a repository inside the root makes it non-empty). Deepest first; never
+        recursive. A directory with anything in it stops the removal with
+        :class:`~athenaeum.storage.backend.ConflictError` naming it, the rest stay.
+        A directory already gone is fine; one that is now a symlink is refused before
+        any removal. A directory this open did not create is never touched.
+        Refused up front, nothing removed, while a recorded directory holds anything
+        else, such as the repository this open created. Authorized as a ``delete`` on
+        the knowledge root's location and on every location whose directories are
+        removed.
+        """
+        recorded = self._created_root_dirs
+        self._gate(
+            self._caller(),
+            "delete",
+            sorted({DEFAULT_ADAPTER_NAME, *(loc for _, loc in recorded)}),
+        )
+        try:
+            _remove_created_dirs([d for d, _ in recorded])
+        finally:
+            self._created_root_dirs = tuple(c for c in recorded if os.path.lexists(c[0]))
 
     def init_result(self, location: str) -> Any:
         """What opening *location* with ``create`` did: an ``InitResult``, else ``None``.

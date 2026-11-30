@@ -542,27 +542,34 @@ def test_a_case_alias_of_the_store_is_refused_for_the_cache_default(
         erasure.key_source_from_config(None, knowledge_root=root)
 
 
-def test_a_store_that_does_not_exist_yet_is_matched_case_insensitively(tmp_path: Path) -> None:
-    root = tmp_path / "knowledge"
-    assert local.is_inside(tmp_path / "KNOWLEDGE" / "k", root)
-    assert local.is_inside(root / "keys" / "k", root)
-    assert not local.is_inside(tmp_path / "other" / "k", root)
-    assert not local.is_inside(tmp_path / "knowledgeable" / "k", root)
+def test_a_case_alias_of_a_store_not_yet_created_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"  # not created: a first run, before the store exists
+    alias = tmp_path / "KNOWLEDGE" / "keys" / "k"
+    plain = root / "keys" / "k"
+    for path in (plain, alias):
+        with pytest.raises(StorageConfigError, match="store location"):
+            _source({"erasure": {"key_source": {"path": str(path)}}}, root)
+    other = tmp_path / "elsewhere" / "k"
+    assert _source({"erasure": {"key_source": {"path": str(other)}}}, root).purge() is False
 
 
-def test_a_symlink_followed_by_dotdot_is_checked_as_the_writer_opens_it(tmp_path: Path) -> None:
+def test_a_symlink_followed_by_dotdot_is_judged_as_the_kernel_opens_it(tmp_path: Path) -> None:
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
     (tmp_path / "elsewhere" / "deep").mkdir(parents=True)
     (tmp_path / "a").symlink_to(tmp_path / "elsewhere" / "deep")
-    path = tmp_path / "a" / ".." / "knowledge" / "k"
-    # The writer collapses ``..`` textually first, so this opens <tmp>/knowledge/k: in the store.
-    with pytest.raises(StorageConfigError, match="store location"):
-        _source({"erasure": {"key_source": {"path": str(path)}}}, root)
-    # And the path the resolver hands the writer is the collapsed one, not the raw string.
-    spec = resolve_erasure_key_source({"erasure": {"key_source": {"path": str(path)}}})
-    assert spec.path == tmp_path / "knowledge" / "k"
+    # ``a/..`` is ``elsewhere`` for the kernel, so this reaches <tmp>/elsewhere/free, not the
+    # store; the writer does not collapse ``a/..`` textually into <tmp> either.
     outside = tmp_path / "a" / ".." / "free" / "k"
     source = _source({"erasure": {"key_source": {"path": str(outside)}}}, root)
     assert isinstance(source, erasure.LocalFileKeySource)
-    assert source.path == tmp_path / "free" / "k"
+    try:
+        source.load_or_create()
+    except erasure.ErasureKeyError:
+        pass  # refusing the ambiguous path is as good
+    assert not (root / "free").exists() and not (tmp_path / "free").exists()
+    # Reaching the store through a symlink is refused.
+    (tmp_path / "elsewhere" / "knowledge_link").symlink_to(root)
+    via = tmp_path / "elsewhere" / "knowledge_link" / "k"
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source({"erasure": {"key_source": {"path": str(via)}}}, root)

@@ -123,7 +123,7 @@ from athenaeum.config import (
 )
 from athenaeum.models import slugify
 from athenaeum.provenance import SourceRef, parse_source
-from athenaeum.storage import local
+from athenaeum.storage import local, paths
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, available_adapters
 from athenaeum.store import append_line_durable, commit_paths
 
@@ -275,9 +275,10 @@ def _refuse_key_beside_the_ledger(
 
     A key kept beside the fingerprints it protects reaches that store's history, and purging
     it would no longer shred. Decides by file identity
-    (:func:`athenaeum.storage.local.is_inside`: case aliases, symlinks and ``..`` cannot slip
-    past) against every store location root of *config* under *knowledge_root*, for the
-    cache default as well as a named ``path``. Does not rely on the local face's refusal, which
+    (:func:`athenaeum.storage.paths.is_within_path`: case aliases, symlinks and ``..`` cannot
+    slip past, and a path the kernel cannot resolve counts as inside) against every store
+    location root of *config* under *knowledge_root*, for the cache default as well as a
+    named ``path``. Does not rely on the local face's refusal, which
     acts only once a store has been opened.
     """
     if resolve_redaction_ledger_location(config) != "store":
@@ -288,7 +289,12 @@ def _refuse_key_beside_the_ledger(
         if name != DEFAULT_ADAPTER_NAME:
             roots.append(adapter.resolve_root(knowledge_root))
     for root in roots:
-        if local.is_inside(key_path, root):
+        try:
+            inside = paths.is_within_path(key_path, root)
+        except paths.PathRefused:
+            # A path the kernel cannot resolve is not provably outside the store.
+            inside = True
+        if inside:
             raise StorageConfigError(
                 f"the erasure key at {key_path} lies inside the store location {root}, "
                 "where the redaction ledger is written (erasure.redaction_ledger: store): "

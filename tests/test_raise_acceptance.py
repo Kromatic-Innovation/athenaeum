@@ -605,9 +605,14 @@ def test_has_link() -> None:
     assert not has_link("plain text") and not has_link("[x](https://example.net)")
 
 
-def test_a_failed_commit_leaves_no_copy_and_nothing_staged(env: Env) -> None:
+def test_a_failed_commit_leaves_no_copy_and_nothing_staged(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Review on PR athenaeum#2984: when git refuses the commit, the copy is
-    # removed AND unstaged, so no later whole-index commit picks it up.
+    # removed AND unstaged, so no later whole-index commit picks it up. The
+    # refusal is a hook, which athenaeum's own commits skip unless the operator
+    # opts in (athenaeum#3507).
+    monkeypatch.setenv("ATHENAEUM_GIT_HOOKS_AND_SIGNING", "1")
     out = env.submit(env.msg())
     hooks = env.root.parent / "refusing-hooks"
     hooks.mkdir()
