@@ -813,3 +813,44 @@ def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> No
     promptwitness_tests = [t for t in rows if Path(t).name.startswith("test_promptwitness_")]
     assert promptwitness_tests
     assert {rows[t] for t in promptwitness_tests} == {owners.SHARED_LANE}
+
+
+# --------------------------------------------------------------------------
+# The storage API's own names are not lint hits (athenaeum#3518)
+# --------------------------------------------------------------------------
+
+#: Public methods that already shared a name with the lint's R2 list before athenaeum#3518.
+_GRANDFATHERED_R2_NAMES = frozenset({("Log", "read_text")})
+
+
+def test_storage_api_names_are_not_lint_hits() -> None:
+    """A lane calls these on a variable (``led.read_all()``), where the lint sees only the
+    method name. A public method of a ``local`` class named like a Path method would be a hit
+    in every lane that used it, so none may be (``glob`` became ``find``, ``read_text`` on a
+    ledger became ``read_all``)."""
+    import inspect
+
+    from athenaeum.storage import local
+
+    offenders: list[str] = []
+    checked = 0
+    for name in local.__all__:
+        obj = getattr(local, name)
+        if not inspect.isclass(obj):
+            continue
+        for attr, member in vars(obj).items():
+            if attr.startswith("_") or not inspect.isfunction(member):
+                continue
+            checked += 1
+            hits = scan_source(f"x.{attr}()\nx.{attr}(1)\nlocal_value.{attr}(a=1)")
+            if hits and (name, attr) not in _GRANDFATHERED_R2_NAMES:
+                offenders.append(f"{name}.{attr}: {[str(h) for h in hits]}")
+    assert checked > 40, "the scan found almost no public methods; it is not looking"
+    assert not offenders, offenders
+
+
+def test_storage_api_name_scan_would_catch_a_path_method_name() -> None:
+    assert [h.rule for h in scan_source("x.glob('*')")] == ["R2"]
+    assert [h.rule for h in scan_source("local.ledger('a').read_text()")] == ["R2"]
+    assert scan_source("local.ledger('a').read_all()") == []
+    assert scan_source("host.find('*/x')") == []
