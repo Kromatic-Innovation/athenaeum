@@ -38,7 +38,5 @@ def discover_auto_pages(wiki_root: Path) -> list[Path]:
     """Return sorted ``wiki/auto-*.md`` files (shallow; skips subdirs)."""
     if not local.probe(wiki_root).is_dir:
         return []
-    found = dir_view(wiki_root).files.list(
-        "", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md"
-    )
+    found = dir_view(wiki_root).files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
     return sorted(wiki_root / meta.key.name for meta in found)
