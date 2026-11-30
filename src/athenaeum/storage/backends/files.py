@@ -858,8 +858,42 @@ class FilesBackend:
                 path = os.path.join(self._mount_dir(mount), *relative.split("/"))
                 if not self._inside(path):
                     raise BackendKeyError(f"{key} resolves outside the location")
+                self._refuse_a_file_path(key, mount, relative, path)
                 return path
         raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    #: File names the engine reserves under ``wiki/`` and at the root: never a directory.
+    _RESERVED_FILES = _STATE_FILES | _QUEUE_FILES | _CONFIG_FILES | _ROOT_STATE_FILES | (
+        _ROOT_CONFIG_FILES
+    )
+
+    def _refuse_a_file_path(self, key: Key, mount: Mount, relative: str, path: str) -> None:
+        """Refuse a directory at a path some namespace classifies as a file.
+
+        The probes only ask the extension rule, which does not know a reserved FILE name
+        (``_index.md``) from a directory, so a directory could be made where init later
+        writes that file. Refused when the name is a reserved file name under ``wiki/`` or
+        the root, or when any other namespace's mount accepts the name as a file at this
+        very path.
+        """
+        if mount.directory in ("wiki", "") and relative in self._RESERVED_FILES:
+            raise BackendKeyError(f"{key} is a reserved file name, not a directory")
+        for namespace, layout in self._layout.items():
+            if namespace == key.namespace:
+                continue
+            for other in layout.all_mounts:
+                if other.directory in self._redirects or not key.name.startswith(other.strip):
+                    continue
+                if not other.accepts(key.name):
+                    continue
+                other_path = os.path.join(
+                    self._mount_dir(other), *key.name[len(other.strip) :].split("/")
+                )
+                if other_path == path:
+                    raise BackendKeyError(
+                        f"{key} would be a directory where namespace {namespace!r} "
+                        "keeps a file"
+                    )
 
     def _dir_path(self, target: Key | str, *, removing: bool) -> str:
         """The directory *target* names: a key, or a namespace (``str``) for its own directory.

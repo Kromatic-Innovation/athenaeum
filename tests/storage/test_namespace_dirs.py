@@ -347,3 +347,53 @@ def test_an_own_directory_ref_takes_no_page_type_and_honours_a_pinned_location(
     with pytest.raises(BackendKeyError):
         store.remove_empty_dir(Ref("pages", "", None, "excluded"))
     assert (root / "excluded").is_dir()
+
+
+# -- a reserved file name is never a directory -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("queue", "_index.md"),
+        ("ledgers", "_index.md"),
+        ("queue", "_retired_names.yaml"),
+        ("ledgers", "_pending_questions.md"),
+        ("state", "_pending_questions.md"),
+        ("state", "_index.md"),
+    ],
+)
+def test_a_reserved_file_name_is_never_made_a_directory(
+    backend: Any, namespace: str, name: str
+) -> None:
+    before = _entries(backend)
+    with pytest.raises(BackendKeyError):
+        backend.ensure_dir(Key(namespace, name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key(namespace, name))
+    assert _entries(backend) == before
+
+
+def test_a_reserved_file_can_still_be_written_after_a_refused_directory(
+    tmp_path: Path, as_cli: None
+) -> None:
+    root = tmp_path / "kb"
+    store = open_store(None, root, create=True, create_surfaces=False)
+    with pytest.raises(BackendKeyError):
+        store.ensure_dir(Ref("queue", "_index.md", None, "wiki-markdown-embedded"))
+    assert place_file(root / "wiki" / "_index.md", b"x") == "written"
+    assert (root / "wiki" / "_index.md").is_file()
+
+
+def test_the_directories_init_needs_are_still_addressable(backend: Any) -> None:
+    for key in (
+        Key("raw", "sessions"),
+        Key("raw", "auto-memory"),
+        Key("raw", "claude-session"),
+        Key("raw", "remote-session"),
+        Key("config", "wiki/_schema"),
+        Key("config", "templates"),
+        Key("config", "rules"),
+    ):
+        assert backend.ensure_dir(key) is True, key
+    assert backend.ensure_dir("raw") is False and backend.ensure_dir("pages") is False
