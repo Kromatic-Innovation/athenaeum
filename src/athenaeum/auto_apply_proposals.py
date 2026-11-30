@@ -103,6 +103,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
@@ -117,7 +118,7 @@ from athenaeum.config import (
 )
 from athenaeum.pii_attribution import threshold_for_class
 from athenaeum.resolutions import resolve_auto_apply_threshold_for
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
 
@@ -173,7 +174,7 @@ def proposal_item_id(action: str, current_threshold: float, proposed_threshold: 
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def read_auto_apply_proposals_ledger(
@@ -189,12 +190,13 @@ def read_auto_apply_proposals_ledger(
         if ledger_path is not None
         else default_auto_apply_proposals_ledger_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(target)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()

@@ -14,10 +14,8 @@ the local machine, no network, no model call, no token spent.
 from __future__ import annotations
 
 import json
-import shutil
 import stat
 import sys
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -25,28 +23,24 @@ import pytest
 
 from athenaeum.cli_tool_bridge import ToolBridgeHost
 from athenaeum.provider import ClaudeCliClient
+from athenaeum.storage import local
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cli_tool_bridge" / "fake_claude.py"
 
 
 @pytest.fixture
-def short_socket_dir() -> Iterator[Path]:
-    """A SHORT-path scratch directory for an AF_UNIX socket under test.
+def short_socket_area() -> Iterator[local.TempArea]:
+    """A SHORT-path scratch area for an AF_UNIX socket under test.
 
     ``tmp_path``'s base directory depends on ``TMPDIR``, and macOS's default
     (``/var/folders/.../T/...``) plus pytest's own nesting routinely pushes a
     socket path there past the 104-byte ``sun_path`` limit: ``OSError: AF_UNIX
-    path too long`` (athenaeum#2255 cause 3). ``/tmp`` itself stays short
-    regardless of ``TMPDIR``, so the socket lives there via
-    ``tempfile.mkdtemp``, with its own explicit cleanup -- this is a literal
-    ``/tmp``, not a ``/home``/``/Users`` stand-in the public-safe-lint gate
-    would reject.
+    path too long`` (athenaeum#2255 cause 3). ``local.temp(max_path_bytes=...)``
+    falls back to ``/tmp`` when the default directory would be too long, and
+    removes the area on exit.
     """
-    d = Path(tempfile.mkdtemp(dir="/tmp"))
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+    with local.temp(prefix="ath-tb-", max_path_bytes=100) as area:
+        yield area
 
 
 @pytest.fixture
@@ -165,7 +159,7 @@ def _drive_bridge_child(
     calls the tool by the name ``tools/list`` actually SERVES, which is what a
     real ``claude -p`` does.
 
-    *socket_dir* must be the SAME short directory (see the ``short_socket_dir``
+    *socket_dir* must be the SAME short directory (see the ``short_socket_area``
     fixture) the ``ToolBridgeHost`` under test was constructed with -- the
     client and the host must agree on the socket path.
     """
@@ -230,7 +224,7 @@ _RECALL_SPEC = [
 
 
 def test_schema_violating_arguments_are_rejected_without_reaching_the_executor(
-    short_socket_dir: Path,
+    short_socket_area: local.TempArea,
 ) -> None:
     """athenaeum#1954: the bridge validates ``tools/call`` arguments against
     the schema it served, and a violation never reaches the Host.
@@ -251,9 +245,9 @@ def test_schema_violating_arguments_are_rejected_without_reaching_the_executor(
         calls.append((name, tool_input))
         return "executor should not have been reached"
 
-    with ToolBridgeHost(str(short_socket_dir / "bridge.sock"), _recording_executor):
+    with ToolBridgeHost(short_socket_area.listen_unix("bridge.sock"), _recording_executor):
         is_error, texts = _drive_bridge_child(
-            short_socket_dir, _RECALL_SPEC, "recall", {"unexpected": 1}
+            short_socket_area.path, _RECALL_SPEC, "recall", {"unexpected": 1}
         )
 
     # Same message shape AND same is_error the pre-2.0 SDK produced, so a
@@ -265,7 +259,7 @@ def test_schema_violating_arguments_are_rejected_without_reaching_the_executor(
 
 
 def test_conforming_arguments_reach_the_executor_under_the_spec_name(
-    short_socket_dir: Path,
+    short_socket_area: local.TempArea,
 ) -> None:
     """Positive control for the validation above: it must reject only what the
     schema actually rejects. Also pins the served-name -> spec-name mapping,
@@ -277,9 +271,9 @@ def test_conforming_arguments_reach_the_executor_under_the_spec_name(
         calls.append((name, tool_input))
         return f"recalled: {tool_input['query']}"
 
-    with ToolBridgeHost(str(short_socket_dir / "bridge.sock"), _recording_executor):
+    with ToolBridgeHost(short_socket_area.listen_unix("bridge.sock"), _recording_executor):
         is_error, texts = _drive_bridge_child(
-            short_socket_dir, _RECALL_SPEC, "recall", {"query": "pto policy"}
+            short_socket_area.path, _RECALL_SPEC, "recall", {"query": "pto policy"}
         )
 
     assert is_error is False

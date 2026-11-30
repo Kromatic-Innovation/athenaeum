@@ -35,6 +35,8 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
+from athenaeum.storage import local
+
 #: Exit codes, mirroring ``scripts/deploy-guard.sh --check``'s convention so the
 #: guard can branch on them directly: 0 in-sync, 10 drift, 20 undetermined.
 EXIT_IN_SYNC = 0
@@ -87,7 +89,7 @@ def pyproject_version(tree: Path) -> str:
     """
     path = tree / "pyproject.toml"
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = local.export(path).read().decode("utf-8")
     except OSError as exc:
         raise VersionDriftError(f"cannot read {path}: {exc}") from exc
     try:
@@ -158,7 +160,12 @@ def check_live_config(knowledge_root: Path) -> ConfigCheckResult:
 
     path = knowledge_root / "athenaeum.yaml"
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = local.read_config(knowledge_root)
+        if text is None:
+            raise FileNotFoundError(f"No such file or directory: {str(path)!r}")
+        raw = yaml.safe_load(text)
+    except local.LocalRefusal as exc:
+        raise VersionDriftError(f"cannot read config {path}: refused: {exc}") from exc
     except (OSError, yaml.YAMLError) as exc:
         raise VersionDriftError(f"cannot read config {path}: {exc}") from exc
     if not isinstance(raw, dict):

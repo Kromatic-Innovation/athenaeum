@@ -31,7 +31,7 @@ from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_kno
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
