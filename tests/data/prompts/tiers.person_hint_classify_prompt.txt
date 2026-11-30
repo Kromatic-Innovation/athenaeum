@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.tiers.PERSON_HINT_CLASSIFY_PROMPT`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.tiers.PERSON_HINT_CLASSIFY_PROMPT`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 The list below names people this file MIGHT be about — each was matched by a
 literal name/alias search, not by meaning, so the match can be an incidental

@@ -30,7 +30,7 @@ from athenaeum.prompt_registry import (
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _GOLDEN_DIR = _REPO_ROOT / "tests" / "data" / "prompts"
 _DOCS = _REPO_ROOT / "docs" / "design" / "prompts.md"
-_REGEN = "python -m athenaeum.prompt_registry --write"
+_REGEN = "python scripts/regen_prompt_goldens.py"
 
 
 @pytest.mark.parametrize("name", sorted(PROMPTS))
@@ -69,3 +69,14 @@ def test_docs_prompts_md_is_byte_current() -> None:
     assert _DOCS.read_text(encoding="utf-8") == render_docs(), (
         f"docs/design/prompts.md is stale — regenerate in the same commit: {_REGEN}"
     )
+
+
+def test_registry_main_has_no_write_flag_and_the_script_owns_the_writer() -> None:
+    """athenaeum#3520: the writer lives in ``scripts/``, so ``prompt_registry`` writes no file."""
+    import athenaeum.prompt_registry as registry
+
+    assert not hasattr(registry, "write_goldens_and_docs")
+    assert not hasattr(registry, "_repo_root")
+    with pytest.raises(SystemExit):
+        registry.main(["--write"])
+    assert (_REPO_ROOT / "scripts" / "regen_prompt_goldens.py").is_file()
