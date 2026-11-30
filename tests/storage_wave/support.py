@@ -78,6 +78,21 @@ def assert_lane_clean(lane: str) -> None:
     )
 
 
+_LEGACY_LANE = "legacy-removal"
+
+
+def _module_lanes() -> dict[str, str]:
+    return _load_script("storage_wave_owners").read_module_lanes()
+
+
+def _module_name(rel: Path) -> str:
+    """The ``module_lanes.csv`` name of a path under ``src/athenaeum`` (dotted below the top)."""
+    parts = rel.with_suffix("").parts
+    if parts[-1] == "__init__" and len(parts) > 1:
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
 # -- the no-disk, no-subprocess guard ----------------------------------------
 
 
@@ -87,6 +102,11 @@ class Guard:
     A call counts only when its nearest ``athenaeum`` frame is outside
     ``src/athenaeum/storage/``, so the storage package and test code are never
     blamed. Import what you need before entering the guard.
+
+    With *lane*, a call is recorded only when the culprit frame's module belongs to
+    that lane in ``module_lanes.csv`` (athenaeum#3520): a lane answers for its own
+    modules and for nothing else. A module no lane owns is never blamed under a lane
+    filter. Without *lane* every module is blamed (the whole-pipeline form).
     """
 
     _OS_CALLS = (
@@ -104,20 +124,38 @@ class Guard:
         "open",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, lane: str | None = None) -> None:
+        self.lane = lane
+        self._lane_modules = frozenset(lane_modules(lane)) if lane is not None else None
         self.disk: list[str] = []
         self.processes: list[str] = []
         self.git: list[str] = []
         self._tls = threading.local()
 
     def _culprit(self) -> str | None:
+        """The ``athenaeum`` frame to blame for the call being made, or ``None``.
+
+        Unfiltered: the nearest ``athenaeum`` frame outside ``storage/``. With a lane,
+        a frame of a module no lane owns, or of ``legacy-removal`` (``atomic_io``,
+        ``store`` and the rest, which only ``athenaeum#3225`` removes), is looked
+        through: the walk goes on and blames the next frame that belongs to the lane,
+        so ``lane -> atomic_io -> open`` is the lane's. A frame of another lane's
+        module ends the walk: that lane answers for it.
+        """
         frame = sys._getframe(2)
         while frame is not None:
             name = frame.f_code.co_filename
             if name.startswith(str(SRC) + os.sep):
                 if name.startswith(str(STORAGE_DIR) + os.sep):
                     return None
-                return f"{Path(name).relative_to(SRC)}:{frame.f_lineno}"
+                rel = Path(name).relative_to(SRC)
+                if self._lane_modules is None:
+                    return f"{rel}:{frame.f_lineno}"
+                module = _module_name(rel)
+                if module in self._lane_modules:
+                    return f"{rel}:{frame.f_lineno}"
+                if _module_lanes().get(module, _LEGACY_LANE) != _LEGACY_LANE:
+                    return None
             frame = frame.f_back  # type: ignore[assignment]
         return None
 
@@ -188,9 +226,8 @@ def run_entry(fn: Callable[[], Any]) -> str | None:
 def memory_config() -> dict[str, Any]:
     """The configuration that selects the memory backend for the main store.
 
-    The facade builds a memory location only for a named surface adapter today;
-    the main store has no such switch. The lane that adds one (athenaeum#3243
-    onwards) edits this one function.
+    The main store honours this value since athenaeum#3517: a phase opens a facade
+    on it, so the knowledge root token never exists on disk.
     """
     return {"storage": {"history": "none", "backend": "memory"}}
 
