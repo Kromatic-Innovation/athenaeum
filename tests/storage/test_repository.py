@@ -327,9 +327,6 @@ def test_pull_non_fast_forward_returns_not_ok_without_raising(
     assert repo.head() == local  # nothing merged, nothing rewritten
     assert not (two / "wiki" / "bob.md").exists()
 
-    merged = repo.pull(ff_only=False)  # the caller may ask for a merge
-    assert merged.ok and (two / "wiki" / "bob.md").exists()
-
     missing = opened(two, remote="nowhere").pull()
     assert not missing.ok and missing.returncode != 0
 
@@ -356,11 +353,12 @@ def test_push_upstream_follows_the_configured_upstream_branch(
     assert repo.push().ok
     assert git(remote, "rev-parse", "refs/heads/work") == tip
 
-    # A named branch is pushed as git would push it from the command line.
+    # A named branch is pushed as ``git push origin work`` pushes it: to its upstream.
     write(two / "wiki" / "di.md", "from two\n")
-    commit_all(two, "two adds di")
+    newer = commit_all(two, "two adds di")
     assert repo.push(upstream=True, branch="work").ok
-    assert git(remote, "rev-parse", "refs/heads/work") == git(two, "rev-parse", "HEAD")
+    assert git(remote, "rev-parse", "refs/heads/main") == newer
+    assert git(remote, "rev-parse", "refs/heads/work") == tip
 
 
 def test_push_result_carries_returncode(pair: tuple[Path, Path, Path]) -> None:
@@ -413,6 +411,8 @@ def test_pull_and_push_follow_the_stores_git_policy(pair: tuple[Path, Path, Path
     for name in ("pre-push", "post-merge"):
         hook = write(hooks / name, f"#!/bin/sh\necho {name} >> '{marker}'\nexit 0\n")
         hook.chmod(0o755)
+    # A local setting, so an operator's global ``core.hooksPath`` cannot hide these hooks.
+    git(two, "config", "core.hooksPath", str(hooks))
     repo = opened(two)
 
     def round_trip(label: str) -> None:

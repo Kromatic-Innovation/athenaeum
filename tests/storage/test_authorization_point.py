@@ -376,6 +376,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "register_index",
         "register_cache_invalidator",
         "sync_locations",
+        "has_history",
+        "release_all_leases",
         "legacy",
         "pages",
         "raw",
@@ -402,6 +404,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "recall",
         "history",
         "sync",
+        "repository",
         "lease",
         "transaction",
         "sweep_vault",
@@ -413,6 +416,11 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     calls: list[str] = []
     _spy(store, calls)
     ref = store.pages.ref("s.md", page_type="secret")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path / "knowledge")], check=True)
+    found = store.repository("wiki-markdown-embedded")
+    assert found is not None and store.repository("vault") is None
     store.register_index(type("E", (), {"query": lambda *a, **k: calls.append("q") or []})())
     attempts = [
         lambda: store.read(ref),
@@ -428,6 +436,11 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.pages.read_many(["s.md"], page_type="secret"),
         lambda: store.history("vault").head(),
         lambda: store.sync("vault").fetch(),
+        lambda: found.head(),
+        lambda: found.snapshot("x"),
+        lambda: found.pull(),
+        lambda: found.push(),
+        lambda: store.repository("no-such-location"),
         lambda: store.lease("run"),
         lambda: store.requeue_journal("x"),
         lambda: store.sweep_vault("vault", lambda body: []),

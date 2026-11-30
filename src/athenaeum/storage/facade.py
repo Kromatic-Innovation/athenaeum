@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from athenaeum.request_context import (
     Caller,
@@ -69,13 +69,14 @@ from athenaeum.storage.backend import (
     Meta,
     NotFoundError,
 )
+from athenaeum.storage.backends import git as _git
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
     SURFACE_LAYOUT,
     FilesBackend,
     NamespaceLayout,
 )
-from athenaeum.storage.backends.git import GitBackend, has_raw_hold, set_raw_hold
+from athenaeum.storage.backends.git import GitBackend, Repository, has_raw_hold, set_raw_hold
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
@@ -109,7 +110,11 @@ __all__ = [
     "StorageFacade",
     "acting_as",
     "open_store",
+    "run_lock",
 ]
+
+if TYPE_CHECKING:
+    from athenaeum.runlock import RunLock
 
 _log = logging.getLogger(__name__)
 
@@ -521,6 +526,65 @@ def _owning_facade(text: str) -> StorageFacade | None:
             if text.startswith(prefix) and (best is None or len(prefix) > best[0]):
                 best = (len(prefix), facade)
     return best[1] if best is not None else None
+
+
+def _same_tree(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bool:
+    """Whether one of two directories is the other or inside it, by identity.
+
+    A path that cannot be resolved is not provably elsewhere, so it counts as related:
+    the authorizer is asked rather than skipped.
+    """
+    try:
+        return _paths.is_within_path(one, other) or _paths.is_within_path(other, one)
+    except (_paths.PathRefused, PermissionError):
+        return True
+
+
+def _gate_repository(root: Path, op: str) -> None:
+    """The authorization step of a :class:`Repository` found by path (athenaeum#3519).
+
+    Every live facade with a location root at, inside or above the repository *root*
+    is asked about each such location, with the ambient caller, through the same
+    ``_gate`` every facade call passes (so a sensitive location is audited too). A
+    repository no open facade owns asks nobody.
+    """
+    for facade in list(_OPEN_FACADES):
+        names = [
+            loc.name
+            for loc in facade._locations.values()
+            if loc.root is not None and _same_tree(loc.root, root)
+        ]
+        if names:
+            facade._gate(facade._caller(), op, names)
+
+
+def _take_repository_lease(root: Path) -> tuple[str, str]:
+    from athenaeum.sync_lease import acquire_repo_lease
+
+    return acquire_repo_lease(root)
+
+
+def _release_repository_lease(root: Path) -> None:
+    from athenaeum.sync_lease import release_repo_lease
+
+    release_repo_lease(root)
+
+
+_git.set_repository_services(
+    gate=_gate_repository, leases=(_take_repository_lease, _release_repository_lease)
+)
+
+
+def run_lock(root: str | os.PathLike[str], **options: Any) -> RunLock:
+    """A :class:`~athenaeum.runlock.RunLock` on the knowledge root *root*, not yet acquired.
+
+    The spelled-out constructor for callers that may not import ``athenaeum.runlock``
+    (athenaeum#3519); *options* are ``RunLock``'s own (``wait``, ``force``,
+    ``break_stale_after``, ``warn_stale_after``, ``heartbeat_interval``).
+    """
+    from athenaeum.runlock import RunLock
+
+    return RunLock(Path(root), **options)
 
 
 def place_file(
@@ -1896,6 +1960,28 @@ class StorageFacade:
     def sync(self, location: str) -> _SyncAccess:
         return _SyncAccess(self, location)
 
+    def repository(self, location: str) -> Repository | None:
+        """The repository that contains *location*'s root, or ``None`` (athenaeum#3519).
+
+        Unlike :meth:`history`, this answers for a surface mounted below its
+        repository's top level. Each call on the handle passes the authorizer.
+        """
+        if location not in self._locations:
+            raise AccessDenied("repository", location, "unknown location")
+        root = self._locations[location].root
+        return None if root is None else _git.repository(root)
+
+    def has_history(self, location: str) -> bool:
+        """Whether *location* declares the history capability; ``False`` for an unknown one."""
+        loc = self._locations.get(location)
+        return loc is not None and bool(getattr(loc.backend.capabilities, "history", False))
+
+    def release_all_leases(self) -> None:
+        """Drop every repository sync lease this process holds (the end of a run)."""
+        from athenaeum.sync_lease import release_all_leases
+
+        release_all_leases()
+
     def _capability(self, location: str, attr: str) -> Any:
         if location not in self._locations:
             raise AccessDenied(attr, location, "unknown location")
@@ -2077,7 +2163,7 @@ class _HistoryAccess:
 class _SyncAccess:
     """``sync`` of one location; each method passes the authorizer first."""
 
-    _FETCH = frozenset({"remote", "fetch", "rewritten_since"})
+    _FETCH = frozenset({"remote", "fetch", "pull", "rewritten_since"})
     _PUSH = frozenset({"integrate", "push"})
 
     def __init__(self, facade: StorageFacade, location: str) -> None:

@@ -27,7 +27,9 @@ closes those doors in one place:
   in ``athenaeum.yaml`` (or ``ATHENAEUM_GIT_HOOKS_AND_SIGNING=1``); git then
   applies the operator's own configuration untouched.
 * one **error type**, :class:`GitCommandError` (a :class:`subprocess.CalledProcessError`,
-  so existing ``except`` clauses keep working), that carries the full command.
+  so existing ``except`` clauses keep working), that carries the full command. It is
+  also a :class:`HistoryError`, the name a caller outside the storage package catches
+  (``athenaeum.storage.HistoryError``, athenaeum#3519).
 
 Standard library only (the storage seam, tier 3).
 """
@@ -51,6 +53,7 @@ __all__ = [
     "ENV_HOOKS_AND_SIGNING",
     "GitCommandError",
     "GitTimeoutError",
+    "HistoryError",
     "NETWORK_TIMEOUT",
     "hooks_and_signing_enabled",
     "run_git",
@@ -175,7 +178,23 @@ def _no_hooks_dir() -> str:
         return _empty_hooks_dir
 
 
-class GitCommandError(subprocess.CalledProcessError):
+class HistoryError(Exception):
+    """A history or sync operation failed (athenaeum#3519).
+
+    The base of every git failure the storage package raises: a caller catches this one
+    name instead of a ``subprocess`` type. :attr:`returncode` is git's exit status (``1``
+    when storage itself refused before git ran) and :attr:`stderr` what git reported.
+    """
+
+    def __init__(
+        self, message: str = "", *, returncode: int = 1, stderr: bytes | str | None = ""
+    ) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+class GitCommandError(subprocess.CalledProcessError, HistoryError):
     """A git command exited non-zero.
 
     A :class:`subprocess.CalledProcessError`: ``returncode``, ``stdout`` and
