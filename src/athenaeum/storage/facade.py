@@ -47,6 +47,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
+from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
@@ -310,17 +311,36 @@ def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> Non
             raise ConflictError(f"{path} is a symlink now; the created directories are not removed")
     if preflight:
         _preflight_created_dirs(dirs)
+    recorded = set(dirs)
     for path in dirs:
+        # Walk from the nearest ancestor this open did not make, with no-follow
+        # descriptors: a created directory swapped for a symlink after the check
+        # above can never redirect the removal (athenaeum#3505).
+        anchor = path.parent
+        while anchor in recorded and anchor.parent != anchor:
+            anchor = anchor.parent
         try:
-            os.rmdir(path)
+            anchor_fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY)
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ConflictError(f"{anchor} is not a directory now; {path} is not removed") from exc
+        try:
+            _paths.remove_empty_dirs_under(
+                anchor_fd, path.relative_to(anchor).parts, last_only=True
+            )
+        except _paths.PathRefused as exc:
+            raise ConflictError(
+                f"{path} is behind a symlink now; the created directories are not removed"
+            ) from exc
         except OSError as exc:
             if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 raise ConflictError(f"{path} is not empty; it is not removed") from exc
             if exc.errno == errno.ENOTDIR:
                 raise ConflictError(f"{path} is not a directory now; it is not removed") from exc
             raise
+        finally:
+            os.close(anchor_fd)
 
 
 #: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.

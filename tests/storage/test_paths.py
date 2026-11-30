@@ -410,3 +410,25 @@ def test_the_primitive_leaks_no_descriptors(tmp_path: Path) -> None:
         paths.is_within(tmp_path / "a" / "f", rfd)
         os.close(paths.open_dir_beneath(rfd, "a/b"))
         assert _open_fds() == before
+
+
+def test_last_only_removes_just_the_final_directory(tmp_path: Path) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    with opened(tmp_path) as rfd:
+        assert paths.remove_empty_dirs_under(rfd, ["a", "b"], last_only=True) == ["b"]
+    assert (tmp_path / "a").is_dir() and not (tmp_path / "a" / "b").exists()
+
+
+def test_last_only_reports_what_rmdir_reported(tmp_path: Path) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "f").write_text("x")
+    (tmp_path / "a" / "c").symlink_to(tmp_path / "a" / "b", target_is_directory=True)
+    with opened(tmp_path) as rfd:
+        with pytest.raises(OSError) as full:
+            paths.remove_empty_dirs_under(rfd, ["a", "b"], last_only=True)
+        assert full.value.errno in (66, 39)  # ENOTEMPTY on macOS, Linux
+        with pytest.raises(NotADirectoryError):  # rmdir never follows a final symlink
+            paths.remove_empty_dirs_under(rfd, ["a", "c"], last_only=True)
+        assert paths.remove_empty_dirs_under(rfd, ["gone", "x"], last_only=True) == []
+        assert paths.remove_empty_dirs_under(rfd, ["a", "gone"], last_only=True) == []
+    assert (tmp_path / "a" / "b" / "f").exists()

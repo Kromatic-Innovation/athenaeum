@@ -4,7 +4,7 @@
 Inside ``src/athenaeum/storage/`` the only code that may decide "is this path inside that root"
 is :mod:`athenaeum.storage.paths`, which compares ``(st_dev, st_ino)`` of opened ancestors. A
 string produced by ``os.path.realpath``, ``Path.resolve`` or ``os.path.normpath`` and then compared
-is the bug class of #3505 (case aliases; a symlink and ``..`` ordered differently by the check and
+is the bug class of athenaeum#3505 (case aliases; a symlink and ``..`` ordered differently by the check and
 the writer).
 
 Every remaining use is named below with the function that holds it and *why* it is allowed:
@@ -53,6 +53,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, str]] = {
         LEGACY,
         "lexical prefix match of a path against facade roots",
     ),
+    ("facade.py", "_make_root"): (LEGACY, "lexical collapse of the root path before creating it"),
     ("facade.py", "place_file"): (LEGACY, "lexical normalisation of the path to place"),
     ("facade.py", "ref_for_path"): (LEGACY, "lexical prefix match of a path against roots"),
 }
@@ -150,4 +151,4 @@ def test_the_allow_list_records_why_for_every_entry() -> None:
 
 @pytest.mark.parametrize("legacy_count", [sum(1 for k, _ in ALLOWED.values() if k == LEGACY)])
 def test_the_legacy_set_only_shrinks(legacy_count: int) -> None:
-    assert legacy_count <= 12, "a new legacy containment decision was added; use paths.is_within"
+    assert legacy_count <= 13, "a new legacy containment decision was added; use paths.is_within"

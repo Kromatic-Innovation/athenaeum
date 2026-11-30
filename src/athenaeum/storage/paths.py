@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One path primitive for containment and safe opens (athenaeum#3505, epic #3221).
+"""One path primitive for containment and safe opens (athenaeum#3505, epic athenaeum#3221).
 
 Every "is this path inside that root" decision and every open of a name beneath
 a root in the storage package goes through this module. It replaces three
@@ -353,7 +353,9 @@ def open_dir_beneath(
     return os.dup(top.fd)
 
 
-def remove_empty_dirs_under(root_fd: int, chain: Sequence[str]) -> list[str]:
+def remove_empty_dirs_under(
+    root_fd: int, chain: Sequence[str], *, last_only: bool = False
+) -> list[str]:
     """Remove the nested empty directories *chain* beneath *root_fd*, deepest first.
 
     *chain* is the directory names, outermost first, each inside the previous
@@ -364,19 +366,36 @@ def remove_empty_dirs_under(root_fd: int, chain: Sequence[str]) -> list[str]:
     (:class:`PathRefused`) and nothing under the target is touched. Stops at
     the first directory that is missing or not empty. Returns the names removed
     (deepest first).
+
+    With *last_only* only the final name is removed (the caller removes a recorded
+    set one directory at a time). A missing component, or a final directory that
+    is already gone, returns ``[]``; a final directory that is not empty (or is
+    not a directory, a symlink included: ``rmdir`` never follows) raises the
+    :class:`OSError` ``rmdir`` raised, for the caller to word.
     """
     for name in chain:
         if name in ("", ".", "..") or "/" in name or "\x00" in name:
             raise PathRefused(f"bad chain component {name!r}")
+    if not chain:
+        return []
     stack = [_Frame(root_fd, True, False)]
     removed: list[str] = []
     try:
-        for name in chain:
+        for name in chain[:-1] if last_only else chain:
             try:
                 fd, _ = _open_component(stack[-1].fd, name, {})
             except (FileNotFoundError, NotADirectoryError):
+                if last_only:
+                    return []
                 break
             stack.append(_Frame(fd, False, True))
+        if last_only:
+            try:
+                os.rmdir(chain[-1], dir_fd=stack[-1].fd)
+            except FileNotFoundError:
+                return []
+            _fsync_quiet(stack[-1].fd)
+            return [chain[-1]]
         opened = len(stack) - 1
         for index in range(opened, 0, -1):
             frame = stack.pop()
@@ -388,13 +407,17 @@ def remove_empty_dirs_under(root_fd: int, chain: Sequence[str]) -> list[str]:
                     break
                 raise
             removed.append(chain[index - 1])
-            try:
-                os.fsync(stack[-1].fd)
-            except OSError:
-                pass
+            _fsync_quiet(stack[-1].fd)
     finally:
         _close_frames(stack)
     return removed
+
+
+def _fsync_quiet(fd: int) -> None:
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
