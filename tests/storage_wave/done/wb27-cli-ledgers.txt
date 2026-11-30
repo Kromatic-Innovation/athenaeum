@@ -1,0 +1,20 @@
+# Storage wave lane WB27: remaining commands and proposal ledgers (athenaeum#3258).
+_cli_shared
+_cmd_attribution
+_cmd_authority
+_cmd_curate
+_cmd_demo
+_cmd_dimensions
+_cmd_lifecycle
+_cmd_outbound
+authority
+auto_apply_proposals
+axiom_governance
+calibration
+cli
+dimension_proposals
+dimensions
+policy_pack_edit_proposals
+reasoning_tiers
+schema_amendment_proposals
+tier_movement_proposals

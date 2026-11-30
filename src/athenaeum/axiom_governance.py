@@ -81,8 +81,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
 
@@ -154,7 +155,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     :func:`athenaeum.store.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def _record_action(
@@ -247,12 +248,13 @@ def read_axiom_ledger(
     :func:`athenaeum.provenance.read_merge_provenance`.
     """
     target = ledger_path if ledger_path is not None else default_axiom_ledger_path(wiki_root)
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(target)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
