@@ -11,7 +11,6 @@ may move a file: the layout changes only with athenaeum#3227.
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 from pathlib import Path
@@ -560,7 +559,7 @@ def test_the_ledgers_listing_walks_only_its_own_directories(
     scanned: list[str] = []
     real = files_mod._scandir
 
-    def spy(fd: int, display: str):  # type: ignore[no-untyped-def]
+    def spy(fd: int, display: str):
         scanned.append(display)
         return real(fd, display)
 

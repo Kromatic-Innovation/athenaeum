@@ -51,7 +51,9 @@ def resolve(root: Path, relative: str, **kw: object) -> tuple[str, str]:
     with opened(root) as rfd:
         fd, leaf = paths.resolve_beneath(rfd, relative, **kw)  # type: ignore[arg-type]
         try:
-            return os.path.realpath(f"/dev/fd/{fd}") if sys.platform == "linux" else _fd_path(fd), leaf
+            return os.path.realpath(f"/dev/fd/{fd}") if sys.platform == "linux" else _fd_path(
+                fd
+            ), leaf
         finally:
             os.close(fd)
 
@@ -343,24 +345,24 @@ def test_physical_normalize_collapses_dotdot_only_when_the_kernel_agrees(tmp_pat
 # -- removal ----------------------------------------------------------------------------
 
 
-def test_remove_empty_dirs_removes_the_chain_deepest_first_and_stops_at_content(
+def test_remove_empty_dirs_under_removes_the_chain_deepest_first_and_stops_at_content(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "a" / "b" / "c").mkdir(parents=True)
     (tmp_path / "a" / "keep.txt").write_text("x")
     with opened(tmp_path) as rfd:
-        assert paths.remove_empty_dirs(rfd, ["a", "b", "c"]) == ["c", "b"]
+        assert paths.remove_empty_dirs_under(rfd, ["a", "b", "c"]) == ["c", "b"]
     assert (tmp_path / "a" / "keep.txt").exists() and not (tmp_path / "a" / "b").exists()
 
 
-def test_remove_empty_dirs_tolerates_missing_components(tmp_path: Path) -> None:
+def test_remove_empty_dirs_under_tolerates_missing_components(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     with opened(tmp_path) as rfd:
-        assert paths.remove_empty_dirs(rfd, ["a", "gone", "c"]) == ["a"]
+        assert paths.remove_empty_dirs_under(rfd, ["a", "gone", "c"]) == ["a"]
     assert not (tmp_path / "a").exists()
 
 
-def test_remove_empty_dirs_refuses_a_swapped_ancestor_and_touches_nothing_behind_it(
+def test_remove_empty_dirs_under_refuses_a_swapped_ancestor_and_touches_nothing_behind_it(
     tmp_path: Path,
 ) -> None:
     """Quine's finding on init rollback: an ancestor swapped for a symlink after the open."""
@@ -370,11 +372,11 @@ def test_remove_empty_dirs_refuses_a_swapped_ancestor_and_touches_nothing_behind
     (root / "a").rmdir()
     (root / "a").symlink_to(target, target_is_directory=True)
     with opened(root) as rfd, pytest.raises(PathRefused):
-        paths.remove_empty_dirs(rfd, ["a", "b", "c"])
+        paths.remove_empty_dirs_under(rfd, ["a", "b", "c"])
     assert (target / "b" / "c").is_dir()
 
 
-def test_remove_empty_dirs_never_follows_a_symlink_among_created_components(
+def test_remove_empty_dirs_under_never_follows_a_symlink_among_created_components(
     tmp_path: Path,
 ) -> None:
     root, target = tmp_path / "root", tmp_path / "target"
@@ -382,7 +384,7 @@ def test_remove_empty_dirs_never_follows_a_symlink_among_created_components(
     (target / "c").mkdir(parents=True)
     (root / "a" / "b").symlink_to(target, target_is_directory=True)
     with opened(root) as rfd, pytest.raises(PathRefused):
-        paths.remove_empty_dirs(rfd, ["a", "b", "c"])
+        paths.remove_empty_dirs_under(rfd, ["a", "b", "c"])
     assert (target / "c").is_dir() and (root / "a").is_dir()
 
 

@@ -430,7 +430,7 @@ def test_a_listing_with_a_directory_prefix_walks_only_that_directory(
     scanned: list[str] = []
     real = files_mod._scandir
 
-    def spy(fd: int, display: str):  # type: ignore[no-untyped-def]
+    def spy(fd: int, display: str):
         scanned.append(os.path.basename(display))
         return real(fd, display)
 
@@ -489,7 +489,8 @@ def test_importing_the_backends_pulls_in_no_other_athenaeum_module() -> None:
         "extra = sorted(m for m in sys.modules if m.startswith('athenaeum') and m not in {\n"
         "    'athenaeum', 'athenaeum.clock', 'athenaeum.storage', 'athenaeum.storage.backend',\n"
         "    'athenaeum.storage.backends', 'athenaeum.storage.backends.memory',\n"
-        "    'athenaeum.storage.backends.files', 'athenaeum.storage.conformance',\n    'athenaeum.storage.paths'})\n"
+        "    'athenaeum.storage.backends.files', 'athenaeum.storage.conformance',\n"
+        "    'athenaeum.storage.paths'})\n"
         "assert not extra, extra\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

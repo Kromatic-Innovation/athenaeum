@@ -606,7 +606,9 @@ class FilesBackend:
         with ExitStack() as stack:
             base_fd = self._open_base(base, create)
             if base_fd is None:
-                yield _Target(key, layout, None, relative.rpartition("/")[2], self._roots_for(stack))
+                yield _Target(
+                    key, layout, None, relative.rpartition("/")[2], self._roots_for(stack)
+                )
                 return
             stack.enter_context(_closing(base_fd))
             try:
@@ -619,7 +621,9 @@ class FilesBackend:
             except (FileNotFoundError, NotADirectoryError):
                 if create:
                     raise
-                yield _Target(key, layout, None, relative.rpartition("/")[2], self._roots_for(stack))
+                yield _Target(
+                    key, layout, None, relative.rpartition("/")[2], self._roots_for(stack)
+                )
                 return
             except paths.PathRefused as exc:
                 raise BackendKeyError(f"{key} resolves outside the location") from exc
@@ -697,7 +701,7 @@ class FilesBackend:
         return None if state is None else self._version(*state)
 
     def _stat_regular(self, t: _Target) -> os.stat_result | None:
-        """``stat`` of a regular file (a symlinked leaf followed, as ``open`` does), else ``None``."""
+        """``stat`` of a regular file (a symlinked leaf followed, like ``open``), else ``None``."""
         try:
             with self._followed(t) as (dfd, name):
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -976,9 +980,7 @@ class FilesBackend:
         with self._target(key) as t:
             if t.parent_fd is None:
                 if isinstance(expect, str):
-                    raise ConflictError(
-                        f"delete({key}, expect={expect!r}) refused: no such object"
-                    )
+                    raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
                 return False
             with self._locked(t.parent_fd):
                 if not self._exists(t):
@@ -989,7 +991,8 @@ class FilesBackend:
                     return False
                 if isinstance(expect, str) and not self._matches(t, expect):
                     raise ConflictError(
-                        f"delete({key}, expect={expect!r}) refused: current is {self._describe(t)!r}"
+                        f"delete({key}, expect={expect!r}) refused: "
+                        f"current is {self._describe(t)!r}"
                     )
                 os.unlink(t.leaf, dir_fd=t.parent_fd)
                 _fsync_fd(t.parent_fd)
@@ -1113,9 +1116,7 @@ class FilesBackend:
                         raise ConflictError(f"move destination {dst} already exists")
                     if self._stat_regular(s) is None:
                         raise NotFoundError(f"move source {src} does not exist")
-                    os.rename(
-                        s.leaf, d.leaf, src_dir_fd=s.parent_fd, dst_dir_fd=d.parent_fd
-                    )
+                    os.rename(s.leaf, d.leaf, src_dir_fd=s.parent_fd, dst_dir_fd=d.parent_fd)
                     _fsync_fd(d.parent_fd)
                     if paths.identity(s.parent_fd) != paths.identity(d.parent_fd):
                         _fsync_fd(s.parent_fd)

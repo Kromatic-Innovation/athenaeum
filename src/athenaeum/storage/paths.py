@@ -25,7 +25,7 @@ identity of opened ancestors, never by comparing strings.
 * :func:`is_within` / :func:`is_within_path` -- identity containment.
 * :func:`follow_leaf` / :func:`chase_leaf` -- resolve a symlinked *leaf* by
   identity, for the places that deliberately follow a link to a file.
-* :func:`remove_empty_dirs` -- remove a chain of empty directories with
+* :func:`remove_empty_dirs_under` -- remove a chain of empty directories with
   ``unlinkat(AT_REMOVEDIR)`` relative to a no-follow descriptor walk.
 * :func:`physical_normalize` -- the one place a ``..`` is collapsed lexically,
   and only after proving that the kernel agrees.
@@ -61,7 +61,7 @@ __all__ = [
     "open_at",
     "open_dir_beneath",
     "physical_normalize",
-    "remove_empty_dirs",
+    "remove_empty_dirs_under",
     "resolve_beneath",
 ]
 
@@ -231,7 +231,11 @@ def _close_frames(stack: Sequence[_Frame]) -> None:
 
 
 def _alias_probes(name: str) -> list[str]:
-    candidates = {name.swapcase(), unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)}
+    candidates = {
+        name.swapcase(),
+        unicodedata.normalize("NFC", name),
+        unicodedata.normalize("NFD", name),
+    }
     candidates.discard(name)
     return sorted(candidates)
 
@@ -349,7 +353,7 @@ def open_dir_beneath(
     return os.dup(top.fd)
 
 
-def remove_empty_dirs(root_fd: int, chain: Sequence[str]) -> list[str]:
+def remove_empty_dirs_under(root_fd: int, chain: Sequence[str]) -> list[str]:
     """Remove the nested empty directories *chain* beneath *root_fd*, deepest first.
 
     *chain* is the directory names, outermost first, each inside the previous
@@ -594,10 +598,13 @@ def physical_normalize(path: str | os.PathLike[str]) -> str:
     except OSError as exc:
         raise PathRefused(f"{os.fspath(path)!r}: '..' cannot be resolved") from exc
     try:
-        if identity(original_fd) != identity(collapsed_fd) or os.path.basename(
-            str(pure)
-        ) in ("..", ""):
-            raise PathRefused(f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ")
+        if identity(original_fd) != identity(collapsed_fd) or os.path.basename(str(pure)) in (
+            "..",
+            "",
+        ):
+            raise PathRefused(
+                f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ"
+            )
     finally:
         os.close(original_fd)
         os.close(collapsed_fd)
