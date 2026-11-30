@@ -663,13 +663,18 @@ def _audit_rows(cache: Path) -> list[dict[str, Any]]:
     return list(storage.local.ledger("access_audit", cache_dir=cache).read())
 
 
-def test_a_call_with_no_caller_passes_and_is_audited(
+def _refusal(call: Any) -> tuple[str, str, str | None]:
+    with pytest.raises(storage.AccessDenied) as refused:
+        call()
+    return refused.value.op, refused.value.location, refused.value.reason
+
+
+def test_a_call_with_no_caller_behaves_as_the_facade_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Operator ruling 2026-11-30 (permission parity): until athenaeum#3225 a call with no
-    ambient caller passes and is audited, as it does on the facade. A knowledge root holds
-    the off-corpus location, whose reads the default authorizer grants no anonymous
-    caller; that must not turn a caller-less repository call into a refusal."""
+    """The repository gate shares the facade's caller rule exactly: with no ambient caller
+    the call is made as ``system:unattributed`` and the authorizer decides, so it is
+    allowed or refused just as the same operation on the same location is on the facade."""
     from athenaeum.request_context import current_caller
     from athenaeum.storage import facade as facade_module
 
@@ -678,24 +683,61 @@ def test_a_call_with_no_caller_passes_and_is_audited(
     store = storage.open_facade(
         {"storage": {"history": "git"}}, tmp_path / "knowledge", create=True, cache_dir=cache
     )
-    excluded = next(name for name in store.locations() if name != storage.DEFAULT_ADAPTER_NAME)
+    home = storage.DEFAULT_ADAPTER_NAME
+    excluded = next(name for name in store.locations() if name != home)
     repo = storage.repository(tmp_path / "knowledge")
     assert repo is not None
     # ``acting_as(None)``: the test suite itself runs every test as a named caller.
     with acting_as(None), caplog.at_level("WARNING"):
         assert current_caller() is None
-        assert repo.head() is None  # passes: the repository has no commit yet
-        assert repo.is_clean() in (True, False)
-    assert [r.message for r in caplog.records].count(
-        "storage call with no ambient caller; acting as system:unattributed "
-        "(a refusal once athenaeum#3225 lands)"
-    ) == 1
-    rows = [row for row in _audit_rows(cache) if row["location"] == excluded]
-    assert len(rows) == 2 and all(
-        (row["op"], row["outcome"]) == ("history.read", "granted")
-        and row["principal"].endswith("unattributed")
-        for row in rows
+        # Allowed on the facade, allowed here: a write is not a vault read.
+        assert store.history(home).snapshot("nothing to commit") is None
+        assert repo.snapshot("nothing to commit") is None
+        # Refused on the facade, refused here, for the same reason: an anonymous
+        # caller holds no read grant on the off-corpus location the repository holds.
+        on_facade = _refusal(lambda: store.history(excluded).head())
+        on_handle = _refusal(repo.head)
+        assert on_handle == on_facade == (
+            "history.read",
+            excluded,
+            "the caller holds no read grant on this vault",
+        )
+    warnings = [r for r in caplog.records if "no ambient caller" in r.message]
+    assert len(warnings) == 1  # the facade's own warning, once per process
+    rows = [
+        (row["principal"], row["op"], row["location"], row["outcome"])
+        for row in _audit_rows(cache)
+        if row["op"] == "history.read"
+    ]
+    assert len(rows) == 2 and rows[0] == rows[1]  # the facade's row and the handle's
+    assert rows[0][1:] == ("history.read", excluded, "denied")
+    assert rows[0][0].endswith("unattributed")
+
+
+def test_a_call_with_no_caller_is_refused_when_the_authorizer_refuses(tmp_path: Path) -> None:
+    """A deny-all store and no caller: nothing is restored, nothing is committed."""
+    top = init_repo(tmp_path / "knowledge")
+    write(top / "wiki" / "secret.md", "kept\n")
+    commit_all(top, "one")
+    write(top / "wiki" / "secret.md", "kept, second version\n")
+    head = commit_all(top, "two")
+    authorizer = RecordingAuthorizer(deny_all=True)
+    store = storage.open_facade(
+        {"storage": {"history": "git"}}, top, cache_dir=tmp_path / "cache", authorizer=authorizer
     )
+    home = storage.DEFAULT_ADAPTER_NAME
+    with acting_as(None):
+        on_facade = _refusal(lambda: store.history(home).restore("HEAD~1"))
+        for build in (lambda: storage.Repository(top / "wiki"), lambda: storage.repository(top)):
+            handle = build()
+            assert handle is not None
+            assert _refusal(lambda: handle.restore("HEAD~1")) == on_facade
+            for call in (handle.head, lambda: handle.snapshot("x"), handle.pull, handle.push):
+                with pytest.raises(storage.AccessDenied):
+                    call()
+    assert {caller.system_name for caller, _, _ in authorizer.asked} == {"unattributed"}
+    assert (top / "wiki" / "secret.md").read_text() == "kept, second version\n"
+    assert git(top, "rev-parse", "HEAD") == head
 
 
 def test_a_named_caller_the_authorizer_denies_is_refused(tmp_path: Path) -> None:
@@ -715,7 +757,6 @@ def test_a_named_caller_the_authorizer_denies_is_refused(tmp_path: Path) -> None
             repo.read_path_at("wiki/a.md", "HEAD")
     with acting_as(Caller.system("cli")):  # the owner is granted
         assert repo.head() is None
-    assert not [row for row in _audit_rows(cache) if row["principal"].endswith("unattributed")]
 
 
 def test_a_store_that_requires_a_caller_refuses_a_call_with_none(tmp_path: Path) -> None:
@@ -736,32 +777,6 @@ def test_a_store_that_requires_a_caller_refuses_a_call_with_none(tmp_path: Path)
     # Nothing ran without a caller, so nothing is recorded as unattributed.
     rows = _audit_rows(tmp_path / "cache")
     assert not [row for row in rows if row["principal"].endswith("unattributed")]
-
-
-def test_a_call_with_no_caller_passes_even_what_the_authorizer_would_deny(
-    tmp_path: Path,
-) -> None:
-    """The pass is unconditional (it is the direct git call it replaces) and every
-    question the authorizer would have refused is left in the audit ledger."""
-    cache = tmp_path / "cache"
-    authorizer = RecordingAuthorizer(deny_all=True)
-    storage.open_facade(
-        {"storage": {"history": "git"}},
-        tmp_path / "knowledge",
-        create=True,
-        cache_dir=cache,
-        authorizer=authorizer,
-    )
-    repo = storage.repository(tmp_path / "knowledge")
-    assert repo is not None
-    with acting_as(None):
-        assert repo.head() is None and repo.snapshot("nothing to commit") is None
-    assert {op for _, op, _ in authorizer.asked} == {"history.read", "history.commit"}
-    rows = _audit_rows(cache)
-    assert {row["op"] for row in rows} == {"history.read", "history.commit"}
-    assert {row["location"] for row in rows} >= {storage.DEFAULT_ADAPTER_NAME}
-    with acting_as(Caller.system("cli")), pytest.raises(storage.AccessDenied):
-        repo.head()
 
 
 @pytest.mark.parametrize("geometry", ["at", "inside", "above"])
@@ -797,8 +812,6 @@ def test_a_handle_is_gated_on_the_repository_top_level(tmp_path: Path, geometry:
             lambda: handle.head(),
         ):
             asked = len(authorizer.asked)
-            # A named caller: a call with no caller at all passes (and is audited)
-            # until athenaeum#3225, see the no-caller tests below.
             with acting_as(Caller.system("cli")), pytest.raises(storage.AccessDenied):
                 refused()
             assert len(authorizer.asked) > asked

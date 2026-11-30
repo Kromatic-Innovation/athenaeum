@@ -548,26 +548,21 @@ def _gate_repository(root: Path, op: str) -> None:
     ``_gate`` every facade call passes (so a sensitive location is audited too). A
     repository no open facade owns asks nobody.
 
-    A call with no ambient caller follows the facade's own rule for one
-    (:meth:`StorageFacade._caller`: refused when the store requires a caller, else
-    ``system:unattributed`` and a warning once per process) and then passes, audited,
-    until athenaeum#3225 (operator ruling 2026-11-30): it is the direct git call it
-    replaces, which asked nobody. A *named* caller the authorizer denies is refused.
+    The caller rule is the facade's own, shared and not copied: the caller comes
+    from :meth:`StorageFacade._caller` and the decision from :meth:`StorageFacade._gate`.
+    So a call with no ambient caller is refused when the store requires one, and is
+    otherwise made as ``system:unattributed`` (with the facade's warning, once per
+    process), and whatever the authorizer decides for that principal stands, exactly as
+    for the same operation on the same location through the facade.
     """
-    attributed = current_caller() is not None
     for facade in list(_OPEN_FACADES):
         names = [
             loc.name
             for loc in facade._locations.values()
             if loc.root is not None and _same_tree(loc.root, root)
         ]
-        if not names:
-            continue
-        caller = facade._caller()
-        if attributed:
-            facade._gate(caller, op, names)
-        else:
-            facade._pass_unattributed(caller, op, names)
+        if names:
+            facade._gate(facade._caller(), op, names)
 
 
 def _take_repository_lease(root: Path) -> tuple[str, str]:
@@ -972,22 +967,6 @@ class StorageFacade:
                 if not decision.allowed:
                     raise AccessDenied(op, name, decision.reason)
         return allowed
-
-    def _pass_unattributed(
-        self, caller: RequestContext, op: str, locations: Sequence[str]
-    ) -> None:
-        """Let a repository call with no ambient caller through, and leave a record.
-
-        Transitional, until athenaeum#3225 makes a missing caller a refusal. The
-        authorizer is still asked, so that the record covers what :meth:`_gate` would
-        have audited (a sensitive location) and every question it would have refused;
-        the row's outcome is ``granted``, because the call does go through, under the
-        principal ``system:unattributed``.
-        """
-        for name in locations:
-            decision = self._authorizer.check(caller, op, name)
-            if self._sensitive(name) or not decision.allowed:
-                self._audit(caller, op, name, Decision.allow())
 
     def _in_git_tree(self, loc: _Location) -> bool:
         """Whether *loc*'s root sits in a git working tree: the legacy ``_surface_repo`` rule.
