@@ -6404,7 +6404,10 @@ directory and ``commit.gpgsign`` / ``tag.gpgsign`` off, so athenaeum's own
 commits never run a hook or wait for a signing key. ``True`` leaves the
 operator's own git configuration in force. The environment variable
 ``ATHENAEUM_GIT_HOOKS_AND_SIGNING`` overrides it at run time. Anything but a
-YAML boolean raises `StorageConfigError`. Not seeded in ``_DEFAULTS``
+YAML boolean raises `StorageConfigError`. What is affected, why it is
+off by default, and what happens to a remote that requires signed commits: see
+[Git hooks and commit signing](../guides/git-hooks-and-signing.md). Not seeded
+in ``_DEFAULTS``.
 
 ### `resolve_storage_history`
 

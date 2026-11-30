@@ -53,6 +53,7 @@ Task-shaped. *"I want to ___."* Each guide names the module page that backs it.
   what, and the limits.
 - [Vector search](guides/vector-search.md) — optional embedding backends and query-topic extraction.
 - [Upgrading](guides/upgrading.md) — data lifecycle and what a version bump does to an existing wiki.
+- [Git hooks and commit signing](guides/git-hooks-and-signing.md) — athenaeum's own git operations skip your hooks and signing by default; how to turn them on.
 - [Troubleshooting](guides/troubleshooting.md) — symptom → cause.
 - [What counts as stable](guides/stability.md) — which surfaces beyond `__all__` you can build on, which are experimental, which are internal.
 

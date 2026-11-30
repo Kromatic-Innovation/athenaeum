@@ -283,16 +283,59 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     spend_parser.set_defaults(func=cmd_spend)
 
 
+def _print_git_hooks_notice(target: Path) -> None:
+    """Say that athenaeum's own git operations skip hooks and signing, unless opted in."""
+    from athenaeum.config import StorageConfigError, resolve_storage_git_hooks_and_signing
+    from athenaeum.storage import load_config
+    from athenaeum.storage.backends.gitexec import hooks_and_signing_enabled
+
+    try:
+        declared: bool | None = resolve_storage_git_hooks_and_signing(load_config(target))
+    except StorageConfigError:
+        declared = None
+    try:
+        enabled = hooks_and_signing_enabled(override=declared)
+    except ValueError:
+        enabled = False
+    if enabled:
+        return
+    print(
+        "Git hooks and commit signing are skipped for athenaeum's own git operations "
+        "(commit, tag, push), so a pre-commit hook or a signing requirement does not run "
+        "on them.\n"
+        "  To run your hooks and signing, set `storage.git.hooks_and_signing: true` in "
+        f"{target / 'athenaeum.yaml'} or export ATHENAEUM_GIT_HOOKS_AND_SIGNING=1.\n"
+        "  See docs/guides/git-hooks-and-signing.md."
+    )
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.doctor import check_key_mode
-    from athenaeum.init import copy_example_rules, copy_templates, init_knowledge_dir
+    from athenaeum.init import (
+        check_copy_destination,
+        copy_example_rules,
+        copy_templates,
+        init_knowledge_dir,
+    )
     from athenaeum.provider import ProviderConfigError, resolve_provider
     from athenaeum.storage import load_config
+
+    # A destination the knowledge directory cannot hold is refused here, before
+    # `init_knowledge_dir` creates anything (a flag that is ignored is not checked).
+    knowledge_root = Path(args.path).expanduser()
+    for wanted, flag, kind in (
+        (getattr(args, "with_templates", False), args.templates_dest, "templates"),
+        (getattr(args, "with_rules", False), getattr(args, "rules_dest", None), "rules"),
+    ):
+        if wanted and flag:
+            check_copy_destination(Path(flag).expanduser().resolve(), knowledge_root, what=kind)
 
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
     print(f"Initialized knowledge directory at {target}")
+    if not no_history:
+        _print_git_hooks_notice(target)
     if no_history:
         from athenaeum.config import StorageConfigError, resolve_storage_history
 
