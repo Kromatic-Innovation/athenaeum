@@ -375,6 +375,16 @@ class NamespaceLayout:
     descends: Callable[[str], bool] = _descend_all
     mode: int = 0o600
     mounts: tuple[Mount, ...] = ()
+    #: ``(name, mode)`` pairs: a file with exactly that name gets that mode instead of
+    #: ``mode`` (the rest of the namespace keeps ``mode``).
+    name_modes: tuple[tuple[str, int], ...] = ()
+
+    def mode_for(self, name: str) -> int:
+        """The mode a new file called *name* gets (before the umask)."""
+        for listed, mode in self.name_modes:
+            if listed == name:
+                return mode
+        return self.mode
 
     @property
     def all_mounts(self) -> tuple[Mount, ...]:
@@ -982,7 +992,7 @@ class FilesBackend:
                 fd = paths.open_at(
                     tmp,
                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
-                    0o600 if self._sensitive else t.layout.mode,
+                    0o600 if self._sensitive else t.layout.mode_for(t.key.name),
                     parent,
                 )
                 try:
@@ -1043,56 +1053,195 @@ class FilesBackend:
 
     # -- optional: empty directories ---------------------------------------------------------
 
-    def ensure_dir(self, key: Key) -> bool:
+    #: Children tried to ask a mount whether a directory belongs to it: a directory is
+    #: addressable when a file of any usual kind inside it would be accepted.
+    _PROBES = tuple("probe" + ext for ext in ("", ".md", ".json", ".jsonl", ".yaml"))
+
+    def _dir_of_key(self, key: Key) -> tuple[str, str]:
+        """``(base path, directory relative to it)`` of the directory *key* names.
+
+        A directory belongs to the namespace that would own a file inside it, decided by
+        the same ``accepts`` rule as for files (so ownership, the ``strip`` prefix and the
+        refusal of case variants are the files' own). The name itself being an accepted
+        name also counts (a directory named like a page). Never decided by ``descends``,
+        which only prunes a listing walk.
+        """
+        layout = self._layout_for(key.namespace)
+        for mount in layout.all_mounts:
+            if not key.name.startswith(mount.strip):
+                continue
+            if mount.accepts(key.name) or any(
+                mount.accepts(f"{key.name}/{probe}") for probe in self._PROBES
+            ):
+                relative = key.name[len(mount.strip) :]
+                if not relative:
+                    continue
+                base, directory = self._mount_place(mount)
+                self._refuse_a_file_path(key, mount, relative)
+                return base, f"{directory}/{relative}" if directory else relative
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    #: File names the engine reserves under ``wiki/`` and at the root: never a directory.
+    _RESERVED_FILES = _STATE_FILES | _QUEUE_FILES | _CONFIG_FILES | _ROOT_STATE_FILES | (
+        _ROOT_CONFIG_FILES
+    )
+
+    def _refuse_a_file_path(self, key: Key, mount: Mount, relative: str) -> None:
+        """Refuse a directory at a path some namespace classifies as a file.
+
+        The probes only ask the extension rule, which does not know a reserved FILE name
+        (``_index.md``) from a directory, so a directory could be made where init later
+        writes that file. Refused when the name is a reserved file name under ``wiki/`` or
+        the root, or when any other namespace's mount accepts the name as a file at this
+        very path, decided by the path (:meth:`key_for`, the classifier files use, prefixes
+        included) and not by the requested name.
+        """
+        if mount.directory in ("wiki", "") and relative in self._RESERVED_FILES:
+            raise BackendKeyError(f"{key} is a reserved file name, not a directory")
+        if mount.directory in self._redirects:
+            return  # a redirected mount: not a path under the root
+        owner = self.key_for(PurePosixPath(mount.directory, relative))
+        if owner is not None and owner.namespace != key.namespace:
+            raise BackendKeyError(
+                f"{key} would be a directory where namespace {owner.namespace!r} keeps a file"
+            )
+
+    def _dir_place(self, target: Key | str, *, removing: bool) -> tuple[str, str]:
+        """``(base path, directory relative to it)`` of the directory *target* names: a key,
+        or a namespace (``str``) for its own directory. Pure: nothing is read from disk.
+
+        A namespace's own directory is the primary mount's (``wiki`` for pages, raw
+        ``raw``, ...); the relative part is empty when that is the location root itself
+        (the ``config`` namespace's mount). The root is not addressable this way when
+        *removing*, and a redirected mount (the journal) never is:
+        :class:`BackendKeyError`.
+        """
+        if isinstance(target, Key):
+            return self._dir_of_key(target)
+        mount = self._layout_for(target).all_mounts[0]
+        if mount.directory in self._redirects:
+            raise BackendKeyError(f"namespace {target!r} lives outside the location root")
+        if removing and not mount.directory:
+            raise BackendKeyError(f"namespace {target!r} is the location root; it is not removed")
+        return self._root, mount.directory
+
+    @contextmanager
+    def _dir_target(
+        self, target: Key | str, base: str, relative: str, *, create: bool
+    ) -> Iterator[tuple[int | None, str, int | None]]:
+        """``(parent descriptor, leaf, base descriptor)`` of the directory at *relative*
+        under *base*, through the primitive: the parent directories are walked without
+        following a link, so containment is the walk's and no path is checked as text.
+
+        With *create* the missing parents are made. The parent is ``None`` when a
+        directory on the way is absent or is a file (and *create* is false).
+        """
+        leaf = relative.rpartition("/")[2]
+        with ExitStack() as stack:
+            base_fd = self._open_base(base, create)
+            if base_fd is None:
+                yield None, leaf, None
+                return
+            stack.enter_context(_closing(base_fd))
+            try:
+                parent_fd, leaf = paths.resolve_beneath(
+                    base_fd,
+                    relative,
+                    create_mode=self._dir_mode() if create else None,
+                    on_create=_fsync_fd,
+                    stored_name=False,
+                )
+            except (FileNotFoundError, NotADirectoryError):
+                if create:
+                    raise
+                yield None, leaf, base_fd
+                return
+            except paths.PathRefused as exc:
+                raise BackendKeyError(f"{target} resolves outside the location") from exc
+            stack.enter_context(_closing(parent_fd))
+            yield parent_fd, leaf, base_fd
+
+    def _refuse_dir_link(self, what: str, parent_fd: int, leaf: str, base_fd: int) -> None:
+        """A symlink where a directory is addressed: never followed. One that leads out of
+        the location is a :class:`BackendKeyError`, one that stays inside a
+        :class:`ConflictError` (judged by the identity of the directory it points into)."""
+        try:
+            dfd, _name, owned = paths.follow_leaf(parent_fd, leaf, [base_fd])
+        except (paths.PathRefused, OSError) as exc:
+            raise BackendKeyError(f"{what} resolves outside the location") from exc
+        if owned:
+            os.close(dfd)
+        raise ConflictError(f"{what} refused: it is a symlink")
+
+    def ensure_dir(self, key: Key | str) -> bool:
         """Make the directory *key* names (and its parents); ``True`` when it was created.
 
         The key addresses a directory the way it would address an object at the same
-        path. A path that is a file, or that has a file in the way, or that is a
-        symlink, is a :class:`ConflictError`.
+        path; a namespace name (``str``) addresses that namespace's own directory
+        (``raw/``, ``wiki/``), which a key cannot name. A path that is a file, or that
+        has a file in the way, or that is a symlink, is a :class:`ConflictError`.
         """
+        base, relative = self._dir_place(key, removing=False)
+        what = f"ensure_dir({key})"
         try:
-            with self._target(key, create=True) as t:
-                assert t.parent_fd is not None
+            if not relative:  # the location root itself: the operator's anchor
+                if os.path.islink(base):
+                    raise ConflictError(f"{what} refused: it is a symlink")
+                existing = self._open_base(base, False)
+                if existing is not None:
+                    os.close(existing)
+                    return False
+                made = self._open_base(base, True)
+                assert made is not None
+                os.close(made)
+                return True
+            with self._dir_target(key, base, relative, create=True) as (parent_fd, leaf, base_fd):
+                assert parent_fd is not None and base_fd is not None
                 try:
-                    st = os.stat(t.leaf, dir_fd=t.parent_fd, follow_symlinks=False)
+                    st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
                 except FileNotFoundError:
-                    created = paths.make_dir(t.leaf, self._dir_mode(), t.parent_fd)
+                    created = paths.make_dir(leaf, self._dir_mode(), parent_fd)
                     if created:
-                        _fsync_fd(t.parent_fd)
+                        _fsync_fd(parent_fd)
                     return created
                 if stat_mod.S_ISLNK(st.st_mode):
-                    raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
+                    self._refuse_dir_link(what, parent_fd, leaf, base_fd)
                 if stat_mod.S_ISDIR(st.st_mode):
                     return False
-                raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
+                raise ConflictError(f"{what} refused: a file is in the way")
         except (FileExistsError, NotADirectoryError) as exc:
-            raise ConflictError(f"ensure_dir({key}) refused: a file is in the way") from exc
+            raise ConflictError(f"{what} refused: a file is in the way") from exc
 
-    def remove_empty_dir(self, key: Key) -> bool:
-        """Remove the directory *key* names only when it holds nothing.
+    def remove_empty_dir(self, key: Key | str) -> bool:
+        """Remove the directory *key* names (a namespace name: its own directory) only
+        when it holds nothing.
 
         ``False`` when there is no such directory. A directory with anything in it
         (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
-        alone.
+        alone, as is a path that is a file.
         """
-        with self._target(key) as t:
-            if t.parent_fd is None:
+        base, relative = self._dir_place(key, removing=True)
+        what = f"remove_empty_dir({key})"
+        with self._dir_target(key, base, relative, create=False) as (parent_fd, leaf, base_fd):
+            if parent_fd is None or base_fd is None:
                 return False
             try:
-                st = os.stat(t.leaf, dir_fd=t.parent_fd, follow_symlinks=False)
+                st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
             except FileNotFoundError:
                 return False
             if stat_mod.S_ISLNK(st.st_mode):
-                raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+                self._refuse_dir_link(what, parent_fd, leaf, base_fd)
             if not stat_mod.S_ISDIR(st.st_mode):
-                return False
+                raise ConflictError(f"{what} refused: it is not a directory")
             try:
-                os.rmdir(t.leaf, dir_fd=t.parent_fd)
+                os.rmdir(leaf, dir_fd=parent_fd)
             except OSError as exc:
                 if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                    raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
+                    raise ConflictError(f"{what} refused: not empty") from exc
+                if exc.errno == errno.ENOTDIR:
+                    raise ConflictError(f"{what} refused: not a directory") from exc
                 raise
-            _fsync_fd(t.parent_fd)
+            _fsync_fd(parent_fd)
             return True
 
     # -- optional: native fast paths ---------------------------------------------------------
@@ -1142,7 +1291,7 @@ class FilesBackend:
                 fd = paths.open_at(
                     name,
                     os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | _CLOEXEC,
-                    0o600 if self._sensitive else t.layout.mode,
+                    0o600 if self._sensitive else t.layout.mode_for(t.key.name),
                     dfd,
                 )
             except OSError as exc:

@@ -703,7 +703,7 @@ def test_the_files_backend_refuses_a_symlink_where_a_directory_is_named(tmp_path
     assert (tmp_path / "real").is_dir()
 
 
-@pytest.mark.parametrize("namespace", ["ledgers", "state", "queue", "quarantine", "nope"])
+@pytest.mark.parametrize("namespace", ["ledgers", "queue", "quarantine", "nope"])
 def test_namespace_modes_refuses_namespaces_init_does_not_write(
     tmp_path: Path, namespace: str
 ) -> None:

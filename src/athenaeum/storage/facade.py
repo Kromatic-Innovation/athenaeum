@@ -346,7 +346,7 @@ def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> Non
 
 
 #: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.
-_MODE_NAMESPACES = frozenset({"pages", "raw", "config"})
+_MODE_NAMESPACES = frozenset({"pages", "raw", "config", "state"})
 
 
 def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
@@ -366,13 +366,25 @@ def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
     return modes
 
 
+#: For a namespace named here the mode applies ONLY to these files; every other file of
+#: the namespace keeps its own mode (``0600``). ``state`` holds personal data in its
+#: other files (``registry.json``, the ``_*.json`` ledgers), and init writes only its index.
+_MODE_FILE_ALLOWLIST: Mapping[str, tuple[str, ...]] = {"state": ("_index.md",)}
+
+
 def _with_modes(
     layout: Mapping[str, NamespaceLayout], modes: Mapping[str, int]
 ) -> Mapping[str, NamespaceLayout]:
-    return {
-        ns: dataclasses.replace(spec, mode=modes[ns]) if ns in modes else spec
-        for ns, spec in layout.items()
-    }
+    out: dict[str, NamespaceLayout] = {}
+    for ns, spec in layout.items():
+        if ns not in modes:
+            out[ns] = spec
+        elif ns in _MODE_FILE_ALLOWLIST:
+            pairs = tuple((name, modes[ns]) for name in _MODE_FILE_ALLOWLIST[ns])
+            out[ns] = dataclasses.replace(spec, name_modes=pairs)
+        else:
+            out[ns] = dataclasses.replace(spec, mode=modes[ns])
+    return out
 
 
 def open_store(
@@ -1385,20 +1397,33 @@ class StorageFacade:
             deleted = self._locations[location].backend.delete(key, expect=expect) or deleted
         return deleted
 
-    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key] | None:
-        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded."""
+    def _directory_target(self, op: str, ref: Ref) -> tuple[Backend, Key | str] | None:
+        """The backend and key of a directory *ref* after the *op* gate; ``None`` if discarded.
+
+        A *ref* named ``""`` or ``"."`` addresses its namespace's own directory (``raw/``,
+        ``wiki/``): the target is then the namespace name. Only the directory operations
+        accept it; every other operation still refuses an empty name.
+        """
         caller = self._caller()
-        targets = self._resolve(ref, None)
-        if isinstance(targets, Discard):
-            return None
-        if len(targets) != 1:
-            raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
-        location, key = targets[0]
+        own = ref.name in ("", ".")
+        if own:
+            # A namespace's own directory is not a routed object: no page type, and the
+            # location is the one pinned or the default. (``resolve`` would build a Key.)
+            if ref.page_type is not None:
+                raise ValueError("a namespace's own directory takes no page type")
+            location, key = ref.location or DEFAULT_ADAPTER_NAME, None
+        else:
+            targets = self._resolve(ref, None)
+            if isinstance(targets, Discard):
+                return None
+            if len(targets) != 1:
+                raise ValueError(f"{ref.name} resolves to {len(targets)} locations, not one")
+            location, key = targets[0]
         self._gate(caller, op, [location])
         backend = self._locations[location].backend
         if not getattr(backend.capabilities, "directories", False):
             raise CapabilityError(f"location {location!r} declares no directories")
-        return backend, key
+        return backend, ref.namespace if own else cast(Key, key)
 
     def ensure_dir(self, ref: Ref) -> bool:
         """Make the empty directory *ref* names; ``True`` when this call created it.

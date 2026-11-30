@@ -1293,11 +1293,9 @@ class GitBackend(FilesBackend):
                 "it would commit held files; open without it and call history.seed()"
             )
         if initialize and history == "git" and not _has_repository(os.fspath(root)):
-            if seed_message is None:
-                run_git(root, "init", "-q")
-                result = InitResult(created=True)
-            else:
-                result = _create_repository(Path(root), seed_message, allow_empty=True)
+            # One path for both: a missing git or a failing init is HistoryUnavailable, and the
+            # ``.git`` this call made is removed on any failure.
+            result = _create_repository(Path(root), seed_message, allow_empty=True)
         elif seed_message is not None and not initialize:
             raise ValueError("seed_message needs initialize=True")
         try:
