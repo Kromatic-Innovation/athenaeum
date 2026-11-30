@@ -182,7 +182,8 @@ def _open_component(
 ) -> tuple[int, bool]:
     """Open directory *name* under *parent_fd*; ``(fd, entered_external_root)``.
 
-    A symlink is refused unless it leads to exactly one of the *external* roots.
+    A symlink is refused unless it leads to one of the *external* roots or to a
+    directory inside one (identity up the ``..`` chain, athenaeum#3517).
     A missing name raises :class:`FileNotFoundError`; a non-directory raises
     :class:`NotADirectoryError`.
     """
@@ -200,7 +201,12 @@ def _open_component(
         fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
     except OSError as exc:
         raise PathRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
-    if identity(fd) in external:
+    try:
+        allowed = identity(fd) in external or any(_dir_within(fd, root) for root in external)
+    except BaseException:
+        os.close(fd)
+        raise
+    if allowed:
         return fd, True
     os.close(fd)
     raise PathRefused(f"{name!r} is a symlink to a directory that is not an allowed root")
@@ -367,8 +373,9 @@ def resolve_beneath(
     Refused with :class:`PathRefused`: an absolute path, a NUL byte, an empty
     segment, a final ``..``, a ``..`` that would climb above the root (or above
     an external root entered through a symlink), and a symlinked directory
-    component unless it leads to exactly one of *external_roots* (descriptors;
-    identity by ``(st_dev, st_ino)``). A missing directory is a
+    component unless it leads to one of *external_roots* or to a directory inside
+    one (descriptors; identity by ``(st_dev, st_ino)``), and from there ``..`` never
+    climbs above the directory the link named. A missing directory is a
     :class:`FileNotFoundError`, unless *create_mode* is given, in which case the
     missing directories are made with that mode (*on_create* receives each new
     directory's parent descriptor, to fsync it).

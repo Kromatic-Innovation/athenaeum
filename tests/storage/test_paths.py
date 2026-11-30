@@ -115,6 +115,25 @@ def test_a_symlink_to_any_other_directory_is_refused_even_with_external_roots(
         paths.resolve_beneath(rfd, "link/x", external_roots=[efd])
 
 
+def test_a_symlink_into_a_directory_inside_an_allowed_root_is_followed(tmp_path: Path) -> None:
+    """athenaeum#3517: the link may lead to the external root or to a directory inside it."""
+    root, ext = tmp_path / "root", tmp_path / "ext"
+    (ext / "scope" / "memory").mkdir(parents=True)
+    root.mkdir()
+    (tmp_path / "x").write_bytes(b"outside")
+    (root / "link").symlink_to(ext / "scope" / "memory", target_is_directory=True)
+    with opened(root) as rfd, opened(ext) as efd:
+        fd, leaf = paths.resolve_beneath(rfd, "link/m.md", external_roots=[efd])
+        try:
+            with opened(ext / "scope" / "memory") as target:
+                assert paths.identity(fd) == paths.identity(target) and leaf == "m.md"
+        finally:
+            os.close(fd)
+        # ``..`` stops at the directory the link named, even though the root is higher
+        with pytest.raises(PathRefused):
+            paths.resolve_beneath(rfd, "link/../x", external_roots=[efd])
+
+
 def test_a_symlink_inside_an_allowed_root_that_points_back_out_is_refused(tmp_path: Path) -> None:
     root, ext, other = tmp_path / "root", tmp_path / "ext", tmp_path / "other"
     for d in (root, ext, other):

@@ -109,7 +109,9 @@ parent descriptor it returns is the object every later ``open``, ``rename``,
 target, judged by ``(st_dev, st_ino)`` of the target's directory, lies inside the
 location or a redirect root; any other symlink is left out of the listing and
 reported in :attr:`~athenaeum.storage.backend.Page.skipped`, and a key that
-reaches outside is refused.
+reaches outside is refused. ``external_roots`` (athenaeum#3517) names directories a
+symlinked directory component may lead into: such a link is then walked and listed,
+still judged by identity, and a symlinked file is never followed into one.
 
 Layering: tier 0 foundation. Standard library and
 :mod:`athenaeum.storage.backend` only.
@@ -468,8 +470,12 @@ class FilesBackend:
         sensitive: bool = False,
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         redirects: Mapping[str, str | os.PathLike[str]] | None = None,
+        external_roots: Sequence[str | os.PathLike[str]] = (),
     ) -> None:
         self._root = os.fspath(root)
+        # Directories a symlinked directory component may lead into (athenaeum#3517):
+        # the caller names them, :mod:`paths` judges each link by identity.
+        self._external = tuple(os.fspath(p) for p in external_roots)
         self._layout = dict(layout)
         # Mount directories that live at an absolute directory outside the
         # location root (the git backend's journal). They are contained by
@@ -604,6 +610,16 @@ class FilesBackend:
                 roots[base] = stack.enter_context(_closing(fd))
         return roots
 
+    def _open_external(self, stack: ExitStack) -> list[int]:
+        """Descriptors of the declared external roots that exist."""
+        out: list[int] = []
+        for path in self._external:
+            try:
+                out.append(stack.enter_context(_closing(os.open(path, _DIR_FLAGS))))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return out
+
     @contextmanager
     def _target(
         self, key: Key, *, create: bool = False, stored_name: bool = False
@@ -632,6 +648,7 @@ class FilesBackend:
                 parent_fd, leaf = paths.resolve_beneath(
                     base_fd,
                     relative,
+                    external_roots=self._open_external(stack),
                     create_mode=self._dir_mode() if create else None,
                     on_create=_fsync_fd,
                     stored_name=stored_name,
@@ -867,12 +884,15 @@ class FilesBackend:
         found: dict[str, tuple[str, str, str]] = {}
         with ExitStack() as stack:
             roots = self._open_roots(stack)
+            external = self._open_external(stack)
             for mount in layout.all_mounts:
-                for name, where in self._walk(mount, prefix, skipped, roots):
+                for name, where in self._walk(mount, prefix, skipped, roots, external):
                     found.setdefault(name, where)
             page, nxt = page_names(list(found), prefix, after, limit)
             now = _now_ns()
-            versions = self._list_versions(namespace, layout, page, found, roots, now)
+            versions = self._list_versions(
+                namespace, layout, page, found, roots, now, external
+            )
         items = [versions[name] for name in page if name in versions]
         return Page(
             items=tuple(items),
@@ -888,6 +908,7 @@ class FilesBackend:
         found: Mapping[str, tuple[str, str, str]],
         roots: Mapping[str, int],
         now: int,
+        external: Sequence[int] = (),
     ) -> dict[str, Meta]:
         """``Meta`` of each listed name, one directory descriptor open at a time."""
         by_dir: dict[tuple[str, str], list[str]] = {}
@@ -897,7 +918,7 @@ class FilesBackend:
         out: dict[str, Meta] = {}
         for (base, rel_dir), names in by_dir.items():
             try:
-                dfd = paths.open_dir_beneath(roots[base], rel_dir)
+                dfd = paths.open_dir_beneath(roots[base], rel_dir, external_roots=external)
             except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
                 continue
             try:
@@ -918,9 +939,18 @@ class FilesBackend:
         return out
 
     def _walk(
-        self, mount: Mount, prefix: str, skipped: _Names, roots: Mapping[str, int]
+        self,
+        mount: Mount,
+        prefix: str,
+        skipped: _Names,
+        roots: Mapping[str, int],
+        external: Sequence[int] = (),
     ) -> Iterator[tuple[str, tuple[str, str, str]]]:
-        """``(name, (base, directory relative to base, leaf))`` of each accepted file."""
+        """``(name, (base, directory relative to base, leaf))`` of each accepted file.
+
+        With *external* roots a symlinked directory is entered when the primitive allows
+        it (it leads into one of them), each such directory once.
+        """
         strip = mount.strip
         if prefix.startswith(strip):
             relative_prefix = prefix[len(strip) :]
@@ -933,14 +963,20 @@ class FilesBackend:
         if base_fd is None:
             return
         stack = [relative_prefix.rpartition("/")[0]]
+        linked: set[str] = set()
+        entered: set[tuple[int, int]] = set()
         while stack:
             rel_dir = stack.pop()
             full = "/".join(p for p in (mount_dir, rel_dir) if p)
             try:
-                dfd = paths.open_dir_beneath(base_fd, full)
+                dfd = paths.open_dir_beneath(base_fd, full, external_roots=external)
             except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
                 continue
             try:
+                if rel_dir in linked:
+                    if paths.identity(dfd) in entered:
+                        continue  # a link back into a directory already listed
+                    entered.add(paths.identity(dfd))
                 try:
                     entries = list(_scandir(dfd, full or "."))
                 except (FileNotFoundError, NotADirectoryError):
@@ -951,6 +987,11 @@ class FilesBackend:
                     if entry.name == ".git" or _TEMP_RE.match(entry.name):
                         continue
                     if entry.is_symlink():
+                        if external and entry.is_dir():
+                            if mount.descends(relative):
+                                linked.add(relative)
+                                stack.append(relative)
+                            continue
                         if not mount.accepts(name):
                             continue
                         if self._link_is_inside_file(dfd, entry.name, roots):
@@ -1155,6 +1196,7 @@ class FilesBackend:
                 parent_fd, leaf = paths.resolve_beneath(
                     base_fd,
                     relative,
+                    external_roots=self._open_external(stack),
                     create_mode=self._dir_mode() if create else None,
                     on_create=_fsync_fd,
                     stored_name=False,
