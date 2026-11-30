@@ -1516,10 +1516,11 @@ class GitBackend(FilesBackend):
 # ---------------------------------------------------------------------------
 
 #: Asked before every :class:`Repository` call with the repository root and the
-#: operation (``history.read``, ``history.commit``, ``sync.fetch``, ``sync.push``).
-#: The facade module supplies it (it knows the live stores and their authorizers);
-#: this module must not import the facade.
-_repository_gate: Callable[[Path, str], None] | None = None
+#: operation (``history.read``, ``history.commit``, ``sync.fetch``, ``sync.push``),
+#: and, for a read that names where it reads, a third argument: those paths (absolute,
+#: resolved inside the repository). The facade module supplies it (it knows the stores
+#: opened in this process and their authorizers); this module must not import the facade.
+_repository_gate: Callable[..., None] | None = None
 
 #: ``(take, release)`` of the per-repository sync lease, supplied the same way.
 _repository_leases: tuple[Callable[[Path], tuple[str, str]], Callable[[Path], None]] | None = None
@@ -1530,7 +1531,7 @@ _PIN_NAMESPACE = "refs/athenaeum/"
 
 def set_repository_services(
     *,
-    gate: Callable[[Path, str], None] | None,
+    gate: Callable[..., None] | None,
     leases: tuple[Callable[[Path], tuple[str, str]], Callable[[Path], None]] | None,
 ) -> None:
     """Install the authorization step and the lease of every :class:`Repository`.
@@ -1617,20 +1618,24 @@ class Repository:
     it is passed to git after ``--`` as a literal pathspec, never as a pattern (only
     :meth:`added_paths` takes a pattern). Nothing here uses a shell or a force flag.
 
-    Authorization: when :attr:`root` is at, inside or above a location root of a live
-    storage facade, each call first asks that facade's authorizer, with the ambient
+    Authorization: when :attr:`root` is at, inside or above a location root of a storage
+    facade opened in this process (still held or not: a dropped one is reopened to be
+    asked), each call first asks that facade's authorizer, with the ambient
     caller, about every such location: ``history.read`` for the reads,
     ``history.commit`` for the writes, ``sync.fetch`` for :meth:`fetch`, :meth:`pull`,
     :meth:`rewritten_since` and :meth:`remote_url`, and ``sync.push`` for :meth:`push`,
     :meth:`integrate` and :meth:`fast_forward`. That is also what refuses a write on a
-    read-only surface. A repository no open facade owns is the transitional equivalent
+    read-only surface. :meth:`tracked_paths` with a prefix and :meth:`read_path_at` name
+    where they read, so they ask only about the locations that hold those paths (and,
+    for a prefix, the ones below it); every other call asks about the whole repository.
+    A repository no store was opened on in this process is the transitional equivalent
     of the direct git call it replaces (until athenaeum#3225). The caller rule is the
     facade's own: with no ambient caller the call is made as ``system:unattributed``
     (refused outright when the store was opened with ``require_caller``) and the
-    authorizer decides, as it does for a named caller. A repository that holds a
-    location the caller may not read is therefore refused: on a knowledge root, which
-    holds the off-corpus location, do repository work inside ``acting_as(...)`` as an
-    owner caller (``cli``, ``hook`` or ``scheduled``).
+    authorizer decides, as it does for a named caller. A whole-repository call on a
+    repository that holds a location the caller may not read is therefore refused: on
+    a knowledge root, which holds the off-corpus location, do repository work inside
+    ``acting_as(...)`` as an owner caller (``cli``, ``hook`` or ``scheduled``).
 
     Held raw files: :meth:`snapshot`, :meth:`commit_paths`, :meth:`restore` and
     :meth:`push` consult the raw hold registered for :attr:`root`, as the functions
@@ -1674,9 +1679,29 @@ class Repository:
 
     # -- plumbing -------------------------------------------------------------------
 
-    def _ask(self, op: str) -> None:
-        if _repository_gate is not None:
+    def _ask(self, op: str, paths: Sequence[Path] = ()) -> None:
+        if _repository_gate is None:
+            return
+        if paths:
+            _repository_gate(self.root, op, paths)
+        else:
             _repository_gate(self.root, op)
+
+    def _ask_at(self, op: str, path: str | os.PathLike[str]) -> str:
+        """Ask about *op* on *path* alone and return its repository-relative form.
+
+        The locations asked are the ones that hold where *path* really is (a symlink
+        followed) and any below it, not every location in the repository. A path that
+        cannot be placed is refused as it always was: after the whole repository was
+        asked about, so a caller the repository refuses learns nothing from it.
+        """
+        try:
+            rel = self._rel(path)
+        except ValueError:
+            self._ask(op)
+            raise
+        self._ask(op, [self.root / rel])
+        return rel
 
     def _rel(self, path: str | os.PathLike[str]) -> str:
         """The repository-relative form of *path*; :class:`ValueError` when it is outside."""
@@ -1766,11 +1791,17 @@ class Repository:
         return [rel for rel in existing if rel in dirty]
 
     def tracked_paths(self, prefix: str = "") -> list[str]:
-        """Sorted paths git tracks now, under *prefix* when given."""
-        self._ask("history.read")
+        """Sorted paths git tracks now, under *prefix* when given.
+
+        With a *prefix* the call is authorized on the locations that hold that directory
+        or lie below it; without one, on every location in the repository. A location
+        that refuses refuses the call: its paths are never silently left out.
+        """
         args = ["ls-files", "-z"]
         if prefix:
-            args += ["--", _literal(self._rel(prefix))]
+            args += ["--", _literal(self._ask_at("history.read", prefix))]
+        else:
+            self._ask("history.read")
         raw = _git_out(self.root, *args)
         return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
 
@@ -1821,9 +1852,10 @@ class Repository:
         filter applied, as :func:`read_file_at_revision`), so they compare and merge
         with working-tree bytes. An unknown *rev* is ``None`` too, unless *missing_ok*
         is false: then it raises :class:`~.gitexec.HistoryError`.
+
+        Authorized on the locations that hold *path*, not on the whole repository.
         """
-        self._ask("history.read")
-        rel = self._rel(path)
+        rel = self._ask_at("history.read", path)
         if missing_ok:
             known = run_git(
                 self.root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False

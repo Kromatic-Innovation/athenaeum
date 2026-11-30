@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Who a ``storage.repository(path)`` call asks (athenaeum#3513): the same stores whether
+or not their facades are still alive, and only the locations a path-scoped read covers."""
+
+from __future__ import annotations
+
+import gc
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import storage
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import facade as facade_module
+from athenaeum.storage.backends.git import Repository
+from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
+from tests.storage.test_git_backend import git, init_repo
+from tests.storage.test_repository import commit_all, write
+
+HOME = storage.DEFAULT_ADAPTER_NAME
+GIT = {"storage": {"history": "git"}}
+
+
+def _knowledge(tmp_path: Path, **options: Any) -> tuple[Path, str]:
+    """A knowledge root with one committed raw file and one committed off-corpus file.
+
+    Returns the root and the off-corpus location's name. The facade is dropped here:
+    nothing but the process's own record of the open keeps the store answerable.
+    """
+    root = tmp_path / "knowledge"
+    store = storage.open_facade(GIT, root, create=True, cache_dir=tmp_path / "cache", **options)
+    excluded = next(name for name in store.locations() if name != HOME)
+    inner = Path(store._locations[excluded].root)
+    assert inner.parent.samefile(root)
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "T")
+    write(root / "raw" / "a.md", "raw\n")
+    write(inner / "x.md", "kept out\n")
+    git(root, "add", "-f", "--", "raw/a.md", f"{inner.name}/x.md")
+    git(root, "commit", "-q", "-m", "seed")
+    return root, excluded
+
+
+def _handle(root: Path) -> Repository:
+    found = storage.repository(root)
+    assert found is not None
+    return found
+
+
+def _refused_on(call: Any) -> str:
+    with pytest.raises(storage.AccessDenied) as refused:
+        call()
+    assert refused.value.op == "history.read"
+    return str(refused.value.location)
+
+
+def _answers(repo: Repository, inner: str) -> dict[str, Any]:
+    """What an anonymous caller gets from each kind of read: a value or the refusing location."""
+
+    def outcome(call: Any) -> Any:
+        try:
+            return call()
+        except storage.AccessDenied as refused:
+            return ("refused", refused.op, refused.location)
+
+    with acting_as(None):
+        return {
+            "raw listing": outcome(lambda: repo.tracked_paths("raw")),
+            "raw read": outcome(lambda: repo.read_path_at("raw/a.md", "HEAD")),
+            "inner listing": outcome(lambda: repo.tracked_paths(inner)),
+            "inner read": outcome(lambda: repo.read_path_at(f"{inner}/x.md", "HEAD")),
+            "whole listing": outcome(repo.tracked_paths),
+            "head": outcome(repo.head),
+        }
+
+
+# -- determinism ---------------------------------------------------------------------------
+
+
+def test_the_answer_is_the_same_with_and_without_a_garbage_collection(tmp_path: Path) -> None:
+    """The store's facade was dropped. Whether the collector has taken it yet decides
+    nothing: before, a facade left uncollected refused a raw read and a collected one
+    let every call through unasked."""
+    root, excluded = _knowledge(tmp_path)
+    repo = _handle(root)
+    inner = next(p.split("/")[0] for p in git(root, "ls-files").split() if p.endswith("x.md"))
+
+    before = _answers(repo, inner)
+    gc.collect()
+    after = _answers(repo, inner)
+    gc.collect()
+    again = _answers(repo, inner)
+
+    refusal = ("refused", "history.read", excluded)
+    assert before == {
+        "raw listing": ["raw/a.md"],
+        "raw read": b"raw\n",
+        "inner listing": refusal,
+        "inner read": refusal,
+        "whole listing": refusal,
+        "head": refusal,
+    }
+    assert after == before and again == before
+
+
+def test_a_dropped_store_is_asked_once_per_call_however_often_it_is_reopened(
+    tmp_path: Path,
+) -> None:
+    authorizer = RecordingAuthorizer()
+    root, _excluded = _knowledge(tmp_path, authorizer=authorizer)
+    repo = _handle(root)
+    counts = []
+    for _ in range(3):
+        authorizer.asked.clear()
+        with acting_as(Caller.system("cli")):
+            repo.read_path_at("raw/a.md", "HEAD")
+        counts.append([(op, where) for _, op, where in authorizer.asked])
+        gc.collect()
+    assert counts == [[("history.read", HOME)]] * 3
+
+
+def test_a_store_opened_the_same_way_twice_is_asked_once(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer()
+    root, _excluded = _knowledge(tmp_path, authorizer=authorizer)
+    held = [
+        storage.open_facade(GIT, root, cache_dir=tmp_path / "cache", authorizer=authorizer)
+        for _ in range(2)
+    ]
+    authorizer.asked.clear()
+    with acting_as(Caller.system("cli")):
+        _handle(root).read_path_at("raw/a.md", "HEAD")
+    assert [(op, where) for _, op, where in authorizer.asked] == [("history.read", HOME)]
+    assert len(held) == 2
+
+
+def test_a_root_that_can_no_longer_be_reopened_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A description that fell out of the table is a refusal, never a silent pass."""
+    root, _excluded = _knowledge(tmp_path)
+    repo = _handle(root)
+    gc.collect()
+    with facade_module._RETAINED_LOCK:
+        mine = {
+            key: value
+            for key, value in facade_module._DESCRIBED.items()
+            if value[0].knowledge_root.samefile(root)
+        }
+    assert mine
+    kept = dict(facade_module._DESCRIBED)
+    forgotten = {registry: {uid} for (_text, uid), (_d, registry) in mine.items()}
+    monkeypatch.setattr(facade_module, "_FORGOTTEN", forgotten)
+    try:
+        for key in mine:
+            del facade_module._DESCRIBED[key]
+        for key in [k for k, f in facade_module._RETAINED.items() if f._knowledge_root == root]:
+            del facade_module._RETAINED[key]
+        gc.collect()
+        with acting_as(Caller.system("cli")):
+            for call in (repo.head, lambda: repo.read_path_at("raw/a.md", "HEAD")):
+                with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                    call()
+    finally:
+        facade_module._DESCRIBED.clear()
+        facade_module._DESCRIBED.update(kept)
+    with acting_as(Caller.system("cli")):  # reopenable again: asked, and granted
+        assert repo.head() is not None
+
+
+def test_a_store_that_fails_to_reopen_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _excluded = _knowledge(tmp_path)
+    repo = _handle(root)
+    gc.collect()
+    for key in [k for k, f in facade_module._RETAINED.items() if f._knowledge_root == root]:
+        del facade_module._RETAINED[key]
+    gc.collect()
+
+    def broken(description: Any) -> Any:
+        raise OSError("the store is gone")
+
+    monkeypatch.setattr(facade_module, "_revive", broken)
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(storage.local.LocalRefusal, match="could not be reopened"):
+            repo.read_path_at("raw/a.md", "HEAD")
+
+
+# -- scoping -------------------------------------------------------------------------------
+
+
+def test_a_raw_read_is_not_refused_by_an_unrelated_location(tmp_path: Path) -> None:
+    """Only the location that holds the named path is asked, and about that read only."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    store = storage.open_facade(GIT, root, cache_dir=tmp_path / "cache", authorizer=authorizer)
+    authorizer.deny = {("history.read", excluded)}
+    authorizer.asked.clear()
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        assert repo.tracked_paths("raw") == ["raw/a.md"]
+        assert repo.tracked_paths(root / "raw") == ["raw/a.md"]
+        assert repo.read_path_at("raw/a.md", "HEAD") == b"raw\n"
+        assert repo.read_path_at("raw/never-there.md", "HEAD") is None
+        assert {(op, where) for _, op, where in authorizer.asked} == {("history.read", HOME)}
+        assert _refused_on(repo.head) == excluded  # the whole repository still is
+    assert store.locations()
+
+
+@pytest.mark.parametrize("spelling", ["relative", "absolute", "dotted", "symlinked"])
+def test_a_path_inside_a_refused_location_is_refused(tmp_path: Path, spelling: str) -> None:
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    authorizer.deny = {("history.read", excluded)}
+    inner = Path(next(p for p in git(root, "ls-files").split() if p.endswith("x.md"))).parent
+    if spelling == "symlinked":
+        (root / "raw" / "door").symlink_to(root / inner, target_is_directory=True)
+    where: Any = {
+        "relative": str(inner),
+        "absolute": root / inner,
+        "dotted": f"raw/../{inner}",
+        "symlinked": "raw/door",
+    }[spelling]
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        assert _refused_on(lambda: repo.tracked_paths(where)) == excluded
+        assert _refused_on(lambda: repo.read_path_at(Path(where) / "x.md", "HEAD")) == excluded
+        assert _refused_on(lambda: repo.read_path_at(Path(where) / "gone.md", "HEAD")) == excluded
+
+
+def test_a_listing_that_covers_a_refused_location_is_refused(tmp_path: Path) -> None:
+    """A prefix above a location would list that location's paths: refused, not filtered.
+    The unscoped listing and the repository root as a prefix cover every location."""
+    top = init_repo(tmp_path / "top")
+    write(top / "part" / "kb" / "wiki" / "secret.md", "kept\n")
+    write(top / "other" / "x.md", "x\n")
+    commit_all(top, "one")
+    authorizer = RecordingAuthorizer(deny_all=True)
+    storage.open_facade(
+        {"storage": {"history": "none"}},
+        top / "part" / "kb",
+        create=True,
+        cache_dir=tmp_path / "cache",
+        authorizer=authorizer,
+    )
+    repo = _handle(top)
+    with acting_as(Caller.system("cli")):
+        for covering in ("part", "part/kb", "part/kb/wiki", ".", top):
+            asked = len(authorizer.asked)
+            with pytest.raises(storage.AccessDenied):
+                repo.tracked_paths(covering)
+            assert len(authorizer.asked) > asked, covering
+        with pytest.raises(storage.AccessDenied):
+            repo.tracked_paths()
+        with pytest.raises(storage.AccessDenied):
+            repo.read_path_at("part/kb/wiki/secret.md", "HEAD")
+        asked = len(authorizer.asked)
+        assert repo.tracked_paths("other") == ["other/x.md"]
+        assert repo.read_path_at("other/x.md", "HEAD") == b"x\n"
+        assert len(authorizer.asked) == asked  # no location holds or lies below it
+
+
+def test_a_path_outside_the_repository_is_judged_after_the_whole_repository(
+    tmp_path: Path,
+) -> None:
+    """A caller the repository refuses is refused before it learns a path leaves it."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    authorizer.deny = {("history.read", excluded)}
+    repo = _handle(root)
+    outside = tmp_path / "elsewhere.md"
+    with acting_as(Caller.system("cli")):
+        assert _refused_on(lambda: repo.read_path_at(outside, "HEAD")) == excluded
+        assert _refused_on(lambda: repo.tracked_paths(outside)) == excluded
+        authorizer.deny = set()
+        with pytest.raises(ValueError):
+            repo.read_path_at(outside, "HEAD")
+
+
+def test_every_other_call_still_asks_about_the_whole_repository(tmp_path: Path) -> None:
+    """Scoping is for the two reads that name where they read. Nothing else is narrowed."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    authorizer.deny = {("history.read", excluded)}
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        for call in (
+            repo.head,
+            repo.is_clean,
+            lambda: repo.list_paths_at("HEAD", "raw"),
+            lambda: repo.content_id_at("raw/a.md", "HEAD"),
+            lambda: repo.log("raw/a.md"),
+            lambda: repo.uncommitted(["raw/a.md"]),
+            lambda: repo.is_ignored("raw/a.md"),
+        ):
+            assert _refused_on(call) == excluded

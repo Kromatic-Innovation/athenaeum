@@ -585,28 +585,87 @@ def _same_tree(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bo
         return True
 
 
-def _gate_repository(root: Path, op: str) -> None:
+def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     """The authorization step of a :class:`Repository` found by path (athenaeum#3519).
 
-    Every live facade with a location root at, inside or above the repository *root*
-    is asked about each such location, with the ambient caller, through the same
-    ``_gate`` every facade call passes (so a sensitive location is audited too). A
-    repository no open facade owns asks nobody.
+    What is asked about: every location whose root is at, inside or above one of
+    *paths* (absolute, already resolved inside the repository), or, with no paths, at,
+    inside or above the repository *root*. So a call that names where it reads is
+    judged on the locations that hold those paths and the ones a listing below them
+    would enter, and a call on the whole repository on every location in it. One
+    refusal refuses the call: nothing is filtered out of an answer.
+
+    Who is asked does not depend on which facades happen to be alive (athenaeum#3513).
+    Every way a covered location was opened in this process is asked, as a directory
+    view does it (:meth:`athenaeum.storage.wiki_dir.DirView._owners`): one whose facade
+    was dropped is reopened first (:func:`_revive`), and a covered root that was once
+    opened in a way that can no longer be reopened refuses the call
+    (:class:`~athenaeum.storage.local.LocalRefusal`), as does a reopening that fails.
+    Facades opened the same way are asked once. A repository no store was opened on
+    in this process asks nobody.
 
     The caller rule is the facade's own, shared and not copied: the caller comes
-    from :meth:`StorageFacade._caller` and the decision from :meth:`StorageFacade._gate`.
-    So a call with no ambient caller is refused when the store requires one, and is
-    otherwise made as ``system:unattributed`` (with the facade's warning, once per
-    process), and whatever the authorizer decides for that principal stands, exactly as
-    for the same operation on the same location through the facade.
+    from :meth:`StorageFacade._caller` and the decision from :meth:`StorageFacade._gate`
+    (so a sensitive location is audited too). So a call with no ambient caller is
+    refused when the store requires one, and is otherwise made as
+    ``system:unattributed`` (with the facade's warning, once per process), and whatever
+    the authorizer decides for that principal stands, exactly as for the same
+    operation on the same location through the facade.
     """
-    for facade in list(_OPEN_FACADES):
+    targets = [os.fspath(path) for path in paths] or [os.fspath(root)]
+
+    def covered(location_root: str | os.PathLike[str]) -> bool:
+        return any(_same_tree(location_root, target) for target in targets)
+
+    with _RETAINED_LOCK:
+        described = [
+            (text, description)
+            for (text, _uid), (description, registry) in _DESCRIBED.items()
+            if registry is not None  # a memory token is in no repository
+        ]
+        forgotten = {lost_root: set(uids) for lost_root, uids in _FORGOTTEN.items()}
+    facades = sorted(_OPEN_FACADES, key=lambda f: f._serial)  # held for the whole call
+    live = {f._description.uid for f in facades if f._description is not None}
+    wanted: dict[int, _Description] = {}
+    for text, description in described:
+        if description.uid not in live and description.uid not in wanted and covered(text):
+            wanted[description.uid] = description
+    for description in wanted.values():
+        try:
+            reopened = _revive(description)
+        except Exception as exc:
+            raise local.LocalRefusal(
+                f"{op} on the repository {root} is refused: the store at "
+                f"{description.knowledge_root} was opened on it earlier in this process "
+                "and could not be reopened, so its checks cannot be repeated"
+            ) from exc
+        if reopened._description is None or reopened._description.uid != description.uid:
+            raise local.LocalRefusal(
+                f"{op} on the repository {root} is refused: the store at "
+                f"{description.knowledge_root} did not reopen the way it was first opened"
+            )
+        facades.append(reopened)
+        live.add(description.uid)
+    for lost_root, uids in forgotten.items():
+        if uids - live and covered(lost_root):
+            raise local.LocalRefusal(
+                f"{op} on the repository {root} is refused: it holds a store location "
+                "that was once opened in a way this process can no longer reopen, so its "
+                "checks cannot be repeated; restart the process"
+            )
+    asked: set[int] = set()
+    for facade in facades:
+        uid = None if facade._description is None else facade._description.uid
+        if uid is not None and uid in asked:
+            continue  # opened the same way as one already asked: the same answer
         names = [
             loc.name
             for loc in facade._locations.values()
-            if loc.root is not None and _same_tree(loc.root, root)
+            if loc.root is not None and covered(loc.root)
         ]
         if names:
+            if uid is not None:
+                asked.add(uid)
             facade._gate(facade._caller(), op, names)
 
 
