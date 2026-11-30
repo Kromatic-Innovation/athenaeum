@@ -66,6 +66,7 @@ def test_a_denying_authorizer_blocks_before_any_backend_call(tmp_path: Path) -> 
         lambda: store.pages.delete("a.md"),
         lambda: store.queue.answer("_pending_questions.md", b"x"),
         lambda: store.ledgers.append("_audit.jsonl", b"x"),
+        lambda: store.discard_created_root(),
         lambda: store.erase(ref),
     ):
         with pytest.raises(AccessDenied):
@@ -369,6 +370,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "capabilities",
         "location_for",
         "init_result",
+        "created_root_dirs",
         "policy",
         "ref_for_path",
         "register_index",
@@ -394,6 +396,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "move",
         "ensure_dir",
         "remove_empty_dir",
+        "discard_created_root",
         "erase",
         "read_many",
         "recall",
