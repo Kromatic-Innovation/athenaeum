@@ -25,7 +25,10 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import hashlib
 import importlib
+import itertools
+import json
 import logging
 import os
 import re
@@ -445,6 +448,18 @@ def open_store(
     from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
+    # What this open was asked for, kept so a directory view can reopen the store after
+    # the caller drops it (:func:`_revive`). Never ``create`` or a seed.
+    options: dict[str, Any] = {
+        "authorizer": authorizer,
+        "stamper": stamper,
+        "require_caller": require_caller,
+        "cache_dir": cache_dir,
+        "vault_read_allowed": vault_read_allowed,
+        "classifier": classifier,
+        "caller_audience": caller_audience,
+        "namespace_modes": namespace_modes,
+    }
     history = resolve_storage_history(config)
     # athenaeum#3507: the git hooks-and-signing setting of this config, carried by each git
     # backend. No config means no setting: nothing is recorded, nothing else is changed.
@@ -515,6 +530,7 @@ def open_store(
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
+        _describe(store, _Description(config, Path(os.path.abspath(root)), options))
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -532,6 +548,9 @@ def open_store(
     return store
 
 
+#: The order facades were opened in: a stable order for the ones that share a root.
+_SERIAL = itertools.count()
+
 #: Every live facade, so :func:`place_file` can find the one that owns a path.
 #: Weak: a facade the caller dropped stops owning anything.
 _OPEN_FACADES: weakref.WeakSet[StorageFacade] = weakref.WeakSet()
@@ -548,61 +567,128 @@ def _owning_facade(text: str) -> StorageFacade | None:
     return best[1] if best is not None else None
 
 
-def _owning_location(text: str) -> tuple[StorageFacade, _Location, str] | None:
-    """``(facade, location, path relative to its root)`` for a directory a live facade owns.
+def _view_roots() -> list[tuple[StorageFacade, _Location, str]]:
+    """``(facade, location, root or token as absolute text)`` of every live facade.
 
-    The same text-only longest-prefix match as :func:`_owning_facade`, for a directory
-    view (athenaeum#3517): *text*, an absolute path as ``os.path.abspath`` gives it, is
-    a location root (relative part ``""``) or inside one. Nothing is opened or resolved.
+    For a directory view (athenaeum#3517), oldest facade first. The text only names
+    the directory: :func:`athenaeum.storage.paths.names_within` decides by identity
+    which of them an addressed path is inside, so no spelling of a path unbinds it.
     """
-    best: tuple[int, StorageFacade, str, str] | None = None
-    for facade in list(_OPEN_FACADES):
-        for prefix, name in facade._view_tokens:
-            if text == prefix:
-                relative = ""
-            elif text.startswith(prefix + os.sep):
-                relative = text[len(prefix) + 1 :].replace(os.sep, "/")
-            else:
-                continue
-            if best is None or len(prefix) > best[0]:
-                best = (len(prefix), facade, name, relative)
-    if best is None:
-        return None
-    return best[1], best[1]._locations[best[2]], best[3]
+    out: list[tuple[StorageFacade, _Location, str]] = []
+    for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial):
+        out.extend((facade, location, text) for location, text in facade._view_roots)
+    return out
 
 
 #: Facades :func:`facade_for` opened, newest last; at most :data:`_RETAINED_MAX`.
-_RETAINED: OrderedDict[str, StorageFacade] = OrderedDict()
+#: Keyed by the root as text and a fingerprint of the configuration it was opened with.
+_RETAINED: OrderedDict[tuple[str, str], StorageFacade] = OrderedDict()
 _RETAINED_MAX = 8
-_RETAINED_LOCK = threading.Lock()
+_RETAINED_LOCK = threading.RLock()
+
+
+@dataclass(frozen=True)
+class _Description:
+    """What a facade was opened with: enough to open an equal one."""
+
+    config: dict[str, Any] | None
+    knowledge_root: Path
+    options: dict[str, Any]
+
+
+#: The description of the facade that last described each location root (absolute
+#: text), newest last; at most :data:`_DESCRIBED_MAX`. A facade is held weakly, so one
+#: its caller dropped stops answering for its directories. A directory view that then
+#: addresses one of them must not fall back to plain file access (the authorizer would
+#: silently stop being asked), so it reopens the store from this description: the same
+#: configuration, authorizer, stamper and classifier.
+_DESCRIBED: OrderedDict[str, _Description] = OrderedDict()
+_DESCRIBED_MAX = 64
+
+
+def _describe(store: StorageFacade, description: _Description) -> None:
+    with _RETAINED_LOCK:
+        for _location, text in store._view_roots:
+            _DESCRIBED[text] = description
+            _DESCRIBED.move_to_end(text)
+        while len(_DESCRIBED) > _DESCRIBED_MAX:
+            _DESCRIBED.popitem(last=False)
+
+
+def _described_roots() -> list[str]:
+    """Every location root some facade of this process described, live or not."""
+    with _RETAINED_LOCK:
+        return list(_DESCRIBED)
+
+
+def _revive(text: str) -> StorageFacade | None:
+    """Reopen, and keep, the store that described the location root *text*.
+
+    For a directory view whose directory is store content but whose facade is gone.
+    ``None`` when nothing describes it any more: the view then refuses.
+    """
+    with _RETAINED_LOCK:
+        description = _DESCRIBED.get(text)
+        if description is None:
+            return None
+        opened = open_store(
+            description.config, description.knowledge_root, **description.options
+        )
+        # Kept under a key ``facade_for`` never asks for: this facade carries the
+        # original caller's authorizer, which is not what a configuration alone means.
+        key = (os.fspath(description.knowledge_root), f"revived:{opened._serial}")
+        _RETAINED[key] = opened
+        while len(_RETAINED) > _RETAINED_MAX:
+            _RETAINED.popitem(last=False)
+        return opened
+
+
+def _config_fingerprint(config: dict[str, Any] | None) -> str:
+    text = json.dumps(config, sort_keys=True, default=repr)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _is_root_of(facade: StorageFacade, knowledge_root: str) -> bool:
+    """Whether *knowledge_root* is *facade*'s knowledge root, by identity (any spelling)."""
+    try:
+        found = _paths.names_within(knowledge_root, [os.path.abspath(facade._knowledge_root)])
+    except _paths.PathRefused:
+        return False
+    return found[0] == []
 
 
 def facade_for(
     knowledge_root: str | os.PathLike[str], config: dict[str, Any] | None = None
 ) -> StorageFacade:
-    """The facade of *knowledge_root*: the live one, or one opened and kept (athenaeum#3517).
+    """The facade of *knowledge_root*: a live one, or one opened and kept (athenaeum#3517).
 
-    A live facade whose knowledge root is *knowledge_root* (compared as absolute text)
-    is returned as it is, whatever *config* says. Otherwise one is opened with *config*
-    (``load_config(knowledge_root)`` when ``None``) and kept alive in a small
-    process-level table (the eight most recently used), so the next call returns the
-    same one. Never creates the root. The caller is ambient, as for every facade call.
+    A facade somebody else opened on this root and still holds is returned as it is,
+    whatever *config* says (the newest when there are several): the caller's own store
+    wins over one this function kept. Otherwise the facade this function opened
+    earlier for the same root and the same configuration is returned, or one is opened
+    with *config* (``load_config(knowledge_root)`` when ``None``) and kept alive in a
+    small process-level table (the eight most recently used). A different
+    configuration is a different entry, never a stale facade. The root is matched by
+    identity, so any spelling of it finds the same facade. Never creates the root.
+    The caller is ambient, as for every facade call.
     """
     text = os.path.abspath(os.fspath(knowledge_root))
     with _RETAINED_LOCK:
-        kept = _RETAINED.get(text)
-        if kept is not None:
-            _RETAINED.move_to_end(text)
-            return kept
-        for live in list(_OPEN_FACADES):
-            if os.path.abspath(os.fspath(live._knowledge_root)) == text:
+        kept = {id(facade) for facade in _RETAINED.values()}
+        for live in sorted(_OPEN_FACADES, key=lambda f: f._serial, reverse=True):
+            if id(live) not in kept and _is_root_of(live, text):
                 return live
         if config is None:
             from athenaeum.storage.loading import load_config
 
             config = load_config(Path(knowledge_root))
+        fingerprint = _config_fingerprint(config)
+        for key, facade in _RETAINED.items():
+            if key[1] == fingerprint and _is_root_of(facade, text):
+                _RETAINED.move_to_end(key)
+                return facade
         opened = open_store(config, Path(knowledge_root))
-        _RETAINED[text] = opened
+        _RETAINED[(text, fingerprint)] = opened
         while len(_RETAINED) > _RETAINED_MAX:
             _RETAINED.popitem(last=False)
         return opened
@@ -902,10 +988,12 @@ class StorageFacade:
             key=lambda item: len(item[0]),
             reverse=True,
         )
-        #: The same roots as absolute text, for :func:`_owning_location` (athenaeum#3517).
-        self._view_tokens = tuple(
-            (os.path.abspath(root).rstrip(os.sep), name) for root, name in self._tokens
+        #: Each location with its root (or token) as absolute text, for
+        #: :func:`_view_roots` (athenaeum#3517).
+        self._view_roots = tuple(
+            (self._locations[name], os.path.abspath(root)) for root, name in self._tokens
         )
+        self._serial = next(_SERIAL)
         _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------

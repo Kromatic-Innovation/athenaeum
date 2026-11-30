@@ -988,6 +988,15 @@ class FilesBackend:
                         continue
                     if entry.is_symlink():
                         if external and entry.is_dir():
+                            try:
+                                os.close(
+                                    paths.open_dir_beneath(
+                                        dfd, entry.name, external_roots=external
+                                    )
+                                )
+                            except (paths.PathRefused, OSError):
+                                skipped.append(name)  # it leads nowhere that was declared
+                                continue
                             if mount.descends(relative):
                                 linked.add(relative)
                                 stack.append(relative)

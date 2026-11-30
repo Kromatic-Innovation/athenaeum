@@ -414,9 +414,10 @@ def test_a_new_file_in_a_sensitive_location_is_0600(tmp_path: Path) -> None:
         storage.write_file(root / "vault" / "d.json", b"x", mode=0o644)
         for name in ("_log.jsonl", "_asked.jsonl", "a.json", "b.json", "c.jsonl", "d.json"):
             assert mode(root / "vault" / name) == 0o600, name
-        vault.append("old.jsonl", b"x")  # an existing file keeps its mode
-        vault.put("old.jsonl", b"y")
+        vault.append("old.jsonl", b"x")  # an append leaves an existing file's mode alone
         assert mode(root / "vault" / "old.jsonl") == 0o644
+        vault.put("old.jsonl", b"y")  # a rewrite is a new file: 0600, as the facade's put
+        assert mode(root / "vault" / "old.jsonl") == 0o600
         # Counter-example: the location beside it is not sensitive and is unchanged.
         wiki = storage.dir_view(root / "wiki").files
         wiki.append("_log.jsonl", b"x")
@@ -424,20 +425,6 @@ def test_a_new_file_in_a_sensitive_location_is_0600(tmp_path: Path) -> None:
         assert mode(root / "wiki" / "_log.jsonl") == 0o644
         assert mode(root / "wiki" / "b.json") == 0o644
     del store
-
-
-def test_a_view_stops_being_bound_when_its_facade_is_gone(tmp_path: Path) -> None:
-    store = facade(tmp_path, authorizer=RecordingAuthorizer(deny_all=True))
-    view = storage.dir_view(tmp_path / "knowledge" / "wiki")
-    with acting_as(Caller.system("cli")), pytest.raises(AccessDenied):
-        view.files.put("x.md", b"x")
-    del store
-    import gc
-
-    gc.collect()
-    with acting_as(Caller.system("cli")):
-        view.files.put("x.md", b"x")  # decided again on each call
-    assert (tmp_path / "knowledge" / "wiki" / "x.md").read_bytes() == b"x"
 
 
 def test_bound_view_passes_with_no_ambient_caller(tmp_path: Path) -> None:
@@ -557,19 +544,6 @@ def test_every_view_write_passes_the_privacy_step(tmp_path: Path, monkeypatch: A
     view.ensure_dir("d")
     view.remove_empty_dir("d")
     assert seen == []
-
-
-def test_the_bytes_the_privacy_step_returns_are_the_bytes_stored(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda t, n, data, c: data.upper())
-    root = tmp_path / "s"
-    view = storage.dir_view(root)
-    view.files.put("a.md", b"abc")
-    view.files.append("b.md", b"abc")
-    view.files.move("a.md", "c.md")
-    assert (root / "b.md").read_bytes() == b"ABC"
-    assert (root / "c.md").read_bytes() == b"ABC" and not (root / "a.md").exists()
 
 
 def test_privacy_treatment_is_decided_by_name() -> None:
@@ -705,3 +679,467 @@ def test_exports_and_wiki_view_names() -> None:
     ):
         assert name in storage.__all__ and getattr(storage, name) is not None
     assert storage.write_file.__kwdefaults__ == {"expect": ANY, "mode": None}
+
+
+# -- review of PR 3529: ownership is per name, by identity, across every live facade ------
+
+
+def _vault_store(tmp_path: Path, **kw: Any) -> tuple[Any, Path]:
+    store = facade(tmp_path, **kw)
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(exist_ok=True)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    (root / "excluded" / "contacts").mkdir(parents=True, exist_ok=True)
+    (root / "excluded" / "contacts" / "ada.md").write_bytes(b"secret")
+    return store, root
+
+
+_VAULT_OPS = {(op, "excluded") for op in ("read", "list", "put", "delete")}
+
+
+def test_a_view_above_a_nested_location_asks_that_locations_authorizer(tmp_path: Path) -> None:
+    """A knowledge-root view reaches the built-in ``excluded`` vault only through the vault's
+    own authorizer and audit (the default location's say-so is not enough)."""
+    authorizer = RecordingAuthorizer(deny=_VAULT_OPS)
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    audit = local.ledger("access_audit", cache_dir=tmp_path / "cache")
+    view = storage.dir_view(root)
+    secret = "excluded/contacts/ada.md"
+    with acting_as(Caller.system("cli")):
+        for refused in (
+            lambda: view.files.read(secret),
+            lambda: view.files.meta(secret),
+            lambda: view.files.stamp(secret),
+            lambda: view.pages.read(secret),
+            lambda: view.files.list("excluded/"),
+            lambda: view.pages.list("excluded/contacts/", hidden=True),
+            lambda: view.files.dirs("excluded"),
+            lambda: view.files.put("excluded/new.md", b"x"),
+            lambda: view.files.append("excluded/log.jsonl", b"x"),
+            lambda: view.pages.put("excluded/contacts/new.md", b"x"),
+            lambda: view.files.delete(secret),
+            lambda: view.files.move(secret, "wiki/leak.md"),
+            lambda: view.files.move("wiki/a.md", "excluded/a.md"),
+            lambda: view.ensure_dir("excluded/sub"),
+            lambda: view.remove_empty_dir("excluded/contacts"),
+            lambda: storage.read_file(root / "excluded" / "contacts" / "ada.md"),
+            lambda: storage.write_file(root / "excluded" / "x.md", b"x"),
+        ):
+            with pytest.raises(AccessDenied):
+                refused()
+        assert sorted(p.name for p in (root / "excluded").iterdir()) == ["contacts"]
+        assert sorted(p.name for p in (root / "wiki").iterdir()) == ["a.md"]
+        rows = audit.read()
+        assert rows and {r["location"] for r in rows} == {"excluded"}
+        assert {r["outcome"] for r in rows} == {"denied"} and "secret" not in str(rows)
+        # a listing from above leaves the vault out and still lists the rest
+        assert names(view.files.list()) == ["wiki/a.md"]
+        assert names(view.pages.list(hidden=True)) == ["wiki/a.md"]
+        assert view.files.read("wiki/a.md") == b"a"
+        # a symlinked file is gated where it leads
+        (root / "wiki" / "link.md").symlink_to(root / "excluded" / "contacts" / "ada.md")
+        with pytest.raises(AccessDenied):
+            view.files.read("wiki/link.md")
+        assert names(view.files.list()) == ["wiki/a.md"]  # nor is it listed
+
+    authorizer.deny = set()
+    with acting_as(Caller.system("cli")):
+        assert view.files.read(secret) == b"secret"
+        assert names(view.files.list()) == [secret, "wiki/a.md", "wiki/link.md"]
+        with pytest.raises(ValueError, match="one location"):
+            view.files.move(secret, "wiki/leak.md")  # never across locations
+        view.files.put("excluded/made/new.md", b"x", mode=0o644)
+        assert mode(root / "excluded" / "made" / "new.md") == 0o600
+        assert mode(root / "excluded" / "made") == 0o700
+    before = len(audit.read())
+    with acting_as(None):  # transitional: no caller passes, and is audited
+        authorizer.deny = set(_VAULT_OPS)
+        assert view.files.read(secret) == b"secret"
+    last = audit.read()[before:]
+    assert [(r["principal"], r["op"], r["location"], r["outcome"]) for r in last] == [
+        ("system:unattributed", "read", "excluded", "granted")
+    ]
+    del store
+
+
+def _aliases(tmp_path: Path, root: Path) -> list[Path]:
+    """Other spellings of *root*: a symlink, another case, ``/var`` for ``/private/var``."""
+    out = []
+    link = tmp_path / "alias"
+    link.symlink_to(root, target_is_directory=True)
+    out.append(link)
+    upper = root.parent / root.name.upper()
+    if upper.exists():  # a case-folding volume
+        out.append(upper)
+    if str(root).startswith("/private/var/"):
+        out.append(Path(str(root)[len("/private") :]))
+    return out
+
+
+def test_no_spelling_of_a_bound_root_unbinds_it(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer(deny_all=True)
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    spellings = _aliases(tmp_path, root)
+    assert spellings
+    for spelt in (*spellings, root.resolve(), root / "wiki" / ".." / "."):
+        with acting_as(Caller.system("cli")):
+            for refused in (
+                lambda s=spelt: storage.dir_view(s / "excluded").files.read("contacts/ada.md"),
+                lambda s=spelt: storage.dir_view(s).files.read("excluded/contacts/ada.md"),
+                lambda s=spelt: storage.dir_view(s / "excluded").files.put("x.md", b"x"),
+                lambda s=spelt: storage.dir_view(s / "wiki").pages.put("x.md", b"x"),
+                lambda s=spelt: storage.read_file(s / "excluded" / "contacts" / "ada.md"),
+            ):
+                with pytest.raises(AccessDenied):
+                    refused()
+    upper = root / "EXCLUDED"
+    if upper.exists():
+        with acting_as(Caller.system("cli")), pytest.raises(AccessDenied):
+            storage.dir_view(root).files.read("EXCLUDED/contacts/ada.md")
+    authorizer.deny_all = False
+    with acting_as(Caller.system("cli")):
+        for spelt in spellings:  # bound all the way: the vault's modes apply too
+            storage.dir_view(spelt / "excluded").files.append(f"{spelt.name}.jsonl", b"x")
+            assert mode(root / "excluded" / f"{spelt.name}.jsonl") == 0o600
+    rows = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
+    assert len([r for r in rows if r["outcome"] == "denied"]) >= 3 * len(spellings)
+    del store
+
+
+@pytest.mark.parametrize("strict_first", [True, False])
+def test_two_facades_on_one_root_are_both_asked(tmp_path: Path, strict_first: bool) -> None:
+    root = tmp_path / "knowledge"
+    plain = {"storage": {"history": "none"}}
+    order = [RecordingAuthorizer(deny_all=True), RecordingAuthorizer()]
+    if not strict_first:
+        order.reverse()
+    stores = [
+        storage.open_facade(plain, root, create=True, authorizer=a, cache_dir=tmp_path / "cache")
+        for a in order
+    ]
+    view = storage.dir_view(root / "wiki")
+    with acting_as(Caller.system("cli")):
+        for _ in range(12):
+            with pytest.raises(AccessDenied):
+                view.files.put("x.md", b"x")
+            with pytest.raises(AccessDenied):
+                view.files.read("x.md")
+        assert not (root / "wiki" / "x.md").exists()
+        next(a for a in order if a.deny_all).deny_all = False
+        view.files.put("x.md", b"x")
+        assert all(("put", DEFAULT) in {(op, loc) for _c, op, loc in a.asked} for a in order)
+    del stores
+
+
+def test_dropping_a_facade_never_drops_its_checks(tmp_path: Path) -> None:
+    """A view over store content whose facade is gone is never plain file access.
+
+    The store is reopened as it was opened (the same authorizer), so what was denied
+    stays denied. When nothing describes the store any more, the view refuses.
+    """
+    import gc
+
+    from athenaeum.storage import facade as facade_mod
+
+    authorizer = RecordingAuthorizer(deny_all=True)
+    store = facade(tmp_path, authorizer=authorizer)
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(exist_ok=True)
+    (root / "wiki" / "p.md").write_bytes(b"p")
+    view = storage.dir_view(root / "wiki")
+    calls = (
+        lambda: view.files.put("x.md", b"x"),
+        lambda: view.files.read("p.md"),
+        lambda: view.files.list(),
+        lambda: view.present(),
+        lambda: storage.dir_view(root).files.read("wiki/p.md"),
+        lambda: storage.read_file(root / "excluded" / "x.md"),
+    )
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(AccessDenied):
+            view.files.put("x.md", b"x")
+        del store
+        gc.collect()
+        assert not [f for f in facade_mod._OPEN_FACADES if f._authorizer is authorizer]
+        asked = len(authorizer.asked)
+        for call in calls:
+            with pytest.raises(AccessDenied):  # the same authorizer answers again
+                call()
+        assert len(authorizer.asked) >= asked + len(calls)
+        authorizer.deny_all = False
+        assert view.files.read("p.md") == b"p"
+
+        # Nothing describes the store any more: refused, never used lexically.
+        facade_mod._RETAINED.clear()
+        facade_mod._DESCRIBED.clear()
+        gc.collect()
+        for call in calls:
+            with pytest.raises(local.LocalRefusal, match="no open store"):
+                call()
+        (tmp_path / "beside.md").write_bytes(b"b")
+        assert names(storage.dir_view(tmp_path).files.list(pattern="*.md")) == ["beside.md"]
+        assert not (root / "wiki" / "x.md").exists()
+
+        reopened = storage.facade_for(root, {"storage": {"history": "none"}})
+        assert view.files.read("p.md") == b"p"  # with its store open it is usable again
+        del reopened
+    facade_mod._RETAINED.clear()
+
+
+def test_directories_made_in_a_sensitive_location_are_0700(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    store = storage.open_facade(SENSITIVE_FILES, root, cache_dir=tmp_path / "cache")  # no create
+    with acting_as(Caller.system("cli")):
+        vault = storage.dir_view(root / "vault")
+        vault.files.put("d/e/a.json", b"x")
+        vault.files.append("f/log.jsonl", b"x")
+        assert vault.ensure_dir("g/h") is True
+        for made in ("vault", "vault/d", "vault/d/e", "vault/f", "vault/g", "vault/g/h"):
+            assert mode(root / made) == 0o700, made
+        fresh = tmp_path / "k2"
+        other = storage.open_facade(SENSITIVE_FILES, fresh, cache_dir=tmp_path / "cache")
+        assert storage.dir_view(fresh / "vault").ensure_dir() is True
+        assert mode(fresh / "vault") == 0o700
+        # Counter-example: a location that is not sensitive keeps ordinary directories.
+        storage.dir_view(root / "wiki").files.put("d/a.json", b"x")
+        assert mode(root / "wiki" / "d") == 0o755
+    del store, other
+
+
+def test_move_needs_the_delete_gate_and_each_call_asks_its_operation(tmp_path: Path) -> None:
+    authorizer = RecordingAuthorizer(deny={("delete", DEFAULT)})
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    wiki = storage.dir_view(root / "wiki")
+    with acting_as(Caller.system("cli")):
+        wiki.files.put("b.md", b"b")  # put is allowed
+        with pytest.raises(AccessDenied):
+            wiki.files.move("b.md", "c.md")
+        assert (root / "wiki" / "b.md").read_bytes() == b"b"
+        assert not (root / "wiki" / "c.md").exists()
+        with pytest.raises(AccessDenied):
+            wiki.remove_empty_dir("d")
+        authorizer.deny = set()
+
+        def asked_by(call: Any) -> set[str]:
+            authorizer.asked.clear()
+            call()
+            return {op for _c, op, loc in authorizer.asked if loc == DEFAULT}
+
+        assert asked_by(lambda: wiki.pages.list()) == {"list"}
+        assert asked_by(lambda: wiki.pages.list(hidden=True)) == {"list"}
+        assert asked_by(lambda: wiki.files.list("sub/", recursive=False)) == {"list"}
+        assert asked_by(lambda: wiki.files.dirs()) == {"list"}
+        assert asked_by(lambda: wiki.schema.list()) == {"list"}
+        assert asked_by(lambda: wiki.present()) == {"list"}
+        assert asked_by(lambda: wiki.files.read("b.md")) == {"read"}
+        assert asked_by(lambda: wiki.files.meta("b.md")) == {"read"}
+        assert asked_by(lambda: wiki.files.stamp("b.md")) == {"read"}
+        assert asked_by(lambda: wiki.schema.read("types.md")) == {"read"}
+        assert asked_by(lambda: wiki.ensure_dir("d")) == {"put"}
+        assert asked_by(lambda: wiki.files.append("d/x", b"x")) == {"put"}
+        assert asked_by(lambda: wiki.files.delete("d/x")) == {"delete"}
+        assert asked_by(lambda: wiki.remove_empty_dir("d")) == {"delete"}
+        assert asked_by(lambda: wiki.files.move("b.md", "c.md")) == {"put", "delete"}
+    del store
+
+
+def test_a_memory_surface_is_reached_through_its_own_location(tmp_path: Path) -> None:
+    from tests.storage.facade_support import VAULT_CONFIG
+
+    authorizer = RecordingAuthorizer(deny={("put", "vault")})
+    store = facade(tmp_path, VAULT_CONFIG, authorizer=authorizer)
+    root = tmp_path / "knowledge"
+    vault = storage.dir_view(root / "vault")
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(AccessDenied):
+            vault.files.put("s.md", b"secret")
+        with pytest.raises(AccessDenied):
+            storage.dir_view(root).files.put("vault/s.md", b"secret")
+        authorizer.deny = set()
+        vault.files.put("s.md", b"secret")
+        assert vault.files.read("s.md") == b"secret"
+        assert storage.dir_view(root).files.read("vault/s.md") == b"secret"
+        assert names(vault.files.list()) == ["s.md"]
+        assert store.pages.read("s.md", location="vault") == b"secret"  # the vault's own backend
+    assert not (root / "vault").exists()  # nothing of it is on disk
+    rows = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
+    assert rows and {r["location"] for r in rows} == {"vault"}
+    del store
+
+
+def test_a_git_segment_is_refused_in_any_case(tmp_path: Path) -> None:
+    root = tmp_path / "s"
+    (root / ".git").mkdir(parents=True)
+    (root / ".git" / "config").write_bytes(b"secret")
+    view = storage.dir_view(root)
+    for bad in (".GIT/config", ".Git/config", "sub/.GIT/x"):
+        with pytest.raises(BackendKeyError):
+            view.files.read(bad)
+        with pytest.raises(BackendKeyError):
+            view.files.put(bad, b"x")
+        with pytest.raises(BackendKeyError):
+            view.files.list(bad)
+    assert view.files.dirs() == []
+
+
+def test_the_treatment_is_the_same_however_the_view_is_rooted(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def recorder(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
+        seen.append((treatment, name))
+        return data
+
+    monkeypatch.setattr(wiki_dir, "_privacy_step", recorder)
+    store, root = _vault_store(tmp_path)
+    shard = "_verdicts/2026-11.jsonl"
+    with acting_as(Caller.system("cli")):
+        storage.dir_view(root / "wiki").files.append(shard, b"a\n")
+        storage.append_file(root / "wiki" / "_verdicts" / "2026-11.jsonl", b"b\n")
+        storage.dir_view(root / "wiki" / "_verdicts").files.append("2026-11.jsonl", b"c\n")
+        storage.dir_view(root).files.append(f"wiki/{shard}", b"d\n")
+        assert seen == [("route", f"wiki/{shard}")] * 4
+        seen.clear()
+        storage.write_file(root / "wiki" / "_index.md", b"i")
+        storage.dir_view(root / "wiki" / "people").pages.put("ada.md", b"p")
+        storage.dir_view(root).files.put("excluded/contacts/bo.md", b"p")
+        storage.dir_view(root / "raw").files.put("sessions/n.md", b"n")
+        assert seen == [
+            ("verify", "wiki/_index.md"),
+            ("route", "wiki/people/ada.md"),
+            ("route", "contacts/bo.md"),
+            ("verify", "raw/sessions/n.md"),
+        ]
+    assert (root / "wiki" / shard).read_bytes() == b"a\nb\nc\nd\n"
+    del store
+
+
+def test_the_schema_refusal_ignores_case(tmp_path: Path) -> None:
+    root = tmp_path / "s"
+    (root / "_schema").mkdir(parents=True)
+    (root / "_schema" / "types.md").write_bytes(b"t")
+    pages = storage.dir_view(root).pages
+    for name in ("_SCHEMA/types.md", "_Schema/types.md", "_schema/types.md"):
+        with pytest.raises(BackendKeyError, match="schema.read or files.read"):
+            pages.read(name)
+        with pytest.raises(BackendKeyError, match="schema.read or files.read"):
+            pages.put(name, b"x")
+        with pytest.raises(BackendKeyError):
+            pages.delete(name)
+    assert (root / "_schema" / "types.md").read_bytes() == b"t"
+
+
+def test_names_that_reach_the_cache_root_are_refused(tmp_path: Path, monkeypatch: Any) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "state.json").write_bytes(b"{}")
+    (tmp_path / "a.md").write_bytes(b"a")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    view = storage.dir_view(tmp_path)
+    for refused in (
+        lambda: view.files.read("cache/state.json"),
+        lambda: view.files.put("cache/new.json", b"x"),
+        lambda: view.files.append("cache/access_audit.jsonl", b"x"),
+        lambda: view.files.delete("cache/state.json"),
+        lambda: view.files.move("a.md", "cache/a.md"),
+        lambda: view.files.list("cache/"),
+        lambda: view.files.dirs("cache"),
+        lambda: view.ensure_dir("cache/sub"),
+        lambda: view.remove_empty_dir("cache"),
+    ):
+        with pytest.raises(local.LocalRefusal):
+            refused()
+    (tmp_path / "link.json").symlink_to(cache / "state.json")
+    with pytest.raises(local.LocalRefusal):
+        view.files.read("link.json")
+    assert names(view.files.list()) == ["a.md"]  # and a listing from above leaves it out
+    assert (cache / "state.json").read_bytes() == b"{}"
+
+
+def test_an_unresolvable_root_says_so(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    with pytest.raises(local.LocalRefusal, match="cannot be resolved"):
+        storage.dir_view(loop / "x")
+
+
+def test_the_bytes_the_privacy_step_returns_are_the_bytes_stored(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Each write stores what the step returned, never what it was given."""
+    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda t, n, data, c: data.upper())
+    root = tmp_path / "s"
+    view = storage.dir_view(root)
+    view.files.put("a.md", b"abc")
+    assert (root / "a.md").read_bytes() == b"ABC"
+    view.pages.put("p.md", b"abc")
+    assert (root / "p.md").read_bytes() == b"ABC"
+    view.files.append("b.md", b"abc")
+    assert (root / "b.md").read_bytes() == b"ABC"
+    storage.write_file(root / "w.md", b"abc")
+    storage.append_file(root / "w.md", b"def")
+    assert (root / "w.md").read_bytes() == b"ABCDEF"
+    (root / "outside.md").write_bytes(b"abc")  # written behind the view: never screened
+    view.files.move("outside.md", "c.md")
+    assert (root / "c.md").read_bytes() == b"ABC" and not (root / "outside.md").exists()
+    (root / "outside.md").write_bytes(b"xyz")
+    view.files.move("outside.md", "c.md", overwrite=True)
+    assert (root / "c.md").read_bytes() == b"XYZ" and not (root / "outside.md").exists()
+
+
+def test_only_the_choke_point_calls_an_engine_write() -> None:
+    """Structural: outside the engines, ``put`` / ``append`` / ``move`` are called on an
+    engine only inside ``_view_write``, and on the public spaces only by the file sugar."""
+    import ast
+
+    tree = ast.parse(Path(wiki_dir.__file__).read_text(encoding="utf-8"))
+    engines = {"_Disk", "_Memory", "_Engine"}
+    sugar = {"write_file", "append_file"}
+    calls: list[tuple[str, str]] = []
+
+    def visit(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, (ast.FunctionDef, ast.ClassDef)) and scope == "":
+                inner = child.name
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr in {"put", "append", "move", "put_fenced"}
+            ):
+                calls.append((scope, ast.unparse(child.func)))
+            visit(child, inner)
+
+    visit(tree, "")
+    outside = sorted({c for c in calls if c[0] not in engines and "names.append" not in c[1]})
+    list_appends = {c for c in outside if c[1].split(".")[0] in {"out", "targets", "holders"}}
+    writes = sorted(set(outside) - list_appends)
+    assert writes == [
+        ("_view_write", "engine.append"),
+        ("_view_write", "engine.move"),
+        ("_view_write", "engine.put"),
+        ("append_file", "files.append"),
+        ("write_file", "files.put"),
+    ], writes
+    assert sugar == {scope for scope, _ in writes} - {"_view_write"}
+    # and the spaces reach the choke point, not an engine
+    source = Path(wiki_dir.__file__).read_text(encoding="utf-8")
+    assert source.count("_view_write(") == 5  # the definition and four public writers
+
+
+def test_a_refused_symlinked_directory_is_reported_as_skipped(tmp_path: Path) -> None:
+    from athenaeum.storage.backends.files import FilesBackend, NamespaceLayout
+
+    root, allowed, other = tmp_path / "root", tmp_path / "allowed", tmp_path / "other"
+    for d in (root, allowed, other):
+        d.mkdir()
+    (allowed / "in.md").write_bytes(b"x")
+    (other / "out.md").write_bytes(b"x")
+    (root / "good").symlink_to(allowed, target_is_directory=True)
+    (root / "bad").symlink_to(other, target_is_directory=True)
+    backend = FilesBackend(root, {"files": NamespaceLayout("")}, external_roots=[allowed])
+    page = backend.list("files")
+    assert [m.key.name for m in page.items] == ["good/in.md"]
+    assert page.skipped == ("bad",)

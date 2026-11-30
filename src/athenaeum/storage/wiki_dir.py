@@ -43,8 +43,7 @@ Writes
     :class:`~athenaeum.storage.backend.ConflictError`. An existing file keeps its mode;
     a new one is ``0600`` (``files.put(mode=...)`` says otherwise), before the umask.
     ``files.append`` is one ``O_APPEND`` write and an ``fsync``; a new file is ``0644``
-    unless *mode* is given. In a sensitive location of a live facade a new file is
-    always ``0600``, whatever *mode* says, as that facade's own backend writes it.
+    unless *mode* is given (a sensitive location overrides both, see Binding).
     ``delete`` removes a regular file, or a symlink itself,
     never a directory. ``files.move`` is one rename. Parents are created.
 
@@ -55,24 +54,44 @@ Symlinks
     was built with. A symlinked file is followed only to a file inside the directory.
     Every decision is made by :mod:`athenaeum.storage.paths`, on directory descriptors.
 
-Refused directories (:class:`~athenaeum.storage.local.LocalRefusal`)
-    The filesystem root, the home directory itself, and the machine-local cache root
-    or anything inside it (cache files are reached through registered kinds).
+Refused (:class:`~athenaeum.storage.local.LocalRefusal`)
+    A view over the filesystem root, the home directory itself, or the machine-local
+    cache root or anything inside it; and any name that reaches the cache root from a
+    view above it (cache files are reached through registered kinds). Also a path at
+    or inside a registered store location that nothing describes any more: such a
+    directory is store content, and without its store there is nobody to ask.
 
 Binding
-    When the directory is, or is inside, a location of a live store facade (matched as
-    text, like ``place_file``), every call first asks that facade's authorizer and
-    writes its audit row (:meth:`StorageFacade._view_gate`): the view has no authorizer
-    of its own. On a memory location the name is then mapped through the location's
-    layout to a key of that backend (a name no namespace owns goes to a ``loose``
-    namespace) and nothing touches the disk; otherwise the bytes are read and written
-    beneath the directory. A directory no live facade owns is used directly, which
-    grants nothing the path did not already. The binding is decided on every call.
+    Decided on every call, for the name the call addresses, by identity
+    (:func:`athenaeum.storage.paths.names_within`): the spelling of a path (another
+    case, a symlink, ``/var`` for ``/private/var``) never changes the answer. When the
+    addressed name is at or inside a location of a live store facade, the call first
+    asks that facade's authorizer and writes its audit row
+    (:meth:`StorageFacade._view_gate`): the view has no authorizer of its own. The
+    innermost location decides, so a view over a knowledge root asks the vault's
+    authorizer for a name under the vault. When several live facades own the name,
+    all are asked and one refusal refuses. A symlinked file is gated where it leads
+    too. A listing asks each nested location it would enter and leaves out the ones
+    that refuse. ``files.move`` asks ``delete`` for the source and ``put`` for the
+    destination, and refuses a move between locations. A facade is held weakly; when
+    the one that owned a directory is gone, the next call reopens the store as it was
+    opened (same configuration, authorizer and classifier) instead of becoming plain
+    file access, so dropping a facade never drops its checks.
+
+    On a memory location the name is then mapped through the location's layout to a
+    key of that backend (a name no namespace owns goes to a ``loose`` namespace) and
+    nothing touches the disk; otherwise the bytes are read and written beneath the
+    directory. In a sensitive location files are ``0600`` and new directories
+    ``0700``, as that facade's own backend makes them. A directory no facade owns and
+    no store location covers is used directly, which grants nothing the path did not
+    already.
 
 Privacy (athenaeum#3221)
     Every write goes through :func:`_view_write`, the one function here that calls a
-    backend write. It decides the object's treatment from its name
-    (:func:`_privacy_treatment`) and passes the bytes through :func:`_privacy_step`.
+    backend write. It decides the object's treatment from what the object is
+    (:func:`_privacy_treatment`: for a bound view the location-relative name through
+    the location's layout, so a view over ``wiki/``, one over a sub-directory and the
+    single-file functions agree) and passes the bytes through :func:`_privacy_step`.
     During the storage wave that step returns them unchanged, so a view write stores
     exactly what it is given: parity with the direct file write it replaces.
     athenaeum#3225 switches screening on inside that step. No public parameter
@@ -190,7 +209,7 @@ def _is_hidden_page(name: str) -> bool:
 
 def _page_name(name: str) -> str:
     _checked(name)
-    if name.split("/", 1)[0] == _SCHEMA_DIR:
+    if name.split("/", 1)[0].casefold() == _SCHEMA_DIR:  # any case: one directory when folded
         raise BackendKeyError(
             f"{name!r} is a schema file, not a page: read it with schema.read or files.read"
         )
@@ -212,18 +231,28 @@ def _nothing(_name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _privacy_treatment(name: str) -> str:
-    """The treatment of the object called *name* (view-relative): decided by what it is.
+def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None = None) -> str:
+    """The treatment of the object called *name*: decided by what it is.
 
-    Minimal until athenaeum#3521 replaces it with the registry table: the namespace
-    :func:`wiki_class` gives the name decides. Pages, queue files and quarantined
-    pages are :data:`ROUTE`; a ledger is :data:`ROUTE` when it declares free-text
-    fields and :data:`VERIFY` otherwise; every other name is :data:`VERIFY`.
+    Minimal until athenaeum#3521 replaces it with the registry table. Pages, queue
+    files and quarantined pages are :data:`ROUTE`; a ledger is :data:`ROUTE` when it
+    declares free-text fields and :data:`VERIFY` otherwise; every other name is
+    :data:`VERIFY`.
+
+    With *layout* (a bound view) *name* is relative to the owning location and that
+    location's layout names the namespace, so the same object gets the same treatment
+    however the view that reached it was rooted. Without it (a view no facade owns,
+    which can never screen) *name* is taken as ``wiki/``-relative.
     """
-    owner = wiki_class(logical_name(name))
+    owner: str | None
+    if layout is None:
+        owner, inner = wiki_class(logical_name(name)), name
+    else:
+        classify = sys.modules["athenaeum.storage.facade"]._classify
+        owner, inner = classify(layout, name) or (None, name)
     if owner in _ROUTED_CLASSES:
         return ROUTE
-    if owner == "ledgers" and free_text_fields(name):
+    if owner == "ledgers" and free_text_fields(inner):
         return ROUTE
     return VERIFY
 
@@ -257,15 +286,20 @@ def _view_write(
     *op* is ``put``, ``append`` or ``move`` (*src* to *name*; the bytes are the
     source's). Nothing else in this module calls a backend write.
     """
-    engine, caller = view._bound("put")
+    access = view._access("put", name)
+    engine = access.engine
     if op == "move":
         assert src is not None
-        view._bound("delete")
+        source = view._access("delete", src)
+        if source.owners != access.owners:
+            raise ValueError("move needs one location for both names")
         data = engine.read(src, None)
         if data is None:
             raise NotFoundError(f"move source {src!r} does not exist")
     assert data is not None
-    stored = _privacy_step(_privacy_treatment(name), name, data, caller)
+    subject = name if access.rel is None else access.rel
+    treatment = _privacy_treatment(subject, access.layout if access.rel is not None else None)
+    stored = _privacy_step(treatment, subject, data, access.caller)
     if op == "put":
         return engine.put(name, stored, expect, mode, modified)
     if op == "append":
@@ -315,7 +349,8 @@ class _Disk:
     def __init__(self, root: Path, external: tuple[str, ...], sensitive: bool = False) -> None:
         self._root = root
         self._external = external
-        #: A sensitive location: a new file is ``0600`` whatever mode was asked for.
+        #: A sensitive location: files ``0600`` and directories ``0700``, whatever mode
+        #: was asked for, as the owning facade's own backend makes them.
         self._sensitive = sensitive
 
     def _backend(
@@ -325,7 +360,9 @@ class _Disk:
         mode: int = 0o600,
     ) -> FilesBackend:
         layout = {_FILES: NamespaceLayout("", accepts, descends, mode)}
-        return FilesBackend(self._root, layout, external_roots=self._external)
+        return FilesBackend(
+            self._root, layout, sensitive=self._sensitive, external_roots=self._external
+        )
 
     @contextmanager
     def _fds(self) -> Iterator[tuple[int, list[int]] | None]:
@@ -480,8 +517,7 @@ class _Disk:
         mode: int | None,
         modified: float | None,
     ) -> str:
-        new_mode = 0o600 if mode is None or self._sensitive else mode
-        backend, key = self._backend(mode=new_mode), Key(_FILES, name)
+        backend, key = self._backend(mode=0o600 if mode is None else mode), Key(_FILES, name)
         version = backend.put(key, data, expect=expect)
         if modified is None:
             return version
@@ -492,7 +528,7 @@ class _Disk:
         return version if stored is None else stored.version
 
     def append(self, name: str, data: bytes, mode: int) -> None:
-        self._backend(mode=0o600 if self._sensitive else mode).append(Key(_FILES, name), data)
+        self._backend(mode=mode).append(Key(_FILES, name), data)
 
     def delete(self, name: str, expect: str | object) -> bool:
         if expect is not ANY:
@@ -548,35 +584,52 @@ def _fsync_quiet(fd: int) -> None:
 
 
 class _Memory:
-    """A view's bytes in the memory backend of the location that owns the directory.
+    """A view's bytes in the memory backend of the location that owns the addressed name.
 
-    A name is the view's directory within the location (*sub*) plus the view-relative
-    name, classified through the location's layout into a key; a name no namespace owns
-    lives in the ``loose`` namespace under its location-relative path.
+    A view-relative name becomes a location-relative one (the view's directory inside
+    the location, *sub*, is put in front; or, when the location lies below the view's
+    directory at *inner*, that part is taken off), and that is classified through the
+    location's layout into a key. A name no namespace owns lives in the ``loose``
+    namespace under its location-relative path.
     """
 
     def __init__(
         self,
         backend: Any,
         layout: Mapping[str, NamespaceLayout],
-        sub: str,
         classify: Callable[[Mapping[str, NamespaceLayout], str], tuple[str, str] | None],
+        sub: str,
+        inner: str,
     ) -> None:
         self._backend = backend
         self._layout = layout
-        self._sub = sub
         self._classify = classify
+        self._sub = sub
+        self._inner = inner
         self._paths = FilesBackend("", layout)  # for ``rel_path`` only: nothing is opened
 
+    def _to_location(self, name: str) -> str:
+        if self._inner:
+            if not name.startswith(self._inner + "/"):
+                raise BackendKeyError(f"{name!r} is not inside the location that owns it")
+            return name[len(self._inner) + 1 :]
+        return f"{self._sub}/{name}" if self._sub else name
+
+    def _to_view(self, full: str) -> str | None:
+        if self._inner:
+            return f"{self._inner}/{full}"
+        if not self._sub:
+            return full
+        return full[len(self._sub) + 1 :] if full.startswith(self._sub + "/") else None
+
     def _key(self, name: str) -> Key:
-        full = f"{self._sub}/{name}" if self._sub else name
+        full = self._to_location(name)
         owner = self._classify(self._layout, full)
         return Key(*owner) if owner is not None else Key(_LOOSE, full)
 
     def _objects(self) -> dict[str, Meta]:
-        """Every object under the view's directory, by view-relative name."""
+        """Every object of the location that the view can name, by view-relative name."""
         out: dict[str, Meta] = {}
-        inside = f"{self._sub}/" if self._sub else ""
         for namespace in (*self._layout, _LOOSE):
             for meta in _backend.list_all(self._backend, namespace):
                 if namespace == _LOOSE:
@@ -586,8 +639,8 @@ class _Memory:
                         full = self._paths.rel_path(meta.key).as_posix()
                     except BackendKeyError:
                         continue
-                if full.startswith(inside) and ".git" not in full.split("/"):
-                    name = full[len(inside) :]
+                name = self._to_view(full)
+                if name is not None and ".git" not in full.split("/"):
                     out.setdefault(name, dataclasses.replace(meta, key=Key(_FILES, name)))
         return out
 
@@ -626,9 +679,7 @@ class _Memory:
         for name, meta in self._objects().items():
             if not name.startswith(prefix) or not accepts(name):
                 continue
-            parts = name.split("/")[:-1]
-            walked = ["/".join(parts[: i + 1]) for i in range(len(parts))]
-            if all(descends(d) for d in walked if len(d) > len(start)):
+            if all(descends(d) for d in _dirs_between(start, name.rpartition("/")[0])):
                 out.append(meta)
         return sorted(out, key=lambda m: _backend.name_sort_key(m.key.name))
 
@@ -664,9 +715,39 @@ class _Memory:
         _backend.move(self._backend, source, target)
 
 
+def _dirs_between(start: str, directory: str) -> list[str]:
+    """The directories entered going from *start* down to *directory* (both view-relative)."""
+    parts = directory.split("/") if directory else []
+    walked = ["/".join(parts[: i + 1]) for i in range(len(parts))]
+    return [d for d in walked if len(d) > len(start)]
+
+
 # ---------------------------------------------------------------------------
 # The view
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Access:
+    """One call of a view after the gate: where its bytes live and who owns the name."""
+
+    engine: _Engine
+    #: The caller the owning facade checked; ``None`` when no facade owns the name.
+    caller: Any
+    #: ``(facade serial, location name)`` of each owner; ``()`` when there is none.
+    owners: tuple[tuple[int, str], ...]
+    #: The owning location's layout and the name relative to that location.
+    layout: Mapping[str, NamespaceLayout] | None
+    rel: str | None
+
+
+def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the existing directory *path* (links followed), else ``None``."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if stat_mod.S_ISDIR(st.st_mode) else None
 
 
 def _rekeyed(metas: Sequence[Meta], namespace: str, strip: int = 0) -> list[Meta]:
@@ -681,19 +762,18 @@ class _Pages:
 
     def list(self, prefix: str = "", *, hidden: bool = False) -> list[Meta]:
         """Pages whose name starts with *prefix*, sorted; ``[]`` for a missing directory."""
-        engine, _ = self._view._bound("list")
         rule = (_is_hidden_page, _everything) if hidden else (_is_page, _descend_page_dirs)
-        return _rekeyed(engine.listing(_checked_prefix(prefix), *rule), _PAGES)
+        return _rekeyed(self._view._listing(_checked_prefix(prefix), *rule), _PAGES)
 
     def read(self, name: str) -> bytes | None:
         """The page's bytes, or ``None`` when there is no such page."""
         _page_name(name)
-        return self._view._bound("read")[0].read(name, None)
+        return self._view._access("read", name).engine.read(name, None)
 
     def meta(self, name: str) -> Meta | None:
         """What is known about the page, or ``None`` when there is no such page."""
         _page_name(name)
-        found = self._view._bound("read")[0].meta(name)
+        found = self._view._access("read", name).engine.meta(name)
         return None if found is None else _rekeyed([found], _PAGES)[0]
 
     def put(self, name: str, data: bytes, *, expect: str | None | object = ANY) -> str:
@@ -705,7 +785,7 @@ class _Pages:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the page; ``False`` when there was none."""
         _page_name(name)
-        return self._view._bound("delete")[0].delete(name, expect)
+        return self._view._access("delete", name).engine.delete(name, expect)
 
 
 class _Schema:
@@ -717,15 +797,13 @@ class _Schema:
     def read(self, name: str) -> bytes | None:
         """The bytes of ``_schema/<name>``, or ``None`` when there is no such file."""
         full = _checked(f"{_SCHEMA_DIR}/{name}" if name else name)
-        return self._view._bound("read")[0].read(full, None)
+        return self._view._access("read", full).engine.read(full, None)
 
     def list(self, prefix: str = "") -> list[Meta]:
         """Schema files whose name starts with *prefix*, sorted."""
-        engine, _ = self._view._bound("list")
         full = f"{_SCHEMA_DIR}/{_checked_prefix(prefix)}"
-        return _rekeyed(
-            engine.listing(full, _everything, _everything), _SCHEMA, len(_SCHEMA_DIR) + 1
-        )
+        found = self._view._listing(full, _everything, _everything)
+        return _rekeyed(found, _SCHEMA, len(_SCHEMA_DIR) + 1)
 
 
 class _Files:
@@ -737,23 +815,22 @@ class _Files:
     def read(self, name: str, max_bytes: int | None = None) -> bytes | None:
         """The file's bytes (at most *max_bytes* of them), or ``None`` when there is none."""
         _checked(name)
-        return self._view._bound("read")[0].read(name, max_bytes)
+        return self._view._access("read", name).engine.read(name, max_bytes)
 
     def meta(self, name: str) -> Meta | None:
         """Version, size and modified time of the file, or ``None`` when there is none."""
         _checked(name)
-        return self._view._bound("read")[0].meta(name)
+        return self._view._access("read", name).engine.meta(name)
 
     def stamp(self, name: str) -> Stamp | None:
         """The file's :class:`Stamp`; ``None`` when it is absent or not a regular file."""
         _checked(name)
-        return self._view._bound("read")[0].stamp(name)
+        return self._view._access("read", name).engine.stamp(name)
 
     def list(
         self, prefix: str = "", *, recursive: bool = True, pattern: str | None = None
     ) -> builtins.list[Meta]:
         """Regular files whose name starts with *prefix*, sorted (see the module docstring)."""
-        engine, _ = self._view._bound("list")
         _checked_prefix(prefix)
         base = len(prefix.rpartition("/")[0])
         start = base + 1 if base else 0
@@ -761,14 +838,14 @@ class _Files:
         def matches(name: str) -> bool:
             return pattern is None or fnmatch.fnmatchcase(name[start:], pattern)
 
-        return engine.listing(prefix, matches, _everything if recursive else _nothing)
+        return self._view._listing(prefix, matches, _everything if recursive else _nothing)
 
     def dirs(self, prefix: str = "") -> builtins.list[str]:
         """The directories directly inside the directory *prefix*, sorted."""
         directory = prefix.strip("/")
         if directory:
             _checked(directory)
-        return self._view._bound("list")[0].dirs(directory)
+        return self._view._access("list", directory, directory=True).engine.dirs(directory)
 
     def put(
         self,
@@ -797,7 +874,7 @@ class _Files:
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the file (or the symlink itself); ``False`` when nothing was there."""
         _checked(name)
-        return self._view._bound("delete")[0].delete(name, expect)
+        return self._view._access("delete", name).engine.delete(name, expect)
 
     def move(self, src: str, dst: str, *, overwrite: bool = False) -> None:
         """Rename *src* to *dst* inside the view; an existing *dst* is a
@@ -806,31 +883,29 @@ class _Files:
         _view_write(self._view, "move", _checked(dst), src=src, overwrite=overwrite)
 
 
-def _same_dir(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
-    """Whether *a* and *b* are the same existing directory, by identity."""
-    try:
-        first, second = os.stat(a), os.stat(b)
-    except OSError:
-        return False
-    return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
-
-
 def _refuse_root(root: Path) -> None:
     for what, other in (
         ("the filesystem root", os.sep),
         ("the home directory", os.path.expanduser("~")),
     ):
-        if _same_dir(root, other):
+        here = _ident(root)
+        if here is not None and here == _ident(other):
             raise local.LocalRefusal(f"a directory view over {what} is refused")
     try:
         cached = paths.is_within_path(root, local.cache_root())
-    except paths.PathRefused:
-        cached = True  # not provably outside
-    if cached:
+    except paths.PathRefused as exc:
         raise local.LocalRefusal(
-            "a directory view inside the machine-local cache root is refused; "
-            "cache files are reached through their registered kinds (storage.local)"
-        )
+            f"a directory view over {os.fspath(root)!r} is refused: the path cannot be "
+            "resolved (a '..' through a missing or symlinked directory, or a symlink loop)"
+        ) from exc
+    if cached:
+        raise local.LocalRefusal(_CACHE_REFUSAL)
+
+
+_CACHE_REFUSAL = (
+    "a directory view at or inside the machine-local cache root is refused; "
+    "cache files are reached through their registered kinds (storage.local)"
+)
 
 
 class DirView:
@@ -844,10 +919,7 @@ class DirView:
     ) -> None:
         self._root = Path(root)
         _refuse_root(self._root)
-        # The text a live facade's roots are matched against; a relative directory is
-        # made absolute on each call, since it follows the working directory.
-        self._text = os.path.abspath(self._root) if self._root.is_absolute() else None
-        self._disk = _Disk(self._root, tuple(os.fspath(p) for p in external_roots))
+        self._external = tuple(os.fspath(p) for p in external_roots)
         self.pages = _Pages(self)
         self.schema = _Schema(self)
         self.files = _Files(self)
@@ -856,25 +928,219 @@ class DirView:
     def root(self) -> Path:
         return self._root
 
-    def _bound(self, op: str) -> tuple[_Engine, Any]:
-        """``(engine, caller)`` for one call: the owning facade is asked first, if any."""
+    # -- who owns an addressed name -------------------------------------------------
+
+    def _owners(
+        self, target: str, what: str, revive: bool = True
+    ) -> list[tuple[Any, Any, list[str]]]:
+        """``(facade, innermost location, names below its root)`` for each live facade
+        that owns *target*, oldest facade first.
+
+        Refuses (:class:`LocalRefusal`) a target at or inside the cache root and one that
+        cannot be resolved. A target inside store content whose facade is gone is never
+        used as plain files: the store is reopened as it was described
+        (:func:`athenaeum.storage.facade._revive`), and when nothing describes it any
+        more the target is refused.
+        """
         facade = sys.modules.get("athenaeum.storage.facade")
-        text = self._text if self._text is not None else os.path.abspath(self._root)
-        owner = None if facade is None else facade._owning_location(text)
-        if facade is None or owner is None:
-            return self._disk, None
-        store, location, sub = owner
-        caller = store._view_gate(op, location.name)
+        live = [] if facade is None else facade._view_roots()
+        known = [os.fspath(p) for p in local.store_locations()]
+        described = [] if facade is None else facade._described_roots()
+        roots = [os.fspath(local.cache_root()), *(text for _f, _l, text in live)]
+        try:
+            found = paths.names_within(target, [*roots, *known, *described])
+        except paths.PathRefused as exc:
+            raise local.LocalRefusal(
+                f"{what} is refused: the path cannot be resolved (a '..' through a missing "
+                "or symlinked directory, or a symlink loop)"
+            ) from exc
+        if found[0] is not None:
+            raise local.LocalRefusal(_CACHE_REFUSAL)
+        best: dict[int, tuple[Any, Any, list[str]]] = {}
+        for (store, location, _text), names in zip(live, found[1 : len(roots)]):
+            if names is None:
+                continue
+            held = best.get(store._serial)
+            if held is None or len(names) < len(held[2]):
+                best[store._serial] = (store, location, names)
+        if best:
+            return [best[serial] for serial in sorted(best)]
+        orphaned = found[len(roots) :]
+        if revive and facade is not None:
+            for text, names in zip(described, orphaned[len(known) :]):
+                if names is not None and facade._revive(text) is not None:
+                    return self._owners(target, what, revive=False)
+        if any(names is not None for names in orphaned):
+            raise local.LocalRefusal(
+                f"{what} is refused: it is inside a store location that no open store "
+                "describes; open the store first (storage.facade_for)"
+            )
+        return []
+
+    def _access(self, op: str, name: str = "", *, directory: bool = False) -> _Access:
+        """Gate *op* on *name* (view-relative; ``""`` is the directory) and say where it lives.
+
+        Every live facade that owns the addressed entry is asked, innermost location
+        each: the directory the entry is in, where a symlinked entry leads, and, when
+        external roots let a symlinked directory be followed, the view's own directory.
+        """
+        root = os.fspath(self._root)
+        what = f"{name!r} under {root!r}" if name else f"a directory view over {root!r}"
+        leaf: list[str] = []
+        if not name:
+            targets = [root]
+        elif directory:
+            targets = [os.path.join(root, name)]
+        else:
+            head, _, tail = name.rpartition("/")
+            leaf = [tail]
+            targets = [os.path.join(root, head) if head else root]
+            if os.path.islink(os.path.join(root, name)):
+                targets.append(os.path.join(root, name))
+        if self._external and name:
+            targets.append(root)
+        asked: dict[tuple[int, str], tuple[Any, Any]] = {}
+        primary: list[tuple[Any, Any, list[str]]] = []
+        for index, target in enumerate(targets):
+            owners = self._owners(target, what)
+            if index == 0:
+                primary = owners
+            for store, location, _names in owners:
+                asked[(store._serial, location.name)] = (store, location)
+        caller: Any = None
+        sensitive = False
+        for key in sorted(asked):
+            store, location = asked[key]
+            checked = store._view_gate(op, location.name)  # one refusal refuses the call
+            caller = checked if caller is None else caller
+            sensitive = sensitive or location.adapter.sensitive
+        if not primary:
+            return _Access(_Disk(self._root, self._external), None, (), None, None)
+        store, location, names = primary[0]
+        rel = [*names, *leaf]
+        layout = location.layout if location.layout is not None else SURFACE_LAYOUT
+        engine: _Engine
         if location.root is None:
+            parts = name.split("/") if name else []
+            keep = len(rel) - len(parts)
+            sub = "/".join(rel[:keep]) if keep >= 0 else ""
+            inner = "/".join(parts[:-keep]) if keep < 0 else ""
+            classify = sys.modules["athenaeum.storage.facade"]._classify
+            engine = _Memory(location.backend, layout, classify, sub, inner)
+        else:
+            engine = _Disk(self._root, self._external, sensitive)
+        owners_key = tuple(sorted((s._serial, loc.name) for s, loc, _n in primary))
+        return _Access(engine, caller, owners_key, layout, "/".join(rel))
+
+    # -- listings -------------------------------------------------------------------
+
+    def _listing(
+        self, prefix: str, accepts: Callable[[str], bool], descends: Callable[[str], bool]
+    ) -> list[Meta]:
+        """List under *prefix*: the directory it starts in is gated, and so is each
+        nested location the walk would enter; one that refuses is left out."""
+        start = prefix.rpartition("/")[0]
+        access = self._access("list", start, directory=True)
+        if not isinstance(access.engine, _Memory):
+            listed = access.engine.listing(prefix, accepts, self._guarded(descends))
+            return [m for m in listed if self._link_listable(m.key.name, access)]
+        found = {m.key.name: m for m in access.engine.listing(prefix, accepts, descends)}
+        for nested in self._nested_memory(start, descends, access):
+            for meta in nested.listing(prefix, accepts, descends):
+                found.setdefault(meta.key.name, meta)
+        return sorted(found.values(), key=lambda m: _backend.name_sort_key(m.key.name))
+
+    def _link_listable(self, name: str, access: _Access) -> bool:
+        """Whether a listed entry may be shown: a symlinked file is judged where it leads
+        (the cache root, a store nobody describes, a location that refuses ``list``)."""
+        path = os.path.join(self._root, name)
+        if not os.path.islink(path):
+            return True
+        try:
+            owners = self._owners(path, repr(name))
+        except local.LocalRefusal:
+            return False
+        facade = sys.modules["athenaeum.storage.facade"] if owners else None
+        for store, location, _names in owners:
+            if (store._serial, location.name) in access.owners:
+                continue
+            assert facade is not None
+            try:
+                store._view_gate("list", location.name)
+            except facade.AccessDenied:
+                return False
+        return True
+
+    def _guarded(self, descends: Callable[[str], bool]) -> Callable[[str], bool]:
+        """*descends*, stopping at the cache root, at a store location nobody describes
+        and at a location whose facade refuses ``list``. Decided by directory identity."""
+        facade = sys.modules.get("athenaeum.storage.facade")
+        owned: dict[tuple[int, int], list[tuple[Any, Any]] | None] = {}
+        for store, location, text in [] if facade is None else facade._view_roots():
+            ident = _ident(text)
+            holders = owned.setdefault(ident, []) if ident is not None else None
+            if holders is not None:
+                holders.append((store, location))
+        for path in (*local.store_locations(), local.cache_root()):
+            ident = _ident(path)
+            if ident is not None and (ident not in owned or path == local.cache_root()):
+                owned[ident] = None
+        verdicts: dict[tuple[int, int], bool] = {}
+
+        def guarded(relative: str) -> bool:
+            if not descends(relative):
+                return False
+            ident = _ident(os.path.join(self._root, relative))
+            if ident is None or ident not in owned:
+                return True
+            holders = owned[ident]
+            if holders is None:
+                return False
+            if ident not in verdicts:
+                assert facade is not None
+                try:
+                    for store, location in holders:
+                        store._view_gate("list", location.name)
+                    verdicts[ident] = True
+                except facade.AccessDenied:
+                    verdicts[ident] = False
+            return verdicts[ident]
+
+        return guarded
+
+    def _nested_memory(
+        self, start: str, descends: Callable[[str], bool], access: _Access
+    ) -> Iterator[_Memory]:
+        """An engine for each memory location below the listed directory that the walk
+        would enter and whose facade allows ``list``."""
+        facade = sys.modules.get("athenaeum.storage.facade")
+        if facade is None:
+            return
+        base = os.path.join(self._root, start) if start else os.fspath(self._root)
+        for store, location, text in facade._view_roots():
+            if location.root is not None or (store._serial, location.name) in access.owners:
+                continue
+            try:
+                names = paths.names_within(text, [base])[0]
+            except paths.PathRefused:
+                continue
+            if not names:
+                continue
+            inner = "/".join([start, *names] if start else names)
+            if not all(descends(d) for d in _dirs_between(start, inner)):
+                continue
+            try:
+                store._view_gate("list", location.name)
+            except facade.AccessDenied:
+                continue
             layout = location.layout if location.layout is not None else SURFACE_LAYOUT
-            return _Memory(location.backend, layout, sub, facade._classify), caller
-        if location.adapter.sensitive:
-            return _Disk(self._root, self._disk._external, sensitive=True), caller
-        return self._disk, caller
+            yield _Memory(location.backend, layout, facade._classify, "", inner)
+
+    # -- the directory itself ---------------------------------------------------------
 
     def present(self) -> bool:
         """Whether the directory exists."""
-        return self._bound("list")[0].present()
+        return self._access("list").engine.present()
 
     def exists(self) -> bool:
         """Deprecated alias of :meth:`present` (a name the boundary lint flags)."""
@@ -884,7 +1150,7 @@ class DirView:
         """Make the directory, or the sub-directory *name*; ``True`` when it was created."""
         if name:
             _checked(name)
-        return self._bound("put")[0].ensure_dir(name)
+        return self._access("put", name, directory=True).engine.ensure_dir(name)
 
     def remove_empty_dir(self, name: str) -> bool:
         """Remove the sub-directory *name* when it is empty; ``False`` when there is none.
@@ -893,7 +1159,7 @@ class DirView:
         :class:`~athenaeum.storage.backend.ConflictError`, as on the store facade.
         """
         _checked(name)
-        return self._bound("delete")[0].remove_empty_dir(name)
+        return self._access("delete", name, directory=True).engine.remove_empty_dir(name)
 
 
 WikiView = DirView
