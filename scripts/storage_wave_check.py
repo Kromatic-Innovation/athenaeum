@@ -14,8 +14,8 @@ A done file that names a module ``module_lanes.csv`` gives to another lane, or
 to no lane, grants nothing and fails the check (athenaeum#3481): a lane cannot
 widen its own scope by listing a module.
 
-Test files assigned to the ``unassigned`` pseudo-lane (they import no module a
-wave issue claims) belong to no lane: a lane that touches one fails with a
+Test files assigned to the ``unassigned`` pseudo-lane (a file that does not parse)
+belong to no lane: a lane that touches one fails with a
 message telling it to ask the orchestrator.
 
 "The branch" is the merge base of ``origin/develop`` and ``HEAD`` against the
@@ -63,6 +63,11 @@ def foreign_done_modules(
     return [
         (name, module_lanes.get(name)) for name in done_modules if module_lanes.get(name) != lane
     ]
+
+
+def known_lanes(module_lanes: dict[str, str], owner_rows: dict[str, str]) -> set[str]:
+    """Lanes that own a module, plus lanes that own only test files (``wx-shared``)."""
+    return (set(module_lanes.values()) | set(owner_rows.values())) - {owners.UNASSIGNED}
 
 
 def allowed_files(
@@ -145,7 +150,12 @@ def fetch_issue(number: int) -> tuple[str, str]:
 
 
 def lane_for_branch(branch: str, lanes: set[str], issue=fetch_issue) -> str | None:
-    """The lane *branch* belongs to, or None when it is not a wave branch."""
+    """The lane *branch* belongs to, or None when it is not a wave branch.
+
+    ``legacy-removal`` (athenaeum#3225) never resolves: that issue closes the epic and edits
+    files no lane owns (``pyproject.toml``, the tier fixtures), so it is not scope-checked.
+    """
+    lanes = lanes - {owners.LEGACY_LANE}
     lane = _one_lane(_lanes_named(branch, lanes), f"branch {branch!r}")
     if lane:
         return lane
@@ -169,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     module_lanes = owners.read_module_lanes()
-    lanes = set(module_lanes.values())
+    lanes = known_lanes(module_lanes, owners.read_owners())
     if args.resolve_lane is not None:
         try:
             print(lane_for_branch(args.resolve_lane, lanes) or "")

@@ -44,6 +44,7 @@ axiom_governance.record_demotion(wiki_root: Path, *, slug: str, reason: str, by:
 axiom_governance.record_promotion(wiki_root: Path, *, slug: str, reason: str, by: str, scope: str | None=None, ledger_path: Path | None=None, ts: datetime | None=None) -> dict[str, Any]
 batch.collect_pending_batches(index: EntityIndex, wiki_root: Path, client: anthropic.Anthropic, valid_types: list[str], valid_tags: list[str], valid_access: list[str], *, usage: TokenUsage, config: dict[str, object] | None, max_api_calls: int, provider: str='api', sleep: Callable[[float], None]=time.sleep, write_client: 'anthropic.Anthropic | None'=None, deadline: float | None=None, cache_dir: Path | None=None, now: 'datetime | None'=None, batch_classify: bool=True, batch_write: bool=True, person_registry: 'PersonRegistry | None'=None) -> BatchCollectResult
 batch.process_batch_run(raw_files: list[RawFile], index: EntityIndex, wiki_root: Path, client: anthropic.Anthropic, valid_types: list[str], valid_tags: list[str], valid_access: list[str], *, usage: TokenUsage, config: dict[str, object] | None, max_api_calls: int, provider: str='api', sleep: Callable[[float], None]=time.sleep, write_client: 'anthropic.Anthropic | None'=None, deadline: float | None=None, cache_dir: Path | None=None, resume: _ResumedWork | None=None, batch_classify: bool=True, batch_write: bool=True, audit_hook: 'Callable[[str, Path, dict[str, Any], str], object] | None'=None, never_ingest_manifest: AuthorityManifest | None=None, relevance_policy: RelevancePolicy | None=None, person_registry: 'PersonRegistry | None'=None) -> BatchRunResult
+batch_state.content_hash(path: Path) -> str
 batch_state.leased_refs(cache_dir: Path, *, now: datetime | None=None) -> set[str]
 batch_state.load(cache_dir: Path) -> dict[str, PendingBatch]
 batch_state.release_expired_leases(cache_dir: Path, *, now: datetime | None=None) -> list[str]
@@ -107,12 +108,10 @@ contact_record_fold.fold_contact_records_after_merge(knowledge_root: Path, absor
 contact_record_fold.resolve_contacts_root(knowledge_root: Path, config: dict[str, Any] | None) -> Path | None
 contact_record_fold.settle_removed_uid_records_after_removal(knowledge_root: Path, uid: str, *, successor_uid: str | None, reason: str, config: dict[str, Any] | None=None, dry_run: bool=False) -> SettleSummary
 contact_record_repair.plan_contact_record_repair(knowledge_root: Path, contacts_root: Path) -> ContactRepairPlan
-contact_surface_lint.run_contact_surface_lint(knowledge_root: Path, config: dict[str, Any] | None, *, contacts_root: Path | None=None, run_attribution: bool=False, escalate: bool=False, client: 'LLMBackend | None'=None, usage: 'TokenUsage | None'=None, escalate_limit: int | None=None) -> ContactSurfaceLintResult
 context.build_context(prompt: str, session_id: str, *, cache_dir: Path, n: int=3, budget: int | None=None, search_backend: str | None=None, exclude: frozenset[str]=frozenset(), stopwords: frozenset[str] | None=None, use_llm: bool=True, llm_timeout: float=3.0, config: dict[str, Any] | None=None, wiki_root: Path | None=None, trace: dict[str, Any] | None=None, relevance_floor: Mapping[str, float | None] | None=None, excerpt_chars: int=0, neighbour_lines: int=0, previous_turn: PreviousTurn | None=None) -> dict[str, Any]
 context.build_context_for_turn(prompt: str, session_id: str, *, cache_dir: Path, n: int=3, budget: int | None=None, search_backend: str | None=None, use_llm: bool=True, llm_timeout: float=3.0, config: dict[str, Any] | None=None, wiki_root: Path | None=None, injected_patterns: Sequence[str]=(), excerpt_chars: int | None=None, neighbour_lines: int=NEIGHBOUR_LINE_CAP, previous_turn: PreviousTurn | None=None) -> dict[str, Any]
 context.record_declared_skip(session_id: str, *, cache_dir: Path, config: dict[str, Any] | None=None) -> bool
 contradictions.detect_contradictions(cluster_members: list[AutoMemoryFile], client: 'LLMBackend | None', config: dict[str, object] | None=None, usage: TokenUsage | None=None, *, wiki_root: Path | None=None) -> ContradictionResult
-convergence.compute_convergence_report(wiki_root: Path, *, config: dict[str, Any] | None=None, now: datetime | None=None) -> ConvergenceReport
 coordinate_coverage.raw_member_subject_coverage_from_clusters(knowledge_root: Path, clusters_path: Path | None=None) -> dict[str, int]
 corrections.description_value_views(description: str, knowledge_root: Path, config: dict[str, Any] | None, *, include_sensitive: bool, vault_read_allowed: Callable[[str], bool] | None=None) -> dict[str, str]
 corrections.discard_pending_value(knowledge_root: Path, config: dict[str, Any] | None, uid: str, ref: str, *, targets: Sequence[str]) -> None
@@ -156,7 +155,6 @@ decisions.list_pending_decisions_page(wiki_root: Path, *, with_proposal: bool=Fa
 decisions.migrate_legacy_queues(wiki_root: Path, *, with_proposal: bool=False, max_sources_per_merge: int=_DECISIONS_MAX_SOURCES_DEFAULT) -> MigrationReport
 dedupe.find_duplicate_persons(wiki_root: Path, owner: dict[str, Any] | None=None, strong_identifier_keys: Iterable[str]=_DEFAULT_STRONG_IDENTIFIER_KEYS) -> list[DuplicatePair]
 dedupe.merge_duplicate_persons(pairs: Iterable[DuplicatePair], apply: bool=False, wiki_root: Path | None=None, google_contact_keys: Iterable[str]=(), strong_identifier_keys: Iterable[str]=_DEFAULT_STRONG_IDENTIFIER_KEYS, owner: dict[str, Any] | None=None, contacts_root: Path | None=None) -> MergeReport
-class delta.AffectedScope(affected_ids: set[str], pool: list[AutoMemoryFile], new_paths: set[Path])
 delta.compute_affected_clusters(changed: set[Path], prior_rows: list[dict[str, Any]], all_files: Sequence[AutoMemoryFile], *, extra_roots: Sequence[Path], cache_dir: Path, threshold: float, max_affected_clusters: int, max_affected_members: int) -> AffectedScope | None
 dimension_proposals.default_dimension_proposals_ledger_path(wiki_root: Path) -> Path
 dimension_proposals.list_pending_dimension_proposals(wiki_root: Path, *, ledger_path: Path | None=None) -> list[dict[str, Any]]
@@ -172,7 +170,6 @@ doctor.check_raw_values_in_history(config: dict, knowledge_root: Path) -> CheckR
 doctor.check_search_index(cache_dir: Path, config: dict[str, object] | None) -> CheckResult
 doctor.check_storage_history(config: dict, knowledge_root: Path) -> CheckResult
 doctor.check_undeclared_vault_data(config: dict, knowledge_root: Path) -> CheckResult
-doctor.run_checks(knowledge_root: Path, *, cache_dir: Path | None=None, claude_config_dir: Path | None=None, fetch: FetchFn | None=None, home: Path | None=None) -> list[CheckResult]
 drain.per_day_limit_stop_note(config: dict[str, Any] | None, ledger_path: Path, wiki_root: Path | None=None) -> str | None
 drain.run_drain(*, knowledge_root: Path, raw_root: Path, wiki_root: Path, max_usd: float, max_files: int | None, config: dict[str, Any] | None=None, ledger_path: Path | None=None, run_fn: Callable[..., int] | None=None, backlog_fn: Callable[[Path], int] | None=None, now: datetime | None=None, heartbeat: Callable[[], None] | None=None) -> int
 drops.count_for_run(cache_dir: Path, run_id: str) -> int
@@ -214,7 +211,6 @@ identity_resolution.match_person_mentions(raw: 'RawFile', wiki_root: Path, entit
 identity_resolution.resolve_handle_query(knowledge_root: Path, wiki_root: Path, query: str, *, caller_audience: set[str] | None=None, config: dict[str, Any] | None=None, with_pii: bool=False, usage_classes: Collection[str] | None=None, excluded_index: ExcludedRecordIndex | None=None, entity_index: EntityIndex | None=None, cache_dir: Path | None=None, vault_read_allowed: Callable[[str], bool] | None=None) -> HandleResolution | None
 identity_resolution.resolve_person_mention(mention: str, *, wiki_root: Path, entity_index: 'EntityIndex', knowledge_root: Path | None=None, config: dict[str, Any] | None=None, registry: 'PersonRegistry | None'=None) -> 'PersonRegistryEntry | None'
 index_rebuild_marker.clear(cache_dir: Path) -> bool
-index_rebuild_marker.marker_path(cache_dir: Path) -> Path
 index_rebuild_marker.read_marker(cache_dir: Path) -> FullRebuildMarker | None
 index_rebuild_marker.record_attempt_failed(cache_dir: Path, error: str) -> FullRebuildMarker | None
 index_rebuild_marker.record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker
@@ -252,6 +248,7 @@ librarian.process_one(raw: RawFile, index: EntityIndex, wiki_root: Path, client:
 librarian.pull_read_only_surfaces(knowledge_root: Path, config: dict | None=None) -> dict[str, bool]
 librarian.rebuild_index(wiki_root: Path) -> None
 librarian.reindex(knowledge_root: Path=DEFAULT_KNOWLEDGE_ROOT, wiki_root: Path | None=None, *, cache_dir: Path | None=None, config: dict[str, object] | None=None, backend: str | None=None, incremental: bool=True) -> tuple[str, int]
+librarian.resolve_raw_targets(raw_root: Path, targets: Sequence[str]) -> tuple[list[Path], list[str]]
 librarian.run(raw_root: Path=DEFAULT_RAW_ROOT, wiki_root: Path=DEFAULT_WIKI_ROOT, knowledge_root: Path=DEFAULT_KNOWLEDGE_ROOT, dry_run: bool=False, max_files: int | None=None, max_api_calls: int | None=None, max_runtime: int | None=None, cluster_only: bool=False, merge_only: bool=False, strict_budget: bool=False, batch_mode: bool | None=None, retire: bool | None=None, live_session_guard: bool | None=None, push_after_run: bool | None=None, pull_before_run: bool | None=None, projects_root: Path | None=None, install_signal_handlers: bool=False, changed_paths: set[Path] | None=None, entity_changed_paths: set[Path] | None=None, full_compile: bool=False, now: datetime | None=None, heartbeat: Callable[[], None] | None=None, out_run_stats: dict[str, Any] | None=None, lock: Any=None, allow_degraded: bool=False, run_type: str | None=None, staged_import: bool=False, targeted: bool=False) -> int
 librarian.session_end(raw_root: Path=DEFAULT_RAW_ROOT, wiki_root: Path=DEFAULT_WIKI_ROOT, knowledge_root: Path=DEFAULT_KNOWLEDGE_ROOT, *, session: str | None=None, incremental: bool=True, cache_dir: Path | None=None, config: dict[str, object] | None=None, backend: str | None=None, dry_run: bool=False, **run_kwargs: Any) -> SessionEndResult
 librarian.tier0_bounce_mark(raw: RawFile, wiki_root: Path, config: dict[str, object] | None=None, dry_run: bool=False, excluded_index: ExcludedRecordIndex | None=None) -> HardBounceFact | None
@@ -297,7 +294,6 @@ never_ingest.filter_never_ingest(files: Iterable[Any], manifest: AuthorityManife
 off_corpus.append_verdict_off_corpus(config: dict[str, Any] | None, knowledge_root: Path, entry_dict: dict[str, Any], *, at: str, store: Any=None) -> Path
 off_corpus.build_off_corpus_index(config: dict[str, Any] | None, knowledge_root: Path, cache_dir: Path, *, incremental: bool=True) -> dict[str, int] | None
 off_corpus.erase_off_corpus_record(config: dict[str, Any] | None, knowledge_root: Path, cache_dir: Path, relpath: str, *, store: Any=None) -> bool
-off_corpus.off_corpus_cache_dir(cache_dir: Path) -> Path
 off_corpus.off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path | None
 off_corpus.off_corpus_store(config: dict[str, Any] | None, knowledge_root: Path) -> Store | None
 off_corpus.query_off_corpus(config: dict[str, Any] | None, knowledge_root: Path, cache_dir: Path, query: str, *, backend_name: str, top_k: int, caller_audience: set[str] | None=None, type_filter: Any=None) -> tuple[list[tuple[str, str, float]], Path] | None
@@ -413,7 +409,6 @@ provenance.read_merge_provenance(wiki_root: Path, *, provenance_path: Path | Non
 provenance.record_merge_provenance(wiki_root: Path, *, merge_id: str, write_kind: str, canonical_slug: str, source_paths: list[str], provenance_path: Path | None=None, ts: datetime | None=None, auto_applied: bool=False, folded_sources: list[str] | None=None, aliases_added: list[str] | None=None, links_rewritten: list[dict[str, str]] | None=None, canonical_content_hash: str | None=None, coordinates_widened: dict[str, Any] | None=None, widen_answers: dict[str, str] | None=None, coordinates_kept: dict[str, Any] | None=None, applied: bool=True, error_code: str | None=None) -> bool
 pull_diagnosis.build_pull_diagnosis_report(*, cache_dir: Path | None=None, projects_root: Path | None=None, before: datetime | None=None, headless_first_window_only: bool=True) -> PullDiagnosisReport
 class push_metrics.ToolUseSessionResolver(*, projects_root: Path | None=None, tail_bytes: int=_TRANSCRIPT_TAIL_BYTES, max_candidates: int=_TRANSCRIPT_MAX_CANDIDATES, attempts: int=_TRANSCRIPT_LOOKUP_ATTEMPTS, retry_delay: float=_TRANSCRIPT_LOOKUP_DELAY_S, sleep: Any=None, env_fallback: bool=True)
-push_metrics.build_coverage_worksheet(*, n: int, wiki_root: Path, cache_dir: Path | None=None, seed: int | None=None, search_backend: str='fts5', exclude_sessions: Iterable[str] | None=None) -> dict[str, Any]
 push_metrics.check_sidecar_liveness(*, cache_dir: Path | None=None, wiki_root: Path | None=None, window: int=LIVENESS_WINDOW, now: datetime | None=None, running_version: str | None=None, installed_version: str | None=None, installed_version_mtime: float | None=None) -> LivenessResult
 push_metrics.compute_baseline(*, since: datetime | None=None, cache_dir: Path | None=None, repo_root: Path | None=None, exclude_sessions: Iterable[str] | None=None, wiki_root: Path | None=None) -> BaselineWindow
 push_metrics.durable_push_records_path(wiki_root: Path, *, cache_dir: Path | None=None) -> Path
@@ -428,17 +423,8 @@ push_metrics.reference_records_path(cache_dir: Path | None=None) -> Path
 push_metrics.run_reference_determination(session_id: str, *, cache_dir: Path | None=None, projects_root: Path | None=None, config: dict[str, Any] | None=None, wiki_root: Path | None=None) -> ReferenceResult | None
 push_metrics.run_reference_determination_status(session_id: str, *, cache_dir: Path | None=None, projects_root: Path | None=None, config: dict[str, Any] | None=None, wiki_root: Path | None=None) -> ReferenceDeterminationStatus
 push_metrics.tail_records(*, cache_dir: Path | None=None, wiki_root: Path | None=None, session_id: str | None=None, since: datetime | None=None, follow: bool=False, poll_interval: float=0.5, max_polls: int | None=None) -> Iterable[dict[str, Any]]
-push_metrics.write_coverage_worksheet(worksheet: dict[str, Any], *, output_path: Path) -> Path
-push_metrics.write_snapshot(baseline: BaselineWindow, *, docs_path: Path, coverage_note: str=_COVERAGE_PENDING_NOTE) -> Path
 push_state.load_state(cache_dir: Path) -> PushFailureState
 push_state.write_state(cache_dir: Path, *, consecutive: int, last_reason: str) -> None
-push_used_scoring.default_sample_output_path(cache_dir: Path | None=None) -> Path
-push_used_scoring.default_score_output_path(cache_dir: Path | None=None) -> Path
-push_used_scoring.load_labels(path: Path) -> list[PushPageLabel]
-push_used_scoring.score_against_heuristic(labels: Sequence[PushPageLabel], *, cache_dir: Path | None=None, projects_root: Path | None=None, wiki_root: Path | None=None, confidence: float=DEFAULT_CONFIDENCE_LEVEL) -> ScoreReport
-push_used_scoring.stratified_sample_pushed_pages(cache_dir: Path | None=None, *, n_per_stratum: int, wiki_root: Path | None=None, session_population: Mapping[str, str] | None=None, short_max: int=DEFAULT_SHORT_MAX_PUSHES, medium_max: int=DEFAULT_MEDIUM_MAX_PUSHES, seed: int | None=None, exclude_sessions: Iterable[str] | None=None) -> list[SampledPage]
-push_used_scoring.write_sample_worksheet(pages: Sequence[SampledPage], *, output_path: Path) -> Path
-push_used_scoring.write_score_report(report: ScoreReport, *, output_path: Path) -> Path
 query_topics.extract_topics(prompt: str, timeout: float=3.0, config: dict[str, object] | None=None, *, wiki_root: Path | None=None, previous_user: str='', assistant_reply: str='') -> list[str]
 quiesce.read_quiesce_state(knowledge_root: Path, *, now: datetime | None=None) -> QuiesceState | None
 quiesce.release_quiesce(knowledge_root: Path, *, holder: str, force: bool=False) -> bool
@@ -529,7 +515,6 @@ run_summary_log.write_run_summary_record(profile: 'list[tuple[str, float, dict]]
 class runlock.LockHeld(lockfile: Path, holder: dict[str, str] | None)
 class runlock.RunLock(knowledge_root: Path | str, *, wait: float=0, force: bool=False, break_stale_after: float | None=None, warn_stale_after: float | None=None, heartbeat_interval: float | None=None, sleep: Callable[[float], None]=time.sleep, monotonic: Callable[[], float]=time.monotonic)
 schedule.install(knowledge_root: Path, *, config: dict[str, Any] | None=None, cache_dir: Path | None=None, home: Path | None=None, hour: int=DEFAULT_HOUR, minute: int=DEFAULT_MINUTE, loader: LoaderFn | None=None, platform_override: Platform | None=None, athenaeum_bin: Path | None=None) -> InstallResult
-schedule.remove(*, home: Path | None=None, loader: LoaderFn | None=None, platform_override: Platform | None=None, keep_logs: bool=False) -> RemoveResult
 schedule.status(*, home: Path | None=None, loader: LoaderFn | None=None, platform_override: Platform | None=None) -> ScheduleStatus
 schema_amendment_proposals.list_pending_schema_amendment_proposals(wiki_root: Path, *, ledger_path: Path | None=None) -> list[dict[str, Any]]
 schema_amendment_proposals.record_field_group_misfits(misfits: 'Iterable[FieldGroupMisfit]', *, wiki_root: Path, uid: str, ledger_path: Path | None=None, now: datetime | None=None) -> list[dict[str, Any]]
@@ -575,11 +560,7 @@ storage_migrate.iter_entity_pages(wiki_root: Path) -> Iterator[Path]
 class store.FilesystemStore(knowledge_root: Path, roots: Mapping[str, Path], *, non_purgeable_surfaces: Collection[str]=(), read_only_surfaces: Collection[str]=(), history: str='git', surface_history: Mapping[str, str] | None=None, write_gate: Callable[[str], str | None] | None=None)
 class store.StoreCapabilities(classes: frozenset[str], operational_scopes: frozenset[str], versioned: bool, purgeable: bool, compare_and_swap: bool, leases: bool, append: bool, bulk_list: bool, bulk_read: bool, cheap_local_scan: bool, local_path_for: Callable[[StoreKey], Path] | None = None, has_remote: bool = False, multi_writer: bool = False, history: str = 'git')
 store.append_line_durable(path: Path, line: bytes) -> None
-store.heartbeat_age_seconds(lockfile: Path) -> float | None
-store.is_stale(lockfile: Path) -> bool
-store.lease_break_lockfile(lockfile: Path) -> None
 store.lease_holds_current_inode(fd: int, lockfile: Path) -> bool
-store.lease_open_fd(lockfile: Path) -> int
 store.note_no_restore_point(logger: Any, knowledge_root: Path, what: str) -> None
 store.read_holder(lockfile: Path) -> dict[str, str] | None
 store_access.load_store_declaration(surface_root: Path) -> StoreDeclaration | StoreDeclarationInvalid | None
@@ -604,8 +585,6 @@ store_links.admit_page_write(wiki_root: Path, page_path: Path, content: str, *, 
 store_links.guard_entity_store_links(wiki_root: Path, filename: str, rendered: str, meta: dict[str, Any], *, page_path: Path, index: EntityIndex, config: dict[str, Any] | None, previous_text: str | None=None, source: str='unknown') -> bool
 store_links.scan_links_after_move(knowledge_root: Path, moves: Mapping[Path, str], config: dict[str, Any] | None=None) -> StoreLinkReport
 store_links.scan_store_links(knowledge_root: Path, config: dict[str, Any] | None=None) -> StoreLinkReport
-store_rights.declared_surface_rights(surface_root: Path, asserter: Mapping[str, object] | None) -> frozenset[str] | None
-store_rights.held_identity_rights(surface_root: Path, identity: tuple[str, ...] | None) -> tuple[frozenset[str] | None, bool]
 store_rights.record_run_start_rights(surface_roots: Iterable[Path], asserter: Mapping[str, object] | None) -> dict[str, frozenset[str] | None]
 store_rights.resolve_surface_rights(surface_root: Path, asserter: Mapping[str, object] | None, adapters: Mapping[str, DirectoryAdapter] | None=None, *, identity: tuple[str, ...] | None=None) -> frozenset[str] | None
 store_rights.run_start_mounts(surfaces: Mapping[str, tuple[Path, str | None]], asserter: Mapping[str, object] | None) -> dict[str, MountState]

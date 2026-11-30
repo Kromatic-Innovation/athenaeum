@@ -784,3 +784,32 @@ def test_hit_summary_adds_up() -> None:
     summary = hit_summary()
     assert summary["total"] == sum(summary["per_rule"].values())  # type: ignore[arg-type]
     assert summary["modules"] == len(modules())
+
+
+# --------------------------------------------------------------------------
+# Ownership: every module with a hit has a lane (athenaeum#3464)
+# --------------------------------------------------------------------------
+
+
+def test_no_module_with_hits_is_unowned() -> None:
+    """A module the lint flags must belong to a wave lane (or to ``legacy-removal``)."""
+    lanes = _load_script("storage_wave_owners").read_module_lanes()
+    unowned = sorted(name for name, hits in scan_tree().items() if hits and name not in lanes)
+    assert not unowned, f"modules with hits that no wave issue claims: {unowned}"
+
+
+def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> None:
+    """``promptwitness`` is outside the lint (``src/promptwitness`` is not scanned; it is
+    to be extracted, athenaeum#2162), so its tests belong to the shared lane."""
+    owners = _load_script("storage_wave_owners")
+    rows = owners.read_owners()
+    assert owners.UNASSIGNED not in rows.values()
+    on_disk = {path.relative_to(REPO).as_posix() for path in owners.test_files()}
+    assert set(rows) == on_disk, (
+        "owners.csv is stale; run scripts/storage_wave_owners.py "
+        f"(missing: {sorted(on_disk - set(rows))[:5]}, extra: {sorted(set(rows) - on_disk)[:5]})"
+    )
+    assert not any("promptwitness" in name for name in modules())
+    promptwitness_tests = [t for t in rows if Path(t).name.startswith("test_promptwitness_")]
+    assert promptwitness_tests
+    assert {rows[t] for t in promptwitness_tests} == {owners.SHARED_LANE}
