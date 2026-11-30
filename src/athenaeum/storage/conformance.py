@@ -170,6 +170,43 @@ class BackendConformanceTests:
             "changes",
         ):
             assert isinstance(getattr(caps, name), bool), name
+        assert isinstance(getattr(caps, "directories", False), bool)
+
+    # -- empty directories (only a backend that declares ``directories``) -------------
+
+    def test_an_empty_directory_is_created_idempotently_and_removed(self) -> None:
+        if not getattr(self.backend.capabilities, "directories", False):
+            return
+        key = self.key("empty-dir")
+        assert self.backend.ensure_dir(key) is True  # type: ignore[attr-defined]
+        assert self.backend.ensure_dir(key) is False  # type: ignore[attr-defined]
+        assert self.backend.remove_empty_dir(key) is True  # type: ignore[attr-defined]
+        assert self.backend.remove_empty_dir(key) is False  # type: ignore[attr-defined]
+
+    def test_a_directory_with_anything_in_it_is_not_removed(self) -> None:
+        if not getattr(self.backend.capabilities, "directories", False):
+            return
+        inner = self.key("full-dir/x")
+        key = Key(inner.namespace, inner.name.rsplit("/", 1)[0])
+        try:
+            self.backend.ensure_dir(key)  # type: ignore[attr-defined]
+        except b.BackendKeyError:
+            return  # this namespace's names cannot address a bare directory
+        self.backend.put(inner, b"1")
+        with _raises(ConflictError):
+            self.backend.remove_empty_dir(key)  # type: ignore[attr-defined]
+        assert self.backend.read(inner) == b"1"
+        self.backend.delete(inner)
+        assert self.backend.remove_empty_dir(key) is True  # type: ignore[attr-defined]
+
+    def test_a_file_in_the_way_of_a_directory_is_refused(self) -> None:
+        if not getattr(self.backend.capabilities, "directories", False):
+            return
+        key = self.key("a-file")
+        self.backend.put(key, b"1")
+        with _raises(ConflictError):
+            self.backend.ensure_dir(key)  # type: ignore[attr-defined]
+        assert self.backend.read(key) == b"1"
 
     def test_read_of_a_missing_key_raises_not_found(self) -> None:
         with _raises(NotFoundError):

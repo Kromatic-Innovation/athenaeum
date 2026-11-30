@@ -240,6 +240,8 @@ class Capabilities:
     lease: bool = False
     fenced_writes: bool = False
     changes: bool = False
+    #: ``ensure_dir`` / ``remove_empty_dir``: an empty directory is addressable.
+    directories: bool = False
 
 
 @runtime_checkable
