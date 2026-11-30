@@ -619,6 +619,20 @@ def test_a_hard_link_under_another_name_does_not_mislead_the_spelling(tmp_path: 
     assert resolve(tmp_path, "OTHER.md")[1] == "other.md"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="F_GETPATH is macOS")
+def test_a_kernel_answer_naming_another_hard_link_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forced: the kernel reports the file under its other link. That path is the same
+    object, so only the name comparison keeps it from being returned as the spelling."""
+    require("case_folding_volume")
+    (tmp_path / "Ada.md").write_text("x")
+    os.link(tmp_path / "Ada.md", tmp_path / "other.md")
+    other = os.fsencode(tmp_path / "other.md") + b"\0"
+    monkeypatch.setattr(paths.fcntl, "fcntl", lambda fd, op, arg=0: other)
+    assert resolve(tmp_path, "ada.md")[1] == "Ada.md"
+
+
 # -- make_dir ---------------------------------------------------------------------------
 
 
