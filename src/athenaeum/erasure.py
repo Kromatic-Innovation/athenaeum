@@ -115,6 +115,7 @@ from athenaeum.clock import now_iso
 from athenaeum.config import (
     ErasureKeySourceSpec,
     StorageConfigError,
+    erasure_key_source_ref,
     resolve_cache_dir,
     resolve_erasure_key_source,
     resolve_redaction_ledger_location,
@@ -167,9 +168,10 @@ class ErasureKeySource(Protocol):
 
     The seam both key consumers (the redaction-ledger fingerprint and
     :mod:`athenaeum.contact_index_cache`) resolve the key through, so a key held
-    somewhere other than a local file (the macOS Keychain or the 1Password app, see
-    athenaeum#3498) is a new source, not a change to either consumer. Only
-    :class:`LocalFileKeySource` exists.
+    somewhere other than a local file is a new source, not a change to either consumer.
+    Three exist: :class:`LocalFileKeySource` (the default), :class:`KeychainKeySource`
+    (the macOS login keychain) and :class:`OnePasswordKeySource` (the 1Password command
+    line); athenaeum#3498.
     """
 
     def load_or_create(self) -> bytes:
@@ -241,10 +243,217 @@ class LocalFileKeySource:
         return existed
 
 
+def _parse_hex_key(raw: str, where: str) -> bytes:
+    """The key bytes of a stored hex string, or :class:`ErasureKeyError` naming *where*."""
+    raw = raw.strip()
+    if not _HEX_KEY_RE.match(raw):
+        raise ErasureKeyError(
+            f"erasure key in {where} is corrupt (expected {_ERASURE_KEY_BYTES * 2} hex chars); "
+            "purge it explicitly before a new one can be generated "
+            "(purge_configured_erasure_key())"
+        )
+    return bytes.fromhex(raw)
+
+
+#: The macOS Keychain item the ``keychain`` source uses: fixed, so there is one erasure key
+#: per login keychain and nothing for an operator to misname.
+KEYCHAIN_SERVICE = "athenaeum"
+KEYCHAIN_ACCOUNT = "erasure-hmac-key"
+
+
+class KeychainKeySource:
+    """The key in the macOS login keychain (``erasure.key_source.type: keychain``).
+
+    The item is :data:`KEYCHAIN_SERVICE` / :data:`KEYCHAIN_ACCOUNT`, held as the same hex
+    text the local file holds. Access goes through :func:`athenaeum.storage.local.keychain`,
+    which pins the ``keyring`` macOS backend (the ``athenaeum[keychain]`` extra); off macOS,
+    without the extra, or on any backend error the source raises :class:`ErasureKeyError`
+    and never falls back to a file. ``keyring`` documents that any script run by the same
+    Python executable as the same user can read the item without a prompt.
+
+    *backend* is for tests: a ``keyring`` backend used instead of the macOS one.
+    """
+
+    def __init__(self, *, backend: Any = None) -> None:
+        self._item = local.keychain(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, backend=backend)
+
+    def load_or_create(self) -> bytes:
+        try:
+            stored = self._item.read()
+            if stored is not None:
+                return _parse_hex_key(stored, "the macOS keychain")
+            key = os.urandom(_ERASURE_KEY_BYTES)
+            self._item.write(key.hex())
+        except local.LocalRefusal as exc:
+            raise ErasureKeyError(f"erasure key in the macOS keychain is refused: {exc}") from exc
+        return key
+
+    def purge(self) -> bool:
+        try:
+            return self._item.delete()
+        except local.LocalRefusal as exc:
+            raise ErasureKeyError(f"erasure key in the macOS keychain is refused: {exc}") from exc
+
+
+#: Seconds one ``op`` call may take. Generous: an unlock prompt waits on the operator.
+_OP_TIMEOUT_SECONDS = 60.0
+
+
+class OnePasswordKeySource:
+    """The key in a 1Password item (``erasure.key_source.type: 1password``).
+
+    *ref* is ``op://<vault>/<item>/<field>``, validated by
+    :func:`athenaeum.config.erasure_key_source_ref`. The 1Password CLI (``op``) does the
+    work, run through :func:`athenaeum.storage.local.run`: its absolute path is resolved
+    once, the argument list never goes through a shell, standard input is closed (or, to
+    create the item, carries the item template so the key is never in an argument list),
+    each call has a timeout, and its output is never logged. A missing ``op``, a signed-out
+    account, a timeout, a non-zero exit or empty output is a refusal
+    (:class:`ErasureKeyError`) and never a fallback. Exit codes are undocumented, so none
+    is interpreted: an item that is absent is told from a signed-out account by listing
+    the vault, which succeeds only when signed in.
+
+    Purge deletes the item permanently (not to the archive). ``op item list`` names the
+    item; a title or id that matches more than one item is refused.
+    """
+
+    def __init__(self, ref: str, *, timeout: float = _OP_TIMEOUT_SECONDS) -> None:
+        self._ref = ref
+        self._vault, self._item, self._field = ref[len("op://") :].split("/")
+        self._timeout = timeout
+        self._op: str | None = None
+
+    def _binary(self) -> str:
+        if self._op is None:
+            found = local.which("op", executable=True)
+            if found is None:
+                raise ErasureKeyError(
+                    "the 1Password CLI ('op') was not found on PATH; install it and sign in "
+                    "(the key is not falling back to a file)"
+                )
+            self._op = os.path.abspath(found)
+        return self._op
+
+    def _run(self, *args: str, stdin: bytes = b"", expect_output: bool = True) -> str:
+        """One ``op`` call; its standard output, never logged.
+
+        Empty output is a refusal unless the call has none to give (``item delete``).
+        """
+        try:
+            done = local.run(
+                [self._binary(), *args],
+                input=stdin,
+                capture_output=True,
+                timeout=self._timeout,
+                check=False,
+            )
+        except local.TimeoutExpired as exc:
+            raise ErasureKeyError("the 1Password CLI ('op') timed out") from exc
+        except (OSError, local.SubprocessError, local.LocalRefusal) as exc:
+            raise ErasureKeyError(
+                f"the 1Password CLI ('op') could not be run: {type(exc).__name__}"
+            ) from exc
+        out = done.stdout.decode("utf-8", errors="replace") if done.stdout else ""
+        if done.returncode != 0 or (expect_output and not out.strip()):
+            raise ErasureKeyError(
+                f"the 1Password CLI ('op') failed or returned nothing for {self._ref}: it may be "
+                "signed out or the item or field may be unreachable (the key is not falling "
+                "back to a file)"
+            )
+        return out
+
+    def _matching_ids(self) -> list[str]:
+        """The ids of the vault's items titled (or identified) as the reference's item."""
+        out = self._run("item", "list", f"--vault={self._vault}", "--format=json")
+        try:
+            items = json.loads(out)
+        except ValueError as exc:
+            raise ErasureKeyError("the 1Password CLI ('op') returned an unreadable list") from exc
+        if not isinstance(items, list):
+            raise ErasureKeyError("the 1Password CLI ('op') returned an unreadable list")
+        ids = [
+            str(entry["id"])
+            for entry in items
+            if isinstance(entry, dict)
+            and entry.get("id")
+            and self._item in (entry.get("title"), entry.get("id"))
+        ]
+        if len(ids) > 1:
+            raise ErasureKeyError(
+                f"{len(ids)} 1Password items match {self._ref}; name one by its id or "
+                "remove the duplicates"
+            )
+        if ids and ids[0].startswith("-"):
+            raise ErasureKeyError("the 1Password CLI ('op') returned an unusable item id")
+        return ids
+
+    def _read(self) -> str:
+        return self._run("read", "--no-newline", self._ref)
+
+    def _create(self, key_hex: str) -> None:
+        field: dict[str, str] = {
+            "id": self._field,
+            "label": self._field,
+            "type": "CONCEALED",
+            "value": key_hex,
+        }
+        if self._field == "password":
+            field["purpose"] = "PASSWORD"
+        template = {"title": self._item, "category": "PASSWORD", "fields": [field]}
+        self._run(
+            "item",
+            "create",
+            f"--vault={self._vault}",
+            "--format=json",
+            stdin=json.dumps(template).encode("utf-8"),
+            expect_output=False,
+        )
+
+    def load_or_create(self) -> bytes:
+        if self._matching_ids():
+            return _parse_hex_key(self._read(), "the 1Password item")
+        key = os.urandom(_ERASURE_KEY_BYTES)
+        self._create(key.hex())
+        # A key that cannot be read back by its reference would be lost with this process.
+        try:
+            stored = self._read()
+        except ErasureKeyError:
+            self._discard_created()
+            raise
+        if _parse_hex_key(stored, "the 1Password item") != key:
+            self._discard_created()
+            raise ErasureKeyError(f"the 1Password item {self._ref} did not return the new key")
+        return key
+
+    def _delete(self, item_id: str) -> None:
+        self._run("item", "delete", item_id, f"--vault={self._vault}", expect_output=False)
+
+    def _discard_created(self) -> None:
+        try:
+            for item_id in self._matching_ids():
+                self._delete(item_id)
+        except ErasureKeyError:
+            log.warning("a freshly created 1Password erasure key item could not be removed")
+
+    def purge(self) -> bool:
+        ids = self._matching_ids()
+        for item_id in ids:
+            self._delete(item_id)
+        return bool(ids)
+
+
 #: One constructor per ``erasure.key_source.type``. ``athenaeum.config`` validates the
 #: type against ``IMPLEMENTED_KEY_SOURCE_TYPES``; a test pins the two sets together.
-KEY_SOURCE_TYPES: dict[str, Callable[[ErasureKeySourceSpec, Path | None], ErasureKeySource]] = {
-    "local-file": lambda spec, cache_dir: LocalFileKeySource(spec.path, cache_dir=cache_dir),
+KEY_SOURCE_TYPES: dict[
+    str, Callable[[ErasureKeySourceSpec, Path | None, dict[str, Any] | None], ErasureKeySource]
+] = {
+    "local-file": lambda spec, cache_dir, config: LocalFileKeySource(
+        spec.path, cache_dir=cache_dir
+    ),
+    "keychain": lambda spec, cache_dir, config: KeychainKeySource(),
+    "1password": lambda spec, cache_dir, config: OnePasswordKeySource(
+        erasure_key_source_ref(config)
+    ),
 }
 
 
@@ -262,7 +471,7 @@ def key_source_from_config(
     spec = resolve_erasure_key_source(config)
     if spec.type == "local-file":
         _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
-    return KEY_SOURCE_TYPES[spec.type](spec, cache_dir)
+    return KEY_SOURCE_TYPES[spec.type](spec, cache_dir, config)
 
 
 def _refuse_key_beside_the_ledger(
@@ -1151,6 +1360,8 @@ __all__ = [
     # AC1
     "ErasureKeyError",
     "ErasureKeySource",
+    "KeychainKeySource",
+    "OnePasswordKeySource",
     "KEY_SOURCE_TYPES",
     "LocalFileKeySource",
     "key_source_from_config",
