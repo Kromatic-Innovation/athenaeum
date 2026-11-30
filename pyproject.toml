@@ -258,7 +258,7 @@ include = [
     "src/athenaeum/retention_packs/**/*.yaml",
     # Entity-name-resolution confirmation prompt (issue athenaeum#1615) -- prompt
     # text is content, not code (policy: prompt-text-is-content.md), loaded via
-    # storage.local.resource (importlib.resources) by athenaeum.tiers, same rationale as the two entries
+    # importlib.resources by athenaeum.tiers, same rationale as the two entries
     # above.
     "src/athenaeum/prompts/**/*.md",
     # Shipped contact-attribution calibration record (issue athenaeum#2211) --
