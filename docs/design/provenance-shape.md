@@ -1094,7 +1094,7 @@ Lock discipline: any change to this taxonomy MUST update
 `docs/design/contradiction-detection.md` (which publishes its own copy of this
 taxonomy in its §3), the `_RESOLVE_SYSTEM` prompt + its golden
 `tests/data/prompts/resolutions.resolve_system.txt` snapshot (regenerated
-via `python -m athenaeum.prompt_registry --write`, pinned by
+via `python scripts/regen_prompt_goldens.py`, pinned by
 `tests/test_prompt_goldens.py::test_prompt_matches_golden`), AND the
 corresponding test in `tests/test_conflict_resolution.py` in the same
 change.

@@ -54,6 +54,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from athenaeum.storage import local
+
 log = logging.getLogger(__name__)
 
 #: Default timeout (seconds) for one whole-batch worker invocation.
@@ -89,10 +91,34 @@ class YesNoScorer(Protocol):
         ...
 
 
+def read_temperature(weights_dir: os.PathLike[str] | str) -> float:
+    """Read the transform temperature from ``<weights_dir>/maya_config.json``.
+
+    Defaults to ``1.0`` (no transform, i.e. a plain softmax) when the file
+    is absent, unreadable, or does not declare a positive numeric
+    ``temperature`` -- a missing/malformed file means "no custom
+    temperature", never "scorer unavailable" (issue athenaeum#2063 AC9).
+    Lives here, not in ``_yesno_worker.py``, which may not read a file or
+    import athenaeum (athenaeum#3520).
+    """
+    try:
+        raw = json.loads(
+            local.export(Path(weights_dir) / "maya_config.json").read().decode("utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return 1.0
+    if not isinstance(raw, dict):
+        return 1.0
+    temp = raw.get("temperature")
+    if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp > 0:
+        return float(temp)
+    return 1.0
+
+
 class SubprocessYesNoScorer:
     """:class:`YesNoScorer` over an out-of-process worker (issue athenaeum#2063).
 
-    Launches ``<interpreter> -I <worker_path> <weights_path>``, writes one
+    Launches ``<interpreter> -I <worker_path> <weights_path> --temperature <T>``, writes one
     JSON-Lines row per text to the child's stdin, and reads back one meta
     row (``{"load_secs": ...}``) followed by exactly ``len(texts)`` score
     rows. Any shape violation raises :class:`YesNoScorerUnavailable` with no
@@ -124,7 +150,14 @@ class SubprocessYesNoScorer:
             self.last_load_secs = 0.0
             return []
 
-        argv = [self._interpreter, "-I", str(self._worker_path), str(self._weights_path)]
+        argv = [
+            self._interpreter,
+            "-I",
+            str(self._worker_path),
+            str(self._weights_path),
+            "--temperature",
+            repr(read_temperature(self._weights_path)),
+        ]
         payload = "".join(json.dumps({"q": question, "t": text}) + "\n" for text in texts)
 
         try:
