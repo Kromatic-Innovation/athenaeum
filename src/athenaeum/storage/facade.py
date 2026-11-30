@@ -580,9 +580,14 @@ def _same_tree(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bo
     the authorizer is asked rather than skipped.
     """
     try:
-        return _paths.is_within_path(one, other) or _paths.is_within_path(other, one)
+        return _related(one, other)
     except (_paths.PathRefused, PermissionError):
         return True
+
+
+def _related(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bool:
+    """:func:`_same_tree`, raising where a path cannot be resolved or examined."""
+    return _paths.is_within_path(one, other) or _paths.is_within_path(other, one)
 
 
 def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
@@ -601,6 +606,8 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     was dropped is reopened first (:func:`_revive`), and a covered root that was once
     opened in a way that can no longer be reopened refuses the call
     (:class:`~athenaeum.storage.local.LocalRefusal`), as does a reopening that fails.
+    Such a forgotten root covers what its store's own place covers
+    (:data:`_FORGOTTEN_PLACES`), not every repository when its spelling cannot be resolved.
     Facades opened the same way are asked once. A repository no store was opened on
     in this process asks nobody.
 
@@ -624,6 +631,7 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
             if registry is not None  # a memory token is in no repository
         ]
         forgotten = {lost_root: set(uids) for lost_root, uids in _FORGOTTEN.items()}
+        places = {lost_root: set(was) for lost_root, was in _FORGOTTEN_PLACES.items()}
     facades = sorted(_OPEN_FACADES, key=lambda f: f._serial)  # held for the whole call
     live = {f._description.uid for f in facades if f._description is not None}
     wanted: dict[int, _Description] = {}
@@ -648,8 +656,29 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
             )
         facades.append(reopened)
         live.add(description.uid)
+
+    def lost_covered(lost_root: str) -> bool:
+        """Whether a forgotten root holds, or is held by, a target.
+
+        Judged where the store itself placed the root while it was described and, when
+        the spelling it was opened by can be resolved, there too. A spelling the kernel
+        cannot resolve (``..`` through a directory that is not there) says nothing
+        about where the store is; only with no recorded place does it stand for "not
+        provably elsewhere" and refuse.
+        """
+        was = places.get(lost_root, set())
+        try:
+            if any(_related(lost_root, target) for target in targets):
+                return True
+        except PermissionError:
+            return True
+        except _paths.PathRefused:
+            if not was:
+                return True
+        return any(covered(place) for place in was - {lost_root})
+
     for lost_root, uids in forgotten.items():
-        if uids - live and covered(lost_root):
+        if uids - live and lost_covered(lost_root):
             raise local.LocalRefusal(
                 f"{op} on the repository {root} is refused: it holds a store location "
                 "that was once opened in a way this process can no longer reopen, so its "
@@ -755,6 +784,14 @@ _UIDS = itertools.count(1)
 _FORGOTTEN: dict[str, set[int]] = {}
 _FORGOTTEN_TOKENS: list[str] = []
 
+#: Where each forgotten root was while it was described: the location root as the store
+#: itself spelled it (absolute, ``..`` collapsed), keyed as :data:`_FORGOTTEN` is. The
+#: key keeps the caller's spelling, and one such as ``t/new/../k`` (``new`` never
+#: existed; the store is at ``t/k``) is a path the kernel cannot resolve, now or ever.
+#: Without this the repository gate could only call such a root "not provably
+#: elsewhere" and refuse every repository in the process (athenaeum#3513).
+_FORGOTTEN_PLACES: dict[str, set[str]] = {}
+
 _BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "caller_audience")
 
 
@@ -807,7 +844,9 @@ def _describe(
             _DESCRIBED.move_to_end((text, description.uid))
         while len(_DESCRIBED) > _DESCRIBED_MAX:
             (text, uid), (_gone, registry) = _DESCRIBED.popitem(last=False)
-            _FORGOTTEN.setdefault(text if registry is None else registry, set()).add(uid)
+            lost_root = text if registry is None else registry
+            _FORGOTTEN.setdefault(lost_root, set()).add(uid)
+            _FORGOTTEN_PLACES.setdefault(lost_root, set()).add(text)
             if registry is None and text not in _FORGOTTEN_TOKENS:
                 _FORGOTTEN_TOKENS.append(text)
         store._description = description
