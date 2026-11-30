@@ -44,6 +44,8 @@ import threading
 from collections.abc import Mapping
 from typing import Literal, cast, overload
 
+from athenaeum.storage import paths
+
 __all__ = [
     "DEFAULT_TIMEOUT",
     "ENV_HOOKS_AND_SIGNING",
@@ -94,7 +96,20 @@ _empty_hooks_lock = threading.Lock()
 
 
 def _key(path: str | os.PathLike[str]) -> str:
-    return os.path.realpath(os.fspath(path))
+    return os.path.abspath(os.fspath(path))
+
+
+def _within(path: str, root: str) -> bool:
+    """Whether *path* is *root* or below it, by identity (a case alias or a symlinked
+    spelling of a root is that root; no path text is compared).
+
+    A root that cannot be resolved or traversed is no match. Any other error is raised
+    rather than read as "no setting", which would silently run git with the default.
+    """
+    try:
+        return paths.is_within_path(path, root)
+    except (PermissionError, paths.PathRefused):
+        return False
 
 
 def set_repo_hooks_and_signing(root: str | os.PathLike[str], enabled: bool | None) -> None:
@@ -103,23 +118,27 @@ def set_repo_hooks_and_signing(root: str | os.PathLike[str], enabled: bool | Non
     Applies to every git command run in *root* or below it. Another root is not
     affected, and a store opened without a config does not call this at all.
     """
+    key = _key(root)
     with _policy_lock:
+        for known in list(_POLICY):
+            if known != key and _within(known, key) and _within(key, known):
+                del _POLICY[known]  # one setting per place, whatever spelling recorded it
         if enabled is None:
-            _POLICY.pop(_key(root), None)
+            _POLICY.pop(key, None)
         else:
-            _POLICY[_key(root)] = bool(enabled)
+            _POLICY[key] = bool(enabled)
 
 
 def _registered(location: str | os.PathLike[str] | None) -> bool | None:
+    """The setting of the nearest registered root *location* is in or below, else ``None``."""
     here = _key(os.getcwd() if location is None else location)
     with _policy_lock:
-        while True:
-            if here in _POLICY:
-                return _POLICY[here]
-            parent = os.path.dirname(here)
-            if parent == here:
-                return None
-            here = parent
+        known = list(_POLICY.items())
+    nearest: tuple[str, bool] | None = None
+    for root, enabled in known:
+        if _within(here, root) and (nearest is None or _within(root, nearest[0])):
+            nearest = (root, enabled)
+    return None if nearest is None else nearest[1]
 
 
 def hooks_and_signing_enabled(

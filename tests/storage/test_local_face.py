@@ -466,14 +466,14 @@ def test_local_imports_only_the_standard_library_and_clock():
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             imported.add(node.module)
     non_stdlib = {m for m in imported if m.split(".")[0] not in sys.stdlib_module_names}
-    assert non_stdlib == {"athenaeum.clock", "athenaeum.storage.backend"}
+    assert non_stdlib == {"athenaeum.clock", "athenaeum.storage", "athenaeum.storage.backend"}
 
 
 def test_importing_local_does_not_load_config_or_other_athenaeum_modules():
     code = (
         "import sys; import athenaeum.storage.local;"
         "print(sorted(m for m in sys.modules if m.startswith('athenaeum.') and m not in "
-        "('athenaeum.clock','athenaeum.storage','athenaeum.storage.local','athenaeum.storage.backend')))"
+        "('athenaeum.clock','athenaeum.storage','athenaeum.storage.local','athenaeum.storage.backend','athenaeum.storage.paths')))"
     )
     done = local.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     loaded = json.loads(done.stdout.replace("'", '"'))

@@ -11,7 +11,6 @@ may move a file: the layout changes only with athenaeum#3227.
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 from pathlib import Path
@@ -28,6 +27,7 @@ from athenaeum.quarantine import (
     read_quarantine_ledger,
 )
 from athenaeum.storage.backend import BackendKeyError, Key
+from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
     SURFACE_LAYOUT,
@@ -557,13 +557,13 @@ def test_the_ledgers_listing_walks_only_its_own_directories(
     (root / "wiki" / "people").mkdir(parents=True)
     backend.put(Key("ledgers", "_store_reviews/s1.jsonl"), b"{}\n")
     scanned: list[str] = []
-    real = os.scandir
+    real = files_mod._scandir
 
-    def spy(path: str):  # type: ignore[no-untyped-def]
-        scanned.append(os.path.relpath(path, root))
-        return real(path)
+    def spy(fd: int, display: str):
+        scanned.append(display)
+        return real(fd, display)
 
-    monkeypatch.setattr(os, "scandir", spy)
+    monkeypatch.setattr(files_mod, "_scandir", spy)
     backend.list("ledgers", "_store_reviews/")
     assert "raw" not in scanned and "wiki/people" not in scanned
     scanned.clear()

@@ -18,6 +18,7 @@ from athenaeum.storage import facade as facade_mod
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import ConflictError
 from athenaeum.storage.facade import open_store
+from tests.env_contract import require
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
 
 
@@ -139,20 +140,10 @@ def test_an_existing_symlinked_ancestor_is_not_recorded(tmp_path: Path, as_cli: 
     assert (tmp_path / "link").is_symlink() and real.is_dir() and not (real / "kb").exists()
 
 
-def _case_insensitive(path: Path) -> bool:
-    probe = path / "CaseProbe"
-    probe.mkdir()
-    try:
-        return (path / "caseprobe").exists()
-    finally:
-        probe.rmdir()
-
-
 def test_a_case_alias_of_an_existing_ancestor_is_not_taken_for_missing(
     tmp_path: Path, as_cli: None
 ) -> None:
-    if not _case_insensitive(tmp_path):
-        pytest.skip("case-sensitive filesystem")
+    require("case_folding_volume")
     (tmp_path / "Fresh").mkdir()
     root = tmp_path / "fresh" / "kb"  # spelled differently from the directory that exists
     store = _open(root)
@@ -344,3 +335,29 @@ def test_discard_is_authorized_on_every_location_whose_directories_it_removes(
         (op, loc) for _, op, loc in allow.asked
     }
     assert not (tmp_path / "a").exists()
+
+
+def test_an_ancestor_swapped_for_a_symlink_after_the_checks_is_never_followed(
+    tmp_path: Path, as_cli: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quine (athenaeum#3505): the islink check and the rmdir were two steps on one string."""
+    from athenaeum.storage import facade as facade_mod
+
+    root = tmp_path / "a" / "kb"
+    store = _open(root)
+    store.history("wiki-markdown-embedded").discard_created_repository()
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "kb").mkdir(parents=True)
+    real_preflight = facade_mod._preflight_created_dirs
+
+    def swap_after_the_checks(dirs: object) -> None:
+        real_preflight(dirs)  # type: ignore[arg-type]
+        (root).rmdir()
+        (tmp_path / "a").rmdir()
+        (tmp_path / "a").symlink_to(elsewhere, target_is_directory=True)
+
+    monkeypatch.setattr(facade_mod, "_preflight_created_dirs", swap_after_the_checks)
+    with pytest.raises(ConflictError, match="symlink"):
+        store.discard_created_root()
+    assert (elsewhere / "kb").is_dir()
+    assert (tmp_path / "a").is_symlink()

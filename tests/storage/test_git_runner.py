@@ -23,6 +23,7 @@ from athenaeum.storage.backend import Key
 from athenaeum.storage.backends import git as git_module
 from athenaeum.storage.backends import gitexec
 from athenaeum.storage.backends.git import GitBackend, HistoryUnavailable
+from tests.env_contract import require
 from tests.storage.test_git_backend import clean_git_env, git, init_repo  # noqa: F401
 
 NOTE = Key("pages", "people/ada.md")
@@ -757,3 +758,66 @@ def test_the_guard_catches_every_way_to_start_git(snippet: str) -> None:
 
 def test_the_guard_leaves_alone_a_command_that_is_not_git() -> None:
     assert _git_start_sites("import subprocess\nsubprocess.run(['sysctl', '-n', 'x'])") == []
+
+
+# -- the per-root setting is found by identity (athenaeum#3505) ---------------------------
+
+
+def test_the_setting_of_a_root_applies_under_a_symlinked_spelling_of_it(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    (root / "wiki" / "people").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(root, target_is_directory=True)
+    gitexec.set_repo_hooks_and_signing(root, True)
+    assert gitexec.hooks_and_signing_enabled(tmp_path / "alias") is True
+    assert gitexec.hooks_and_signing_enabled(tmp_path / "alias" / "wiki" / "people") is True
+    assert gitexec.hooks_and_signing_enabled(tmp_path) is False
+    gitexec.set_repo_hooks_and_signing(tmp_path / "alias", None)  # forgotten by any spelling
+    assert gitexec.hooks_and_signing_enabled(root) is False
+
+
+def test_the_setting_of_a_root_applies_under_a_case_alias_of_it(tmp_path: Path) -> None:
+    """A registry keyed on the path's text missed ``/x/KB`` for the root ``/x/kb``, so the
+    store's own setting silently did not apply to git run through the alias."""
+    require("case_folding_volume")
+    root = tmp_path / "kb"
+    (root / "wiki").mkdir(parents=True)
+    gitexec.set_repo_hooks_and_signing(root, True)
+    assert gitexec.hooks_and_signing_enabled(tmp_path / "KB") is True
+    assert gitexec.hooks_and_signing_enabled(tmp_path / "Kb" / "WIKI") is True
+    assert gitexec.hooks_and_signing_enabled(tmp_path / "kb2") is False
+
+
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_the_nearest_registered_root_decides(tmp_path: Path, outer_first: bool) -> None:
+    outer, inner = tmp_path / "outer", tmp_path / "outer" / "nested"
+    (inner / "deep").mkdir(parents=True)
+    order = [(outer, True), (inner, False)]
+    for root, enabled in order if outer_first else reversed(order):
+        gitexec.set_repo_hooks_and_signing(root, enabled)
+    assert gitexec.hooks_and_signing_enabled(inner / "deep") is False
+    assert gitexec.hooks_and_signing_enabled(inner) is False
+    assert gitexec.hooks_and_signing_enabled(outer) is True
+
+
+def test_a_lookup_that_fails_is_an_error_not_the_default_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of descriptors is not "no root registered": the opted-in setting would be
+    silently dropped. A root that may not be traversed is simply not a match."""
+    import errno
+
+    root = tmp_path / "kb"
+    root.mkdir()
+    gitexec.set_repo_hooks_and_signing(root, True)
+
+    def exhausted(*_: object) -> bool:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    def forbidden(*_: object) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(gitexec.paths, "is_within_path", exhausted)
+    with pytest.raises(OSError, match="Too many open files"):
+        gitexec.hooks_and_signing_enabled(root)
+    monkeypatch.setattr(gitexec.paths, "is_within_path", forbidden)
+    assert gitexec.hooks_and_signing_enabled(root) is False

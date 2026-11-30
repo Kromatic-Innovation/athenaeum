@@ -9,8 +9,8 @@
 # provider imports neither.
 #
 # A submodule of a package is written dotted (storage.routing). storage.local,
-# storage.backend, storage.backends.memory and storage.backends.files are tier
-# 0 foundation; every other storage submodule is 3 storage.
+# storage.paths, storage.backend, storage.backends.memory and
+# storage.backends.files are tier 0 foundation; every other storage submodule is 3 storage.
 #
 # Checked by tests/test_tier_boundary.py. Upward and seam-to-seam edges that
 # exist today are listed in tests/fixtures/tier_exceptions.txt.
@@ -319,6 +319,7 @@ storage.lease 3 storage
 storage.ledger_text 3 storage
 storage.loading 3 storage
 storage.local 0 foundation
+storage.paths 0 foundation
 storage.registry 3 storage
 storage.routing 3 storage
 storage.screen 3 storage
