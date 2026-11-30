@@ -199,6 +199,7 @@ wx-shared,tests/test_changelog_contract.py
 wx-shared,tests/test_check_doc_links.py
 wx-shared,tests/test_chromadb_embedded_only.py
 wx-shared,tests/test_ci_lock_parity.py
+wx-shared,tests/test_ci_merge_group_wiring.py
 wx-shared,tests/test_ci_sharding.py
 wb05-mcp-memory,tests/test_claim_kind.py
 wb05-mcp-memory,tests/test_claim_kind_intake_wiring.py
