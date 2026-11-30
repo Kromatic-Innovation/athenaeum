@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import re
 import stat
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.atomic_io import atomic_write_text
+from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import routing
 from tests.storage.facade_support import _store_locations  # noqa: F401
 
@@ -19,6 +21,26 @@ PLAIN: dict[str, Any] = {"storage": {"history": "none"}}
 MEMORY: dict[str, Any] = {"storage": {"history": "none", "backend": "memory"}}
 NAME = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}\.md$")
 BODY = "---\nsource: t\n---\nRiley prefers terse status updates.\n"
+
+
+@pytest.fixture(autouse=True)
+def _forget_facades() -> Any:
+    """Drop the process-level record of the stores these tests open.
+
+    A dropped memory store stays recorded as "forgotten" under its token path; on a
+    case-folding volume a later test's path can match it and be refused.
+    """
+
+    def clear() -> None:
+        facade_mod._RETAINED.clear()
+        facade_mod._DESCRIBED.clear()
+        facade_mod._FORGOTTEN.clear()
+        facade_mod._FORGOTTEN_TOKENS.clear()
+        gc.collect()
+
+    clear()
+    yield
+    clear()
 
 
 @pytest.fixture(autouse=True)
