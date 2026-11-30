@@ -143,12 +143,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.comparator import (
     COEXIST_SEPARATOR,
     VERDICT_CONTRADICTION,
@@ -579,7 +580,9 @@ def write_fold_evidence(
     pair_key = make_pair_key(page_a.id, page_b.id)
     text = build_fold_evidence(page_a, page_b, outcome, now=now)
     path = wiki_root / FOLD_EVIDENCE_DIRNAME / f"{pair_key}.md"
-    atomic_write_text(path, text)
+    storage.dir_view(wiki_root).files.put(
+        f"{FOLD_EVIDENCE_DIRNAME}/{pair_key}.md", text.encode("utf-8")
+    )
     return path
 
 
@@ -664,6 +667,40 @@ def _apply_duplicate(
 # ---------------------------------------------------------------------------
 
 
+#: Bounded retries for the read-modify-write of a page's frontmatter.
+_FRONTMATTER_EDIT_ATTEMPTS = 5
+
+
+def _rewrite_frontmatter(path: Path, mutate: Callable[[dict[str, Any]], None]) -> None:
+    """Apply *mutate* to *path*'s frontmatter and put the page back.
+
+    Reads the page's version, then its bytes, and puts with ``expect=version``.
+    A page that changed in between is a ``ConflictError``: the edit is
+    re-planned from a fresh read, never replayed over the newer bytes. A page
+    that is missing raises ``FileNotFoundError``, as the plain read did.
+    """
+    pages = storage.dir_view(path.parent).pages
+    for _attempt in range(_FRONTMATTER_EDIT_ATTEMPTS):
+        found = pages.meta(path.name)
+        raw = pages.read(path.name) if found is not None else None
+        if found is None or raw is None:
+            raise FileNotFoundError(str(path))
+        meta, body = parse_frontmatter(raw.decode("utf-8"))
+        if not isinstance(meta, dict):
+            meta = {}
+        mutate(meta)
+        try:
+            pages.put(
+                path.name,
+                (render_frontmatter(meta) + body).encode("utf-8"),
+                expect=found.version,
+            )
+        except storage.ConflictError:
+            continue
+        return
+    raise storage.ConflictError(f"{path} kept changing; frontmatter edit not applied")
+
+
 def write_refines_declaration(specific_path: Path, general_id: str) -> Path:
     """Append *general_id* to *specific_path*'s frontmatter ``refines:`` list.
 
@@ -676,21 +713,20 @@ def write_refines_declaration(specific_path: Path, general_id: str) -> Path:
     slug-equivalent entry already present is not duplicated.
     """
     specific_path = Path(specific_path)
-    text = specific_path.read_text(encoding="utf-8")
-    meta, body = parse_frontmatter(text)
-    if not isinstance(meta, dict):
-        meta = {}
-    raw = meta.get("refines")
-    if isinstance(raw, list):
-        existing = [str(r) for r in raw]
-    elif isinstance(raw, str) and raw.strip():
-        existing = [raw.strip()]
-    else:
-        existing = []
-    if not any(slugify(str(r)) == slugify(general_id) for r in existing):
-        existing.append(general_id)
-    meta["refines"] = existing
-    atomic_write_text(specific_path, render_frontmatter(meta) + body)
+
+    def _declare(meta: dict[str, Any]) -> None:
+        raw = meta.get("refines")
+        if isinstance(raw, list):
+            existing = [str(r) for r in raw]
+        elif isinstance(raw, str) and raw.strip():
+            existing = [raw.strip()]
+        else:
+            existing = []
+        if not any(slugify(str(r)) == slugify(general_id) for r in existing):
+            existing.append(general_id)
+        meta["refines"] = existing
+
+    _rewrite_frontmatter(specific_path, _declare)
     return specific_path
 
 
@@ -1103,13 +1139,12 @@ def write_contested_flag(path: Path) -> Path:
     values.
     """
     path = Path(path)
-    text = path.read_text(encoding="utf-8")
-    meta, body = parse_frontmatter(text)
-    if not isinstance(meta, dict):
-        meta = {}
-    meta["status"] = CONTRADICTION_STATUS_FLAGGED
-    meta["contradictions_detected"] = True
-    atomic_write_text(path, render_frontmatter(meta) + body)
+
+    def _flag(meta: dict[str, Any]) -> None:
+        meta["status"] = CONTRADICTION_STATUS_FLAGGED
+        meta["contradictions_detected"] = True
+
+    _rewrite_frontmatter(path, _flag)
     return path
 
 

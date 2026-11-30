@@ -264,15 +264,15 @@ class TestStoredThroughTheReadPath:
     def test_unwritable_store_degrades_persistence_not_the_read(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import decision_presentations as dpres
         from athenaeum.decisions import list_pending_decisions
+        from athenaeum.storage import wiki_dir
 
         wiki = self._wiki(tmp_path)
 
         def deny(*_a: Any, **_k: Any) -> None:
             raise OSError("read-only")
 
-        monkeypatch.setattr(dpres, "atomic_write_text", deny)
+        monkeypatch.setattr(wiki_dir._Files, "put", deny)
         (item,) = list_pending_decisions(wiki)
         assert item["presentation"]["job"].strip()
 
@@ -292,3 +292,34 @@ class TestStoredThroughTheReadPath:
                 "priority",
             ):
                 assert key in item
+
+
+def test_save_presentations_re_plans_when_another_writer_lands_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry written between our read and our put is merged with, not overwritten."""
+    from athenaeum.decision_presentations import (
+        PRESENTATIONS_FILENAME,
+        load_presentations,
+        save_presentations,
+    )
+    from athenaeum.storage import wiki_dir
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
+    theirs = {"state_digest": "d2", "presentation": {"job": "theirs"}}
+    real_put = wiki_dir._Files.put
+    calls = {"n": 0}
+
+    def racing_put(self: Any, name: str, data: bytes, **kwargs: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            line = '{"id": "theirs", "state_digest": "d2", "presentation": {"job": "theirs"}}\n'
+            (wiki / PRESENTATIONS_FILENAME).write_text(line, encoding="utf-8")
+        return real_put(self, name, data, **kwargs)
+
+    monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
+    assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
+    assert calls["n"] == 2
+    assert load_presentations(wiki) == {"mine": mine, "theirs": theirs}

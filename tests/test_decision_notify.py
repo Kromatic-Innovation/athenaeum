@@ -371,3 +371,27 @@ def test_finalize_phase_fires_notifier(
     )
     _run_finalize_phase(_finalize_ctx(tmp_path, dry_run=dry_run))
     assert len(calls) == expected
+
+
+def test_save_state_re_plans_when_another_writer_lands_first(
+    wiki: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A state file written between our read and our put is merged with, not lost."""
+    from athenaeum.storage import local
+
+    real_put = local.State.put
+    calls = {"n": 0}
+
+    def racing_put(self: Any, value: Any, **kwargs: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            real_put(self, {"/other/wiki": {"last_sent": "x"}}, expect=local.ANY)
+        return real_put(self, value, **kwargs)
+
+    monkeypatch.setattr(local.State, "put", racing_put)
+    decision_notify._save_state(wiki, {"last_sent": "mine"})
+    stored = decision_notify._state().get()
+    assert stored is not None
+    assert calls["n"] == 2  # the conflicted put, then the re-planned put
+    assert stored.value["/other/wiki"] == {"last_sent": "x"}
+    assert stored.value[str(wiki)] == {"last_sent": "mine"}

@@ -1130,3 +1130,92 @@ class TestEnsureLedgerInitialized:
             ensure_ledger_initialized(wiki_root, lock=lock)
             after = epath.read_text(encoding="utf-8")
         assert before == after
+
+
+# ---------------------------------------------------------------------------
+# Conflict injection: a writer lands between our read and our put (athenaeum#3245)
+# ---------------------------------------------------------------------------
+
+
+def _race_first_put(monkeypatch: pytest.MonkeyPatch, interfere) -> dict:
+    """Run *interfere()* just before the first ``files.put``; the put then conflicts."""
+    from athenaeum.storage import wiki_dir
+
+    real_put = wiki_dir._Files.put
+    calls = {"n": 0}
+
+    def racing_put(self, name, data, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            interfere()
+        return real_put(self, name, data, **kwargs)
+
+    monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
+    return calls
+
+
+class TestConflictInjection:
+    def test_mark_pairs_stale_re_plans_and_counts_what_it_wrote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        wiki_root = tmp_path / "wiki"
+        lock = RunLock(tmp_path)
+        with lock:
+            part = append_verdict(wiki_root, _entry("a1", "a2"), lock=lock)
+            first = _entry("a1", "a2")
+
+            def interfere() -> None:
+                with open(part, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
+
+            calls = _race_first_put(monkeypatch, interfere)
+            marked = mark_pairs_stale(wiki_root, {first.pair: "page changed"}, lock=lock)
+        assert marked == 1
+        assert calls["n"] == 2
+        assert lookup_pair(wiki_root, first.pair).stale is True
+        assert lookup_pair(wiki_root, _entry("c1", "c2").pair) is not None  # the racer survives
+
+    def test_compact_re_plans_without_duplicating_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        wiki_root = tmp_path / "wiki"
+        lock = RunLock(tmp_path)
+        with lock:
+            old = append_verdict(wiki_root, _entry(at="2026-07-01"), lock=lock)
+            append_verdict(wiki_root, _entry(at="2026-08-01", verdict="contradiction"), lock=lock)
+
+            def interfere() -> None:
+                with open(old, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
+
+            calls = _race_first_put(monkeypatch, interfere)
+            result = compact(wiki_root, lock=lock)
+        assert calls["n"] >= 2
+        assert result.moved_to_history == 1
+        history = (wiki_root / "_verdicts" / "_verdicts_history.jsonl").read_text()
+        assert len(history.splitlines()) == 1
+        assert lookup_pair(wiki_root, _entry("c1", "c2").pair) is not None
+
+    def test_epoch_registry_edit_re_plans_against_the_newer_registry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki_root = tmp_path / "wiki"
+        lock = RunLock(tmp_path)
+        with lock:
+            ensure_ledger_initialized(wiki_root, lock=lock)
+            from athenaeum.verdicts import load_epoch_registry, save_epoch_registry
+
+            def interfere() -> None:
+                registry = load_epoch_registry(wiki_root)
+                registry["other"] = BranchEpochState(version="v9", wave_open=False)
+                save_epoch_registry(wiki_root, registry, lock=lock)
+
+            calls = _race_first_put(monkeypatch, interfere)
+            open_epoch(wiki_root, "main", "v1", lock=lock)
+            registry = load_epoch_registry(wiki_root)
+        assert calls["n"] >= 2
+        assert set(registry) == {"main", "other"}

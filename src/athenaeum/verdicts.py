@@ -86,12 +86,11 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter, slugify
-from athenaeum.runlock import RunLock
-from athenaeum.store import append_line_durable
+from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
 
@@ -266,11 +265,28 @@ def content_hash(page_text: str) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _read_text(path: Path) -> str | None:
+    """The text of the file at *path* (pages through the page door, the rest through the
+    file door); ``None`` when there is no such file. Read errors propagate."""
+    path = Path(path)
+    view = storage.dir_view(path.parent)
+    door = view.files if path.name.startswith("_") or not path.name.endswith(".md") else view.pages
+    raw = door.read(path.name)
+    return None if raw is None else raw.decode("utf-8")
+
+
+#: What a best-effort read treats as "could not read": the OS errors the plain read
+#: raised, plus the storage refusals of a name the store does not accept.
+_READ_ERRORS = (OSError, storage.BackendKeyError, storage.local.LocalRefusal)
+
+
 def content_hash_for_path(path: Path) -> str | None:
     """:func:`content_hash` for a file on disk. ``None`` if unreadable."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except (UnicodeDecodeError, *_READ_ERRORS):
+        return None
+    if text is None:
         return None
     return content_hash(text)
 
@@ -369,7 +385,8 @@ def page_id_for_path(path: Path, *, root: Path | None = None) -> str:
     p = Path(path)
     if root is not None:
         try:
-            rel = p.resolve().relative_to(Path(root).resolve()).with_suffix("")
+            resolved_p = storage.local.probe(p).resolved
+            rel = resolved_p.relative_to(storage.local.probe(Path(root)).resolved).with_suffix("")
         except (OSError, ValueError):
             rel = None
         if rel is not None:
@@ -558,7 +575,7 @@ def epoch_registry_path(wiki_root: Path) -> Path:
 
 def ledger_exists(wiki_root: Path) -> bool:
     """True if the ledger directory has been materialized at all."""
-    return ledger_dir(wiki_root).is_dir()
+    return LEDGER_DIRNAME in _files(wiki_root).dirs("")
 
 
 # ---------------------------------------------------------------------------
@@ -566,24 +583,26 @@ def ledger_exists(wiki_root: Path) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _append_jsonl_line(path: Path, line: str) -> None:
-    """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+def _files(wiki_root: Path) -> Any:
+    """The file door of a view over *wiki_root* (where the ledger and registry live)."""
+    return storage.dir_view(wiki_root).files
 
 
-def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
-    """Read *path* as JSONL, skipping blank/malformed/torn lines. ``[]`` if absent."""
-    if not path.exists():
-        return []
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
+def _name(*parts: str) -> str:
+    """A name under the wiki root: ``_verdicts/<part>``."""
+    return "/".join((LEDGER_DIRNAME, *parts))
+
+
+def _append_jsonl_line(wiki_root: Path, name: str, line: str) -> None:
+    """Append one line to the ledger file *name* durably (``O_APPEND`` + fsync), via
+    :func:`athenaeum.storage.dir_view` — the single shared storage primitive
+    (issue athenaeum#980 S5; athenaeum#3245)."""
+    _files(wiki_root).append(name, line.encode("utf-8"))
+
+
+def _parse_jsonl_tolerant(raw: bytes) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for line in raw_text.splitlines():
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -594,6 +613,22 @@ def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
         if isinstance(record, dict):
             out.append(record)
     return out
+
+
+def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+    """Read the ledger file *name* as JSONL, skipping blank/malformed/torn lines.
+    ``[]`` if absent."""
+    try:
+        raw = _files(wiki_root).read(name)
+    except _READ_ERRORS:
+        return []
+    return [] if raw is None else _parse_jsonl_tolerant(raw)
+
+
+def _partition_months(wiki_root: Path) -> list[str]:
+    """The month of every live partition, sorted (the history file is not one)."""
+    found = _files(wiki_root).list(f"{LEDGER_DIRNAME}/", recursive=False, pattern="*.jsonl")
+    return sorted(Path(m.key.name).stem for m in found if Path(m.key.name).name != HISTORY_FILENAME)
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +646,7 @@ def append_verdict(wiki_root: Path, entry: VerdictEntry, *, lock: RunLock) -> Pa
     month = (entry.at or date.today().isoformat())[:7]
     path = partition_path(wiki_root, month)
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    _append_jsonl_line(path, line)
+    _append_jsonl_line(wiki_root, _name(f"{month}.jsonl"), line)
     return path
 
 
@@ -628,21 +663,17 @@ def iter_live_entries(wiki_root: Path) -> list[tuple[str, VerdictEntry]]:
     partitions and are excluded). Invalidation waves and lookups read only
     from here — never from history (issue athenaeum#712 AC).
     """
-    d = ledger_dir(wiki_root)
-    if not d.is_dir():
-        return []
     out: list[tuple[str, VerdictEntry]] = []
-    for p in sorted(d.glob("*.jsonl")):
-        if p.name == HISTORY_FILENAME:
-            continue
-        month = p.stem
-        for record in _read_jsonl_tolerant(p):
+    for month in _partition_months(wiki_root):
+        for record in _read_jsonl_tolerant(wiki_root, _name(f"{month}.jsonl")):
             out.append((month, VerdictEntry.from_dict(record)))
     return out
 
 
 def read_history_entries(wiki_root: Path) -> list[VerdictEntry]:
-    return [VerdictEntry.from_dict(r) for r in _read_jsonl_tolerant(history_path(wiki_root))]
+    return [
+        VerdictEntry.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, _name(HISTORY_FILENAME))
+    ]
 
 
 def lookup_pair(wiki_root: Path, pair_key: str) -> VerdictEntry | None:
@@ -707,6 +738,10 @@ class CompactionResult:
     partitions_rewritten: list[str]
 
 
+#: Bounded retries for every read-modify-write of the ledger and the epoch registry.
+_EDIT_ATTEMPTS = 5
+
+
 def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
     """Keep the latest verdict per pair live; move superseded entries to history.
 
@@ -716,59 +751,80 @@ def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
     changed; a corpus already compacted is a no-op (no files touched).
     """
     _require_lock(lock)
-    all_entries = iter_live_entries(wiki_root)
-    if not all_entries:
-        return CompactionResult(moved_to_history=0, kept_live=0, partitions_rewritten=[])
+    files = _files(wiki_root)
+    history_lines: set[str] = set()
+    rewritten: set[str] = set()
+    for _attempt in range(_EDIT_ATTEMPTS):
+        # Every attempt plans from a fresh read of every partition, remembering
+        # the version each was read at; a partition that changed since is a
+        # ConflictError at the put and the plan is rebuilt, never replayed.
+        snapshot: dict[str, tuple[str | None, str]] = {}
+        all_entries: list[tuple[str, VerdictEntry]] = []
+        for month in _partition_months(wiki_root):
+            name = _name(f"{month}.jsonl")
+            found = files.meta(name)
+            raw = files.read(name) if found is not None else None
+            if found is None or raw is None:
+                continue
+            snapshot[month] = (found.version, raw.decode("utf-8"))
+            for record in _parse_jsonl_tolerant(raw):
+                all_entries.append((month, VerdictEntry.from_dict(record)))
+        if not all_entries:
+            return CompactionResult(
+                moved_to_history=len(history_lines),
+                kept_live=0,
+                partitions_rewritten=sorted(rewritten),
+            )
 
-    by_pair: dict[str, list[tuple[str, VerdictEntry]]] = {}
-    for month, entry in all_entries:
-        by_pair.setdefault(entry.pair, []).append((month, entry))
+        by_pair: dict[str, list[tuple[str, VerdictEntry]]] = {}
+        for month, entry in all_entries:
+            by_pair.setdefault(entry.pair, []).append((month, entry))
 
-    keep: dict[str, tuple[str, VerdictEntry]] = {}
-    superseded: list[VerdictEntry] = []
-    for pair_key, versions in by_pair.items():
-        versions_sorted = sorted(versions, key=lambda mv: mv[1].at)
-        winner_month, winner = versions_sorted[-1]
-        keep[pair_key] = (winner_month, winner)
-        for _, loser in versions_sorted[:-1]:
-            superseded.append(loser)
+        keep: dict[str, tuple[str, VerdictEntry]] = {}
+        superseded: list[VerdictEntry] = []
+        for pair_key, versions in by_pair.items():
+            versions_sorted = sorted(versions, key=lambda mv: mv[1].at)
+            winner_month, winner = versions_sorted[-1]
+            keep[pair_key] = (winner_month, winner)
+            for _, loser in versions_sorted[:-1]:
+                superseded.append(loser)
 
-    # Rewrite each partition to hold only its kept winners.
-    by_month: dict[str, list[VerdictEntry]] = {}
-    for month, winner in keep.values():
-        by_month.setdefault(month, []).append(winner)
+        # History first: a conflict below re-plans, and a line already appended
+        # by an earlier attempt is not appended again.
+        fresh_lines = [
+            line
+            for line in (json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in superseded)
+            if line not in history_lines
+        ]
+        if fresh_lines:
+            _append_jsonl_line(wiki_root, _name(HISTORY_FILENAME), "".join(fresh_lines))
+            history_lines.update(fresh_lines)
 
-    rewritten: list[str] = []
-    d = ledger_dir(wiki_root)
-    existing_months = (
-        {p.stem for p in d.glob("*.jsonl") if p.name != HISTORY_FILENAME} if d.is_dir() else set()
-    )
-    for month in sorted(existing_months | set(by_month)):
-        entries = sorted(by_month.get(month, []), key=lambda e: e.pair)
-        text = "".join(json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in entries)
-        path = partition_path(wiki_root, month)
-        current = path.read_text(encoding="utf-8") if path.exists() else ""
-        if text != current:
-            if entries:
-                atomic_write_text(path, text)
-            elif path.exists():
-                atomic_write_text(path, "")
-            rewritten.append(month)
+        # Rewrite each partition to hold only its kept winners.
+        by_month: dict[str, list[VerdictEntry]] = {}
+        for month, winner in keep.values():
+            by_month.setdefault(month, []).append(winner)
 
-    if superseded:
-        hpath = history_path(wiki_root)
-        lines = "".join(json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in superseded)
-        # Issue athenaeum#980 (S5): was its own second inline O_APPEND+fsync copy;
-        # now routes through this module's own _append_jsonl_line (itself
-        # collapsed onto athenaeum.store.append_line_durable) instead of
-        # duplicating the primitive a second time within this file.
-        _append_jsonl_line(hpath, lines)
-
-    return CompactionResult(
-        moved_to_history=len(superseded),
-        kept_live=len(keep),
-        partitions_rewritten=rewritten,
-    )
+        conflicted = False
+        for month in sorted(set(snapshot) | set(by_month)):
+            entries = sorted(by_month.get(month, []), key=lambda e: e.pair)
+            text = "".join(json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in entries)
+            version, current = snapshot.get(month, (None, ""))
+            if text == current:
+                continue
+            try:
+                files.put(_name(f"{month}.jsonl"), text.encode("utf-8"), expect=version)
+            except storage.ConflictError:
+                conflicted = True
+                break
+            rewritten.add(month)
+        if not conflicted:
+            return CompactionResult(
+                moved_to_history=len(history_lines),
+                kept_live=len(keep),
+                partitions_rewritten=sorted(rewritten),
+            )
+    raise storage.ConflictError("verdict ledger kept changing; compaction not completed")
 
 
 # ---------------------------------------------------------------------------
@@ -920,25 +976,36 @@ def mark_pairs_stale(
     _require_lock(lock)
     if not pair_reasons:
         return 0
-    d = ledger_dir(wiki_root)
-    if not d.is_dir():
-        return 0
+    files = _files(wiki_root)
     marked = 0
-    for p in sorted(d.glob("*.jsonl")):
-        if p.name == HISTORY_FILENAME:
-            continue
-        records = _read_jsonl_tolerant(p)
-        changed = False
-        for record in records:
-            pair = record.get("pair")
-            if pair in pair_reasons and not record.get("stale"):
-                record["stale"] = True
-                record["stale_reason"] = pair_reasons[pair]
-                changed = True
-                marked += 1
-        if changed:
+    for month in _partition_months(wiki_root):
+        name = _name(f"{month}.jsonl")
+        for _attempt in range(_EDIT_ATTEMPTS):
+            # Re-plan from a fresh read of the partition on every attempt, and
+            # count only what a put actually wrote.
+            found = files.meta(name)
+            raw = files.read(name) if found is not None else None
+            if found is None or raw is None:
+                break
+            records = _parse_jsonl_tolerant(raw)
+            newly = 0
+            for record in records:
+                pair = record.get("pair")
+                if pair in pair_reasons and not record.get("stale"):
+                    record["stale"] = True
+                    record["stale_reason"] = pair_reasons[pair]
+                    newly += 1
+            if not newly:
+                break
             text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records)
-            atomic_write_text(p, text)
+            try:
+                files.put(name, text.encode("utf-8"), expect=found.version)
+            except storage.ConflictError:
+                continue
+            marked += newly
+            break
+        else:
+            raise storage.ConflictError(f"verdict partition {month} kept changing")
     return marked
 
 
@@ -1050,30 +1117,74 @@ def duty_cycle(state: BranchEpochState) -> float:
     return state.nights_in_wave / state.nights_total
 
 
-def load_epoch_registry(wiki_root: Path) -> dict[str, BranchEpochState]:
-    path = epoch_registry_path(wiki_root)
-    if not path.exists():
+def _parse_epoch_registry(raw: bytes | None) -> dict[str, BranchEpochState]:
+    if raw is None:
         return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        parsed = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError:
         return {}
-    if not isinstance(raw, dict):
+    if not isinstance(parsed, dict):
         return {}
     return {
         branch: BranchEpochState.from_dict(state)
-        for branch, state in raw.items()
+        for branch, state in parsed.items()
         if isinstance(state, dict)
     }
+
+
+def _registry_bytes(registry: dict[str, BranchEpochState]) -> bytes:
+    payload = {branch: state.to_dict() for branch, state in registry.items()}
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def load_epoch_registry(wiki_root: Path) -> dict[str, BranchEpochState]:
+    try:
+        raw = _files(wiki_root).read(_name(EPOCH_REGISTRY_FILENAME))
+    except _READ_ERRORS:
+        return {}
+    return _parse_epoch_registry(raw)
 
 
 def save_epoch_registry(
     wiki_root: Path, registry: dict[str, BranchEpochState], *, lock: RunLock
 ) -> None:
     _require_lock(lock)
-    path = epoch_registry_path(wiki_root)
-    payload = {branch: state.to_dict() for branch, state in registry.items()}
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _files(wiki_root).put(_name(EPOCH_REGISTRY_FILENAME), _registry_bytes(registry))
+
+
+_R = TypeVar("_R")
+
+
+def _edit_epoch_registry(
+    wiki_root: Path,
+    edit: Callable[[dict[str, BranchEpochState]], tuple[_R, bool]],
+) -> _R:
+    """Read the registry at its version, apply *edit*, and put it back at that version.
+
+    *edit* returns ``(result, changed)`` and may raise to refuse. A registry
+    that changed between the read and the put is a ``ConflictError``: *edit* is
+    run again on a fresh read, never replayed over the newer registry.
+    """
+    files = _files(wiki_root)
+    name = _name(EPOCH_REGISTRY_FILENAME)
+    for _attempt in range(_EDIT_ATTEMPTS):
+        found = files.meta(name)
+        raw = files.read(name) if found is not None else None
+        registry = _parse_epoch_registry(raw)
+        result, changed = edit(registry)
+        if not changed:
+            return result
+        try:
+            files.put(
+                name,
+                _registry_bytes(registry),
+                expect=found.version if found is not None and raw is not None else None,
+            )
+        except storage.ConflictError:
+            continue
+        return result
+    raise storage.ConflictError("verdict epoch registry kept changing; edit not applied")
 
 
 def open_epoch(
@@ -1092,40 +1203,44 @@ def open_epoch(
     overlapping epochs").
     """
     _require_lock(lock)
-    registry = load_epoch_registry(wiki_root)
-    existing = registry.get(branch)
-    if existing is not None and existing.wave_open:
-        raise EpochWaveInProgress(
-            f"branch {branch!r} already has an open wave (version "
-            f"{existing.version!r}, started {existing.wave_started_at}); "
-            "close it before opening a new epoch"
+
+    def _open(registry: dict[str, BranchEpochState]) -> tuple[BranchEpochState, bool]:
+        existing = registry.get(branch)
+        if existing is not None and existing.wave_open:
+            raise EpochWaveInProgress(
+                f"branch {branch!r} already has an open wave (version "
+                f"{existing.version!r}, started {existing.wave_started_at}); "
+                "close it before opening a new epoch"
+            )
+        ts = (now or datetime.now(timezone.utc)).isoformat()
+        nights_total = existing.nights_total if existing is not None else 0
+        state = BranchEpochState(
+            version=new_version,
+            wave_open=True,
+            wave_started_at=ts,
+            nights_in_wave=0,
+            nights_total=nights_total,
+            batch_interval_days=batch_interval_days,
         )
-    ts = (now or datetime.now(timezone.utc)).isoformat()
-    nights_total = existing.nights_total if existing is not None else 0
-    state = BranchEpochState(
-        version=new_version,
-        wave_open=True,
-        wave_started_at=ts,
-        nights_in_wave=0,
-        nights_total=nights_total,
-        batch_interval_days=batch_interval_days,
-    )
-    registry[branch] = state
-    save_epoch_registry(wiki_root, registry, lock=lock)
-    return state
+        registry[branch] = state
+        return state, True
+
+    return _edit_epoch_registry(wiki_root, _open)
 
 
 def close_wave(wiki_root: Path, branch: str, *, lock: RunLock) -> BranchEpochState | None:
     """Close *branch*'s open re-comparison wave. No-op (returns ``None``) if absent."""
     _require_lock(lock)
-    registry = load_epoch_registry(wiki_root)
-    state = registry.get(branch)
-    if state is None:
-        return None
-    state.wave_open = False
-    registry[branch] = state
-    save_epoch_registry(wiki_root, registry, lock=lock)
-    return state
+
+    def _close(registry: dict[str, BranchEpochState]) -> tuple[BranchEpochState | None, bool]:
+        state = registry.get(branch)
+        if state is None:
+            return None, False
+        state.wave_open = False
+        registry[branch] = state
+        return state, True
+
+    return _edit_epoch_registry(wiki_root, _close)
 
 
 def note_run_night(wiki_root: Path, *, lock: RunLock) -> dict[str, float]:
@@ -1138,15 +1253,17 @@ def note_run_night(wiki_root: Path, *, lock: RunLock) -> dict[str, float]:
     :func:`open_epoch` has been called at least once.
     """
     _require_lock(lock)
-    registry = load_epoch_registry(wiki_root)
-    if not registry:
-        return {}
-    for state in registry.values():
-        state.nights_total += 1
-        if state.wave_open:
-            state.nights_in_wave += 1
-    save_epoch_registry(wiki_root, registry, lock=lock)
-    return {branch: duty_cycle(state) for branch, state in registry.items()}
+
+    def _bump(registry: dict[str, BranchEpochState]) -> tuple[dict[str, float], bool]:
+        if not registry:
+            return {}, False
+        for state in registry.values():
+            state.nights_total += 1
+            if state.wave_open:
+                state.nights_in_wave += 1
+        return {branch: duty_cycle(state) for branch, state in registry.items()}, True
+
+    return _edit_epoch_registry(wiki_root, _bump)
 
 
 def duty_cycle_report(wiki_root: Path) -> dict[str, float]:
@@ -1167,12 +1284,16 @@ def ensure_ledger_initialized(wiki_root: Path, *, lock: RunLock) -> Path:
     exists to populate it with real verdicts.
     """
     _require_lock(lock)
-    d = ledger_dir(wiki_root)
-    d.mkdir(parents=True, exist_ok=True)
-    epath = epoch_registry_path(wiki_root)
-    if not epath.exists():
-        atomic_write_text(epath, json.dumps({}, indent=2) + "\n")
-    return d
+    storage.dir_view(wiki_root).ensure_dir(LEDGER_DIRNAME)
+    try:
+        _files(wiki_root).put(
+            _name(EPOCH_REGISTRY_FILENAME),
+            (json.dumps({}, indent=2) + "\n").encode("utf-8"),
+            expect=None,
+        )
+    except storage.ConflictError:
+        pass  # already initialized: nothing to touch
+    return ledger_dir(wiki_root)
 
 
 # ---------------------------------------------------------------------------
@@ -1200,8 +1321,10 @@ def refuse_if_erasure_class(source_path: Path) -> str | None:
     from athenaeum.pii import is_pii_flagged
 
     try:
-        text = Path(source_path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(Path(source_path))
+    except (UnicodeDecodeError, *_READ_ERRORS):
+        return None
+    if text is None:
         return None
     meta, _ = parse_frontmatter(text)
     if isinstance(meta, dict) and is_pii_flagged(meta):
