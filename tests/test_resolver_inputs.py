@@ -531,6 +531,21 @@ def test_body_read_failure_falls_back_to_passage_only(
 
     monkeypatch.setattr(Path, "read_text", flaky_read_text)
 
+    # The members are also read through the storage directory view; fail those
+    # reads for the same two files (both doors, whichever the reader uses).
+    from athenaeum.storage import wiki_dir
+
+    def _flaky_door(real):  # type: ignore[no-untyped-def]
+        def read(self, name, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if (self._view.root / name).resolve() in target_paths:
+                raise OSError("simulated read failure")
+            return real(self, name, *args, **kwargs)
+
+        return read
+
+    monkeypatch.setattr(wiki_dir._Pages, "read", _flaky_door(wiki_dir._Pages.read))
+    monkeypatch.setattr(wiki_dir._Files, "read", _flaky_door(wiki_dir._Files.read))
+
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
