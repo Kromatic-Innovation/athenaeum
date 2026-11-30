@@ -389,6 +389,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     gated = {
         "read",
         "stat",
+        "meta",
         "put",
         "append",
         "delete",

@@ -23,6 +23,8 @@ identity of opened ancestors, never by comparing strings.
   ``external_roots`` names directories a symlinked component may lead into.
 * :func:`open_dir_beneath` -- the same walk, ending in a directory descriptor.
 * :func:`is_within` / :func:`is_within_path` -- identity containment.
+* :func:`names_within` -- containment in several roots at once, with the names that
+  lead from each root down to the path.
 * :func:`follow_leaf` / :func:`chase_leaf` -- resolve a symlinked *leaf* by
   identity, for the places that deliberately follow a link to a file.
 * :func:`remove_empty_dirs_under` -- remove a chain of empty directories with
@@ -59,6 +61,7 @@ __all__ = [
     "is_within",
     "is_within_path",
     "make_dir",
+    "names_within",
     "open_at",
     "open_dir_beneath",
     "physical_normalize",
@@ -182,7 +185,8 @@ def _open_component(
 ) -> tuple[int, bool]:
     """Open directory *name* under *parent_fd*; ``(fd, entered_external_root)``.
 
-    A symlink is refused unless it leads to exactly one of the *external* roots.
+    A symlink is refused unless it leads to one of the *external* roots or to a
+    directory inside one (identity up the ``..`` chain, athenaeum#3517).
     A missing name raises :class:`FileNotFoundError`; a non-directory raises
     :class:`NotADirectoryError`.
     """
@@ -200,7 +204,12 @@ def _open_component(
         fd = os.open(name, _DIR_FOLLOW, dir_fd=parent_fd)
     except OSError as exc:
         raise PathRefused(f"{name!r} is a symlink that does not lead to a directory") from exc
-    if identity(fd) in external:
+    try:
+        allowed = identity(fd) in external or any(_dir_within(fd, root) for root in external)
+    except BaseException:
+        os.close(fd)
+        raise
+    if allowed:
         return fd, True
     os.close(fd)
     raise PathRefused(f"{name!r} is a symlink to a directory that is not an allowed root")
@@ -367,8 +376,9 @@ def resolve_beneath(
     Refused with :class:`PathRefused`: an absolute path, a NUL byte, an empty
     segment, a final ``..``, a ``..`` that would climb above the root (or above
     an external root entered through a symlink), and a symlinked directory
-    component unless it leads to exactly one of *external_roots* (descriptors;
-    identity by ``(st_dev, st_ino)``). A missing directory is a
+    component unless it leads to one of *external_roots* or to a directory inside
+    one (descriptors; identity by ``(st_dev, st_ino)``), and from there ``..`` never
+    climbs above the directory the link named. A missing directory is a
     :class:`FileNotFoundError`, unless *create_mode* is given, in which case the
     missing directories are made with that mode (*on_create* receives each new
     directory's parent descriptor, to fsync it).
@@ -752,6 +762,185 @@ def is_within_path(path: str | os.PathLike[str], root: str | os.PathLike[str]) -
             os.close(path_dir)
     finally:
         os.close(root_dir)
+
+
+def _ancestor_ids(fd: int) -> list[tuple[int, int]]:
+    """Identity of the directory *fd* and of each ancestor, nearest first."""
+    ids: list[tuple[int, int]] = []
+    cur = os.dup(fd)
+    try:
+        while True:
+            here = identity(cur)
+            if ids and here == ids[-1]:
+                return ids
+            ids.append(here)
+            parent = _open_search("..", cur)
+            os.close(cur)
+            cur = parent
+    finally:
+        os.close(cur)
+
+
+def _child_name(parent_fd: int, child: os.stat_result) -> str:
+    """The name the directory *child* has in *parent_fd* (found by inode, not by text)."""
+    try:
+        readable = os.open(".", _DIR_FOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        raise PathRefused("an ancestor directory cannot be listed") from exc
+    try:
+        with os.scandir(readable) as entries:
+            for entry in entries:
+                if entry.inode() != child.st_ino:
+                    continue
+                try:
+                    st = os.stat(entry.name, dir_fd=readable, follow_symlinks=False)
+                except OSError:
+                    continue
+                if _ident(st) == _ident(child):
+                    return entry.name
+    except OSError as exc:
+        raise PathRefused("an ancestor directory cannot be listed") from exc
+    finally:
+        os.close(readable)
+    raise PathRefused("a directory is not listed in its parent (a mount point?)")
+
+
+def _stored_names(root: str | os.PathLike[str], names: Sequence[str]) -> list[str]:
+    """*names* (nested directories below *root*) as the directories store them.
+
+    A case or normalisation variant that reaches the same directory is replaced by the
+    on-disk spelling, so two spellings of one path give one answer. Where the spelling
+    cannot be read the name is kept as given.
+    """
+    out: list[str] = []
+    cur = _open_search(root)
+    try:
+        for name in names:
+            try:
+                st = os.stat(name, dir_fd=cur, follow_symlinks=False)
+                stored = _stored_name(cur, name, st)
+                nxt = _open_search(name, cur)
+            except OSError:
+                return list(names)
+            out.append(stored)
+            os.close(cur)
+            cur = nxt
+    finally:
+        os.close(cur)
+    return out
+
+
+def _names_down(
+    path: str | os.PathLike[str],
+    path_dir: int,
+    path_rest: Sequence[str],
+    depth: int,
+    root: str | os.PathLike[str],
+) -> list[str]:
+    """The *depth* directory names that lead from *root* down to the directory *path_dir*.
+
+    The text of *path* is only a hint: the names it suggests are used when, joined
+    onto *root*, they reach *path_dir* by identity. Otherwise (an alias spelling: a
+    symlink, another case) each name is found by inode in its parent directory.
+    """
+    if depth == 0:
+        return []
+    parts = os.path.abspath(os.fspath(path)).split(os.sep)
+    dirs = parts[: len(parts) - len(path_rest)] if path_rest else parts
+    hint = dirs[-depth:]
+    if len(hint) == depth and all(hint):
+        try:
+            if _ident(os.stat(os.path.join(os.fspath(root), *hint))) == identity(path_dir):
+                return _stored_names(root, hint)
+        except OSError:
+            pass
+    names: list[str] = []
+    cur = os.dup(path_dir)
+    try:
+        for _ in range(depth):
+            parent = _open_search("..", cur)
+            try:
+                names.append(_child_name(parent, os.fstat(cur)))
+            except BaseException:
+                os.close(parent)
+                raise
+            os.close(cur)
+            cur = parent
+    finally:
+        os.close(cur)
+    return names[::-1]
+
+
+def _planned_names(
+    root: str | os.PathLike[str], path_dir: int, path_rest: Sequence[str], folded: set[str]
+) -> list[str] | None:
+    """:func:`names_within` for a *root* that does not exist (see :func:`is_within_path`)."""
+    text = os.fspath(root).rstrip("/")
+    base = os.path.basename(text)
+    if base not in ("", ".", "..") and not os.path.islink(text) and _fold(base) not in folded:
+        # The root's own name would have to be one of the path's names that are not
+        # on disk either. It is not, under the coarsest matching any volume does.
+        return None
+    root_dir, root_rest = _containing_dir(root)
+    try:
+        if not root_rest:  # the root appeared while it was being looked at
+            raise PathRefused(f"{os.fspath(root)!r} changed while it was being resolved")
+        if identity(root_dir) != identity(path_dir) or len(path_rest) < len(root_rest):
+            return None
+        key = _name_key(root_dir)
+        if [key(n) for n in path_rest[: len(root_rest)]] != [key(n) for n in root_rest]:
+            return None
+        return list(path_rest[len(root_rest) :])
+    finally:
+        os.close(root_dir)
+
+
+def names_within(
+    path: str | os.PathLike[str], roots: Sequence[str | os.PathLike[str]]
+) -> list[list[str] | None]:
+    """For each of *roots*: the names leading from it down to *path*, or ``None`` outside it.
+
+    Containment is :func:`is_within_path`'s, decided once for many roots: *path* is
+    resolved by the kernel (symlinks and ``..`` in its order, a symlinked leaf
+    followed), its deepest existing directory is opened, and each root is looked for
+    among that directory's ancestors by ``(st_dev, st_ino)``. A root that does not
+    exist is matched as a planned one, its names folded the way the volume will match
+    them. So a case alias, a symlink to the root and a second mount path of it all
+    name the same root. ``[]`` means *path* is the root itself.
+
+    The names are what a caller needs to address *path* relative to the root: the
+    directories below the root and the file name, each as its directory stores it (so
+    a case alias of a path gives the same names as the path), and then the names of
+    *path* that are not on disk, as given. A path or root the kernel cannot
+    resolve raises :class:`PathRefused`: it is not provably outside.
+    """
+    path_dir, path_rest = _containing_dir(path)
+    try:
+        if len(path_rest) == 1:  # perhaps an existing file: its name as the directory stores it
+            try:
+                st = os.stat(path_rest[0], dir_fd=path_dir, follow_symlinks=False)
+                path_rest = [_stored_name(path_dir, path_rest[0], st)]
+            except OSError:
+                pass
+        ids = _ancestor_ids(path_dir)
+        folded = {_fold(name) for name in path_rest}
+        out: list[list[str] | None] = []
+        for root in roots:
+            try:
+                st = os.stat(root)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    raise PathRefused(f"{os.fspath(root)!r} cannot be examined") from exc
+                out.append(_planned_names(root, path_dir, path_rest, folded))
+                continue
+            if not stat_mod.S_ISDIR(st.st_mode) or _ident(st) not in ids:
+                out.append(None)
+                continue
+            depth = ids.index(_ident(st))
+            out.append(_names_down(path, path_dir, path_rest, depth, root) + list(path_rest))
+        return out
+    finally:
+        os.close(path_dir)
 
 
 def chase_leaf(parent_fd: int, leaf: str) -> tuple[int, str, bool]:

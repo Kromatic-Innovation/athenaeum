@@ -335,6 +335,25 @@ BUILTIN_BACKING_STORES: tuple[str, ...] = ("markdown", "wiki-markdown")
 FACADE_BACKENDS: tuple[str, ...] = ("files", "git", "memory")
 
 
+def main_store_backend(config: dict[str, Any] | None) -> str | None:
+    """``storage.backend``: the backend of the main store, or ``None`` when unset.
+
+    ``memory`` (athenaeum#3517) makes the storage facade keep the knowledge root in a
+    :class:`~athenaeum.storage.backends.memory.MemoryBackend` and create nothing on
+    disk. ``files`` and ``git`` say nothing new: ``storage.history`` still decides
+    between them. Any other value is a :class:`StorageConfigError`.
+    """
+    storage_cfg = config.get("storage") if isinstance(config, dict) else None
+    raw = storage_cfg.get("backend") if isinstance(storage_cfg, dict) else None
+    if raw is None:
+        return None
+    if raw not in FACADE_BACKENDS:
+        raise StorageConfigError(
+            f"storage.backend must be one of {list(FACADE_BACKENDS)}, got {raw!r}"
+        )
+    return str(raw)
+
+
 @dataclass(frozen=True)
 class StoreBuildSpec:
     """Everything :func:`open_store` hands a registered store factory.
@@ -1924,6 +1943,11 @@ def open_store(
     ``tests/test_open_store_sole_constructor.py`` fails the build if any other
     production module constructs a ``FilesystemStore`` directly.
     """
+    if main_store_backend(config) == "memory":
+        raise StorageConfigError(
+            "storage.backend is 'memory', which only the storage facade can open "
+            "(athenaeum.storage.facade.open_store)"
+        )
     roots: dict[str, Path] = {
         name: adapter.resolve_root(knowledge_root)
         for name, adapter in available_adapters(config).items()

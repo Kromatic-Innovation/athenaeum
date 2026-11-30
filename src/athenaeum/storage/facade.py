@@ -23,15 +23,21 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import errno
+import hashlib
 import importlib
+import itertools
+import json
 import logging
 import os
 import re
 import shutil
 import sqlite3
+import threading
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -85,6 +91,7 @@ from athenaeum.storage.routing import (
     available_adapters,
     corpus_policy_for_class,
     location_for_class,
+    main_store_backend,
     note_discard,
     resolve,
 )
@@ -108,6 +115,7 @@ __all__ = [
     "SourceStamper",
     "StorageFacade",
     "acting_as",
+    "facade_for",
     "open_store",
 ]
 
@@ -183,6 +191,9 @@ class _Location:
     layout: Mapping[str, NamespaceLayout] | None
     #: The declared history of the location: ``git`` or ``none``.
     history: str = "git"
+    #: The path token of a location that has no root on disk (a memory main store,
+    #: athenaeum#3517): paths under it classify to this location, nothing is opened.
+    token: str | None = None
 
 
 def _backend_kind(adapter: StorageAdapter, history: str, root: Path, create: bool) -> str:
@@ -216,7 +227,11 @@ def _build_location(
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
-        return _Location(name, adapter, MemoryBackend(), None, None, declared)
+        # The token (athenaeum#3517) lets a directory view over this surface's directory
+        # find this location, and so its authorizer, instead of the one around it.
+        return _Location(
+            name, adapter, MemoryBackend(), None, None, declared, token=os.fspath(root)
+        )
     if create:
         root = _make_root(root, name, created_dirs if created_dirs is not None else [])
     built: Backend
@@ -434,6 +449,18 @@ def open_store(
     from athenaeum.config import resolve_storage_git_hooks_and_signing, resolve_storage_history
 
     root = Path(knowledge_root)
+    # What this open was asked for, kept so a directory view can reopen the store after
+    # the caller drops it (:func:`_revive`). Never ``create`` or a seed.
+    options: dict[str, Any] = {
+        "authorizer": authorizer,
+        "stamper": stamper,
+        "require_caller": require_caller,
+        "cache_dir": cache_dir,
+        "vault_read_allowed": vault_read_allowed,
+        "classifier": classifier,
+        "caller_audience": caller_audience,
+        "namespace_modes": namespace_modes,
+    }
     history = resolve_storage_history(config)
     # athenaeum#3507: the git hooks-and-signing setting of this config, carried by each git
     # backend. No config means no setting: nothing is recorded, nothing else is changed.
@@ -448,6 +475,7 @@ def open_store(
         )
     locations: dict[str, _Location] = {}
     created_dirs: list[_Created] = []
+    memory_main = main_store_backend(config) == "memory"
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -455,6 +483,19 @@ def open_store(
                 layout = _with_modes(layout, modes)
             else:
                 loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
+            if memory_main and adapter.backend is None:
+                # athenaeum#3517: the main store in memory. Nothing is made on disk, with
+                # ``create`` or without; the root is only the token its paths are named by.
+                locations[name] = _Location(
+                    name,
+                    adapter,
+                    MemoryBackend(),
+                    None,
+                    layout,
+                    adapter.history or history,
+                    token=os.fspath(loc_root),
+                )
+                continue
             locations[name] = _build_location(
                 name,
                 adapter,
@@ -490,6 +531,7 @@ def open_store(
             # restore) honour the same hold; a hold the legacy store registered is kept.
             set_raw_hold(root, store._screening.hold())
         store._created_root_dirs = tuple(_deepest_first(created_dirs))
+        _describe(store, config, Path(os.path.abspath(root)), options)
     except BaseException:
         # A later step failed: take back the repositories this call created, so a
         # failed create leaves nothing behind that it made.
@@ -507,6 +549,9 @@ def open_store(
     return store
 
 
+#: The order facades were opened in: a stable order for the ones that share a root.
+_SERIAL = itertools.count()
+
 #: Every live facade, so :func:`place_file` can find the one that owns a path.
 #: Weak: a facade the caller dropped stops owning anything.
 _OPEN_FACADES: weakref.WeakSet[StorageFacade] = weakref.WeakSet()
@@ -521,6 +566,213 @@ def _owning_facade(text: str) -> StorageFacade | None:
             if text.startswith(prefix) and (best is None or len(prefix) > best[0]):
                 best = (len(prefix), facade)
     return best[1] if best is not None else None
+
+
+def _view_roots() -> list[tuple[StorageFacade, _Location, str]]:
+    """``(facade, location, root or token as absolute text)`` of every live facade.
+
+    For a directory view (athenaeum#3517), oldest facade first. The text only names
+    the directory: :func:`athenaeum.storage.paths.names_within` decides by identity
+    which of them an addressed path is inside, so no spelling of a path unbinds it.
+    """
+    out: list[tuple[StorageFacade, _Location, str]] = []
+    for facade in sorted(_OPEN_FACADES, key=lambda f: f._serial):
+        out.extend((facade, location, text) for location, text in facade._view_roots)
+    return out
+
+
+#: Facades :func:`facade_for` opened, newest last; at most :data:`_RETAINED_MAX`.
+#: Keyed by the root as text and a fingerprint of the configuration it was opened with.
+_RETAINED: OrderedDict[tuple[str, str], StorageFacade] = OrderedDict()
+_RETAINED_MAX = 8
+_RETAINED_LOCK = threading.RLock()
+
+
+@dataclass(frozen=True, eq=False)
+class _Description:
+    """What a facade was opened with: enough to open an equal one.
+
+    ``config`` is a private deep copy, so changing the caller's dictionary after the
+    open changes nothing here. ``uid`` is never reused.
+    """
+
+    uid: int
+    config: dict[str, Any] | None
+    fingerprint: str
+    knowledge_root: Path
+    options: dict[str, Any]
+
+
+#: Every distinct way each location root was opened: ``(root as absolute text,
+#: description uid) -> (description, the root as the store-location registry spells it,
+#: or None for a memory token)``, newest last, at most :data:`_DESCRIBED_MAX` entries.
+#:
+#: A facade is held weakly, so one its caller dropped stops answering for its
+#: directories. A directory view that then addresses one of them must not fall back to
+#: plain file access (the authorizer would silently stop being asked), so it reopens
+#: the store from EVERY description that covers the path and asks them all: the last
+#: one to open a root does not get to speak for the stricter ones before it.
+_DESCRIBED: OrderedDict[tuple[str, int], tuple[_Description, str | None]] = OrderedDict()
+_DESCRIBED_MAX = 64
+_UIDS = itertools.count(1)
+
+#: Roots (registry spelling, or token text) of descriptions that fell out of
+#: :data:`_DESCRIBED`, with the uids lost. Such a root can no longer be reopened the way
+#: it was once opened, so a view refuses it unless a facade with that very description
+#: is still live. Never shrinks: forgetting a refusal would be failing open.
+_FORGOTTEN: dict[str, set[int]] = {}
+_FORGOTTEN_TOKENS: list[str] = []
+
+_BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "caller_audience")
+
+
+def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether two sets of open options are the same: objects by identity, values by value."""
+    for key in a.keys() | b.keys():
+        left, right = a.get(key), b.get(key)
+        if key in _BY_IDENTITY:
+            if left is not right:
+                return False
+        elif key == "cache_dir":
+            if (None if left is None else os.fspath(left)) != (
+                None if right is None else os.fspath(right)
+            ):
+                return False
+        elif left != right:
+            return False
+    return True
+
+
+def _describe(
+    store: StorageFacade, config: dict[str, Any] | None, root: Path, options: dict[str, Any]
+) -> None:
+    fingerprint = _config_fingerprint(config)
+    with _RETAINED_LOCK:
+        description = next(
+            (
+                d
+                for d, _registry in _DESCRIBED.values()
+                if d.fingerprint == fingerprint
+                and d.knowledge_root == root
+                and _same_options(d.options, options)
+            ),
+            None,
+        )
+        if description is None:
+            kept = dict(options)
+            if kept.get("namespace_modes") is not None:
+                kept["namespace_modes"] = dict(kept["namespace_modes"])
+            description = _Description(
+                next(_UIDS), copy.deepcopy(config), fingerprint, root, kept
+            )
+        for location, text in store._view_roots:
+            registry = (
+                None
+                if location.root is None
+                else os.fspath(Path(location.root).expanduser().absolute())
+            )
+            _DESCRIBED[(text, description.uid)] = (description, registry)
+            _DESCRIBED.move_to_end((text, description.uid))
+        while len(_DESCRIBED) > _DESCRIBED_MAX:
+            (text, uid), (_gone, registry) = _DESCRIBED.popitem(last=False)
+            _FORGOTTEN.setdefault(text if registry is None else registry, set()).add(uid)
+            if registry is None and text not in _FORGOTTEN_TOKENS:
+                _FORGOTTEN_TOKENS.append(text)
+        store._description = description
+
+
+def _described() -> list[tuple[str, _Description]]:
+    """``(location root as absolute text, description)`` for every way a root was opened."""
+    with _RETAINED_LOCK:
+        return [(text, description) for (text, _uid), (description, _r) in _DESCRIBED.items()]
+
+
+def _forgotten_tokens() -> list[str]:
+    with _RETAINED_LOCK:
+        return list(_FORGOTTEN_TOKENS)
+
+
+def _forgotten_unmet(root: str, live: set[int]) -> bool:
+    """Whether *root* was once opened in a way that is neither live nor reopenable."""
+    with _RETAINED_LOCK:
+        return bool(_FORGOTTEN.get(root, set()) - live)
+
+
+def _revive(description: _Description) -> StorageFacade:
+    """Reopen, and keep, a store exactly as *description* says it was opened."""
+    with _RETAINED_LOCK:
+        opened = open_store(
+            copy.deepcopy(description.config), description.knowledge_root, **description.options
+        )
+        # Kept under a key ``facade_for`` never asks for: this facade carries the
+        # original caller's authorizer, which is not what a configuration alone means.
+        key = (os.fspath(description.knowledge_root), f"revived:{opened._serial}")
+        _RETAINED[key] = opened
+        while len(_RETAINED) > _RETAINED_MAX:
+            _RETAINED.popitem(last=False)
+        return opened
+
+
+def _audit_ledgers() -> list[Path]:
+    """The access-audit ledger of every live facade that has a cache directory of its own."""
+    relpath = local.kind("access_audit").relpath
+    found = {
+        local.cache_root(facade._cache_dir) / relpath
+        for facade in list(_OPEN_FACADES)
+        if facade._cache_dir is not None
+    }
+    return sorted(found)
+
+
+def _config_fingerprint(config: dict[str, Any] | None) -> str:
+    text = json.dumps(config, sort_keys=True, default=repr)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _is_root_of(facade: StorageFacade, knowledge_root: str) -> bool:
+    """Whether *knowledge_root* is *facade*'s knowledge root, by identity (any spelling)."""
+    try:
+        found = _paths.names_within(knowledge_root, [os.path.abspath(facade._knowledge_root)])
+    except _paths.PathRefused:
+        return False
+    return found[0] == []
+
+
+def facade_for(
+    knowledge_root: str | os.PathLike[str], config: dict[str, Any] | None = None
+) -> StorageFacade:
+    """The facade of *knowledge_root*: a live one, or one opened and kept (athenaeum#3517).
+
+    A facade somebody else opened on this root and still holds is returned as it is,
+    whatever *config* says (the newest when there are several): the caller's own store
+    wins over one this function kept. Otherwise the facade this function opened
+    earlier for the same root and the same configuration is returned, or one is opened
+    with *config* (``load_config(knowledge_root)`` when ``None``) and kept alive in a
+    small process-level table (the eight most recently used). A different
+    configuration is a different entry, never a stale facade. The root is matched by
+    identity, so any spelling of it finds the same facade. Never creates the root.
+    The caller is ambient, as for every facade call.
+    """
+    text = os.path.abspath(os.fspath(knowledge_root))
+    with _RETAINED_LOCK:
+        kept = {id(facade) for facade in _RETAINED.values()}
+        for live in sorted(_OPEN_FACADES, key=lambda f: f._serial, reverse=True):
+            if id(live) not in kept and _is_root_of(live, text):
+                return live
+        if config is None:
+            from athenaeum.storage.loading import load_config
+
+            config = load_config(Path(knowledge_root))
+        fingerprint = _config_fingerprint(config)
+        for key, facade in _RETAINED.items():
+            if key[1] == fingerprint and _is_root_of(facade, text):
+                _RETAINED.move_to_end(key)
+                return facade
+        opened = open_store(config, Path(knowledge_root))
+        _RETAINED[(text, fingerprint)] = opened
+        while len(_RETAINED) > _RETAINED_MAX:
+            _RETAINED.popitem(last=False)
+        return opened
 
 
 def place_file(
@@ -602,6 +854,17 @@ class Space:
         location: str | None = None,
     ) -> Meta | None:
         return self._facade.stat(self.ref(name, page_type=page_type, location=location), field)
+
+    def meta(
+        self,
+        name: str,
+        *,
+        page_type: str | None = None,
+        field: str | None = None,
+        location: str | None = None,
+    ) -> Meta | None:
+        """:meth:`stat` under a name the storage boundary lint does not list."""
+        return self.stat(name, page_type=page_type, field=field, location=location)
 
     def put(
         self,
@@ -798,10 +1061,22 @@ class StorageFacade:
         # Longest root first, so a surface inside the knowledge root wins.
         self._created_root_dirs: tuple[_Created, ...] = ()
         self._tokens = sorted(
-            ((loc.root, loc.name) for loc in self._locations.values() if loc.root is not None),
+            (
+                (root, loc.name)
+                for loc in self._locations.values()
+                if (root := loc.root if loc.root is not None else loc.token) is not None
+            ),
             key=lambda item: len(item[0]),
             reverse=True,
         )
+        #: Each location with its root (or token) as absolute text, for
+        #: :func:`_view_roots` (athenaeum#3517).
+        self._view_roots = tuple(
+            (self._locations[name], os.path.abspath(root)) for root, name in self._tokens
+        )
+        self._serial = next(_SERIAL)
+        #: How this facade was opened (set by :func:`open_store`), for :func:`_revive`.
+        self._description: _Description | None = None
         _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------
@@ -897,6 +1172,28 @@ class StorageFacade:
                     raise AccessDenied(op, name, decision.reason)
         return allowed
 
+    def _view_gate(self, op: str, location: str) -> RequestContext:
+        """The check and the audit for a directory view call (athenaeum#3517).
+
+        :func:`athenaeum.storage.wiki_dir.dir_view` has no authorizer of its own: every
+        call of a view bound to this facade comes here first. A named caller is checked
+        and audited exactly as :meth:`_gate` does, and a denial is
+        :class:`~athenaeum.storage.authz.AccessDenied`. Transitional (removed by
+        athenaeum#3225): with no ambient caller the call passes as
+        ``system:unattributed`` whatever the authorizer would say, and is audited where
+        a facade call is, on a sensitive location. A facade that requires a caller
+        refuses it (:class:`NoCallerError`), as it refuses its own calls.
+        """
+        if location not in self._locations:
+            raise AccessDenied(op, location, "unknown location")
+        attributed = current_caller() is not None
+        caller = self._caller()
+        if attributed:
+            self._gate(caller, op, [location])
+        elif self._sensitive(location):
+            self._audit(caller, op, location, Decision.allow())
+        return caller
+
     def _in_git_tree(self, loc: _Location) -> bool:
         """Whether *loc*'s root sits in a git working tree: the legacy ``_surface_repo`` rule.
 
@@ -985,6 +1282,10 @@ class StorageFacade:
             return None
         location, key = plan[1][0]
         return self._locations[location].backend.stat(key)
+
+    def meta(self, ref: Ref, field: str | None = None) -> Meta | None:
+        """:meth:`stat` under a name the storage boundary lint does not list."""
+        return self.stat(ref, field)
 
     def put(
         self,
