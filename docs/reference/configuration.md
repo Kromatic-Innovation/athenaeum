@@ -362,13 +362,17 @@ the default.
 Resolve and validate ``erasure.key_source``.
 
 ``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
-(absolute after ``~`` expansion). Refused with `StorageConfigError`:
+(absolute after ``~`` expansion). ``keychain`` keeps the key in the macOS login
+keychain under a fixed service and account and takes no other key. ``1password`` keeps
+it in the 1Password item that ``ref`` names (``op://<vault>/<item>/<field>``, required,
+read through the ``op`` command line; see `erasure_key_source_ref`). Refused with
+`StorageConfigError`:
 
 * a block that is not a mapping, or carries a key this type does not take;
-* a ``type`` with no implementation (``keychain`` and ``1password`` are not built yet,
- and any other name is unknown); the error names the tracking issue. There is no
- fallback to the local file: an operator who asked for a keychain key must never
- silently get a file;
+* a ``type`` with no implementation (any name other than ``local-file``, ``keychain``
+ and ``1password``). There is no fallback to the local file: an operator who asked for
+ a keychain key must never silently get a file;
+* a ``1password`` block without a well-formed ``ref``;
 
 The co-location refusal (a ``local-file`` key inside a store location while the
 redaction ledger is in the store) needs the store roots, so it lives in
