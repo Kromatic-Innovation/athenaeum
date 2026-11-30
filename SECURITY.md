@@ -23,11 +23,11 @@ Include:
 - Steps to reproduce (ideally a minimal failing test or PoC)
 - Affected version or commit SHA
 
-We aim to:
+Reports are acknowledged as soon as practical.
 
-- Acknowledge your report within 3 business days
-- Confirm the vulnerability (or explain why it isn't one) within 10 business days
-- Ship a fix and public advisory within 30 business days of confirmation
+## Continuity
+
+Athenaeum is maintained on a best-effort basis by a single maintainer. Security fixes go to the latest release only. There is no guaranteed response or fix time. Athenaeum is licensed under Apache-2.0, so if maintenance stops you are free to fork it and carry on.
 
 ## Scope
 
@@ -47,7 +47,7 @@ The raw intake is intentionally append-only. Attacks that rely on overwriting tr
 
 ## chromadb advisories
 
-Four advisories are open against the `chromadb` version Athenaeum pins (the optional `[vector]` extra), and no chromadb release fixes them yet:
+Four advisories are open against every `chromadb` release in the range Athenaeum allows (`>=0.5.0,<2.0`, the optional `[vector]` extra), and no chromadb release fixes them yet. Last re-checked on 2026-11-29: the newest release, 1.5.9, is still affected by all four, and the advisories list no patched version:
 
 | Advisory | Severity | What it is |
 | --- | --- | --- |
