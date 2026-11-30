@@ -992,3 +992,58 @@ def test_a_hold_lookup_that_fails_stops_the_commit(
     finally:
         monkeypatch.undo()
         git_module.set_raw_hold(repo, None)
+
+
+def test_sync_access_exposes_pull_and_upstream_push(tmp_path: Path) -> None:
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME, PullResult
+    from athenaeum.storage.authz import AccessDenied
+    from athenaeum.storage.facade import open_store
+    from tests.storage.facade_support import RecordingAuthorizer
+
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    (one / "wiki").mkdir()
+    (one / "wiki" / "ada.md").write_text("shared\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "seed")
+    git(one, "push", "-q", "-u", "origin", "main")
+    git(tmp_path, "clone", "-q", str(remote), "two")
+    two = tmp_path / "two"
+    git(two, "config", "user.email", "t@example.com")
+    git(two, "config", "user.name", "T")
+    git(two, "checkout", "-q", "-b", "work", "--track", "origin/main")
+    git(two, "config", "push.default", "upstream")
+
+    authz = RecordingAuthorizer()
+    store = open_store(
+        {"storage": {"history": "git"}}, two, cache_dir=tmp_path / "cache", authorizer=authz
+    )
+    sync = store.sync(DEFAULT_ADAPTER_NAME)
+    (one / "wiki" / "bob.md").write_text("from one\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    with acting_as(Caller.system("cli")):
+        pulled = sync.pull()
+        assert isinstance(pulled, PullResult) and pulled.ok and pulled.returncode == 0
+        assert (two / "wiki" / "bob.md").exists()
+        (two / "wiki" / "cy.md").write_text("from two\n")
+        git(two, "add", "-A")
+        git(two, "commit", "-q", "-m", "two adds cy")
+        pushed = sync.push(upstream=True)
+        assert pushed.ok and pushed.returncode == 0
+        assert git(remote, "rev-parse", "refs/heads/main") == git(two, "rev-parse", "HEAD")
+        assert git(remote, "branch", "--list", "work") == ""
+        assert sync.push(branch="work").ok  # ``branch=`` passes through; no upstream: own name
+        assert git(remote, "rev-parse", "refs/heads/work") == git(two, "rev-parse", "HEAD")
+    assert [op for _, op, _ in authz.asked] == ["sync.fetch", "sync.push", "sync.push"]
+    denied = open_store(
+        {"storage": {"history": "git"}},
+        one,
+        cache_dir=tmp_path / "cache-denied",
+        authorizer=RecordingAuthorizer(deny_all=True),
+    )
+    with pytest.raises(AccessDenied):
+        denied.sync(DEFAULT_ADAPTER_NAME).pull()

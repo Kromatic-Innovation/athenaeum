@@ -689,6 +689,39 @@ def test_r5_allows_storage_local_and_exported_names(source: str) -> None:
     assert _rules(source) == []
 
 
+#: Every name athenaeum#3519 exports for the wave lanes (the repository handle, its
+#: results and errors, the run lock and the legacy store names).
+_WAVE_API_NAMES = (
+    "HistoryError WorkingTreeNotCleanError HistoryMismatchError CapabilityError "
+    "ReadOnlySurfaceError PushResult PullResult PushFailureReason Repository repository "
+    "repository_root has_repository RunLock LockHeld run_lock register_known_commands "
+    "release_all_leases LEASE_TAKEN LEASE_HELD LEASE_NOT_TAKEN Store StoreKey "
+    "StoreConflictError FilesystemStore note_no_restore_point set_raw_hold has_raw_hold "
+    "DEFERRED_REPORT_SECONDS"
+).split()
+
+
+def test_storage_api_names_are_not_lint_hits() -> None:
+    imports = "".join(f"from athenaeum.storage import {name}\n" for name in _WAVE_API_NAMES)
+    assert scan_source(imports) == []
+    # A handle's methods are called on a variable, where the lint matches by method name
+    # (R2): none of them may be spelled like a ``Path`` method.
+    from athenaeum.storage.backends.git import PullResult, PushResult, Repository
+
+    methods = sorted(name for name in vars(Repository) if not name.startswith("_"))
+    assert {"pull", "push", "commit_paths", "remove_paths", "lease", "head"} <= set(methods)
+    assert not set(methods) & _R2_METHODS
+    fields = set(PullResult.__dataclass_fields__) | set(PushResult.__dataclass_fields__)
+    assert not fields & _R2_METHODS
+    calls = "from athenaeum import storage\nrepo = storage.repository('.')\n" + "".join(
+        f"repo.{name}()\n" for name in methods
+    )
+    calls += "lock = storage.run_lock('.')\nstorage.release_all_leases()\n"
+    calls += "store = storage.open_facade(None, '.')\nstore.repository('x')\n"
+    calls += "store.has_history('x')\nstore.release_all_leases()\n"
+    assert scan_source(calls) == []
+
+
 def test_r5_relative_import_from_a_package_resolves_inside_the_package() -> None:
     assert _rules("from . import store", module="schema", is_package=True) == []
     assert _rules("from .. import store", module="schema", is_package=True) == ["R5"]

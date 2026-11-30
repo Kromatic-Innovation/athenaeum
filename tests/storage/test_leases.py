@@ -679,3 +679,15 @@ def test_acquiring_another_lease_recovers_orphaned_journals_under_txn(tmp_path: 
             t.commit()
     with store.lease("run"):  # not txn: the hook takes txn itself, which replays the journal
         assert sorted(x.meta.key.name for x in store.list("pages")) == ["a.md", "b.md"]
+
+
+def test_release_all_leases_from_storage(repo: Path, tmp_path: Path) -> None:
+    from athenaeum import storage
+
+    assert storage.release_all_leases is release_all_leases
+    store = _git_store(repo, tmp_path)
+    for release in (storage.release_all_leases, store.release_all_leases):
+        assert acquire_repo_lease(repo)[0] == LEASE_TAKEN
+        assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") == "sync"
+        release()
+        assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") is None

@@ -1,0 +1,622 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``storage.repository(path)`` (athenaeum#3519): a repository named by path, with
+history, pull and upstream push, against real repositories with a bare remote."""
+
+from __future__ import annotations
+
+import multiprocessing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import storage
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage.backends import git as git_module
+from athenaeum.storage.backends import gitexec
+from athenaeum.storage.backends.git import GitBackend, Repository
+from athenaeum.storage.backends.gitexec import GitCommandError
+from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
+from tests.storage.test_git_backend import git, init_repo
+
+
+def write(path: Path, data: bytes | str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode() if isinstance(data, str) else data)
+    return path
+
+
+def commit_all(repo: Path, message: str) -> str:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    root = init_repo(tmp_path / "kb")
+    write(root / "wiki" / "ada.md", "ada\n")
+    commit_all(root, "seed")
+    return root
+
+
+@pytest.fixture
+def repo(root: Path) -> Repository:
+    found = storage.repository(root)
+    assert found is not None
+    return found
+
+
+def clone(remote: Path, target: Path) -> Path:
+    git(target.parent, "clone", "-q", str(remote), target.name)
+    git(target, "config", "user.email", "t@example.com")
+    git(target, "config", "user.name", "T")
+    git(target, "config", "commit.gpgsign", "false")
+    return target
+
+
+@pytest.fixture
+def pair(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Two clones (``one``, ``two``) of a bare remote that holds one commit on ``main``."""
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    write(one / "wiki" / "ada.md", "shared\n")
+    commit_all(one, "seed")
+    git(one, "push", "-q", "-u", "origin", "main")
+    return one, clone(remote, tmp_path / "two"), remote
+
+
+def opened(path: Path, **kw: Any) -> Repository:
+    found = storage.repository(path, **kw)
+    assert found is not None
+    return found
+
+
+# -- finding the repository --------------------------------------------------------------
+
+
+def test_finds_the_containing_repository_from_a_nested_surface(root: Path) -> None:
+    nested = root / "surfaces" / "team" / "wiki"
+    nested.mkdir(parents=True)
+    found = storage.repository(nested)
+    assert found is not None and found.root.samefile(root)
+    assert storage.repository_root(nested / "not-yet" / "page.md").samefile(root)  # type: ignore[union-attr]
+    assert storage.has_repository(root) and not storage.has_repository(nested)
+    assert found.head() == git(root, "rev-parse", "HEAD")
+
+
+def test_returns_none_outside_any_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert storage.repository(plain) is None and storage.repository_root(plain) is None
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(git_module, "run_git", no_git)
+    assert storage.repository(plain) is None
+
+
+def test_a_path_outside_the_repository_is_refused(repo: Repository, tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        repo.content_id(tmp_path / "elsewhere.md")
+    with pytest.raises(ValueError):
+        repo.is_ignored("../elsewhere.md")
+    assert repo.content_id(repo.root / "wiki" / "ada.md") == repo.content_id("wiki/ada.md")
+
+
+# -- scoped commits -------------------------------------------------------------------------
+
+
+def test_commit_paths_returns_none_when_nothing_changed(repo: Repository, root: Path) -> None:
+    head = repo.head()
+    assert repo.commit_paths(["wiki/ada.md"], "nothing") is None
+    assert repo.head() == head
+    kept = repo.commit_paths(["wiki/ada.md"], "kept as published", allow_empty=True)
+    assert kept is not None and kept == repo.head() != head
+
+
+def test_commit_paths_commits_only_the_named_paths(repo: Repository, root: Path) -> None:
+    write(root / "wiki" / "ada.md", "ada v2\n")
+    write(root / "wiki" / "bob.md", "bob\n")
+    git(root, "add", "wiki/bob.md")  # staged by something else: must not ride along
+    rev = repo.commit_paths([root / "wiki" / "ada.md"], "only ada")
+    assert rev == git(root, "rev-parse", "HEAD")
+    assert git(root, "show", "--name-only", "--format=", "HEAD") == "wiki/ada.md"
+    assert repo.uncommitted(["wiki/ada.md", "wiki/bob.md"]) == ["wiki/bob.md"]
+    assert not repo.is_clean()
+
+
+def test_remove_paths_refuses_a_modified_file_and_deletes_nothing(
+    repo: Repository, root: Path
+) -> None:
+    write(root / "wiki" / "bob.md", "bob\n")
+    commit_all(root, "bob")
+    head = repo.head()
+    write(root / "wiki" / "bob.md", "bob, edited and not committed\n")
+    with pytest.raises(storage.HistoryError):
+        repo.remove_paths(["wiki/ada.md", "wiki/bob.md"], "retire both")
+    assert (root / "wiki" / "ada.md").exists() and (root / "wiki" / "bob.md").exists()
+    assert repo.head() == head
+    assert git(root, "diff", "--cached", "--name-only") == ""
+
+    git(root, "checkout", "--", "wiki/bob.md")
+    rev = repo.remove_paths(["wiki/ada.md", "wiki/bob.md"], "retire both")
+    assert rev == repo.head() != head
+    assert not (root / "wiki" / "ada.md").exists() and not (root / "wiki" / "bob.md").exists()
+    assert repo.tracked_paths("wiki") == []
+
+
+# -- reads ----------------------------------------------------------------------------------
+
+
+def test_changed_paths_includes_paths_no_namespace_owns(root: Path) -> None:
+    base = git(root, "rev-parse", "HEAD")
+    write(root / ".gitignore", "*.tmp\n")
+    write(root / "wiki" / "bob.md", "bob\n")
+    tip = commit_all(root, "ignore and bob")
+    assert opened(root).changed_paths(base, tip) == [".gitignore", "wiki/bob.md"]
+    # The counter-example: the keyed history of the same pair drops the path no namespace owns.
+    keys = GitBackend.open(root).history.changed(base, tip)
+    assert [str(key) for key in keys] == ["pages:bob.md"]
+
+
+def test_read_path_at_missing_revision_is_none_and_bytes_are_raw(
+    repo: Repository, root: Path
+) -> None:
+    payload = b"\xff\xfe not utf-8 \x00\r\n"
+    write(root / "wiki" / "blob.bin", payload)
+    rev = commit_all(root, "bytes")
+    assert repo.read_path_at("wiki/blob.bin", rev) == payload
+    assert repo.read_path_at("wiki/absent.md", rev) is None
+    assert repo.read_path_at("wiki/blob.bin", "0" * 40) is None
+    assert repo.read_path_at("wiki/blob.bin", "no-such-revision") is None
+    with pytest.raises(storage.HistoryError):
+        repo.read_path_at("wiki/blob.bin", "no-such-revision", missing_ok=False)
+    blob = repo.content_id_at("wiki/blob.bin", rev)
+    assert blob == repo.content_id("wiki/blob.bin") == repo.content_id_of(payload)
+    assert repo.read_blob(blob, "wiki/blob.bin") == payload  # type: ignore[arg-type]
+    assert repo.list_paths_at(rev, "wiki") == ["wiki/ada.md", "wiki/blob.bin"]
+
+
+def test_is_ignored(repo: Repository, root: Path) -> None:
+    write(root / ".gitignore", "*.tmp\ncache/\n")
+    assert repo.is_ignored("scratch.tmp") and repo.is_ignored(root / "cache" / "x.json")
+    assert not repo.is_ignored("wiki/ada.md")
+
+
+def test_first_commit(repo: Repository, root: Path) -> None:
+    first = git(root, "rev-parse", "HEAD")
+    write(root / "wiki" / "ada.md", "ada v2\n")
+    commit_all(root, "edit ada")
+    assert repo.first_commit("wiki/ada.md") == first
+    assert repo.first_commit("wiki/never.md") is None
+
+
+def test_log_follows_a_rename(repo: Repository, root: Path) -> None:
+    first = git(root, "rev-parse", "HEAD")
+    git(root, "mv", "wiki/ada.md", "wiki/lovelace.md")
+    renamed = commit_all(root, "rename")
+    write(root / "wiki" / "lovelace.md", "ada\nmore\n")
+    edited = commit_all(root, "edit")
+    assert repo.log("wiki/lovelace.md") == [
+        (edited, "wiki/lovelace.md"),
+        (renamed, "wiki/lovelace.md"),
+        (first, "wiki/ada.md"),
+    ]
+    assert repo.log("wiki/lovelace.md", follow=False) == [
+        (edited, "wiki/lovelace.md"),
+        (renamed, "wiki/lovelace.md"),
+    ]
+
+
+def test_added_paths_searches_all_refs(repo: Repository, root: Path) -> None:
+    git(root, "checkout", "-q", "-b", "side")
+    write(root / "raw" / "retros" / "2026-01-02--12-34.md", "retro\n")
+    commit_all(root, "retro on a side branch")
+    git(root, "checkout", "-q", "main")
+    pattern = "raw/retros/2026-01-02--*.md"
+    assert repo.added_paths(pattern) == ["raw/retros/2026-01-02--12-34.md"]
+    assert repo.added_paths(pattern, all_refs=False) == []
+
+
+def test_head_info(repo: Repository, root: Path, tmp_path: Path) -> None:
+    info = repo.head_info()
+    assert info is not None
+    date, subject = info
+    assert subject == "seed" and date == git(root, "log", "-1", "--format=%cI")
+    empty = opened(init_repo(tmp_path / "empty"))
+    assert empty.head() is None and empty.head_info() is None
+    assert empty.current_branch() == "main"
+
+
+def test_move_path_keeps_history(repo: Repository, root: Path) -> None:
+    first = git(root, "rev-parse", "HEAD")
+    repo.move_path("wiki/ada.md", "wiki/people/lovelace.md", "move ada")
+    assert not (root / "wiki" / "ada.md").exists()
+    assert (root / "wiki" / "people" / "lovelace.md").read_text() == "ada\n"
+    assert repo.is_clean()
+    assert [rev for rev, _ in repo.log("wiki/people/lovelace.md")] == [repo.head(), first]
+    # Without a message the move is staged and left for the caller's own commit.
+    repo.move_path("wiki/people/lovelace.md", "wiki/ada.md")
+    assert git(root, "diff", "--cached", "--name-status", "-M") == (
+        "R100\twiki/people/lovelace.md\twiki/ada.md"
+    )
+
+
+def test_revision_questions(repo: Repository, root: Path) -> None:
+    base = repo.head()
+    assert base is not None
+    write(root / "wiki" / "bob.md", "bob\n")
+    tip = commit_all(root, "bob")
+    assert repo.is_ancestor(base, tip) and not repo.is_ancestor(tip, base)
+    assert repo.merge_base(base, tip) == base
+    assert repo.merges_between(base, tip) == []
+    git(root, "rm", "-q", "wiki/bob.md")
+    gone = commit_all(root, "retire bob: superseded")
+    assert repo.deletion_messages("wiki/bob.md", tip, gone) == ["retire bob: superseded"]
+    assert repo.tracked_paths() == ["wiki/ada.md"]
+
+
+def test_snapshot_and_restore(repo: Repository, root: Path) -> None:
+    base = repo.head()
+    assert base is not None
+    write(root / "wiki" / "bob.md", "bob\n")
+    snap = repo.snapshot("with bob")
+    assert snap == repo.head() != base and repo.snapshot("nothing") is None
+    repo.restore(base)
+    assert repo.head() == base and not (root / "wiki" / "bob.md").exists()
+
+
+# -- pull -----------------------------------------------------------------------------------
+
+
+def test_pull_fast_forwards_with_autostash_and_reports_returncode(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    one, two, _ = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    tip = commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "ada.md", "shared\nlocal edit, not committed\n")
+
+    repo = opened(two)
+    result = repo.pull()  # no branch: the checkout's configured upstream
+    assert isinstance(result, storage.PullResult)
+    assert result.ok and result.returncode == 0
+    assert repo.head() == tip
+    assert (two / "wiki" / "bob.md").read_text() == "from one\n"
+    assert (two / "wiki" / "ada.md").read_text().endswith("not committed\n")
+    assert git(two, "stash", "list") == ""
+
+    again = repo.pull(branch="main")
+    assert again.ok and again.returncode == 0 and repo.head() == tip
+
+
+def test_pull_without_autostash_refuses_a_dirty_tree_it_would_overwrite(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    one, two, _ = pair
+    write(one / "wiki" / "ada.md", "shared\nfrom one\n")
+    commit_all(one, "one edits ada")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "ada.md", "shared\nlocal\n")
+    repo = opened(two)
+    head = repo.head()
+    result = repo.pull(autostash=False)
+    assert not result.ok and result.returncode != 0 and repo.head() == head
+
+
+def test_pull_non_fast_forward_returns_not_ok_without_raising(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    one, two, _ = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "cy.md", "from two\n")
+    local = commit_all(two, "two adds cy")
+
+    repo = opened(two)
+    result = repo.pull()
+    assert not result.ok and result.returncode != 0
+    assert result.detail and len(result.detail) <= 2000
+    assert repo.head() == local  # nothing merged, nothing rewritten
+    assert not (two / "wiki" / "bob.md").exists()
+
+    merged = repo.pull(ff_only=False)  # the caller may ask for a merge
+    assert merged.ok and (two / "wiki" / "bob.md").exists()
+
+    missing = opened(two, remote="nowhere").pull()
+    assert not missing.ok and missing.returncode != 0
+
+
+# -- push -----------------------------------------------------------------------------------
+
+
+def test_push_upstream_follows_the_configured_upstream_branch(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    _, two, remote = pair
+    git(two, "checkout", "-q", "-b", "work", "--track", "origin/main")
+    git(two, "config", "push.default", "upstream")
+    write(two / "wiki" / "cy.md", "from two\n")
+    tip = commit_all(two, "two adds cy")
+
+    repo = opened(two)
+    result = repo.push(upstream=True)
+    assert result.ok and result.reason is None and result.returncode == 0
+    assert git(remote, "rev-parse", "refs/heads/main") == tip
+    assert git(remote, "branch", "--list", "work") == ""
+
+    # The counter-example: without ``upstream`` the branch is pushed under its own name.
+    assert repo.push().ok
+    assert git(remote, "rev-parse", "refs/heads/work") == tip
+
+    # A named branch is pushed as git would push it from the command line.
+    write(two / "wiki" / "di.md", "from two\n")
+    commit_all(two, "two adds di")
+    assert repo.push(upstream=True, branch="work").ok
+    assert git(remote, "rev-parse", "refs/heads/work") == git(two, "rev-parse", "HEAD")
+
+
+def test_push_result_carries_returncode(pair: tuple[Path, Path, Path]) -> None:
+    one, two, _ = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "cy.md", "from two\n")
+    commit_all(two, "two adds cy")
+
+    repo = opened(two)
+    for result in (repo.push(), repo.push(upstream=True)):
+        assert not result.ok and result.returncode != 0
+        assert result.reason is storage.PushFailureReason.REJECTED_REMOTE_MOVED
+        assert result.detail and len(result.detail) <= 2000
+    other = opened(two, remote="nowhere").push(upstream=True)
+    assert not other.ok and other.returncode != 0
+    assert other.reason is storage.PushFailureReason.OTHER
+    assert storage.PushResult(ok=True).returncode == 0
+
+
+def test_push_never_forces(pair: tuple[Path, Path, Path]) -> None:
+    one, two, remote = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    remote_tip = commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "cy.md", "from two\n")
+    commit_all(two, "two adds cy")
+    git(two, "config", "push.default", "upstream")
+
+    repo = opened(two)
+    assert not repo.push().ok and not repo.push(upstream=True).ok
+    assert not repo.push(upstream=True, branch="main").ok
+    for forcing in ("+main", "+refs/heads/main:refs/heads/main", "--force", "main:main"):
+        with pytest.raises(ValueError):
+            repo.push(upstream=True, branch=forcing)
+        with pytest.raises(ValueError):
+            repo.push(branch=forcing)
+    with pytest.raises(ValueError):
+        storage.repository(two, remote="--force")
+    assert git(remote, "rev-parse", "refs/heads/main") == remote_tip
+
+
+def test_pull_and_push_follow_the_stores_git_policy(pair: tuple[Path, Path, Path]) -> None:
+    """Operator ruling 2026-11-30: no hook exception. Pull and push run under the one
+    storage git policy (hooks and signing off unless the store opts in)."""
+    one, two, remote = pair
+    hooks = two / ".git" / "hooks"
+    marker = two / ".git" / "hook-ran"
+    for name in ("pre-push", "post-merge"):
+        hook = write(hooks / name, f"#!/bin/sh\necho {name} >> '{marker}'\nexit 0\n")
+        hook.chmod(0o755)
+    repo = opened(two)
+
+    def round_trip(label: str) -> None:
+        write(one / "wiki" / f"{label}.md", "from one\n")
+        commit_all(one, f"one adds {label}")
+        git(one, "push", "-q", "origin", "main")
+        assert repo.pull().ok
+        write(two / "wiki" / f"{label}-two.md", "from two\n")
+        commit_all(two, f"two adds {label}")
+        assert repo.push(upstream=True).ok
+        git(one, "pull", "-q", "origin", "main")
+
+    round_trip("default")
+    assert not marker.exists()  # the default: the repository's hooks do not run
+
+    gitexec.set_repo_hooks_and_signing(two, True)
+    try:
+        round_trip("opted-in")
+    finally:
+        gitexec.set_repo_hooks_and_signing(two, None)
+    assert marker.read_text().split() == ["post-merge", "pre-push"]
+
+
+def test_fetch_fast_forward_and_rewritten_since(pair: tuple[Path, Path, Path]) -> None:
+    one, two, remote = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    tip = commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+
+    repo = opened(two)
+    seen = repo.head()
+    assert repo.remote_url() == str(remote) and repo.remote_url("nowhere") is None
+    assert repo.fetch() == tip and repo.head() == seen
+    assert not repo.rewritten_since(seen)
+    repo.fast_forward(tip)
+    assert repo.head() == tip and (two / "wiki" / "bob.md").exists()
+    with pytest.raises(storage.HistoryError):
+        repo.fast_forward(seen)  # type: ignore[arg-type]  # not a descendant: never rewinds
+
+
+def test_integrate_writes_one_merge_commit(pair: tuple[Path, Path, Path]) -> None:
+    one, two, _ = pair
+    write(one / "wiki" / "bob.md", "from one\n")
+    commit_all(one, "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    write(two / "wiki" / "cy.md", "from two\n")
+    local = commit_all(two, "two adds cy")
+
+    repo = opened(two)
+    remote_tip = repo.fetch()
+    base = repo.merge_base(local, remote_tip)
+    assert base is not None
+    merged = repo.integrate(base, local, remote_tip, {"wiki/bob.md": b"from one\n"})
+    assert repo.head() == merged and repo.merges_between(base, merged) == [merged]
+    assert repo.push().ok
+
+
+# -- the raw hold ---------------------------------------------------------------------------
+
+
+def test_held_raw_path_is_not_committed_and_blocks_remove(repo: Repository, root: Path) -> None:
+    write(root / "raw" / "held.txt", "not screened yet\n")
+    write(root / "raw" / "free.txt", "screened\n")
+    storage.set_raw_hold(root, lambda _repo, changed: [p for p in changed if p == "raw/held.txt"])
+    try:
+        assert storage.has_raw_hold(root)
+        assert repo.commit_paths(["raw/held.txt"], "only held") is None
+        rev = repo.commit_paths(["raw/held.txt", "raw/free.txt"], "both named")
+        assert rev is not None
+        assert git(root, "show", "--name-only", "--format=", "HEAD") == "raw/free.txt"
+        write(root / "wiki" / "bob.md", "bob\n")
+        assert repo.snapshot("whole tree") is not None
+        assert "raw/held.txt" not in repo.tracked_paths()
+        with pytest.raises(storage.HistoryError):
+            repo.remove_paths(["raw/free.txt", "raw/held.txt"], "remove")
+        assert (root / "raw" / "free.txt").exists() and (root / "raw" / "held.txt").exists()
+        base = git(root, "rev-parse", "HEAD~1")
+        repo.restore(base)
+        assert (root / "raw" / "held.txt").read_text() == "not screened yet\n"
+        assert not (root / "wiki" / "bob.md").exists()
+    finally:
+        storage.set_raw_hold(root, None)
+
+
+def test_push_refuses_unpushed_commits_that_carry_a_held_path(
+    pair: tuple[Path, Path, Path],
+) -> None:
+    _, two, remote = pair
+    before = git(remote, "rev-parse", "refs/heads/main")
+    write(two / "raw" / "held.txt", "committed before the hold\n")
+    commit_all(two, "raw")
+    write(two / "raw" / "held.txt", "changed, so the hold names it\n")
+    storage.set_raw_hold(two, lambda _repo, changed: [p for p in changed if p == "raw/held.txt"])
+    try:
+        repo = opened(two)
+        for result in (repo.push(), repo.push(upstream=True)):
+            assert not result.ok and "held" in result.detail
+        assert git(remote, "rev-parse", "refs/heads/main") == before
+    finally:
+        storage.set_raw_hold(two, None)
+
+
+# -- authorization --------------------------------------------------------------------------
+
+
+def test_calls_ask_the_owning_facade_authorizer(tmp_path: Path) -> None:
+    loc = storage.DEFAULT_ADAPTER_NAME
+    authorizer = RecordingAuthorizer(deny={("history.commit", loc)})
+    store = storage.open_facade(
+        {"storage": {"history": "git"}},
+        tmp_path / "knowledge",
+        create=True,
+        cache_dir=tmp_path / "cache",
+        authorizer=authorizer,
+    )
+    root = tmp_path / "knowledge"
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "T")
+    repo = storage.repository(root / "wiki")
+    assert repo is not None and repo.root.samefile(root)
+    assert store.repository(loc).root == repo.root  # type: ignore[union-attr]
+    assert store.has_history(loc) and not store.has_history("no-such-location")
+    write(root / "wiki" / "ada.md", "ada\n")
+    with acting_as(Caller.system("cli")):
+        head = repo.head()
+        assert ("history.read", loc) in [(op, loc) for _, op, loc in authorizer.asked]
+        for refused in (
+            lambda: repo.commit_paths(["wiki/ada.md"], "denied"),
+            lambda: repo.snapshot("denied"),
+            lambda: repo.remove_paths(["wiki/ada.md"], "denied"),
+            lambda: repo.pin(b"denied"),
+        ):
+            with pytest.raises(storage.AccessDenied):
+                refused()
+        assert repo.head() == head and (root / "wiki" / "ada.md").exists()
+        asked = [(op, loc) for _, op, loc in authorizer.asked]
+        assert ("history.commit", loc) in asked
+        assert repo.remote_url() is None
+        repo.push()
+        asked = [(op, loc) for _, op, loc in authorizer.asked]
+        assert ("sync.fetch", loc) in asked and ("sync.push", loc) in asked
+    assert all(caller.system_name == "cli" for caller, _, _ in authorizer.asked[-2:])
+
+
+def test_a_repository_no_facade_owns_asks_nobody(tmp_path: Path, repo: Repository) -> None:
+    authorizer = RecordingAuthorizer(deny_all=True)
+    storage.open_facade(
+        {"storage": {"history": "none"}},
+        tmp_path / "other-knowledge",
+        create=True,
+        cache_dir=tmp_path / "cache",
+        authorizer=authorizer,
+    )
+    assert repo.head() is not None and repo.commit_paths(["wiki/ada.md"], "x") is None
+    assert authorizer.asked == []
+
+
+def test_pin_refuses_a_ref_outside_refs_athenaeum(repo: Repository, root: Path) -> None:
+    for ref in ("refs/heads/main", "HEAD", "refs/athenaeum/../heads/main", "refs/athenaeum/"):
+        with pytest.raises(ValueError):
+            repo.pin(b"payload", ref=ref)
+    assert git(root, "rev-parse", "HEAD") == repo.head()
+    blob = repo.pin(b"payload", ref="refs/athenaeum/accepted/one")
+    assert git(root, "rev-parse", "refs/athenaeum/accepted/one") == blob
+    assert repo.read_blob(blob) == b"payload"
+    default = repo.pin(b"other")
+    assert git(root, "rev-parse", f"refs/athenaeum/pins/{default}") == default
+
+
+# -- the repository lease -------------------------------------------------------------------
+
+
+def _hold_lease(path: str, ready: Any, done: Any) -> None:
+    held = storage.repository(path)
+    assert held is not None and held.lease()[0] == storage.LEASE_TAKEN
+    ready.set()
+    done.wait(30)
+    held.release_lease()
+
+
+def test_repository_lease_outcomes(
+    repo: Repository, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert repo.lease() == (storage.LEASE_TAKEN, "")
+    assert repo.lease() == (storage.LEASE_TAKEN, "")  # a second ask by this process re-enters
+    repo.release_lease()
+
+    context = multiprocessing.get_context("spawn")
+    ready, done = context.Event(), context.Event()
+    holder = context.Process(target=_hold_lease, args=(str(root), ready, done))
+    holder.start()
+    try:
+        assert ready.wait(30)
+        assert repo.lease()[0] == storage.LEASE_HELD
+    finally:
+        done.set()
+        holder.join(30)
+    assert repo.lease()[0] == storage.LEASE_TAKEN
+    repo.release_lease()
+
+    def no_git_dir(_repo: Path) -> Path:
+        raise GitCommandError(128, ["git", "rev-parse"], b"", b"", argv=["git"])
+
+    import athenaeum.sync_lease as sync_lease
+
+    monkeypatch.setattr(sync_lease, "git_dir", no_git_dir)
+    assert repo.lease()[0] == storage.LEASE_NOT_TAKEN
