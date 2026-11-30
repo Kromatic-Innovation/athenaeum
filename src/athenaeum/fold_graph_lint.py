@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 #: :class:`FoldGraphViolation.kind` values.
 VIOLATION_CYCLE = "cycle"
@@ -84,15 +85,23 @@ def _scan_pages(wiki_root: Path) -> tuple[int, dict[str, Path], dict[str, bool],
     slug_is_tombstone: dict[str, bool] = {}
     edges: dict[str, str] = {}
     pages_scanned = 0
-    if not wiki_root.exists():
+    view = dir_view(wiki_root)
+    if not view.present():
         return pages_scanned, slug_to_path, slug_is_tombstone, edges
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    names = sorted(
+        m.key.name
+        for m in view.pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+    for name in names:
+        path = wiki_root / name
         pages_scanned += 1
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = view.pages.read(name)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, _ = parse_frontmatter(text)
         slug = slugify(path.stem)
