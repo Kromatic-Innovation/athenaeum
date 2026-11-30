@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.pii_attribution.CONTACT_ATTRIBUTION_JUDGE_SYSTEM`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.pii_attribution.CONTACT_ATTRIBUTION_JUDGE_SYSTEM`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 You are judging who owns a contact value (an email address or phone number)
 found on a page in a personal knowledge base.

@@ -350,11 +350,9 @@ def compute_weights_id(weights_path: Path) -> str | None:
 
 
 def _read_temperature(weights_path: Path) -> float:
-    # Function-level import: this module must stay importable (and this
-    # function callable with mode=none, which never calls it) with no
-    # torch/transformers in sys.modules -- `_yesno_worker`'s own module
-    # scope is stdlib-only, so this import is always cheap and safe.
-    from athenaeum._yesno_worker import read_temperature
+    # Function-level import: `yesno` imports no torch/transformers (those live
+    # only in the worker process), so this stays cheap with none installed.
+    from athenaeum.yesno import read_temperature
 
     return read_temperature(weights_path)
 
