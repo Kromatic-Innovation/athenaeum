@@ -44,6 +44,8 @@ from __future__ import annotations
 import errno
 import os
 import stat as stat_mod
+import threading
+import time
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import PurePath
@@ -55,6 +57,8 @@ __all__ = [
     "identity",
     "is_within",
     "is_within_path",
+    "make_dir",
+    "open_at",
     "open_dir_beneath",
     "physical_normalize",
     "remove_empty_dirs",
@@ -104,6 +108,48 @@ def _split(relative: str | os.PathLike[str]) -> list[str]:
     if not parts:
         raise PathRefused(f"path {text!r} names no entry")
     return parts
+
+
+_MKDIR_LOCK = threading.Lock()
+#: How long a writer that lost a ``mkdir`` race waits for the winner's directory to settle.
+_MKDIR_SETTLE_SECONDS = 0.003
+
+
+def make_dir(name: str, mode: int, dir_fd: int | None = None) -> bool:
+    """``mkdir`` that is safe to race: ``True`` when this call made it, ``False`` when it existed.
+
+    On macOS (APFS) the loser of two concurrent ``mkdir`` calls on one name can
+    open the winner's directory before it accepts entries: a file created in it
+    in that instant fails with ``ENOENT``. Threads are serialised here; a loser
+    from another process waits a few milliseconds, once.
+    """
+    with _MKDIR_LOCK:
+        try:
+            os.mkdir(name, mode, dir_fd=dir_fd)
+        except FileExistsError:
+            created = False
+        else:
+            return True
+    time.sleep(_MKDIR_SETTLE_SECONDS)
+    return created
+
+
+def open_at(name: str, flags: int, mode: int, dir_fd: int) -> int:
+    """``os.open(name, flags, mode, dir_fd=dir_fd)`` that survives macOS's racing ``O_CREAT``.
+
+    On macOS several threads creating the *same* name with ``O_CREAT`` through
+    ``openat`` can see a spurious ``ENOENT`` (the path form does not). When the
+    directory is really gone the error persists and is raised after a bounded wait.
+    """
+    attempts = 25 if flags & os.O_CREAT else 1
+    for attempt in range(attempts):
+        try:
+            return os.open(name, flags, mode, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.001)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 class _Frame:
@@ -168,13 +214,8 @@ def _walk(
             except FileNotFoundError:
                 if create_mode is None:
                     raise
-                try:
-                    os.mkdir(name, create_mode, dir_fd=top)
-                except FileExistsError:
-                    pass
-                else:
-                    if on_create is not None:
-                        on_create(top)
+                if make_dir(name, create_mode, top) and on_create is not None:
+                    on_create(top)
                 fd, boundary = _open_component(top, name, external)
             stack.append(_Frame(fd, boundary, True))
     except BaseException:

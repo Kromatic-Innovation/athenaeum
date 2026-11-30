@@ -235,6 +235,8 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     if name == "local":
         return importlib.import_module("athenaeum.storage.local")
+    if name == "paths":
+        return importlib.import_module("athenaeum.storage.paths")
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
         return getattr(importlib.import_module(module), attr)

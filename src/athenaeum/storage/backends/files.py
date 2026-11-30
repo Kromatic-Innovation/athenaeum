@@ -101,10 +101,15 @@ applied (``NamespaceLayout.mode`` says otherwise per namespace); a rewrite keeps
 the existing file's mode; a sensitive location always writes ``0600`` files and
 ``0700`` directories. Native ``append`` creates files with the same mode.
 
-Symlinks: a symlink to a file is listed only when its target resolves inside
-the location; any other symlink is left out of the listing and reported in
-:attr:`~athenaeum.storage.backend.Page.skipped`. A key whose path resolves
-outside the location is refused.
+Paths (athenaeum#3505): every name is resolved beneath an open root descriptor by
+:mod:`athenaeum.storage.paths`, one ``O_NOFOLLOW`` component at a time, and the
+parent descriptor it returns is the object every later ``open``, ``rename``,
+``unlink`` and ``fsync`` uses. A symlinked *directory* component is refused (a
+:class:`BackendKeyError`). A symlinked *file* is listed and read only when its
+target, judged by ``(st_dev, st_ino)`` of the target's directory, lies inside the
+location or a redirect root; any other symlink is left out of the listing and
+reported in :attr:`~athenaeum.storage.backend.Page.skipped`, and a key that
+reaches outside is refused.
 
 Layering: tier 0 foundation. Standard library and
 :mod:`athenaeum.storage.backend` only.
@@ -121,7 +126,7 @@ import re
 import stat as stat_mod
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -131,6 +136,7 @@ try:  # pragma: no cover - non-POSIX
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
+from athenaeum.storage import paths
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,
@@ -169,6 +175,9 @@ _TEMP_RE = re.compile(r"^.+\.[a-z0-9_]{8}\.tmp$")
 RACY_WINDOW_NS = 20_000_000
 _TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 _CHUNK = 65536
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | _CLOEXEC
+_READ_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | _CLOEXEC
 
 #: ``list`` is shadowed by the ``list`` method inside the class body.
 _Names = list[str]
@@ -179,15 +188,30 @@ def _now_ns() -> int:
     return time.time_ns()
 
 
-def _replace(src: str, dst: str) -> None:
-    """The publish step of a write: the one call a crash test interrupts."""
-    os.replace(src, dst)
+def _replace(src: str, dst: str, dir_fd: int) -> None:
+    """The publish step of a write: the one call a crash test interrupts.
+
+    Both names are in the directory *dir_fd* (never resolved a second time by path).
+    """
+    os.replace(src, dst, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
 def _lock_fd(fd: int) -> None:
-    """Take the advisory exclusive lock on *fd* (released when *fd* closes)."""
+    """Take the advisory exclusive lock on *fd* (released by :func:`_unlock_fd` or on close)."""
     if fcntl is not None:
         fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _unlock_fd(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _scandir(fd: int, display: str) -> Iterator[os.DirEntry[str]]:
+    """The entries of the directory *fd* (*display* is its location-relative name; a test seam)."""
+    del display
+    with os.scandir(fd) as entries:
+        yield from list(entries)
 
 
 # ---------------------------------------------------------------------------
@@ -515,59 +539,153 @@ class FilesBackend:
                 f"unknown namespace {namespace!r}; this location has {sorted(self._layout)}"
             ) from None
 
-    def _mount_dir(self, mount: Mount) -> str:
+    def _mount_place(self, mount: Mount) -> tuple[str, str]:
+        """``(base directory path, directory relative to it)`` of *mount*."""
         if mount.directory in self._redirects:
-            return self._redirects[mount.directory]
-        return (
-            os.path.join(self._root, *mount.directory.split("/")) if mount.directory else self._root
-        )
+            return self._redirects[mount.directory], ""
+        return self._root, mount.directory
 
-    def _inside(self, path: str) -> bool:
-        real = os.path.realpath(path)
-        for base in (self._root, *self._redirects.values()):
-            resolved = os.path.realpath(base)
-            if real == resolved or real.startswith(resolved + os.sep):
-                return True
-        return False
-
-    def _locate(self, key: Key) -> tuple[NamespaceLayout, str]:
+    def _place(self, key: Key) -> tuple[NamespaceLayout, str, str]:
+        """``(layout, base path, name relative to the base)``. Pure: nothing is read from disk."""
         layout = self._layout_for(key.namespace)
         for mount in layout.all_mounts:
             if mount.accepts(key.name):
+                base, directory = self._mount_place(mount)
                 relative = key.name[len(mount.strip) :]
-                path = os.path.join(self._mount_dir(mount), *relative.split("/"))
-                if not self._inside(path):
-                    raise BackendKeyError(f"{key} resolves outside the location")
-                return layout, path
+                return layout, base, f"{directory}/{relative}" if directory else relative
         raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
 
-    def _path(self, key: Key) -> str:
-        return self._locate(key)[1]
+    # -- descriptors -----------------------------------------------------------------
 
-    # -- version ------------------------------------------------------------
+    def _dir_mode(self) -> int:
+        return 0o700 if self._sensitive else 0o777
+
+    def _open_base(self, base: str, create: bool) -> int | None:
+        """The descriptor of the location root *base* (the trust anchor, named by the operator).
+
+        ``None`` when it does not exist and *create* is false.
+        """
+        try:
+            return os.open(base, _DIR_FLAGS)
+        except FileNotFoundError:
+            if not create:
+                return None
+        missing: list[str] = []
+        probe = base
+        while probe and not os.path.isdir(probe):
+            missing.append(probe)
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                break
+            probe = parent
+        for path in reversed(missing):
+            if paths.make_dir(path, self._dir_mode()):
+                _fsync_path(os.path.dirname(path))
+        return os.open(base, _DIR_FLAGS)
+
+    def _open_roots(self, stack: ExitStack) -> dict[str, int]:
+        """Descriptors of the location root and the redirect targets that exist."""
+        roots: dict[str, int] = {}
+        for base in (self._root, *self._redirects.values()):
+            if base in roots:
+                continue
+            fd = self._open_base(base, False)
+            if fd is not None:
+                roots[base] = stack.enter_context(_closing(fd))
+        return roots
+
+    @contextmanager
+    def _target(self, key: Key, *, create: bool = False) -> Iterator[_Target]:
+        """Resolve *key* to ``(parent directory descriptor, on-disk leaf)`` through the primitive.
+
+        With *create* the missing directories are made. ``parent_fd`` is ``None`` when a
+        directory on the way is absent (and *create* is false), or a file stands where a
+        directory is needed (a read of such a key finds nothing, as before).
+        """
+        layout, base, relative = self._place(key)
+        with ExitStack() as stack:
+            base_fd = self._open_base(base, create)
+            if base_fd is None:
+                yield _Target(key, layout, None, relative.rpartition("/")[2], self._roots_for(stack))
+                return
+            stack.enter_context(_closing(base_fd))
+            try:
+                parent_fd, leaf = paths.resolve_beneath(
+                    base_fd,
+                    relative,
+                    create_mode=self._dir_mode() if create else None,
+                    on_create=_fsync_fd,
+                )
+            except (FileNotFoundError, NotADirectoryError):
+                if create:
+                    raise
+                yield _Target(key, layout, None, relative.rpartition("/")[2], self._roots_for(stack))
+                return
+            except paths.PathRefused as exc:
+                raise BackendKeyError(f"{key} resolves outside the location") from exc
+            stack.enter_context(_closing(parent_fd))
+            yield _Target(key, layout, parent_fd, leaf, self._roots_for(stack))
+
+    def _roots_for(self, stack: ExitStack) -> Callable[[], Sequence[int]]:
+        cache: list[list[int]] = []
+
+        def roots() -> list[int]:
+            if not cache:
+                cache.append(list(self._open_roots(stack).values()))
+            return cache[0]
+
+        return roots
+
+    @contextmanager
+    def _followed(self, t: _Target) -> Iterator[tuple[int, str]]:
+        """``(directory descriptor, name)`` of the entry *t* denotes, a symlinked leaf followed.
+
+        A link is followed only to a file inside the location (identity, not strings);
+        one that leads out is a :class:`BackendKeyError`. A missing directory is a
+        :class:`FileNotFoundError`.
+        """
+        if t.parent_fd is None:
+            raise FileNotFoundError(t.leaf)
+        try:
+            dfd, name, owned = paths.follow_leaf(t.parent_fd, t.leaf, t.roots())
+        except paths.PathRefused as exc:
+            raise BackendKeyError(f"{t.key} resolves outside the location") from exc
+        try:
+            yield dfd, name
+        finally:
+            if owned:
+                os.close(dfd)
+
+    # -- version ------------------------------------------------------------------------
 
     @staticmethod
     def _version(st: os.stat_result, data: bytes) -> str:
         digest = hashlib.sha256(data).hexdigest()[:32]
         return f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{digest}"
 
-    def _read_state(self, path: str) -> tuple[os.stat_result, bytes] | None:
+    def _read_state(self, t: _Target) -> tuple[os.stat_result, bytes] | None:
         """``(stat, bytes)`` of a regular file, ``None`` when there is none."""
         try:
-            with open(path, "rb") as fh:
-                st = os.fstat(fh.fileno())
-                if not stat_mod.S_ISREG(st.st_mode):
-                    return None
-                return st, fh.read()
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            with self._followed(t) as (dfd, name):
+                fd = os.open(name, _READ_FLAGS, dir_fd=dfd)
+        except (FileNotFoundError, NotADirectoryError):
             return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise BackendKeyError(f"{t.key} resolves outside the location") from exc
+            raise
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat_mod.S_ISREG(st.st_mode):
+                return None
+            return st, fh.read()
 
     @staticmethod
     def _stat_version(st: os.stat_result) -> str:
         """The token ``list`` reports: stat fields only, no file is read."""
         return f"stat:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{st.st_ctime_ns}"
 
-    def _listed_version(self, path: str, st: os.stat_result, now: int) -> str | None:
+    def _listed_version(self, t: _Target, st: os.stat_result, now: int) -> str | None:
         """The token ``list`` reports: stat-only, or strong for a racily clean file.
 
         ``None`` when the file vanished while being read.
@@ -575,32 +693,32 @@ class FilesBackend:
         newest = max(st.st_mtime_ns, st.st_ctime_ns)
         if now - newest >= RACY_WINDOW_NS:
             return self._stat_version(st)
-        state = self._read_state(path)
+        state = self._read_state(t)
         return None if state is None else self._version(*state)
 
-    @staticmethod
-    def _stat_regular(path: str) -> os.stat_result | None:
-        """``stat`` (following symlinks, as ``open`` does) of a regular file, else ``None``."""
+    def _stat_regular(self, t: _Target) -> os.stat_result | None:
+        """``stat`` of a regular file (a symlinked leaf followed, as ``open`` does), else ``None``."""
         try:
-            st = os.stat(path)
+            with self._followed(t) as (dfd, name):
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError):
             return None
         return st if stat_mod.S_ISREG(st.st_mode) else None
 
-    def _current_version(self, path: str) -> str | None:
-        state = self._read_state(path)
+    def _current_version(self, t: _Target) -> str | None:
+        state = self._read_state(t)
         return None if state is None else self._version(*state)
 
-    def _describe(self, path: str) -> str | None:
+    def _describe(self, t: _Target) -> str | None:
         """The current stat token, for an error message (reads no file)."""
-        st = self._stat_regular(path)
+        st = self._stat_regular(t)
         return None if st is None else self._stat_version(st)
 
-    def _exists(self, path: str) -> bool:
-        return self._stat_regular(path) is not None
+    def _exists(self, t: _Target) -> bool:
+        return self._stat_regular(t) is not None
 
-    def _matches(self, path: str, expect: str) -> bool:
-        """Whether the object at *path* is the one *expect* names (either token form).
+    def _matches(self, t: _Target, expect: str) -> bool:
+        """Whether the object at *t* is the one *expect* names (either token form).
 
         A stat token is checked from ``stat`` alone. A strong token compares the
         stat triple first and reads the file only when the triple matches, so a
@@ -612,7 +730,7 @@ class FilesBackend:
                 if len(fields) != 5:
                     return False
                 want = tuple(int(f) for f in fields[1:])
-                st = self._stat_regular(path)
+                st = self._stat_regular(t)
                 return st is not None and want == (
                     st.st_mtime_ns,
                     st.st_size,
@@ -624,51 +742,47 @@ class FilesBackend:
             triple = tuple(int(f) for f in fields[:3])
         except ValueError:
             return False
-        st = self._stat_regular(path)
+        st = self._stat_regular(t)
         if st is None or triple != (st.st_mtime_ns, st.st_size, st.st_ino):
             return False
-        state = self._read_state(path)
+        state = self._read_state(t)
         return state is not None and self._version(*state) == expect
 
-    # -- directory helpers ------------------------------------------------------
-
-    def _makedirs(self, directory: str) -> None:
-        missing: list[str] = []
-        probe = directory
-        while probe and not os.path.isdir(probe):
-            missing.append(probe)
-            parent = os.path.dirname(probe)
-            if parent == probe:
-                break
-            probe = parent
-        for path in reversed(missing):
-            try:
-                os.mkdir(path, 0o700 if self._sensitive else 0o777)
-            except FileExistsError:
-                continue
-            _fsync_dir(os.path.dirname(path))
+    # -- locking --------------------------------------------------------------------------
 
     @contextmanager
-    def _locked(self, directory: str) -> Iterator[None]:
-        fd = os.open(directory, os.O_RDONLY)
+    def _locked(self, parent_fd: int) -> Iterator[None]:
+        _lock_fd(parent_fd)
         try:
-            _lock_fd(fd)
             yield
         finally:
-            os.close(fd)
+            _unlock_fd(parent_fd)
 
-    # -- required ---------------------------------------------------------------------
+    @contextmanager
+    def _locked_pair(self, first: int, second: int) -> Iterator[None]:
+        by_identity = {paths.identity(fd): fd for fd in (first, second)}
+        locked: list[int] = []
+        try:
+            for key in sorted(by_identity):
+                _lock_fd(by_identity[key])
+                locked.append(by_identity[key])
+            yield
+        finally:
+            for fd in locked:
+                _unlock_fd(fd)
+
+    # -- required ---------------------------------------------------------------------------
 
     def read(self, key: Key) -> bytes:
-        path = self._path(key)
-        try:
-            with open(path, "rb") as fh:
-                return fh.read()
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            raise NotFoundError(f"{key} does not exist") from None
+        with self._target(key) as t:
+            state = self._read_state(t)
+        if state is None:
+            raise NotFoundError(f"{key} does not exist")
+        return state[1]
 
     def stat(self, key: Key) -> Meta | None:
-        state = self._read_state(self._path(key))
+        with self._target(key) as t:
+            state = self._read_state(t)
         if state is None:
             return None
         st, data = state
@@ -685,31 +799,63 @@ class FilesBackend:
         check_limit(limit)
         layout = self._layout_for(namespace)
         skipped: _Names = []
-        paths: dict[str, str] = {}
-        for mount in layout.all_mounts:
-            for name, path in self._walk(mount, prefix, skipped):
-                paths.setdefault(name, path)
-        page, nxt = page_names(list(paths), prefix, after, limit)
-        items: list[Meta] = []
-        now = _now_ns()
-        for name in page:
-            key = Key(namespace, name)
-            st = self._stat_regular(paths[name])  # the walk already placed it
-            if st is None:  # removed since the walk
-                continue
-            version = self._listed_version(paths[name], st, now)
-            if version is None:
-                continue
-            items.append(
-                Meta(key=key, version=version, size=st.st_size, modified=_utc(st.st_mtime))
-            )
+        found: dict[str, tuple[str, str, str]] = {}
+        with ExitStack() as stack:
+            roots = self._open_roots(stack)
+            for mount in layout.all_mounts:
+                for name, where in self._walk(mount, prefix, skipped, roots):
+                    found.setdefault(name, where)
+            page, nxt = page_names(list(found), prefix, after, limit)
+            now = _now_ns()
+            versions = self._list_versions(namespace, layout, page, found, roots, now)
+        items = [versions[name] for name in page if name in versions]
         return Page(
             items=tuple(items),
             next=nxt,
             skipped=tuple(s for s in sorted(skipped) if s.startswith(prefix)),
         )
 
-    def _walk(self, mount: Mount, prefix: str, skipped: _Names) -> Iterator[tuple[str, str]]:
+    def _list_versions(
+        self,
+        namespace: str,
+        layout: NamespaceLayout,
+        page: Sequence[str],
+        found: Mapping[str, tuple[str, str, str]],
+        roots: Mapping[str, int],
+        now: int,
+    ) -> dict[str, Meta]:
+        """``Meta`` of each listed name, one directory descriptor open at a time."""
+        by_dir: dict[tuple[str, str], list[str]] = {}
+        for name in page:
+            base, rel_dir, _leaf = found[name]
+            by_dir.setdefault((base, rel_dir), []).append(name)
+        out: dict[str, Meta] = {}
+        for (base, rel_dir), names in by_dir.items():
+            try:
+                dfd = paths.open_dir_beneath(roots[base], rel_dir)
+            except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
+                continue
+            try:
+                for name in names:
+                    key = Key(namespace, name)
+                    t = _Target(key, layout, dfd, found[name][2], lambda: list(roots.values()))
+                    st = self._stat_regular(t)  # the walk already placed it
+                    if st is None:  # removed since the walk
+                        continue
+                    version = self._listed_version(t, st, now)
+                    if version is None:
+                        continue
+                    out[name] = Meta(
+                        key=key, version=version, size=st.st_size, modified=_utc(st.st_mtime)
+                    )
+            finally:
+                os.close(dfd)
+        return out
+
+    def _walk(
+        self, mount: Mount, prefix: str, skipped: _Names, roots: Mapping[str, int]
+    ) -> Iterator[tuple[str, tuple[str, str, str]]]:
+        """``(name, (base, directory relative to base, leaf))`` of each accepted file."""
         strip = mount.strip
         if prefix.startswith(strip):
             relative_prefix = prefix[len(strip) :]
@@ -717,108 +863,137 @@ class FilesBackend:
             relative_prefix = ""
         else:
             return
-        base = self._mount_dir(mount)
+        base, mount_dir = self._mount_place(mount)
+        base_fd = roots.get(base)
+        if base_fd is None:
+            return
         stack = [relative_prefix.rpartition("/")[0]]
         while stack:
             rel_dir = stack.pop()
-            directory = os.path.join(base, *rel_dir.split("/")) if rel_dir else base
+            full = "/".join(p for p in (mount_dir, rel_dir) if p)
             try:
-                entries = list(os.scandir(directory))
-            except (FileNotFoundError, NotADirectoryError):
+                dfd = paths.open_dir_beneath(base_fd, full)
+            except (FileNotFoundError, NotADirectoryError, paths.PathRefused):
                 continue
-            for entry in entries:
-                relative = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                name = strip + relative
-                if entry.name == ".git" or _TEMP_RE.match(entry.name):
+            try:
+                try:
+                    entries = list(_scandir(dfd, full or "."))
+                except (FileNotFoundError, NotADirectoryError):
                     continue
-                if entry.is_symlink():
-                    if not mount.accepts(name):
+                for entry in entries:
+                    relative = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                    name = strip + relative
+                    if entry.name == ".git" or _TEMP_RE.match(entry.name):
                         continue
-                    if not self._inside(entry.path):
-                        skipped.append(name)
-                    elif os.path.isfile(entry.path):
-                        yield name, entry.path
-                    else:
-                        skipped.append(name)
-                elif entry.is_dir(follow_symlinks=False):
-                    if mount.descends(relative):
-                        stack.append(relative)
-                elif entry.is_file(follow_symlinks=False) and mount.accepts(name):
-                    yield name, entry.path
+                    if entry.is_symlink():
+                        if not mount.accepts(name):
+                            continue
+                        if self._link_is_inside_file(dfd, entry.name, roots):
+                            yield name, (base, full, entry.name)
+                        else:
+                            skipped.append(name)
+                    elif entry.is_dir(follow_symlinks=False):
+                        if mount.descends(relative):
+                            stack.append(relative)
+                    elif entry.is_file(follow_symlinks=False) and mount.accepts(name):
+                        yield name, (base, full, entry.name)
+            finally:
+                os.close(dfd)
+
+    @staticmethod
+    def _link_is_inside_file(dfd: int, leaf: str, roots: Mapping[str, int]) -> bool:
+        """A symlink listed only when it leads to a regular file inside the location."""
+        try:
+            tfd, name, owned = paths.follow_leaf(dfd, leaf, list(roots.values()))
+        except (paths.PathRefused, OSError):
+            return False
+        try:
+            return stat_mod.S_ISREG(os.stat(name, dir_fd=tfd, follow_symlinks=False).st_mode)
+        except OSError:
+            return False
+        finally:
+            if owned:
+                os.close(tfd)
 
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
         check_put_expect(expect)
         payload = check_data(data)
-        layout, path = self._locate(key)
-        parent = os.path.dirname(path)
-        self._makedirs(parent)
-        with self._locked(parent):
-            if expect is None and self._exists(path):
-                raise ConflictError(f"put({key}, expect=None) refused: object already exists")
-            if isinstance(expect, str) and not self._matches(path, expect):
-                raise ConflictError(
-                    f"put({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
+        with self._target(key, create=True) as t:
+            assert t.parent_fd is not None
+            parent = t.parent_fd
+            with self._followed(t):  # a symlinked leaf must lead inside; it is then replaced
+                pass
+            with self._locked(parent):
+                if expect is None and self._exists(t):
+                    raise ConflictError(f"put({key}, expect=None) refused: object already exists")
+                if isinstance(expect, str) and not self._matches(t, expect):
+                    raise ConflictError(
+                        f"put({key}, expect={expect!r}) refused: current is {self._describe(t)!r}"
+                    )
+                existing_mode = self._existing_mode(t)
+                tmp = self._temp_name(t.leaf)
+                fd = paths.open_at(
+                    tmp,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
+                    0o600 if self._sensitive else t.layout.mode,
+                    parent,
                 )
-            existing_mode = self._existing_mode(path)
-            tmp = self._temp_path(parent, os.path.basename(path))
-            fd = os.open(
-                tmp,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600 if self._sensitive else layout.mode,
-            )
-            try:
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                    if self._sensitive:
-                        os.fchmod(fh.fileno(), 0o600)
-                    elif existing_mode is not None:
-                        os.fchmod(fh.fileno(), existing_mode)
-                    st = os.fstat(fh.fileno())
-                version = self._version(st, payload)
-                _replace(tmp, path)
-            except BaseException:
                 try:
-                    os.unlink(tmp)
-                except FileNotFoundError:
-                    pass
-                raise
-            _fsync_dir(parent)
-            return version
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(payload)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                        if self._sensitive:
+                            os.fchmod(fh.fileno(), 0o600)
+                        elif existing_mode is not None:
+                            os.fchmod(fh.fileno(), existing_mode)
+                        st = os.fstat(fh.fileno())
+                    version = self._version(st, payload)
+                    _replace(tmp, t.leaf, parent)
+                except BaseException:
+                    try:
+                        os.unlink(tmp, dir_fd=parent)
+                    except FileNotFoundError:
+                        pass
+                    raise
+                _fsync_fd(parent)
+                return version
 
     @staticmethod
-    def _temp_path(parent: str, basename: str) -> str:
+    def _temp_name(basename: str) -> str:
         suffix = "".join(random.choices(_TEMP_CHARS, k=8))
-        return os.path.join(parent, f".{basename}.{suffix}.tmp")
+        return f".{basename}.{suffix}.tmp"
 
-    @staticmethod
-    def _existing_mode(path: str) -> int | None:
+    def _existing_mode(self, t: _Target) -> int | None:
         try:
-            return stat_mod.S_IMODE(os.stat(path).st_mode)
+            with self._followed(t) as (dfd, name):
+                return stat_mod.S_IMODE(os.stat(name, dir_fd=dfd).st_mode)
         except FileNotFoundError:
             return None
 
     def delete(self, key: Key, *, expect: str | object = ANY) -> bool:
         check_delete_expect(expect)
-        path = self._path(key)
-        parent = os.path.dirname(path)
-        if not os.path.isdir(parent):
-            if isinstance(expect, str):
-                raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
-            return False
-        with self._locked(parent):
-            if not self._exists(path):
+        with self._target(key) as t:
+            if t.parent_fd is None:
                 if isinstance(expect, str):
-                    raise ConflictError(f"delete({key}, expect={expect!r}) refused: no such object")
+                    raise ConflictError(
+                        f"delete({key}, expect={expect!r}) refused: no such object"
+                    )
                 return False
-            if isinstance(expect, str) and not self._matches(path, expect):
-                raise ConflictError(
-                    f"delete({key}, expect={expect!r}) refused: current is {self._describe(path)!r}"
-                )
-            os.unlink(path)
-            _fsync_dir(parent)
-            return True
+            with self._locked(t.parent_fd):
+                if not self._exists(t):
+                    if isinstance(expect, str):
+                        raise ConflictError(
+                            f"delete({key}, expect={expect!r}) refused: no such object"
+                        )
+                    return False
+                if isinstance(expect, str) and not self._matches(t, expect):
+                    raise ConflictError(
+                        f"delete({key}, expect={expect!r}) refused: current is {self._describe(t)!r}"
+                    )
+                os.unlink(t.leaf, dir_fd=t.parent_fd)
+                _fsync_fd(t.parent_fd)
+                return True
 
     # -- optional: empty directories ---------------------------------------------------------
 
@@ -829,18 +1004,23 @@ class FilesBackend:
         path. A path that is a file, or that has a file in the way, or that is a
         symlink, is a :class:`ConflictError`.
         """
-        path = self._path(key)
-        if os.path.islink(path):
-            raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
-        if os.path.isdir(path):
-            return False
         try:
-            self._makedirs(path)
+            with self._target(key, create=True) as t:
+                assert t.parent_fd is not None
+                try:
+                    st = os.stat(t.leaf, dir_fd=t.parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    created = paths.make_dir(t.leaf, self._dir_mode(), t.parent_fd)
+                    if created:
+                        _fsync_fd(t.parent_fd)
+                    return created
+                if stat_mod.S_ISLNK(st.st_mode):
+                    raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
+                if stat_mod.S_ISDIR(st.st_mode):
+                    return False
+                raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
         except (FileExistsError, NotADirectoryError) as exc:
             raise ConflictError(f"ensure_dir({key}) refused: a file is in the way") from exc
-        if not os.path.isdir(path):
-            raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
-        return True
 
     def remove_empty_dir(self, key: Key) -> bool:
         """Remove the directory *key* names only when it holds nothing.
@@ -849,20 +1029,25 @@ class FilesBackend:
         (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
         alone.
         """
-        path = self._path(key)
-        if os.path.islink(path):
-            raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
-        if not os.path.isdir(path):
-            return False
-        parent = os.path.dirname(path)
-        try:
-            os.rmdir(path)
-        except OSError as exc:
-            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
-            raise
-        _fsync_dir(parent)
-        return True
+        with self._target(key) as t:
+            if t.parent_fd is None:
+                return False
+            try:
+                st = os.stat(t.leaf, dir_fd=t.parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat_mod.S_ISLNK(st.st_mode):
+                raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+            if not stat_mod.S_ISDIR(st.st_mode):
+                return False
+            try:
+                os.rmdir(t.leaf, dir_fd=t.parent_fd)
+            except OSError as exc:
+                if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
+                raise
+            _fsync_fd(t.parent_fd)
+            return True
 
     # -- optional: native fast paths ---------------------------------------------------------
 
@@ -876,11 +1061,12 @@ class FilesBackend:
         return out
 
     def read_stream(self, key: Key, chunk_size: int = _CHUNK) -> Iterator[bytes]:
-        path = self._path(key)
         try:
-            fh = open(path, "rb")
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            with self._target(key) as t, self._followed(t) as (dfd, name):
+                fd = os.open(name, _READ_FLAGS, dir_fd=dfd)
+        except (FileNotFoundError, NotADirectoryError):
             raise NotFoundError(f"{key} does not exist") from None
+        fh = os.fdopen(fd, "rb")
 
         def chunks() -> Iterator[bytes]:
             with fh:
@@ -894,67 +1080,86 @@ class FilesBackend:
 
     def append(self, key: Key, data: bytes) -> None:
         payload = check_data(data)
-        layout, path = self._locate(key)
-        parent = os.path.dirname(path)
-        self._makedirs(parent)
-        existed = os.path.exists(path)
-        fd = os.open(
-            path,
-            os.O_APPEND | os.O_CREAT | os.O_WRONLY,
-            0o600 if self._sensitive else layout.mode,
-        )
-        try:
-            view = memoryview(payload)
-            while view:
-                view = view[os.write(fd, view) :]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if not existed:
-            _fsync_dir(parent)
+        with self._target(key, create=True) as t, self._followed(t) as (dfd, name):
+            try:
+                os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                existed = True
+            except FileNotFoundError:
+                existed = False
+            fd = paths.open_at(
+                name,
+                os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | _CLOEXEC,
+                0o600 if self._sensitive else t.layout.mode,
+                dfd,
+            )
+            try:
+                view = memoryview(payload)
+                while view:
+                    view = view[os.write(fd, view) :]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if not existed:
+                _fsync_fd(dfd)
 
     def move(self, src: Key, dst: Key) -> None:
-        src_path, dst_path = self._path(src), self._path(dst)
-        if not os.path.isfile(src_path):
-            raise NotFoundError(f"move source {src} does not exist")
-        dst_parent = os.path.dirname(dst_path)
-        src_parent = os.path.dirname(src_path)
-        self._makedirs(dst_parent)
-        with self._locked_pair(src_parent, dst_parent):
-            if self._exists(dst_path):
-                raise ConflictError(f"move destination {dst} already exists")
-            if not os.path.isfile(src_path):
+        with self._target(src) as s:
+            if self._stat_regular(s) is None:
                 raise NotFoundError(f"move source {src} does not exist")
-            os.rename(src_path, dst_path)
-            _fsync_dir(dst_parent)
-            if src_parent != dst_parent:
-                _fsync_dir(src_parent)
-
-    @contextmanager
-    def _locked_pair(self, first: str, second: str) -> Iterator[None]:
-        directories = sorted({first, second})
-        fds: list[int] = []
-        try:
-            for directory in directories:
-                fd = os.open(directory, os.O_RDONLY)
-                fds.append(fd)
-                _lock_fd(fd)
-            yield
-        finally:
-            for fd in fds:
-                os.close(fd)
+            with self._target(dst, create=True) as d:
+                assert s.parent_fd is not None and d.parent_fd is not None
+                with self._locked_pair(s.parent_fd, d.parent_fd):
+                    if self._exists(d):
+                        raise ConflictError(f"move destination {dst} already exists")
+                    if self._stat_regular(s) is None:
+                        raise NotFoundError(f"move source {src} does not exist")
+                    os.rename(
+                        s.leaf, d.leaf, src_dir_fd=s.parent_fd, dst_dir_fd=d.parent_fd
+                    )
+                    _fsync_fd(d.parent_fd)
+                    if paths.identity(s.parent_fd) != paths.identity(d.parent_fd):
+                        _fsync_fd(s.parent_fd)
 
 
-def _fsync_dir(directory: str) -> None:
-    """Make a rename, create or unlink in *directory* durable. Filesystems that
-    cannot fsync a directory are skipped."""
+@dataclass
+class _Target:
+    """One key resolved through :mod:`athenaeum.storage.paths`.
+
+    ``parent_fd`` is the open parent directory (``None`` when a directory on the way
+    is absent), ``leaf`` the on-disk name. ``roots()`` opens the location's root
+    descriptors, needed only to judge a symlinked leaf.
+    """
+
+    key: Key
+    layout: NamespaceLayout
+    parent_fd: int | None
+    leaf: str
+    roots: Callable[[], Sequence[int]]
+
+
+@contextmanager
+def _closing(fd: int) -> Iterator[int]:
     try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _fsync_fd(fd: int) -> None:
+    """Make a rename, create or unlink in the directory *fd* durable. Filesystems that
+    cannot fsync a directory are skipped."""
     try:
         os.fsync(fd)
     except OSError:
         pass
+
+
+def _fsync_path(directory: str) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | _CLOEXEC)
+    except OSError:
+        return
+    try:
+        _fsync_fd(fd)
     finally:
         os.close(fd)
