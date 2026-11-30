@@ -107,20 +107,28 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection, Protocol
 
 import yaml
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import (
+    ErasureKeySourceSpec,
+    StorageConfigError,
     resolve_cache_dir,
+    resolve_erasure_key_source,
+    resolve_redaction_ledger_location,
     resolve_retention_pack_overrides,
     resolve_retention_pack_selection,
 )
 from athenaeum.models import slugify
 from athenaeum.provenance import SourceRef, parse_source
+from athenaeum.storage import local
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, available_adapters
 from athenaeum.store import append_line_durable, commit_paths
+
+if TYPE_CHECKING:
+    from athenaeum.storage.facade import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -154,6 +162,140 @@ class ErasureKeyError(RuntimeError):
     """
 
 
+class ErasureKeySource(Protocol):
+    """Where the per-corpus erasure HMAC key lives (issue athenaeum#3477).
+
+    The seam both key consumers (the redaction-ledger fingerprint and
+    :mod:`athenaeum.contact_index_cache`) resolve the key through, so a key held
+    somewhere other than a local file (a keychain, 1Password: athenaeum#3498) is a new
+    source, not a change to either consumer. Only :class:`LocalFileKeySource` exists.
+    """
+
+    def load_or_create(self) -> bytes:
+        """The key, generating and persisting one if the source holds none.
+
+        Raises :class:`ErasureKeyError` when the source cannot be read or holds a
+        corrupt key; never returns a substitute key.
+        """
+        ...
+
+    def purge(self) -> bool:
+        """Delete the key. ``True`` iff a key was deleted. Purge is total, with no grace window."""
+        ...
+
+
+class LocalFileKeySource:
+    """The key in a private file: today's behaviour, behind :class:`ErasureKeySource`.
+
+    The file is the ``erasure_key`` kind of :mod:`athenaeum.storage.local`: ``0600``,
+    created atomically, and refused inside any registered store location. *path* is the
+    operator's ``erasure.key_source.path``; without it the file is
+    ``<cache_dir>/_erasure_hmac_key`` (``arg > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``).
+    """
+
+    def __init__(self, path: Path | None = None, *, cache_dir: Path | None = None) -> None:
+        self._path = path
+        self._cache_dir = cache_dir
+
+    @property
+    def path(self) -> Path:
+        """Where the key file is (or would be)."""
+        if self._path is not None:
+            return self._path
+        return resolve_erasure_key_path(self._cache_dir)
+
+    def _secret(self) -> local.Secret:
+        try:
+            return local.secret("erasure_key", cache_dir=self._cache_dir, override=self._path)
+        except local.LocalRefusal as exc:
+            raise ErasureKeyError(f"erasure key at {self.path} is refused: {exc}") from exc
+
+    def load_or_create(self) -> bytes:
+        secret = self._secret()
+        try:
+            data = secret.read()
+        except OSError as exc:
+            raise ErasureKeyError(f"erasure key at {self.path} is unreadable: {exc}") from exc
+        if data is not None:
+            raw = data.decode("utf-8", errors="replace").strip()
+            if not _HEX_KEY_RE.match(raw):
+                raise ErasureKeyError(
+                    f"erasure key at {self.path} is corrupt (expected "
+                    f"{_ERASURE_KEY_BYTES * 2} hex chars); purge it explicitly "
+                    "with purge_erasure_key() before a new one can be generated"
+                )
+            return bytes.fromhex(raw)
+        key = os.urandom(_ERASURE_KEY_BYTES)
+        try:
+            secret.write(key.hex().encode("ascii"))
+        except (OSError, local.LocalRefusal) as exc:
+            raise ErasureKeyError(f"erasure key at {self.path} cannot be written: {exc}") from exc
+        return key
+
+    def purge(self) -> bool:
+        secret = self._secret()
+        existed = secret.read() is not None
+        secret.delete()
+        return existed
+
+
+#: One constructor per ``erasure.key_source.type``. ``athenaeum.config`` validates the
+#: type against ``IMPLEMENTED_KEY_SOURCE_TYPES``; a test pins the two sets together.
+KEY_SOURCE_TYPES: dict[str, Callable[[ErasureKeySourceSpec, Path | None], ErasureKeySource]] = {
+    "local-file": lambda spec, cache_dir: LocalFileKeySource(spec.path, cache_dir=cache_dir),
+}
+
+
+def key_source_from_config(
+    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+) -> ErasureKeySource:
+    """The configured key source: ``erasure.key_source`` of *config*, validated.
+
+    Raises :class:`athenaeum.config.StorageConfigError` for an unimplemented type
+    (athenaeum#3498), a malformed block, or a local-file key inside the store the
+    redaction ledger is written to. There is no fallback to the local file. Without an
+    ``erasure.key_source`` block the source is the local file in the cache directory,
+    exactly as before the setting existed, so purge still shreds.
+    """
+    spec = resolve_erasure_key_source(config)
+    if spec.type == "local-file":
+        _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
+    return KEY_SOURCE_TYPES[spec.type](spec, cache_dir)
+
+
+def _refuse_key_beside_the_ledger(
+    config: dict[str, Any] | None,
+    spec: ErasureKeySourceSpec,
+    knowledge_root: Path,
+    cache_dir: Path | None,
+) -> None:
+    """Refuse a ``local-file`` key inside a store location while the ledger is in the store.
+
+    A key kept beside the fingerprints it protects reaches that store's history, and purging
+    it would no longer shred. Compares resolved paths (symlinks and ``..`` cannot slip past)
+    against every store location root of *config* under *knowledge_root*, for the cache
+    default as well as a named ``path``. Does not rely on the local face's refusal, which
+    acts only once a store has been opened.
+    """
+    if resolve_redaction_ledger_location(config) != "store":
+        return
+    key_path = spec.path if spec.path is not None else resolve_erasure_key_path(cache_dir)
+    resolved = key_path.resolve()
+    roots = [knowledge_root]
+    for name, adapter in available_adapters(config).items():
+        if name != DEFAULT_ADAPTER_NAME:
+            roots.append(adapter.resolve_root(knowledge_root))
+    for root in roots:
+        if resolved.is_relative_to(root.resolve()):
+            raise StorageConfigError(
+                f"the erasure key at {key_path} lies inside the store location {root}, "
+                "where the redaction ledger is written (erasure.redaction_ledger: store): "
+                "a key kept beside the fingerprints it protects reaches that store's "
+                "history and purging it would no longer shred. Put the key outside every "
+                "store, or set erasure.redaction_ledger to 'machine'"
+            )
+
+
 def resolve_erasure_key_path(cache_dir: Path | None = None) -> Path:
     """Resolve the erasure HMAC key path: ``<cache_dir>/_erasure_hmac_key``.
 
@@ -168,12 +310,11 @@ def resolve_erasure_key_path(cache_dir: Path | None = None) -> Path:
 def load_or_create_erasure_key(cache_dir: Path | None = None) -> bytes:
     """Load the per-corpus HMAC key, generating and persisting one if absent.
 
-    A 32-byte (256-bit) cryptographically random key
-    (:func:`os.urandom`), persisted as its hex encoding via
-    :func:`athenaeum.atomic_io.atomic_write_text` (never a plain
-    ``Path.write_text`` — this is a fail-closed credential, not ordinary
-    content) with ``0600`` permissions best-effort. Idempotent: a second
-    call with the same *cache_dir* returns the SAME key, read back off disk.
+    A thin wrapper over :class:`LocalFileKeySource` at the default cache path, which is
+    the key source when none is configured. A caller that holds a config resolves the key
+    through :func:`key_source_from_config` instead. A 32-byte (256-bit)
+    cryptographically random key (:func:`os.urandom`), persisted as its hex encoding,
+    ``0600``. Idempotent: a second call with the same *cache_dir* returns the SAME key.
 
     Raises :class:`ErasureKeyError` when the file exists but does not decode
     as the expected hex shape — a corrupt key must never be silently
@@ -181,30 +322,7 @@ def load_or_create_erasure_key(cache_dir: Path | None = None) -> bytes:
     is exactly what :func:`purge_erasure_key` is for, deliberately) or
     silently bypassed (that would fall back toward an unkeyed/plain hash).
     """
-    path = resolve_erasure_key_path(cache_dir)
-    try:
-        raw = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        raw = None
-    except OSError as exc:
-        raise ErasureKeyError(f"erasure key at {path} is unreadable: {exc}") from exc
-
-    if raw is not None:
-        if not _HEX_KEY_RE.match(raw):
-            raise ErasureKeyError(
-                f"erasure key at {path} is corrupt (expected "
-                f"{_ERASURE_KEY_BYTES * 2} hex chars); purge it explicitly "
-                "with purge_erasure_key() before a new one can be generated"
-            )
-        return bytes.fromhex(raw)
-
-    key = os.urandom(_ERASURE_KEY_BYTES)
-    atomic_write_text(path, key.hex())
-    try:
-        os.chmod(path, 0o600)
-    except OSError:  # pragma: no cover - platform-dependent (e.g. some CI containers)
-        log.debug("erasure: could not chmod 0600 on key file %s", path)
-    return key
+    return LocalFileKeySource(cache_dir=cache_dir).load_or_create()
 
 
 def purge_erasure_key(cache_dir: Path | None = None) -> bool:
@@ -220,14 +338,9 @@ def purge_erasure_key(cache_dir: Path | None = None) -> bool:
     unrelated key — this function performs no rotation bookkeeping and keeps
     none: purge is deliberately total, not a rotation with an old-key
     grace window (a grace window would keep the exact linkability this
-    function exists to destroy).
+    function exists to destroy). A thin wrapper over :class:`LocalFileKeySource`.
     """
-    path = resolve_erasure_key_path(cache_dir)
-    try:
-        path.unlink()
-        return True
-    except FileNotFoundError:
-        return False
+    return LocalFileKeySource(cache_dir=cache_dir).purge()
 
 
 def erasure_content_hash(text: str, *, key: bytes) -> str:
@@ -859,17 +972,44 @@ def build_history_rewrite_remediation_record(
 
 
 def redaction_ledger_path(cache_dir: Path | None = None) -> Path:
-    """Resolve the redaction-ledger path: ``<cache_dir>/_redaction_ledger.jsonl``."""
+    """The machine-local redaction-ledger path: ``<cache_dir>/_redaction_ledger.jsonl``.
+
+    Where the ledger is written when ``erasure.redaction_ledger`` is ``machine``. With the
+    default ``store`` the ledger is the ``ledgers`` object of the same name in the store.
+    """
     return resolve_cache_dir(cache_dir) / REDACTION_LEDGER_FILENAME
 
 
+def _ledger_location(config: dict[str, Any] | None, store: StorageFacade | None) -> str:
+    """The configured ledger location; ``store`` with no store given is refused, not redirected."""
+    location = resolve_redaction_ledger_location(config)
+    if location == "store" and store is None:
+        raise RedactionLedgerError(
+            "erasure.redaction_ledger is 'store' (the default) but no store was passed: "
+            "refusing to fall back to the machine-local cache file, which a restore or a "
+            "second machine would not carry. Pass the store, or set "
+            "erasure.redaction_ledger: machine"
+        )
+    return location
+
+
 def append_redaction_ledger(
-    records: Collection[RedactionLedgerRecord], *, cache_dir: Path | None = None
+    records: Collection[RedactionLedgerRecord],
+    *,
+    cache_dir: Path | None = None,
+    store: StorageFacade | None = None,
+    config: dict[str, Any] | None = None,
 ) -> None:
-    """Append *records* to the durable redaction ledger, via
-    :func:`athenaeum.store.append_line_durable` (``O_APPEND`` + ``fsync``,
-    the same single shared primitive every other ledger in this codebase
-    uses — `docs/extending/whole-store-adapter-design.md` §2.4/§6.2). Raises on
+    """Append *records* to the durable redaction ledger.
+
+    With ``erasure.redaction_ledger`` ``store`` (the default, athenaeum#3477), the rows
+    are appended through *store*'s ``ledgers`` namespace, so the write is gated and
+    audited and the ledger travels with the store; a *store* is then required, and none
+    is a :class:`RedactionLedgerError`, never a silent write to the cache. With
+    ``machine`` the rows go to the cache file (:func:`redaction_ledger_path`) via
+    :func:`athenaeum.store.append_line_durable` (``O_APPEND`` + ``fsync``, the single
+    shared primitive every other ledger in this codebase uses —
+    `docs/extending/whole-store-adapter-design.md` §2.4/§6.2). Raises on
     failure, matching :func:`athenaeum.decay_sweep.write_sweep_ledger`'s
     posture rather than the best-effort ``record_merge_provenance``/
     ``record_push`` one: this ledger sits upstream of a redaction/erasure
@@ -879,20 +1019,41 @@ def append_redaction_ledger(
     """
     if not records:
         return
-    path = redaction_ledger_path(cache_dir)
+    location = _ledger_location(config, store)
     lines = "".join(json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records)
-    append_line_durable(path, lines.encode("utf-8"))
+    if location == "store":
+        assert store is not None  # _ledger_location refused None
+        store.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"))
+        return
+    append_line_durable(redaction_ledger_path(cache_dir), lines.encode("utf-8"))
 
 
-def read_redaction_ledger(cache_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Read every redaction-ledger record. Tolerates a torn trailing line; never raises."""
-    path = redaction_ledger_path(cache_dir)
-    if not path.is_file():
-        return []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
+def read_redaction_ledger(
+    cache_dir: Path | None = None,
+    *,
+    store: StorageFacade | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Read every redaction-ledger record from where the ledger is configured to live.
+
+    Tolerates a torn trailing line and a missing ledger (``[]``). A ``store`` location
+    with no *store* raises :class:`RedactionLedgerError`: an empty answer would claim that
+    no erasure happened.
+    """
+    location = _ledger_location(config, store)
+    if location == "store":
+        assert store is not None  # _ledger_location refused None
+        if store.ledgers.stat(REDACTION_LEDGER_FILENAME) is None:
+            return []
+        text = store.ledgers.read(REDACTION_LEDGER_FILENAME).decode("utf-8", errors="replace")
+    else:
+        path = redaction_ledger_path(cache_dir)
+        if not path.is_file():
+            return []
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return []
     out: list[dict[str, Any]] = []
     for raw_line in text.splitlines():
         raw_line = raw_line.strip()
@@ -965,6 +1126,10 @@ __all__ = [
     "erase_pages_and_commit",
     # AC1
     "ErasureKeyError",
+    "ErasureKeySource",
+    "KEY_SOURCE_TYPES",
+    "LocalFileKeySource",
+    "key_source_from_config",
     "resolve_erasure_key_path",
     "load_or_create_erasure_key",
     "purge_erasure_key",

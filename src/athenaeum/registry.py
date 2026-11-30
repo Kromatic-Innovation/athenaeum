@@ -307,7 +307,8 @@ def lookup_body_email(knowledge_root: Path, address: str) -> list[str]:
     its page (one file read per candidate, never a corpus scan), so a page
     edited since the build cannot resolve on an address it no longer carries.
     The sidecar is the private ``body_email_index`` cache kind. Missing/unreadable/malformed
-    sidecar (a machine that never ran ``athenaeum registry``) returns ``[]`` — the caller reports plain ``no-match``.
+    sidecar (a machine that never ran ``athenaeum registry``) returns ``[]``: the caller
+    reports plain ``no-match``.
     """
     try:
         stored = local.state("body_email_index").get()

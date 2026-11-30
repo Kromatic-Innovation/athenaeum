@@ -64,6 +64,11 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _cache_outside(root: Path) -> Path:
+    """A cache directory outside the store, as the erasure key must be (athenaeum#3477)."""
+    return root.parent / f"{root.name}-cache"
+
+
 def _meta(root: Path, vault: str, uid: str = UID) -> dict[str, Any]:
     return parse_frontmatter((root / vault / f"{uid}.md").read_text(encoding="utf-8"))[0]
 
@@ -195,14 +200,14 @@ def test_erasing_the_entity_removes_every_section_in_every_target(
     ):
         subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
     plan = RetirePlan(targets=[RetireTarget(uid=UID, store="none", paths=[])])
-    report = apply_plan(root, plan, reason="test", cache_dir=tmp_path / "cache", config=cfg)
+    report = apply_plan(root, plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg)
     assert report.errors == []
     # The later target is erased by the run; the primary's record is a contact
     # record the plan names.
     assert not (root / "vault_b" / f"{UID}.md").exists()
     primary = root / "vault_a" / f"{UID}.md"
     plan = RetirePlan(targets=[RetireTarget(uid=UID, store="contact", paths=[primary])])
-    report = apply_plan(root, plan, reason="test", cache_dir=tmp_path / "cache", config=cfg)
+    report = apply_plan(root, plan, reason="test", cache_dir=_cache_outside(tmp_path), config=cfg)
     assert report.errors == []
     for vault in ("vault_a", "vault_b"):
         assert not (root / vault / f"{UID}.md").exists()

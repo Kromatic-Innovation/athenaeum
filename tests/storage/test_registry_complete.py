@@ -44,7 +44,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 #: ``redaction-ledger`` and ``adapter-provenance-records`` joined the five original rows in
 #: athenaeum#3477: neither can be rebuilt (the redaction ledger is the only record that an
 #: erasure happened; the adapter provenance join is gone once its raw record is unlinked), so
-#: leaving them on the local face would strand them when #3227 migrates the store.
+#: leaving them on the local face would strand them when athenaeum#3227 migrates the store.
 MOVES_WITH_3227 = {
     "raise-ledger",
     "raise-acceptance-ledger",

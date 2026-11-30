@@ -644,7 +644,8 @@ def test_new_private_kinds_resolve_to_todays_paths_and_modes(cache):
 def test_private_flags_match_the_modes_the_writing_code_uses_today():
     private_writers = {
         "audit_log": "audit_log",
-        "erasure_key": "erasure",
+        # ``erasure_key`` is written through ``local.secret`` since athenaeum#3477, which
+        # makes the file 0600 itself; tests/test_erasure_key_source.py pins the mode.
         "contact_index": "contact_index_cache",
         "entity_index": "entity_index_cache",
         "vector_write_lock": "search",

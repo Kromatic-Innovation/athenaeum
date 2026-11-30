@@ -1,0 +1,434 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Redaction-ledger location and the erasure key-source seam (athenaeum#3477).
+
+The operator ruling of 2026-11-29: the redaction ledger's location is configurable and
+defaults to the store; the key's location goes through a pluggable source, of which only the
+local file exists (keychain and 1Password are athenaeum#3498), and a source with no
+implementation is refused, never replaced by the local file.
+"""
+
+from __future__ import annotations
+
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import contact_index_cache as cic
+from athenaeum import erasure, identity_resolution, pii
+from athenaeum import retire_targets as rt
+from athenaeum.config import (
+    IMPLEMENTED_KEY_SOURCE_TYPES,
+    StorageConfigError,
+    resolve_erasure_key_source,
+    resolve_redaction_ledger_location,
+)
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import local
+from athenaeum.storage.authz import AccessDenied
+from tests.storage.facade_support import RecordingAuthorizer, _store_locations, facade  # noqa: F401
+
+LEDGER = erasure.REDACTION_LEDGER_FILENAME
+MACHINE = {"erasure": {"redaction_ledger": "machine"}}
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ATHENAEUM_REDACTION_LEDGER", raising=False)
+
+
+@pytest.fixture
+def owner() -> Any:
+    with acting_as(Caller.system("cli")):
+        yield
+
+
+def _record(key: bytes) -> erasure.RedactionLedgerRecord:
+    return erasure.build_redaction_record(
+        reason_code="erasure-demand",
+        subject_ref=erasure.opaque_person_slug("abcd1234"),
+        data_class="pii",
+        memory_class="entity",
+        content_hash=erasure.erasure_content_hash("a real fact", key=key),
+        action_taken="store-off-corpus",
+    )
+
+
+# ---------------------------------------------------------------------------
+# erasure.redaction_ledger
+# ---------------------------------------------------------------------------
+
+
+def test_redaction_ledger_defaults_to_the_store(tmp_path: Path, owner: Any) -> None:
+    store = facade(tmp_path)
+    cache = tmp_path / "cache"
+    record = _record(erasure.load_or_create_erasure_key(cache))
+    assert resolve_redaction_ledger_location(None) == "store"
+    erasure.append_redaction_ledger([record], cache_dir=cache, store=store)
+    # Through the facade: the ``ledgers`` object, which is ``wiki/_redaction_ledger.jsonl``.
+    assert record.record_id in store.ledgers.read(LEDGER).decode()
+    assert (tmp_path / "knowledge" / "wiki" / LEDGER).is_file()
+    assert not erasure.redaction_ledger_path(cache).exists()
+    rows = erasure.read_redaction_ledger(cache, store=store)
+    assert [r["record_id"] for r in rows] == [record.record_id]
+
+
+def test_redaction_ledger_store_write_is_gated_by_the_facade(tmp_path: Path, owner: Any) -> None:
+    store = facade(tmp_path, authorizer=RecordingAuthorizer(deny_all=True))
+    record = _record(b"k" * 32)
+    with pytest.raises(AccessDenied):
+        erasure.append_redaction_ledger([record], cache_dir=tmp_path / "cache", store=store)
+    assert not (tmp_path / "knowledge" / "wiki" / LEDGER).exists()
+
+
+def test_redaction_ledger_store_location_with_no_store_is_refused_not_redirected(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "cache"
+    record = _record(b"k" * 32)
+    with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
+        erasure.append_redaction_ledger([record], cache_dir=cache)
+    with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
+        erasure.read_redaction_ledger(cache)
+    assert not erasure.redaction_ledger_path(cache).exists()
+
+
+def test_redaction_ledger_machine_location_writes_the_cache(tmp_path: Path, owner: Any) -> None:
+    store = facade(tmp_path)
+    cache = tmp_path / "cache"
+    record = _record(b"k" * 32)
+    erasure.append_redaction_ledger([record], cache_dir=cache, store=store, config=MACHINE)
+    assert record.record_id in erasure.redaction_ledger_path(cache).read_text()
+    assert store.ledgers.stat(LEDGER) is None
+    assert not (tmp_path / "knowledge" / "wiki" / LEDGER).exists()
+    rows = erasure.read_redaction_ledger(cache, config=MACHINE)
+    assert [r["record_id"] for r in rows] == [record.record_id]
+
+
+def test_redaction_ledger_environment_beats_yaml_and_blank_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_cfg = {"erasure": {"redaction_ledger": "store"}}
+    monkeypatch.setenv("ATHENAEUM_REDACTION_LEDGER", "machine")
+    assert resolve_redaction_ledger_location(store_cfg) == "machine"
+    monkeypatch.setenv("ATHENAEUM_REDACTION_LEDGER", "  ")
+    assert resolve_redaction_ledger_location(MACHINE) == "machine"
+    assert resolve_redaction_ledger_location(None) == "store"
+    monkeypatch.setenv("ATHENAEUM_REDACTION_LEDGER", "")
+    assert resolve_redaction_ledger_location({"erasure": {"redaction_ledger": " "}}) == "store"
+
+
+@pytest.mark.parametrize("value", ["Store", "cache", "stor", "both", 3, ["store"], True])
+def test_unknown_redaction_ledger_location_is_refused(value: Any) -> None:
+    with pytest.raises(StorageConfigError, match="erasure.redaction_ledger"):
+        resolve_redaction_ledger_location({"erasure": {"redaction_ledger": value}})
+
+
+def test_unknown_redaction_ledger_location_in_the_environment_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_REDACTION_LEDGER", "elsewhere")
+    with pytest.raises(StorageConfigError, match="ATHENAEUM_REDACTION_LEDGER"):
+        resolve_redaction_ledger_location(None)
+
+
+# ---------------------------------------------------------------------------
+# erasure.key_source
+# ---------------------------------------------------------------------------
+
+
+def test_key_source_defaults_to_local_file_in_the_cache_and_purge_shreds(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    root = tmp_path / "knowledge"
+    spec = resolve_erasure_key_source(None)
+    assert (spec.type, spec.path) == ("local-file", None)
+    source = erasure.key_source_from_config(None, knowledge_root=root, cache_dir=cache)
+    assert isinstance(source, erasure.LocalFileKeySource)
+    key = source.load_or_create()
+    assert source.load_or_create() == key
+    assert (cache / erasure.ERASURE_KEY_FILENAME).read_bytes() == key.hex().encode()
+    assert stat.S_IMODE((cache / erasure.ERASURE_KEY_FILENAME).stat().st_mode) == 0o600
+    before = erasure.erasure_content_hash("jane@example.invalid", key=key)
+
+    assert source.purge() is True
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+    assert source.purge() is False
+    after_key = source.load_or_create()
+    after = erasure.erasure_content_hash("jane@example.invalid", key=after_key)
+    assert after_key != key
+    assert after != before  # a fingerprint made before the purge is unlinkable from one after
+
+
+def test_the_frozen_wrappers_are_the_default_local_file_source(tmp_path: Path) -> None:
+    key = erasure.load_or_create_erasure_key(tmp_path)
+    assert erasure.LocalFileKeySource(cache_dir=tmp_path).load_or_create() == key
+    assert erasure.purge_erasure_key(tmp_path) is True
+    assert not erasure.resolve_erasure_key_path(tmp_path).exists()
+
+
+def test_a_configured_local_file_path_holds_the_key(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    named = tmp_path / "secrets" / "erasure.key"
+    config = {"erasure": {"key_source": {"type": "local-file", "path": str(named)}}}
+    source = erasure.key_source_from_config(
+        config, knowledge_root=tmp_path / "knowledge", cache_dir=cache
+    )
+    key = source.load_or_create()
+    assert named.read_bytes() == key.hex().encode()
+    assert stat.S_IMODE(named.stat().st_mode) == 0o600
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+    assert source.purge() is True and not named.exists()
+
+
+def test_a_corrupt_key_is_refused_loudly_through_the_seam(tmp_path: Path) -> None:
+    named = tmp_path / "erasure.key"
+    named.write_text("not-hex", encoding="utf-8")
+    source = erasure.LocalFileKeySource(named)
+    with pytest.raises(erasure.ErasureKeyError, match="corrupt"):
+        source.load_or_create()
+    assert named.read_text(encoding="utf-8") == "not-hex"
+
+
+def test_the_erasure_key_kind_is_overridable_and_still_private() -> None:
+    kind = local.kind("erasure_key")
+    assert kind.overridable and kind.private and kind.apis == frozenset({"secret"})
+
+
+@pytest.mark.parametrize("source_type", ["keychain", "1password", "bogus"])
+def test_unimplemented_key_source_is_refused_without_fallback(
+    source_type: str, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+    config = {"erasure": {"key_source": {"type": source_type}}}
+    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+        resolve_erasure_key_source(config)
+    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+        erasure.key_source_from_config(
+            config, knowledge_root=tmp_path / "knowledge", cache_dir=cache
+        )
+    assert not cache.exists()  # no local file was made in its place
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "keychain",
+        ["local-file"],
+        {"type": "local-file", "account": "me"},
+        {"type": ""},
+        {"type": 4},
+    ],
+)
+def test_a_malformed_key_source_block_is_refused(block: Any, tmp_path: Path) -> None:
+    with pytest.raises(StorageConfigError):
+        resolve_erasure_key_source({"erasure": {"key_source": block}})
+
+
+def test_a_relative_key_path_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(StorageConfigError, match="absolute"):
+        resolve_erasure_key_source({"erasure": {"key_source": {"path": "keys/erasure.key"}}})
+
+
+def test_every_implemented_key_source_type_has_a_class() -> None:
+    assert set(erasure.KEY_SOURCE_TYPES) == set(IMPLEMENTED_KEY_SOURCE_TYPES) == {"local-file"}
+
+
+# ---------------------------------------------------------------------------
+# A key beside the ledger it protects
+# ---------------------------------------------------------------------------
+
+
+def _source(config: Any, root: Path) -> erasure.ErasureKeySource:
+    return erasure.key_source_from_config(config, knowledge_root=root, cache_dir=root.parent / "c")
+
+
+def test_local_file_key_in_the_ledgers_store_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    inside = root / "keys" / "erasure.key"
+    outside = tmp_path / "keys" / "erasure.key"
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source({"erasure": {"key_source": {"path": str(inside)}}}, root)
+    # The same path is accepted when it lies outside every store.
+    source = _source({"erasure": {"key_source": {"path": str(outside)}}}, root)
+    assert isinstance(source, erasure.LocalFileKeySource) and source.path == outside
+
+
+def test_a_key_inside_the_store_is_refused_through_symlinks_and_dotdot(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    (root / "keys").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(root / "keys")
+    for sneaky in (tmp_path / "link" / "k", tmp_path / "elsewhere" / ".." / "knowledge" / "k"):
+        with pytest.raises(StorageConfigError, match="store location"):
+            _source({"erasure": {"key_source": {"path": str(sneaky)}}}, root)
+
+
+def test_the_cache_default_inside_the_store_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / ".cache"))
+    with pytest.raises(StorageConfigError, match="store location"):
+        erasure.key_source_from_config(None, knowledge_root=root)
+    with pytest.raises(StorageConfigError, match="store location"):
+        erasure.key_source_from_config(None, knowledge_root=root, cache_dir=root / "c")
+
+
+def test_a_key_inside_an_adapter_surface_root_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    surface = tmp_path / "surface"
+    config = {
+        "storage": {"adapters": {"vault": {"backend": "memory", "surface_root": str(surface)}}},
+        "erasure": {"key_source": {"path": str(surface / "k")}},
+    }
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source(config, root)
+
+
+def test_a_key_in_the_store_is_allowed_when_the_ledger_is_on_the_machine(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "knowledge"
+    config = {
+        "erasure": {
+            "redaction_ledger": "machine",
+            "key_source": {"path": str(root / "keys" / "k")},
+        }
+    }
+    source = _source(config, root)
+    assert isinstance(source, erasure.LocalFileKeySource) and source.path == root / "keys" / "k"
+
+
+def test_a_key_in_a_registered_store_is_still_refused_by_the_local_face(tmp_path: Path) -> None:
+    """The existing rule, unchanged: no non-config kind resolves inside a store location."""
+    root = tmp_path / "knowledge"
+    local._reset_store_locations()
+    local.register_store_location(root)
+    try:
+        source = erasure.LocalFileKeySource(root / "keys" / "k")
+        with pytest.raises(erasure.ErasureKeyError, match="refused"):
+            source.load_or_create()
+        assert not (root / "keys").exists()
+    finally:
+        local._reset_store_locations()
+
+
+# ---------------------------------------------------------------------------
+# The second key consumer
+# ---------------------------------------------------------------------------
+
+
+class CountingSource:
+    """A key source that records every call; the key is fixed."""
+
+    def __init__(self) -> None:
+        self.loads = 0
+        self.purges = 0
+
+    def load_or_create(self) -> bytes:
+        self.loads += 1
+        return b"\x07" * 32
+
+    def purge(self) -> bool:
+        self.purges += 1
+        return True
+
+
+def _contact(root: Path, uid: str, address: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{uid}-ada.md"
+    path.write_text(
+        f"---\nuid: {uid}\npii: true\nemails:\n  - {address}\n---\n\nArchival.\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_contact_index_cache_uses_the_configured_key_source(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    contacts = tmp_path / "contacts"
+    record = _contact(contacts, "aaaa1111", "ada@example.org")
+    source = CountingSource()
+
+    _, stats = cic.load_with_stats(contacts, cache, key_source=source)
+    assert source.loads == 1 and not stats.key_unavailable
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()  # the local file was not made
+
+    assert cic.invalidate_with_key_source(contacts, cache, record, source) is True
+    assert source.loads == 2
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+
+    _contact(contacts, "aaaa2222", "bea@example.org")
+    cic.erase_contact_record(
+        contacts, contacts / "aaaa2222-ada.md", cache_dir=cache, key_source=source
+    )
+    assert source.loads == 3
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+
+
+def test_a_key_source_that_fails_makes_the_contact_index_answer_uncached(tmp_path: Path) -> None:
+    class Broken(CountingSource):
+        def load_or_create(self) -> bytes:
+            raise erasure.ErasureKeyError("keychain locked")
+
+    contacts = tmp_path / "contacts"
+    _contact(contacts, "aaaa1111", "ada@example.org")
+    _, stats = cic.load_with_stats(contacts, tmp_path / "cache", key_source=Broken())
+    assert stats.key_unavailable and not stats.wrote
+    assert not (tmp_path / "cache" / erasure.ERASURE_KEY_FILENAME).exists()
+
+
+CONTACTS_CONFIG: dict[str, Any] = {
+    "storage": {
+        "mapping": {"pii": "excluded"},
+        "routes": [
+            {
+                "page_type": "person",
+                "fields": ["emails", "phones", "former_emails", "alt_emails"],
+                "to": ["excluded"],
+            }
+        ],
+    }
+}
+
+
+def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path) -> None:
+    knowledge = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    named = tmp_path / "secrets" / "erasure.key"
+    config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"path": str(named)}}}
+    (knowledge / "wiki").mkdir(parents=True)
+    _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    result = identity_resolution.resolve_handle_query(
+        knowledge, knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+    )
+    assert result is not None
+    assert named.is_file()
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+
+
+def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none(
+    tmp_path: Path,
+) -> None:
+    knowledge = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "keychain"}}}
+    (knowledge / "wiki").mkdir(parents=True)
+    _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    identity_resolution.resolve_handle_query(
+        knowledge, knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+    )
+    assert not (cache / erasure.ERASURE_KEY_FILENAME).exists()
+    assert not list(cache.glob("contact-index*")) if cache.exists() else True
+
+
+def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
+    tmp_path: Path,
+) -> None:
+    report = rt.RetireRunReport()
+    config = {"erasure": {"key_source": {"type": "keychain"}}}
+    rt._apply_contacts(
+        tmp_path / "knowledge", [], "stale", tmp_path / "cache", config, False, report
+    )
+    assert report.committed is False
+    assert any("athenaeum#3498" in e and "nothing retired" in e for e in report.errors)
