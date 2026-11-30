@@ -530,3 +530,22 @@ def test_only_a_write_that_renames_onto_the_name_asks_for_its_stored_spelling(
     backend.move(PAGE, Key("pages", "people/bob.md"))
     backend.delete(Key("pages", "people/bob.md"))
     assert asked and not any(asked), asked
+
+
+def test_a_directory_is_never_made_or_removed_through_a_symlinked_parent(
+    backend: FilesBackend, root: Path, tmp_path: Path
+) -> None:
+    """Directory addressing walks its parents like a key does: a symlinked parent is
+    refused wherever it points, out of the location or back at its root."""
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (root / "raw").mkdir(parents=True)
+    (root / "raw" / "link").symlink_to(outside, target_is_directory=True)
+    (root / "raw" / "home").symlink_to(root, target_is_directory=True)
+    for name in ("link/new", "home/new"):
+        with pytest.raises(BackendKeyError):
+            backend.ensure_dir(Key("raw", name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key("raw", "link/sub"))
+    assert (outside / "sub").is_dir()
+    assert not (outside / "new").exists() and not (root / "new").exists()
