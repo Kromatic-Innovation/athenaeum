@@ -6314,3 +6314,74 @@ class TestTimedLLMCallRecordsAttempts:
 
         assert usage.attempted_calls == 1
         assert usage.api_calls == 1  # this call succeeded too
+
+
+class TestPendingRewriteConflictRetry:
+    """Rewrites of ``_pending_questions.md`` and the retired-names sidecar replace only
+    the version they read and, on a conflict, redo the edit on a fresh read."""
+
+    def test_retired_name_record_keeps_a_record_written_meanwhile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import tiers
+
+        mine = tiers.RetiredNameRecord("u-1", "One", (), "x/one.md", "2026-01-01")
+        theirs = tiers.RetiredNameRecord("u-2", "Two", (), "x/two.md", "2026-01-02")
+        real_write = tiers._write_text
+        raced: list[bool] = []
+
+        def racing_write(path: Path, text: str, *, expect: Any = None) -> None:
+            if not raced:
+                raced.append(True)
+                real_write(path, "", expect=expect)  # placeholder so the sidecar exists
+                tiers._write_retired_names(tmp_path, {"u-2": theirs})
+            real_write(path, text, expect=expect)
+
+        monkeypatch.setattr(tiers, "_write_text", racing_write)
+        tiers._record_retired_name(tmp_path, mine)
+
+        records = tiers._by_uid(tiers._load_retired_names(tmp_path))
+        assert set(records) == {"u-1", "u-2"}
+        assert raced == [True]
+
+    def test_retired_name_record_gives_up_after_repeated_conflicts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import tiers
+        from athenaeum.storage import ConflictError
+
+        def always_conflict(path: Path, text: str, *, expect: Any = None) -> None:
+            raise ConflictError("lost the race")
+
+        monkeypatch.setattr(tiers, "_write_text", always_conflict)
+        record = tiers.RetiredNameRecord("u-1", "One", (), "x/one.md", "2026-01-01")
+        with pytest.raises(ConflictError):
+            tiers._record_retired_name(tmp_path, record)
+
+    def test_archive_append_survives_a_concurrent_archive_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import tiers
+
+        pending = tmp_path / "_pending_questions.md"
+        archive = tmp_path / "_pending_questions_archive.md"
+        archive.write_text("# Answered Questions\n\nolder block\n", encoding="utf-8")
+        real_write = tiers._write_text
+        raced: list[bool] = []
+
+        def racing_write(path: Path, text: str, *, expect: Any = None) -> None:
+            if not raced:
+                raced.append(True)
+                archive.write_text(
+                    "# Answered Questions\n\nolder block\n\n---\n\nconcurrent block\n",
+                    encoding="utf-8",
+                )
+            real_write(path, text, expect=expect)
+
+        monkeypatch.setattr(tiers, "_write_text", racing_write)
+        tiers._append_dropped_to_archive(pending, ["## dropped block"], reason="test")
+
+        written = archive.read_text(encoding="utf-8")
+        assert "dropped block" in written
+        assert "concurrent block" in written
+        assert "older block" in written

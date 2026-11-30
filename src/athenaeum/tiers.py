@@ -45,7 +45,6 @@ one-directional (acyclic) top layer.
 from __future__ import annotations
 
 import hashlib
-import importlib.resources
 import json
 import logging
 import re
@@ -54,7 +53,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol, Sequence, TypeVar
 
 import yaml
 
@@ -82,7 +81,6 @@ if TYPE_CHECKING:
     from athenaeum.pii import ExcludedRecordIndex
 
 from athenaeum._retry import with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     DEFAULT_CLASSIFY_MODEL,
     resolve_heartbeat_interval,
@@ -168,6 +166,7 @@ from athenaeum.relevance_policy import (
 )
 from athenaeum.schema_text import _SCHEMA_FRAGMENT_MAX_CHARS, _load_schema_text  # noqa: F401
 from athenaeum.search import embed_texts
+from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
     TYPE_GUIDANCE_PROMPT,
@@ -180,6 +179,97 @@ from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing impo
 )
 
 log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+#: Errors a read or write through the storage seam raises where the direct file
+#: call raised ``OSError`` (a refused location, a name the view will not address,
+#: a compare-and-swap that lost a race).
+_STORE_IO_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, ConflictError)
+
+#: Attempts a compare-and-swap rewrite makes (each re-reads the file) before the
+#: conflict is raised to the caller.
+_CAS_ATTEMPTS = 5
+
+
+def _universal_newlines(text: str) -> str:
+    """Text mode's newline translation (``\\r\\n`` and ``\\r`` become ``\\n``)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_text_versioned(path: Path) -> tuple[str | None, str | None]:
+    """``(text, version)`` of the file at *path*; ``(None, None)`` when there is none.
+
+    The version is taken before the bytes are read, so a write that passes it as
+    ``expect=`` never replaces a file that changed in between. The text is what
+    ``Path.read_text(encoding="utf-8")`` returned.
+    """
+    files = dir_view(path.parent).files
+    meta = files.meta(path.name)
+    if meta is None:
+        return None, None
+    data = files.read(path.name)
+    if data is None:
+        return None, None
+    return _universal_newlines(data.decode("utf-8")), meta.version
+
+
+def _read_text(path: Path) -> str | None:
+    """The text of the file at *path*, or ``None`` when there is none."""
+    return _read_text_versioned(path)[0]
+
+
+def _retrying(attempt: Callable[[], _T]) -> _T:
+    """Run *attempt* (which reads, edits and writes) again while it loses a race."""
+    for n in range(_CAS_ATTEMPTS):
+        try:
+            return attempt()
+        except ConflictError:
+            if n == _CAS_ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _rewrite_text(path: Path, rewrite: Callable[[str | None], str | None]) -> bool:
+    """Replace the text of *path* with ``rewrite(text)``; ``None`` leaves it alone.
+
+    The write replaces only the version that was read; a file another writer
+    changed meanwhile is read again and *rewrite* is applied to that.
+    Returns whether the file was written.
+    """
+
+    def attempt() -> bool:
+        text, version = _read_text_versioned(path)
+        new = rewrite(text)
+        if new is None:
+            return False
+        _write_text(path, new, expect=version)
+        return True
+
+    return _retrying(attempt)
+
+
+def _file_version(path: Path) -> str | None:
+    """The version of the file at *path*, or ``None`` when there is none."""
+    meta = dir_view(path.parent).files.meta(path.name)
+    return None if meta is None else meta.version
+
+
+def _file_present(path: Path) -> bool:
+    """Whether a regular file exists at *path*."""
+    return _file_version(path) is not None
+
+
+def _write_text(path: Path, text: str, *, expect: Any = ANY) -> None:
+    """Write *text* to *path* as given: replacing only *expect*'s version, when one is named."""
+    dir_view(path.parent).files.put(path.name, text.encode("utf-8"), expect=expect)
+
+
+def _read_page_text(path: Path) -> str | None:
+    """The text of the wiki page at *path*, or ``None`` when there is none."""
+    data = dir_view(path.parent).pages.read(path.name)
+    return None if data is None else _universal_newlines(data.decode("utf-8"))
+
 
 # Model defaults — override via env var or the yaml `models:` section
 # (env > yaml > default; issue athenaeum#232). ``DEFAULT_CLASSIFY_MODEL`` moved DOWN to
@@ -302,24 +392,24 @@ def schema_fragment_state(wiki_root: Path) -> dict[str, tuple[str, bool]]:
 
     This is the input to the attribution child (athenaeum#567): it is deliberately
     importable and callable without a wiki write or an API client — the bundled
-    defaults are read via ``importlib.resources.files('athenaeum.schema')``, the
+    defaults are read as ``athenaeum.schema`` package resources, the
     same source ``init`` copies out from.
     """
-    schema_pkg = importlib.resources.files("athenaeum.schema")
+    schema = dir_view(wiki_root).schema
     state: dict[str, tuple[str, bool]] = {}
     for fname in _ATTRIBUTED_SCHEMA_FRAGMENTS:
-        live_path = wiki_root / "_schema" / fname
         try:
-            live_bytes = live_path.read_bytes()
-        except OSError:
-            live_bytes = b""
+            live_data = schema.read(fname)
+        except _STORE_IO_ERRORS:
+            live_data = None
+        live_bytes = live_data if live_data is not None else b""
         try:
-            default_bytes = (schema_pkg / fname).read_bytes()
+            default_bytes = local.resource("athenaeum.schema", fname)
         except (OSError, FileNotFoundError):
             default_bytes = b""
         live_sha = hashlib.sha256(live_bytes).hexdigest()
         default_sha = hashlib.sha256(default_bytes).hexdigest()
-        state[fname] = (live_sha, live_path.exists() and live_sha == default_sha)
+        state[fname] = (live_sha, live_data is not None and live_sha == default_sha)
     return state
 
 
@@ -1292,7 +1382,11 @@ def _find_short_name_matches(
     entity_type_key = entity_type.strip().lower() if entity_type else ""
     read_keys = EntityIndex._INDEX_KEYS | {"status", "folded_into"}
     matches: list[_ShortNameMatch] = []
-    for fpath in sorted(Path(wiki_root).glob("*.md")):
+    wiki_dir = Path(wiki_root)
+    top_level_pages = sorted(
+        m.key.name for m in dir_view(wiki_dir).pages.list(hidden=True) if "/" not in m.key.name
+    )
+    for fpath in (wiki_dir / name for name in top_level_pages):
         if fpath.name.startswith("_"):
             continue
         parsed = EntityIndex.read_page_record(fpath, keys=read_keys)
@@ -1502,12 +1596,20 @@ def _load_retired_names(wiki_root: Path) -> dict[str, RetiredNameRecord]:
     it must only fail to protect a retired name (degrading to athenaeum#1406's
     pre-fix behavior for that one name, not a hard failure).
     """
-    path = _retired_names_path(wiki_root)
-    if not path.is_file():
+    try:
+        text = _read_text(_retired_names_path(wiki_root))
+    except (*_STORE_IO_ERRORS, UnicodeDecodeError):
+        return {}
+    return _parse_retired_names(text)
+
+
+def _parse_retired_names(text: str | None) -> dict[str, RetiredNameRecord]:
+    """The name/alias-keyed records of the sidecar's *text* (``None``: no sidecar)."""
+    if text is None:
         return {}
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        raw = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -1549,25 +1651,49 @@ def _load_retired_names(wiki_root: Path) -> dict[str, RetiredNameRecord]:
     return by_key
 
 
-def _retired_records_by_uid(wiki_root: Path) -> dict[str, RetiredNameRecord]:
-    """Collapse the name/alias-keyed sidecar map to one record per uid."""
+def _by_uid(by_key: dict[str, RetiredNameRecord]) -> dict[str, RetiredNameRecord]:
+    """Collapse a name/alias-keyed sidecar map to one record per uid."""
     by_uid: dict[str, RetiredNameRecord] = {}
-    for record in _load_retired_names(wiki_root).values():
+    for record in by_key.values():
         by_uid[record.uid] = record
     return by_uid
 
 
-def _write_retired_names(wiki_root: Path, records_by_uid: dict[str, RetiredNameRecord]) -> None:
+def _record_retired_name(wiki_root: Path, record: RetiredNameRecord) -> None:
+    """Add *record* to the sidecar: re-read, replace only what was read, retry on conflict.
+
+    Raises on failure (never swallowed here); the caller decides how to react.
+    A sidecar another writer changed between the read and the write is read again
+    and *record* is added to that.
+    """
+    path = _retired_names_path(wiki_root)
+    for attempt in range(_CAS_ATTEMPTS):
+        try:
+            text, version = _read_text_versioned(path)
+        except UnicodeDecodeError:
+            # An undecodable sidecar protects nothing and is replaced, as before.
+            meta = dir_view(path.parent).files.meta(path.name)
+            text, version = None, None if meta is None else meta.version
+        records = _by_uid(_parse_retired_names(text))
+        records[record.uid] = record
+        try:
+            _write_retired_names(wiki_root, records, expect=version)
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            continue
+        return
+
+
+def _write_retired_names(
+    wiki_root: Path, records_by_uid: dict[str, RetiredNameRecord], *, expect: Any = ANY
+) -> None:
     """Persist *records_by_uid* to the sidecar via one atomic write.
 
-    Uses :func:`~athenaeum.atomic_io.atomic_write_text` -- the same
-    same-dir-temp-file-then-``os.replace`` primitive every other durable
-    rewrite in this module already uses -- so this write is
-    torn-write-safe on its own. Raises
-    ``OSError`` on failure (never swallowed here); callers decide how to
-    react, since this function is used on BOTH the write and the
-    rollback-on-move-failure path, which need opposite fail-open/fail-closed
-    handling (see :func:`_perform_oversize_log_demote`).
+    The store's atomic ``put``: torn-write-safe on its own, and, given the
+    version of the sidecar that was read as *expect*, refused with
+    :class:`~athenaeum.storage.ConflictError` when the sidecar changed since.
+    Raises on failure (never swallowed here); callers decide how to react.
     """
     payload = {
         "retired": [
@@ -1581,7 +1707,9 @@ def _write_retired_names(wiki_root: Path, records_by_uid: dict[str, RetiredNameR
             for r in sorted(records_by_uid.values(), key=lambda r: r.uid)
         ]
     }
-    atomic_write_text(_retired_names_path(wiki_root), yaml.safe_dump(payload, sort_keys=False))
+    _write_text(
+        _retired_names_path(wiki_root), yaml.safe_dump(payload, sort_keys=False), expect=expect
+    )
 
 
 @dataclass(frozen=True)
@@ -1603,10 +1731,7 @@ def _load_name_resolution_confirm_prompt() -> str:
     :func:`athenaeum.erasure._load_packaged_pack` already established for
     packaged retention-pack YAML.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "name_resolution_confirm.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "name_resolution_confirm.md").decode("utf-8")
 
 
 def _load_create_name_variant_decision_prompt() -> str:
@@ -1618,10 +1743,7 @@ def _load_create_name_variant_decision_prompt() -> str:
     ``src/athenaeum/prompts/create_name_variant_decision.md`` and is loaded
     via ``importlib.resources``.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "create_name_variant_decision.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "create_name_variant_decision.md").decode("utf-8")
 
 
 def _parse_name_resolution_confirm_response(text: str) -> _NameResolutionConfirmParse:
@@ -1677,8 +1799,8 @@ def _tier2_confirm_same_subject(
         body = page.body
         if not body and page.path is not None:
             try:
-                body = page.path.read_text(encoding="utf-8")
-            except OSError:
+                body = _read_page_text(page.path) or ""
+            except _STORE_IO_ERRORS:
                 body = ""
         blocks.append(
             f"\n- uid: {page.uid}\n  name: {page.name!r}\n  "
@@ -2636,10 +2758,7 @@ def _load_person_hint_classify_prompt() -> str:
     cannot be (see that module's ``_resolve``, which requires a plain
     module-level ``str`` attribute).
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "person_hint_classify.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "person_hint_classify.md").decode("utf-8")
 
 
 #: The tier-0 person-hint instruction block (issue athenaeum#1866) — see
@@ -2657,10 +2776,7 @@ def _load_person_hint_owner_classify_prompt() -> str:
     because the base block says every candidate came from a literal name
     match, which is not true of the owner.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "person_hint_owner_classify.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "person_hint_owner_classify.md").decode("utf-8")
 
 
 #: The owner-candidate instruction block, rendered ahead of the base block when
@@ -2675,10 +2791,7 @@ def _load_relevance_category_prompt() -> str:
     Same module-import-time load as :func:`_load_person_hint_classify_prompt`;
     the text lives in ``src/athenaeum/prompts/relevance_category.md``.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "relevance_category.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "relevance_category.md").decode("utf-8")
 
 
 #: The relevance-category instruction block, rendered into the classify user
@@ -2695,10 +2808,7 @@ def _load_relevance_category_hint_prompt() -> str:
     Same module-import-time load as :func:`_load_relevance_category_prompt`;
     the text lives in ``src/athenaeum/prompts/relevance_category_hint.md``.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "relevance_category_hint.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "relevance_category_hint.md").decode("utf-8")
 
 
 #: Extends the relevance-category block to the ``candidate_uid`` person-hint
@@ -2714,10 +2824,7 @@ def _load_relevance_always_prompt() -> str:
     Same module-import-time load as :func:`_load_relevance_category_prompt`;
     the text lives in ``src/athenaeum/prompts/relevance_always.md``.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "relevance_always.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "relevance_always.md").decode("utf-8")
 
 
 #: The ``always``-rule hint block, rendered into the classify user message
@@ -4691,10 +4798,7 @@ def _load_person_hint_owner_verify_prompt() -> str:
     note frames the claim as a possible name collision, which is the wrong
     question for an owner claim proposed from a first-person note.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "person_hint_owner_verify.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "person_hint_owner_verify.md").decode("utf-8")
 
 
 def _load_person_hint_verify_prompt() -> str:
@@ -4709,10 +4813,7 @@ def _load_person_hint_verify_prompt() -> str:
     module-level ``str`` constant, not a lazy per-call load, so it can be
     registered in ``athenaeum.prompt_registry``).
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "person_hint_verify.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "person_hint_verify.md").decode("utf-8")
 
 
 #: Prepended to a hint-derived merge's ``scoping_note`` slot (issue
@@ -7137,8 +7238,8 @@ def _perform_oversize_log_demote(
     # read-only, so this never risks corrupting what preserve_raw_file is
     # about to move.
     try:
-        existing_meta, _ = parse_frontmatter(existing_path.read_text(encoding="utf-8"))
-    except OSError:
+        existing_meta, _ = parse_frontmatter(_read_page_text(existing_path) or "")
+    except _STORE_IO_ERRORS:
         existing_meta = {}
     uid = str(existing_meta.get("uid") or "")
     name = str(existing_meta.get("name") or "")
@@ -7192,17 +7293,18 @@ def _perform_oversize_log_demote(
         )
         return dest
 
-    records = _retired_records_by_uid(wiki_root)
-    records[uid] = RetiredNameRecord(
-        uid=uid,
-        name=name,
-        aliases=aliases,
-        demoted_to=str(dest),
-        demoted_on=date.today().isoformat(),
-    )
     try:
-        _write_retired_names(wiki_root, records)
-    except OSError:
+        _record_retired_name(
+            wiki_root,
+            RetiredNameRecord(
+                uid=uid,
+                name=name,
+                aliases=aliases,
+                demoted_to=str(dest),
+                demoted_on=date.today().isoformat(),
+            ),
+        )
+    except (*_STORE_IO_ERRORS, UnicodeDecodeError):
         log.error(
             "oversize-page-gate: demoted %s to %s but FAILED to write its "
             "retired-name record (issue athenaeum#1406) -- the name is NOT "
@@ -7542,13 +7644,11 @@ def tier3_derive_actions(
             elif action.kind == "update" and action.existing_uid:
                 existing_path = index.get_by_uid(action.existing_uid)
 
-                if not existing_path or not existing_path.exists():
-                    log.warning(
-                        "Could not find existing page for uid %s", action.existing_uid
-                    )
+                text = _read_page_text(existing_path) if existing_path else None
+                if text is None:
+                    log.warning("Could not find existing page for uid %s", action.existing_uid)
                     continue
 
-                text = existing_path.read_text(encoding="utf-8")
                 meta, existing_body = parse_frontmatter(text)
 
                 # Issue athenaeum#1182: page-size invariant, enforced BEFORE the
@@ -8094,7 +8194,7 @@ def tier4_escalate(
     # as new blocks are minted (see the Path C mint call) so two items in
     # THIS batch can't collide with each other either.
     seen_ids: set[str] = set()
-    if pending_path.exists():
+    if _file_present(pending_path):
         for pq in parse_pending_questions(pending_path):
             seen_ids.add(pq.id)
             if pq.answered:
@@ -8526,10 +8626,11 @@ def tier4_escalate(
             sections[slot] = updated
 
     # Apply file-merges to the existing pending text (if any).
-    if pending_path.exists():
-        existing_text = pending_path.read_text(encoding="utf-8")
-    else:
-        existing_text = ""
+    read_text, read_version = _read_text_versioned(pending_path)
+    existing_text = read_text if read_text is not None else ""
+    # (open block as parsed, block rewritten for this batch), applied to the file's
+    # text at write time so a write that lost a race can be redone on a fresh read.
+    block_rewrites: list[tuple[str, str, list[str]]] = []
 
     if file_merges:
         # Build a reverse map: raw_block -> key, so we can look up the
@@ -8582,11 +8683,15 @@ def tier4_escalate(
                             )
                         _record_auto(best, key_for_block)
                     updated_block = rewritten
-            # Replace verbatim — raw_block came from parse, so it lives
-            # inside existing_text byte-for-byte. Guard with `count=1` to
-            # avoid clobbering text that happens to repeat.
-            if original_block in existing_text:
-                existing_text = existing_text.replace(original_block, updated_block, 1)
+            block_rewrites.append((original_block, updated_block, list(new_entities)))
+
+    def _assembled(text: str) -> str:
+        # Replace verbatim — raw_block came from parse, so it lives
+        # inside the text byte-for-byte. Guard with `count=1` to
+        # avoid clobbering text that happens to repeat.
+        for original_block, updated_block, new_entities in block_rewrites:
+            if original_block in text:
+                text = text.replace(original_block, updated_block, 1)
             else:
                 # Should not happen — log and skip the merge for this pair.
                 log.warning(
@@ -8594,21 +8699,28 @@ def tier4_escalate(
                     "rewrite; dropping merge for entities=%s",
                     new_entities,
                 )
-
-    # Assemble the final file content.
-    if sections:
-        new_section_text = "\n---\n\n".join(sections)
-        if existing_text.strip():
-            new_content = existing_text.rstrip() + "\n\n---\n\n" + new_section_text
-        else:
-            new_content = "# Pending Questions\n\n" + new_section_text
-        atomic_write_text(pending_path, new_content + "\n")
-    elif file_merges:
+        # Assemble the final file content.
+        if sections:
+            new_section_text = "\n---\n\n".join(sections)
+            if text.strip():
+                return text.rstrip() + "\n\n---\n\n" + new_section_text + "\n"
+            return "# Pending Questions\n\n" + new_section_text + "\n"
         # Only file-merges happened — rewrite existing text in place.
-        atomic_write_text(
-            pending_path,
-            existing_text if existing_text.endswith("\n") else existing_text + "\n",
-        )
+        return text if text.endswith("\n") else text + "\n"
+
+    if sections or file_merges:
+        # Replace only the version that was read; on a conflict, read the file
+        # again and redo the edit on that.
+        for attempt in range(_CAS_ATTEMPTS):
+            try:
+                _write_text(pending_path, _assembled(existing_text), expect=read_version)
+            except ConflictError:
+                if attempt == _CAS_ATTEMPTS - 1:
+                    raise
+                read_text, read_version = _read_text_versioned(pending_path)
+                existing_text = read_text if read_text is not None else ""
+                continue
+            break
 
     log.info(
         "Escalated %d item(s) to %s (new_blocks=%d, file_merges=%d)",
@@ -8692,59 +8804,63 @@ def collapse_oversize_escalation_duplicates(pending_path: Path) -> int:
     Returns the number of blocks archived (``0`` when there was nothing to
     collapse, including when *pending_path* does not exist).
     """
-    if not pending_path.exists():
-        return 0
-
     from athenaeum.answers import _parse_block, _render_archive_block, _split_blocks
     from athenaeum.clock import now_iso
 
-    text = pending_path.read_text(encoding="utf-8")
-    raw_blocks = _split_blocks(text)
-    if not raw_blocks:
-        return 0
-
-    # Parse once; keep raw block text alongside (None for unparseable ones,
-    # preserved verbatim below exactly like ingest_answers's own fallback).
-    parsed: list[tuple[str, PendingQuestion | None]] = [
-        (b, _parse_block(b)) for b in raw_blocks
-    ]
-
-    by_entity: dict[str, list[PendingQuestion]] = {}
-    for _raw, pq in parsed:
-        if pq is None or pq.answered:
-            continue
-        if pq.conflict_type not in OVERSIZE_ESCALATION_CONFLICT_TYPES:
-            continue
-        by_entity.setdefault(pq.entity, []).append(pq)
-
-    to_archive_ids: set[str] = set()
-    for group in by_entity.values():
-        if len(group) <= 1:
-            continue
-        # Newest = latest created_at date; ties broken by position in the
-        # group (later occurrence in the file = appended more recently).
-        newest_idx = max(range(len(group)), key=lambda i: (group[i].created_at, i))
-        for i, pq in enumerate(group):
-            if i != newest_idx:
-                to_archive_ids.add(pq.id)
-
-    if not to_archive_ids:
-        return 0
-
-    kept_raw_blocks: list[str] = []
     archived_pqs: list[PendingQuestion] = []
-    for raw, pq in parsed:
-        if pq is not None and pq.id in to_archive_ids:
-            archived_pqs.append(pq)
-            continue
-        kept_raw_blocks.append(raw)
+    by_entity: dict[str, list[PendingQuestion]] = {}
 
-    primary_body = (
-        "# Pending Questions\n\n" + "\n\n---\n\n".join(kept_raw_blocks) + "\n"
-        if kept_raw_blocks
-        else "# Pending Questions\n"
-    )
-    atomic_write_text(pending_path, primary_body)
+    def collapse(text: str | None) -> str | None:
+        archived_pqs.clear()
+        by_entity.clear()
+        if text is None:
+            return None
+        raw_blocks = _split_blocks(text)
+        if not raw_blocks:
+            return None
+
+        # Parse once; keep raw block text alongside (None for unparseable ones,
+        # preserved verbatim below exactly like ingest_answers's own fallback).
+        parsed: list[tuple[str, PendingQuestion | None]] = [
+            (b, _parse_block(b)) for b in raw_blocks
+        ]
+
+        for _raw, pq in parsed:
+            if pq is None or pq.answered:
+                continue
+            if pq.conflict_type not in OVERSIZE_ESCALATION_CONFLICT_TYPES:
+                continue
+            by_entity.setdefault(pq.entity, []).append(pq)
+
+        to_archive_ids: set[str] = set()
+        for group in by_entity.values():
+            if len(group) <= 1:
+                continue
+            # Newest = latest created_at date; ties broken by position in the
+            # group (later occurrence in the file = appended more recently).
+            newest_idx = max(range(len(group)), key=lambda i: (group[i].created_at, i))
+            for i, pq in enumerate(group):
+                if i != newest_idx:
+                    to_archive_ids.add(pq.id)
+
+        if not to_archive_ids:
+            return None
+
+        kept_raw_blocks: list[str] = []
+        for raw, pq in parsed:
+            if pq is not None and pq.id in to_archive_ids:
+                archived_pqs.append(pq)
+                continue
+            kept_raw_blocks.append(raw)
+
+        return (
+            "# Pending Questions\n\n" + "\n\n---\n\n".join(kept_raw_blocks) + "\n"
+            if kept_raw_blocks
+            else "# Pending Questions\n"
+        )
+
+    if not _rewrite_text(pending_path, collapse):
+        return 0
 
     archived_at = now_iso()
     rendered: list[str] = []
@@ -8759,26 +8875,20 @@ def collapse_oversize_escalation_duplicates(pending_path: Path) -> int:
         rendered.append(block)
 
     archive_path = pending_path.parent / "_pending_questions_archive.md"
-    existing_archive = (
-        archive_path.read_text(encoding="utf-8") if archive_path.exists() else ""
-    )
     new_section = "\n\n---\n\n".join(rendered)
-    if existing_archive.strip():
-        if existing_archive.startswith("# Answered Questions"):
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
+
+    def prepend_archive(existing_text: str | None) -> str:
+        existing_archive = existing_text if existing_text is not None else ""
+        if existing_archive.strip():
+            if existing_archive.startswith("# Answered Questions"):
+                _, _, rest = existing_archive.partition("\n")
+                return "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
+            return (
+                "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + existing_archive.lstrip()
             )
-        else:
-            combined = (
-                "# Answered Questions\n\n"
-                + new_section
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Answered Questions\n\n" + new_section + "\n"
-    atomic_write_text(archive_path, combined)
+        return "# Answered Questions\n\n" + new_section + "\n"
+
+    _rewrite_text(archive_path, prepend_archive)
 
     log.info(
         "oversize-page-gate dedup migration (issue athenaeum#1430): archived %d "
@@ -8916,17 +9026,24 @@ def archive_pending_blocks(
         return 0
     from athenaeum.answers import _split_blocks
 
-    text = pending_path.read_text(encoding="utf-8")
     archived: list[str] = []
-    parts = ["# Pending Questions"]
-    for block in _split_blocks(text):
-        if block in raw_blocks:
-            archived.append(block)
-            continue
-        parts.append(block)
-    if not archived:
+
+    def drop_blocks(text: str | None) -> str | None:
+        archived.clear()
+        if text is None:
+            raise FileNotFoundError(pending_path)
+        parts = ["# Pending Questions"]
+        for block in _split_blocks(text):
+            if block in raw_blocks:
+                archived.append(block)
+                continue
+            parts.append(block)
+        if not archived:
+            return None
+        return "\n\n---\n\n".join(parts) + "\n"
+
+    if not _rewrite_text(pending_path, drop_blocks):
         return 0
-    atomic_write_text(pending_path, "\n\n---\n\n".join(parts) + "\n")
     _append_dropped_to_archive(pending_path, archived, reason=reason)
     return len(archived)
 
@@ -8943,7 +9060,7 @@ def close_moot_notices(pending_path: Path) -> int:
     observation text, is left open -- the source/observation is the thing a
     re-ingest can still use. Deterministic, no LLM call.
     """
-    if not pending_path.exists():
+    if not _file_present(pending_path):
         return 0
     from athenaeum.answers import parse_pending_questions
 
@@ -8956,7 +9073,7 @@ def close_moot_notices(pending_path: Path) -> int:
         if pq.recovered_observation:
             continue
         ref = pq.source.strip()
-        if ref and (raw_root / ref).exists():
+        if ref and local.probe(raw_root / ref).exists:
             continue
         moot.add(pq.raw_block)
     if not moot:
@@ -9046,7 +9163,8 @@ def _reresolve_open_questions_impl(
     Returns the number of blocks re-resolved (annotated/auto-applied) PLUS the
     number dropped as not-a-conflict.
     """
-    if not pending_path.exists():
+    start_version = _file_version(pending_path)
+    if start_version is None:
         return 0
 
     # Offline: no resolver AND no Jev decision backend (issue athenaeum#1997
@@ -9057,7 +9175,7 @@ def _reresolve_open_questions_impl(
     if client is None and decision_backend is None:
         return 0
 
-    from athenaeum.answers import parse_pending_questions
+    from athenaeum.answers import _parse_block, _split_blocks, parse_pending_questions
     from athenaeum.models import ContradictionResult
     from athenaeum.resolutions import (
         CORRECT_A_ACTION,
@@ -9116,7 +9234,7 @@ def _reresolve_open_questions_impl(
         am_by_ref.setdefault(f"{am.origin_scope}/{am.path.name}", am)
         am_by_ref.setdefault(am.path.name, am)
         try:
-            am_by_ref.setdefault(str(am.path.resolve()), am)
+            am_by_ref.setdefault(str(local.probe(am.path).resolved), am)
         except OSError:
             pass
         am_by_ref.setdefault(str(am.path), am)
@@ -9312,18 +9430,35 @@ def _reresolve_open_questions_impl(
 
     # Rewrite the primary file: keep the header, drop dropped blocks, replace
     # annotated blocks, preserve everything else verbatim.
-    archived_blocks: list[str] = []
-    primary_parts = ["# Pending Questions"]
-    for pq in questions:
-        if pq.raw_block in drops:
-            archived_blocks.append(pq.raw_block)
-            continue
-        replacement = rewrites.get(pq.raw_block)
-        primary_parts.append(
-            (replacement.rstrip("\n")) if replacement is not None else pq.raw_block
-        )
-    primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(pending_path, primary_body)
+    snapshot = list(questions)
+    version = start_version
+    for attempt in range(_CAS_ATTEMPTS):
+        archived_blocks: list[str] = []
+        primary_parts = ["# Pending Questions"]
+        for pq in snapshot:
+            if pq.raw_block in drops:
+                archived_blocks.append(pq.raw_block)
+                continue
+            replacement = rewrites.get(pq.raw_block)
+            primary_parts.append(
+                (replacement.rstrip("\n")) if replacement is not None else pq.raw_block
+            )
+        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        try:
+            # Replaces only the file that was parsed above.
+            _write_text(pending_path, primary_body, expect=version)
+            break
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            # Another writer changed the file while the resolver ran: apply the
+            # same drops and rewrites (keyed by block text) to a fresh parse.
+            fresh, version = _read_text_versioned(pending_path)
+            snapshot = [
+                pq
+                for idx, block in enumerate(_split_blocks(fresh or ""), start=1)
+                if (pq := _parse_block(block, block_index=idx)) is not None
+            ]
 
     # Archive dropped (not_a_conflict) blocks — preserve the audit trail rather
     # than silently delete (mirrors ingest_answers' archive append, newest-first).
@@ -9351,35 +9486,33 @@ def _append_dropped_to_archive(
     De-duplicates against blocks already present in the archive.
     """
     archive_path = pending_path.parent / "_pending_questions_archive.md"
-    existing = ""
-    if archive_path.exists():
-        existing = archive_path.read_text(encoding="utf-8")
-
     today = date.today().isoformat()
-    rendered: list[str] = []
-    for raw_block in blocks:
-        if raw_block.strip() and raw_block in existing:
-            continue
-        rendered.append(
-            f"{raw_block.rstrip()}\n\n"
-            f"**Auto-dropped**: {today} "
-            f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
-        )
-    if not rendered:
-        return
 
-    new_section = "\n\n---\n\n".join(rendered)
-    if existing.strip():
-        if existing.startswith("# Answered Questions"):
-            _, _, rest = existing.partition("\n")
-            combined = (
-                "# Answered Questions\n"
-                + new_section
-                + "\n\n---\n\n"
-                + rest.lstrip("\n")
+    def append_blocks(existing_text: str | None) -> str | None:
+        existing = existing_text if existing_text is not None else ""
+        rendered: list[str] = []
+        for raw_block in blocks:
+            if raw_block.strip() and raw_block in existing:
+                continue
+            rendered.append(
+                f"{raw_block.rstrip()}\n\n"
+                f"**Auto-dropped**: {today} "
+                f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
             )
+        if not rendered:
+            return None
+
+        new_section = "\n\n---\n\n".join(rendered)
+        if existing.strip():
+            if existing.startswith("# Answered Questions"):
+                _, _, rest = existing.partition("\n")
+                combined = (
+                    "# Answered Questions\n" + new_section + "\n\n---\n\n" + rest.lstrip("\n")
+                )
+            else:
+                combined = new_section + "\n\n---\n\n" + existing.lstrip("\n")
         else:
-            combined = new_section + "\n\n---\n\n" + existing.lstrip("\n")
-    else:
-        combined = "# Answered Questions\n\n" + new_section + "\n"
-    atomic_write_text(archive_path, combined.rstrip("\n") + "\n")
+            combined = "# Answered Questions\n\n" + new_section + "\n"
+        return combined.rstrip("\n") + "\n"
+
+    _rewrite_text(archive_path, append_blocks)
