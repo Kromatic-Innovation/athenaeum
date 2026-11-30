@@ -701,7 +701,9 @@ _WAVE_API_NAMES = (
 ).split()
 
 
-def test_storage_api_names_are_not_lint_hits() -> None:
+def test_repository_api_names_are_not_lint_hits() -> None:
+    """The names athenaeum#3519 exports, and the methods of a repository handle. (The
+    test named ``test_storage_api_names_are_not_lint_hits`` below covers ``storage.local``.)"""
     imports = "".join(f"from athenaeum.storage import {name}\n" for name in _WAVE_API_NAMES)
     assert scan_source(imports) == []
     # A handle's methods are called on a variable, where the lint matches by method name
