@@ -23,7 +23,7 @@ same guarantees as a page.
   settle. Retired with the same two-commit mechanics
   (:func:`athenaeum.decay_sweep.archive_via_two_commit_git_rm`), so recovery
   is git-only, then the persisted contact-record index (athenaeum#2182) drops
-  each record (:func:`athenaeum.contact_index_cache.invalidate_cached_record`).
+  each record (:func:`athenaeum.contact_index_cache.invalidate_with_key_source`).
 - *Off-corpus records*: a ``*.md`` file under the off-corpus root
   (:mod:`athenaeum.off_corpus`) whose frontmatter carries the uid. That store
   lives outside git on purpose, so that a delete is a true erasure. It is
@@ -73,10 +73,11 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import pii
-from athenaeum.contact_index_cache import invalidate_cached_record
+from athenaeum.contact_index_cache import invalidate_with_key_source
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
 from athenaeum.decay_sweep import _git, archive_via_two_commit_git_rm
+from athenaeum.erasure import key_source_from_config
 from athenaeum.models import parse_frontmatter
 from athenaeum.off_corpus import (
     OffCorpusConfigError,
@@ -793,6 +794,17 @@ def _apply_contacts(
     force: bool,
     report: RetireRunReport,
 ) -> None:
+    try:
+        # athenaeum#3477: the configured erasure key source, resolved before anything is
+        # retired so a refused configuration retires nothing.
+        key_source = key_source_from_config(
+            config, knowledge_root=knowledge_root, cache_dir=cache_dir
+        )
+    except StorageConfigError as exc:
+        report.errors.append(
+            f"contact records: erasure key source refused, nothing retired: {exc}"
+        )
+        return
     kr = knowledge_root.resolve()
     contacts_root = resolve_contacts_root(knowledge_root, config)
     paths = [p for t in targets for p in t.paths]
@@ -823,7 +835,7 @@ def _apply_contacts(
     if contacts_root is not None:
         for path in paths:
             try:
-                invalidate_cached_record(contacts_root, cache_dir, path)
+                invalidate_with_key_source(contacts_root, cache_dir, path, key_source)
             except OSError as exc:
                 report.errors.append(
                     f"contact-record index update failed ({type(exc).__name__}); "

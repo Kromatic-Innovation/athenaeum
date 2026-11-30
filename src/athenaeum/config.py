@@ -9070,6 +9070,119 @@ def resolve_retention_pack_overrides(config: dict[str, Any] | None) -> dict[str,
 
 
 # ---------------------------------------------------------------------------
+# Redaction-ledger location and erasure key source (issue athenaeum#3477)
+# ---------------------------------------------------------------------------
+
+#: Where the redaction ledger lives (``erasure.redaction_ledger``): ``store`` (the
+#: default) writes it through the store's ``ledgers`` namespace, so it travels with
+#: backups, restores and other machines; ``machine`` keeps today's cache file.
+REDACTION_LEDGER_LOCATIONS: tuple[str, ...] = ("store", "machine")
+
+#: The ``erasure.key_source.type`` values that have an implementation. A type outside
+#: this tuple is refused, never replaced by the local file. ``keychain`` and
+#: ``1password`` are athenaeum#3498. :mod:`athenaeum.erasure` registers one source class
+#: per entry (a test pins the two together).
+IMPLEMENTED_KEY_SOURCE_TYPES: tuple[str, ...] = ("local-file",)
+
+#: The default and only implemented key source type.
+DEFAULT_KEY_SOURCE_TYPE = "local-file"
+
+
+def resolve_redaction_ledger_location(config: dict[str, Any] | None) -> str:
+    """Resolve where the redaction ledger lives (issue athenaeum#3477): ``store`` or ``machine``.
+
+    Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
+    default ``"store"``; an empty or whitespace-only value at either tier counts as unset
+    (the :func:`resolve_retention_pack_selection` convention). Any other value raises
+    :class:`StorageConfigError`: a misspelt location must never fall back to a default,
+    because ``machine`` for ``store`` (or the reverse) decides whether erasure history
+    survives a restore. Not seeded in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    env = os.environ.get("ATHENAEUM_REDACTION_LEDGER")
+    if env is not None and env.strip():
+        raw: Any = env.strip()
+        source = "ATHENAEUM_REDACTION_LEDGER"
+    else:
+        erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+        raw = erasure_cfg.get("redaction_ledger") if isinstance(erasure_cfg, dict) else None
+        source = "erasure.redaction_ledger"
+        if isinstance(raw, str) and not raw.strip():
+            raw = None
+        if raw is None:
+            return "store"
+    if not isinstance(raw, str) or raw.strip() not in REDACTION_LEDGER_LOCATIONS:
+        raise StorageConfigError(
+            f"{source} must be one of {list(REDACTION_LEDGER_LOCATIONS)}, got {raw!r}"
+        )
+    return raw.strip()
+
+
+class ErasureKeySourceSpec(NamedTuple):
+    """The validated ``erasure.key_source`` block."""
+
+    type: str
+    #: The key file the operator named, absolute and ``~``-expanded; ``None`` is the cache default.
+    path: Path | None
+
+
+def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourceSpec:
+    """Resolve and validate ``erasure.key_source`` (issue athenaeum#3477).
+
+    ``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
+    (absolute after ``~`` expansion). Refused with :class:`StorageConfigError`:
+
+    * a block that is not a mapping, or carries a key this type does not take;
+    * a ``type`` with no implementation (``keychain`` and ``1password`` are not built yet,
+      and any other name is unknown); the error names the tracking issue. There is no
+      fallback to the local file: an operator who asked for a keychain key must never
+      silently get a file;
+
+    The co-location refusal (a ``local-file`` key inside a store location while the
+    redaction ledger is in the store) needs the store roots, so it lives in
+    ``athenaeum.erasure.key_source_from_config``, which every key consumer goes through.
+
+    Not seeded in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+    raw = erasure_cfg.get("key_source") if isinstance(erasure_cfg, dict) else None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise StorageConfigError(
+            f"erasure.key_source must be a mapping with a 'type', got {type(raw).__name__}"
+        )
+    type_raw = raw.get("type", DEFAULT_KEY_SOURCE_TYPE)
+    if not isinstance(type_raw, str) or not type_raw.strip():
+        raise StorageConfigError(
+            f"erasure.key_source.type must be a non-empty string, got {type_raw!r}"
+        )
+    source_type = type_raw.strip()
+    if source_type not in IMPLEMENTED_KEY_SOURCE_TYPES:
+        raise StorageConfigError(
+            f"erasure.key_source.type {source_type!r} has no implementation and is refused "
+            f"(implemented: {list(IMPLEMENTED_KEY_SOURCE_TYPES)}); keychain and 1password "
+            "sources are tracked in athenaeum#3498. The key is not falling back to the "
+            "local file"
+        )
+    unknown = sorted(str(k) for k in raw if k not in ("type", "path"))
+    if unknown:
+        raise StorageConfigError(
+            f"erasure.key_source: type {source_type!r} takes only 'type' and 'path', got {unknown}"
+        )
+    path: Path | None = None
+    path_raw = raw.get("path")
+    if path_raw is not None:
+        if not isinstance(path_raw, str) or not path_raw.strip():
+            raise StorageConfigError(f"erasure.key_source.path must be a path string: {path_raw!r}")
+        path = Path(path_raw.strip()).expanduser()
+        if not path.is_absolute():
+            raise StorageConfigError(
+                f"erasure.key_source.path must be absolute (after ~ expansion), got {path_raw!r}"
+            )
+    return ErasureKeySourceSpec(source_type, path)
+
+
+# ---------------------------------------------------------------------------
 # Five-verdict comparator, phase 2 (issue athenaeum#715) -- auto-supersession,
 # its rate limits, and the two instruments. Every knob here is inert unless
 # :func:`resolve_comparator_enabled` is on: the comparator subsystem is the

@@ -95,7 +95,12 @@ from typing import Any
 
 from athenaeum import pii
 from athenaeum.atomic_io import atomic_write_text
-from athenaeum.erasure import ErasureKeyError, erasure_content_hash, load_or_create_erasure_key
+from athenaeum.erasure import (
+    ErasureKeyError,
+    ErasureKeySource,
+    LocalFileKeySource,
+    erasure_content_hash,
+)
 
 log = logging.getLogger(__name__)
 
@@ -374,16 +379,24 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
                         del mapping[key]
 
 
+def _load_key(cache_dir: Path, key_source: ErasureKeySource | None) -> bytes:
+    """The erasure key, through *key_source* (the configured one) or, with none, the local file."""
+    source = key_source if key_source is not None else LocalFileKeySource(cache_dir=cache_dir)
+    return source.load_or_create()
+
+
 def load_with_stats(
-    contacts_root: Path, cache_dir: Path
+    contacts_root: Path, cache_dir: Path, *, key_source: ErasureKeySource | None = None
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
-    Re-parses only records whose ``stat`` changed since the last call.
+    Re-parses only records whose ``stat`` changed since the last call. *key_source* is the
+    configured erasure key source (:func:`athenaeum.erasure.key_source_from_config`); with
+    none the key is the local file in *cache_dir*.
     """
     contacts_root = Path(contacts_root)
     try:
-        key = load_or_create_erasure_key(cache_dir)
+        key = _load_key(cache_dir, key_source)
     # ValueError covers UnicodeDecodeError, which `load_or_create_erasure_key`
     # lets escape on a key file holding non-UTF-8 bytes; without it the
     # documented fall-back-to-uncached never happens (Seer review on PR
@@ -447,12 +460,26 @@ def load_with_stats(
 
 
 def load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex:
-    """:func:`load_with_stats` without the stats."""
+    """:func:`load_with_stats` without the stats (local-file key; frozen signature)."""
     return load_with_stats(contacts_root, cache_dir)[0]
 
 
 def invalidate_cached_record(contacts_root: Path, cache_dir: Path, record_path: Path) -> bool:
+    """:func:`invalidate_with_key_source` with the local-file key (frozen signature)."""
+    return invalidate_with_key_source(contacts_root, cache_dir, record_path, None)
+
+
+def invalidate_with_key_source(
+    contacts_root: Path,
+    cache_dir: Path,
+    record_path: Path,
+    key_source: ErasureKeySource | None,
+) -> bool:
     """Drop *record_path*'s entry from the persisted cache file, atomically.
+
+    *key_source* is the configured erasure key source; ``None`` is the local file in
+    *cache_dir*. The cache is only readable under the key that wrote it, so an erasure
+    must pass the same source the loads use.
 
     Called by :func:`erase_contact_record` so the cache never outlives a
     deleted record. Returns ``True`` iff the cache file was rewritten.
@@ -464,7 +491,7 @@ def invalidate_cached_record(contacts_root: Path, cache_dir: Path, record_path: 
     longer lists a deleted file.
     """
     try:
-        key = load_or_create_erasure_key(cache_dir)
+        key = _load_key(cache_dir, key_source)
     # ValueError (hence UnicodeDecodeError) as above. Here it matters for
     # erasure integrity, not just robustness: this runs AFTER the record file
     # is unlinked, so an escaping exception would leave the in-memory index
@@ -488,6 +515,7 @@ def erase_contact_record(
     *,
     cache_dir: Path,
     index: "pii.ExcludedRecordIndex | None" = None,
+    key_source: ErasureKeySource | None = None,
 ) -> bool:
     """Delete *record_path* and invalidate the persisted cache, in one call.
 
@@ -517,7 +545,7 @@ def erase_contact_record(
     existed = record_path.exists()
     if existed:
         record_path.unlink()
-    invalidate_cached_record(contacts_root, cache_dir, record_path)
+    invalidate_with_key_source(contacts_root, cache_dir, record_path, key_source)
     if index is not None:
         index.unregister(record_path)
     return existed

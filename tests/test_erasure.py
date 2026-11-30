@@ -21,6 +21,9 @@ from athenaeum.config import (
 )
 from athenaeum.provenance import SourceRef
 
+#: The ledger kept in the cache file; the default is the store (athenaeum#3477).
+MACHINE_LEDGER = {"erasure": {"redaction_ledger": "machine"}}
+
 # ---------------------------------------------------------------------------
 # AC1 — HMAC-keyed erasure-class hashes + purgeable per-corpus key
 # ---------------------------------------------------------------------------
@@ -398,26 +401,26 @@ class TestAC8RedactionLedger:
             content_hash=erasure.erasure_content_hash("a real fact", key=key),
             action_taken="store-off-corpus",
         )
-        erasure.append_redaction_ledger([record], cache_dir=tmp_path)
-        rows = erasure.read_redaction_ledger(cache_dir=tmp_path)
+        erasure.append_redaction_ledger([record], cache_dir=tmp_path, config=MACHINE_LEDGER)
+        rows = erasure.read_redaction_ledger(cache_dir=tmp_path, config=MACHINE_LEDGER)
         assert len(rows) == 1
         assert rows[0]["record_id"] == record.record_id
         assert rows[0]["reason_code"] == "erasure-demand"
         assert "a real fact" not in str(rows[0])
 
     def test_append_empty_is_a_noop(self, tmp_path: Path) -> None:
-        erasure.append_redaction_ledger([], cache_dir=tmp_path)
+        erasure.append_redaction_ledger([], cache_dir=tmp_path, config=MACHINE_LEDGER)
         assert not erasure.redaction_ledger_path(tmp_path).exists()
 
     def test_read_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
         path = erasure.redaction_ledger_path(tmp_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('{"v": 1, "record_id": "abc"}\n{"v": 1, "record_i', encoding="utf-8")
-        rows = erasure.read_redaction_ledger(tmp_path)
+        rows = erasure.read_redaction_ledger(tmp_path, config=MACHINE_LEDGER)
         assert len(rows) == 1
 
     def test_read_missing_ledger_returns_empty(self, tmp_path: Path) -> None:
-        assert erasure.read_redaction_ledger(tmp_path) == []
+        assert erasure.read_redaction_ledger(tmp_path, config=MACHINE_LEDGER) == []
 
 
 # ---------------------------------------------------------------------------

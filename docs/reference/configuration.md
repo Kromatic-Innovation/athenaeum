@@ -351,6 +351,48 @@ the default.
 
 ## `erasure`
 
+### `resolve_erasure_key_source`
+
+- **YAML path:** `erasure.key_source`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `ErasureKeySourceSpec(type='local-file', path=None)`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve and validate ``erasure.key_source``.
+
+``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
+(absolute after ``~`` expansion). Refused with `StorageConfigError`:
+
+* a block that is not a mapping, or carries a key this type does not take;
+* a ``type`` with no implementation (``keychain`` and ``1password`` are not built yet,
+ and any other name is unknown); the error names the tracking issue. There is no
+ fallback to the local file: an operator who asked for a keychain key must never
+ silently get a file;
+
+The co-location refusal (a ``local-file`` key inside a store location while the
+redaction ledger is in the store) needs the store roots, so it lives in
+``athenaeum.erasure.key_source_from_config``, which every key consumer goes through.
+
+Not seeded in ``_DEFAULTS``.
+
+### `resolve_redaction_ledger_location`
+
+- **YAML path:** `erasure.redaction_ledger`
+- **Environment variable:** `ATHENAEUM_REDACTION_LEDGER`
+- **CLI flag:** —
+- **Default:** `'store'`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve where the redaction ledger lives: ``store`` or ``machine``.
+
+Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
+default ``"store"``; an empty or whitespace-only value at either tier counts as unset
+(the `resolve_retention_pack_selection` convention). Any other value raises
+`StorageConfigError`: a misspelt location must never fall back to a default,
+because ``machine`` for ``store`` (or the reverse) decides whether erasure history
+survives a restore. Not seeded in ``_DEFAULTS``.
+
 ### `resolve_retention_pack_selection`
 
 - **YAML path:** `erasure.retention_pack`
