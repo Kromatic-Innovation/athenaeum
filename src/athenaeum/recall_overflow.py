@@ -53,9 +53,10 @@ be imported at that module's scope at all.
 
 from __future__ import annotations
 
-import importlib.resources
 import re
 from collections.abc import Mapping, Sequence
+
+from athenaeum.storage import local
 
 #: The packaged prompt file's name, resolved via ``importlib.resources``
 #: below -- same packaged-prompt convention
@@ -103,8 +104,7 @@ def load_overflow_template() -> str:
     the retrieval it decorates) rather than cached at import time, matching
     :func:`athenaeum.tiers._load_name_resolution_confirm_prompt`'s own shape.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(OVERFLOW_TEMPLATE_NAME)
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", OVERFLOW_TEMPLATE_NAME).decode("utf-8")
 
 
 def render_overflow_line(withheld_by_type: Mapping[str, int], *, at_least: bool) -> str:
@@ -143,10 +143,7 @@ def load_access_withheld_template() -> str:
     Sibling to :func:`load_overflow_template`; same "load fresh, tiny file,
     never a hot loop" rationale.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        ACCESS_WITHHELD_TEMPLATE_NAME
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", ACCESS_WITHHELD_TEMPLATE_NAME).decode("utf-8")
 
 
 def render_access_withheld_line(count: int) -> str:
@@ -241,10 +238,7 @@ def load_unmatched_names_template() -> str:
     Carries one placeholder, ``{names}``. Same "load fresh, tiny file" shape
     as :func:`load_overflow_template`.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        UNMATCHED_NAMES_TEMPLATE_NAME
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", UNMATCHED_NAMES_TEMPLATE_NAME).decode("utf-8")
 
 
 def render_unmatched_names_line(names: Sequence[str]) -> str:
