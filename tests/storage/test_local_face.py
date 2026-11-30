@@ -682,9 +682,35 @@ def test_run_refuses_bytes_and_non_path_argv0_and_launchers():
         local.run([None])
     with pytest.raises(local.LocalRefusal, match="rm"):
         local.run([sys.executable, "-c", "pass"], executable=b"/bin/rm")
-    for launcher in ("sh", "bash", "zsh", "env", "/bin/sh", "/usr/bin/env"):
+    for launcher in (
+        "sh",
+        "bash",
+        "zsh",
+        "env",
+        "xcrun",
+        "/bin/sh",
+        "/usr/bin/env",
+        "/usr/bin/xcrun",
+    ):
         with pytest.raises(local.LocalRefusal, match="any command"):
             local.run([launcher, "-c", "git status"])
+    with pytest.raises(local.LocalRefusal, match="any command"):
+        local.spawn(["xcrun", "git", "status"])
+
+
+def test_run_refuses_git_under_another_name():
+    for tool in (
+        "git-fetch",
+        "/usr/lib/git-core/git-fetch",
+        "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-upload-pack",
+        "GIT-push.exe",
+    ):
+        with pytest.raises(local.LocalRefusal, match="git-"):
+            local.run([tool, "--version"])
+        with pytest.raises(local.LocalRefusal, match="git-"):
+            local.spawn([tool, "--version"])
+    with pytest.raises(local.LocalRefusal, match="git-"):
+        local.run([sys.executable, "-c", "pass"], executable="/x/libexec/git-core/git-fetch")
 
 
 def test_handoff_sentinel_cannot_be_stringified():
