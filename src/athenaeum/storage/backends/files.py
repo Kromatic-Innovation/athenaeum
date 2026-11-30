@@ -826,10 +826,12 @@ class FilesBackend:
         """Make the directory *key* names (and its parents); ``True`` when it was created.
 
         The key addresses a directory the way it would address an object at the same
-        path. A path that is a file, or that has a file in the way, is a
-        :class:`ConflictError`.
+        path. A path that is a file, or that has a file in the way, or that is a
+        symlink, is a :class:`ConflictError`.
         """
         path = self._path(key)
+        if os.path.islink(path):
+            raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
         if os.path.isdir(path):
             return False
         try:
@@ -844,10 +846,13 @@ class FilesBackend:
         """Remove the directory *key* names only when it holds nothing.
 
         ``False`` when there is no such directory. A directory with anything in it
-        (a file, a subdirectory) is a :class:`ConflictError`, and is left alone.
+        (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
+        alone.
         """
         path = self._path(key)
-        if not os.path.isdir(path) or os.path.islink(path):
+        if os.path.islink(path):
+            raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+        if not os.path.isdir(path):
             return False
         parent = os.path.dirname(path)
         try:

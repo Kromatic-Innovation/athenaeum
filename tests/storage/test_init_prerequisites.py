@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -430,7 +431,7 @@ def test_the_default_mode_stays_0600_for_other_writers(tmp_path: Path) -> None:
 
 
 def test_namespace_modes_refuses_an_unknown_namespace(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="unknown namespaces"):
+    with pytest.raises(ValueError, match="may name only"):
         open_store(None, tmp_path / "kb", create=True, namespace_modes={"nope": 0o666})
 
 
@@ -542,3 +543,205 @@ def test_the_facade_gates_seed_and_rollback(tmp_path: Path, clean_git_env: Path)
         with pytest.raises(AccessDenied):
             store2.history("wiki-markdown-embedded").discard_created_repository()
     assert (root2 / ".git").exists()
+
+
+# -- review fixes: screening hold, rollback guards, mode limits ---------------------------
+
+from tests.storage import test_screening as screening  # noqa: E402
+
+
+@pytest.fixture
+def owner() -> Any:
+    with acting_as(Caller.system("cli")):
+        yield
+
+
+def _held_drop(root: Path) -> None:
+    (root / "raw" / "dropped").mkdir(parents=True)
+    (root / "raw" / "dropped" / "x.md").write_text(screening.NOTE)
+
+
+def test_seed_leaves_a_held_raw_file_out_of_the_first_commit(tmp_path: Path, owner: Any) -> None:
+    store, root, _remote = screening.git_store(tmp_path, classifier=screening.SentinelClassifier())
+    _held_drop(root)
+    store.raw.put("sessions/ok.md", b"- a screened note\n")
+    assert store.raw.unadopted() == ["dropped/x.md"]
+    store.history("wiki-markdown-embedded").seed("seed")
+    assert "raw/dropped/x.md" not in git(root, "ls-tree", "-r", "--name-only", "HEAD")
+    assert "raw/sessions/ok.md" in git(root, "ls-tree", "-r", "--name-only", "HEAD")
+    assert screening.PRIVATE.encode() not in screening.all_git_objects(root)
+    assert (root / "raw" / "dropped" / "x.md").read_text() == screening.NOTE
+
+
+def test_seed_at_open_is_refused_while_screening_is_configured(tmp_path: Path, owner: Any) -> None:
+    root = tmp_path / "kb"
+    _held_drop(root)
+    with pytest.raises(ValueError, match="history\\(\\.\\.\\.\\)\\.seed"):
+        open_store(
+            screening.config(history="git"),
+            root,
+            create=True,
+            seed_message="seed",
+            classifier=screening.SentinelClassifier(),
+            cache_dir=tmp_path / "cache",
+        )
+    assert not (root / ".git").exists()
+
+
+def test_a_backend_seed_at_open_is_refused_while_a_raw_hold_is_registered(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.storage.backends.git import set_raw_hold
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    set_raw_hold(kb, lambda repo, changed: [])
+    try:
+        with pytest.raises(ValueError, match="raw hold"):
+            GitBackend.open(kb, initialize=True, seed_message="seed")
+    finally:
+        set_raw_hold(kb, None)
+    assert not (kb / ".git").exists()
+
+
+def test_rollback_is_refused_once_commits_follow_the_seed(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    _identity(tmp_path)
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    backend = GitBackend.open(kb, initialize=True)
+    backend.history.seed("seed")
+    assert backend.history.discard_created_repository() is True  # still the seed: removable
+    backend = GitBackend.open(kb, initialize=True)
+    backend.history.seed("seed")
+    (kb / "later.md").write_text("x")
+    backend.history.snapshot("later work")
+    with pytest.raises(ConflictError, match="commits made after"):
+        backend.history.discard_created_repository()
+    assert (kb / ".git").exists() and len(_log(kb)) == 2
+
+
+def test_rollback_refuses_a_symlinked_git_directory_and_never_reports_false_success(
+    tmp_path: Path, clean_git_env: Path
+) -> None:
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    backend = GitBackend.open(kb, initialize=True)
+    real = tmp_path / "elsewhere.git"
+    (kb / ".git").rename(real)
+    (kb / ".git").symlink_to(real)
+    with pytest.raises(ConflictError, match="symlink"):
+        backend.history.discard_created_repository()
+    assert real.exists()
+    (kb / ".git").unlink()
+    assert backend.history.discard_created_repository() is False  # nothing there to remove
+
+
+def test_a_failed_open_store_removes_the_repository_it_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import facade as facade_mod
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(facade_mod, "DefaultAuthorizer", boom)
+    root = tmp_path / "kb"
+    with pytest.raises(RuntimeError, match="injected"):
+        open_store(None, root, create=True)
+    assert not (root / ".git").exists()
+    assert not (root / "excluded" / ".git").exists()
+
+
+def test_a_failed_open_store_keeps_a_repository_that_was_already_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage import facade as facade_mod
+
+    root = tmp_path / "kb"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / ".git" / "marker").write_text("keep")
+    monkeypatch.setattr(
+        facade_mod, "DefaultAuthorizer", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x"))
+    )
+    with pytest.raises(RuntimeError):
+        open_store(None, root, create=True)
+    assert (root / ".git" / "marker").read_text() == "keep"
+
+
+def test_a_failed_backend_construction_after_a_seeded_create_leaves_no_repository(
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _identity(tmp_path)
+    kb = tmp_path / "kb"
+    kb.mkdir()
+
+    def boom(self: Any, *a: Any, **k: Any) -> None:
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(GitBackend, "__init__", boom)
+    with pytest.raises(RuntimeError, match="injected"):
+        GitBackend.open(kb, initialize=True, seed_message="seed")
+    assert not (kb / ".git").exists()
+
+
+def test_the_files_backend_refuses_a_symlink_where_a_directory_is_named(tmp_path: Path) -> None:
+    backend = FilesBackend(tmp_path)
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "raw" / "link").symlink_to(tmp_path / "real")
+    with pytest.raises(ConflictError, match="symlink"):
+        backend.remove_empty_dir(Key("raw", "link"))
+    with pytest.raises(ConflictError, match="symlink"):
+        backend.ensure_dir(Key("raw", "link"))
+    assert (tmp_path / "real").is_dir()
+
+
+@pytest.mark.parametrize("namespace", ["ledgers", "state", "queue", "quarantine", "nope"])
+def test_namespace_modes_refuses_namespaces_init_does_not_write(
+    tmp_path: Path, namespace: str
+) -> None:
+    with pytest.raises(ValueError, match="may name only"):
+        open_store(None, tmp_path / "kb", create=True, namespace_modes={namespace: 0o666})
+
+
+@pytest.mark.parametrize("mode", [0o4755, 0o2755, 0o1777, 0o1000, -1, 0o7777, True, "0644"])
+def test_namespace_modes_refuses_modes_outside_plain_permissions(tmp_path: Path, mode: Any) -> None:
+    with pytest.raises(ValueError, match="0o000 and 0o777"):
+        open_store(None, tmp_path / "kb", create=True, namespace_modes={"pages": mode})
+    assert not (tmp_path / "kb").exists()
+
+
+def test_a_sensitive_backend_stays_0600_whatever_the_layout_mode(tmp_path: Path) -> None:
+    import dataclasses
+    import os
+
+    from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT
+
+    layout = {
+        ns: dataclasses.replace(spec, mode=0o666) for ns, spec in KNOWLEDGE_ROOT_LAYOUT.items()
+    }
+    old = os.umask(0o022)
+    try:
+        FilesBackend(tmp_path, layout, sensitive=True).put(Key("raw", "s.txt"), b"x")
+        FilesBackend(tmp_path, layout).put(Key("raw", "o.txt"), b"x")
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "raw" / "s.txt") == 0o600
+    assert _mode(tmp_path / "raw" / "o.txt") == 0o644
+
+
+def test_namespace_modes_do_not_reach_a_surface_location(tmp_path: Path) -> None:
+    import os
+
+    root = tmp_path / "kb"
+    old = os.umask(0o022)
+    try:
+        with acting_as(Caller.system("cli")):
+            store = open_store(None, root, create=True, namespace_modes={"pages": 0o666})
+            store.put(Ref("pages", "s.md", None, "excluded"), b"x")
+    finally:
+        os.umask(old)
+    assert _mode(root / "excluded" / "s.md") == 0o600

@@ -28,6 +28,7 @@ import importlib
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -232,6 +233,36 @@ def _build_location(
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
+#: The namespaces ``namespace_modes`` may name: what ``athenaeum init`` writes.
+_MODE_NAMESPACES = frozenset({"pages", "raw", "config"})
+
+
+def _checked_modes(namespace_modes: Mapping[str, int] | None) -> dict[str, int]:
+    """*namespace_modes* checked: only :data:`_MODE_NAMESPACES`, plain ``0o000``-``0o777``."""
+    modes = dict(namespace_modes or {})
+    refused = sorted(set(modes) - _MODE_NAMESPACES)
+    if refused:
+        raise ValueError(
+            f"namespace_modes may name only {sorted(_MODE_NAMESPACES)}, not {refused}"
+        )
+    for ns, mode in modes.items():
+        if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= 0o777:
+            raise ValueError(
+                f"namespace_modes[{ns!r}] must be a permission between 0o000 and 0o777 "
+                f"(no setuid, setgid or sticky bit), not {mode!r}"
+            )
+    return modes
+
+
+def _with_modes(
+    layout: Mapping[str, NamespaceLayout], modes: Mapping[str, int]
+) -> Mapping[str, NamespaceLayout]:
+    return {
+        ns: dataclasses.replace(spec, mode=modes[ns]) if ns in modes else spec
+        for ns, spec in layout.items()
+    }
+
+
 def open_store(
     config: dict[str, Any] | None,
     knowledge_root: Path | str,
@@ -280,55 +311,60 @@ def open_store(
 
     root = Path(knowledge_root)
     history = resolve_storage_history(config)
+    modes = _checked_modes(namespace_modes)
+    if seed_message is not None and RawScreening(config, root, cache_dir=cache_dir).active:
+        raise ValueError(
+            "seed_message is refused while raw screening is configured: it would commit "
+            "unscreened raw files; open without it and call history(...).seed(message)"
+        )
     locations: dict[str, _Location] = {}
-    for name, adapter in available_adapters(config).items():
-        if name == DEFAULT_ADAPTER_NAME:
-            loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
-            if namespace_modes:
-                unknown = sorted(set(namespace_modes) - set(layout))
-                if unknown:
-                    raise ValueError(f"namespace_modes names unknown namespaces {unknown}")
-                layout = {
-                    ns: dataclasses.replace(spec, mode=namespace_modes[ns])
-                    if ns in namespace_modes
-                    else spec
-                    for ns, spec in layout.items()
-                }
-        else:
-            loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
-        locations[name] = _build_location(
-            name,
-            adapter,
-            loc_root,
-            layout,
-            history,
-            create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
-            seed_message,
+    try:
+        for name, adapter in available_adapters(config).items():
+            if name == DEFAULT_ADAPTER_NAME:
+                loc_root, layout = root, KNOWLEDGE_ROOT_LAYOUT
+                layout = _with_modes(layout, modes)
+            else:
+                loc_root, layout = adapter.resolve_root(root), SURFACE_LAYOUT
+            locations[name] = _build_location(
+                name,
+                adapter,
+                loc_root,
+                layout,
+                history,
+                create and (create_surfaces or name == DEFAULT_ADAPTER_NAME),
+                seed_message,
+            )
+        for location in locations.values():
+            if location.root is not None:
+                local.register_store_location(location.root)
+        if authorizer is None:
+            authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
+        if classifier is None and _screen.routing_enabled(config):
+            routing = importlib.import_module("athenaeum.sensitivity_routing")
+            classifier = routing.SensitivityClassifier(config)
+        store = StorageFacade(
+            config=config,
+            knowledge_root=root,
+            locations=locations,
+            authorizer=authorizer,
+            stamper=stamper if stamper is not None else NoStamper(),
+            require_caller=require_caller,
+            cache_dir=cache_dir,
+            classifier=classifier,
+            caller_audience=caller_audience,
         )
-    for location in locations.values():
-        if location.root is not None:
-            local.register_store_location(location.root)
-    if authorizer is None:
-        authorizer = DefaultAuthorizer(config, root, vault_read_allowed=vault_read_allowed)
-    if classifier is None and _screen.routing_enabled(config):
-        classifier = importlib.import_module("athenaeum.sensitivity_routing").SensitivityClassifier(
-            config
-        )
-    store = StorageFacade(
-        config=config,
-        knowledge_root=root,
-        locations=locations,
-        authorizer=authorizer,
-        stamper=stamper if stamper is not None else NoStamper(),
-        require_caller=require_caller,
-        cache_dir=cache_dir,
-        classifier=classifier,
-        caller_audience=caller_audience,
-    )
-    if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
-        # Whole-directory commits made behind the facade's back (the legacy store, a
-        # restore) honour the same hold; a hold the legacy store registered is kept.
-        set_raw_hold(root, store._screening.hold())
+        if store._screening.active and Path(root).resolve() not in _RAW_HOLDS:
+            # Whole-directory commits made behind the facade's back (the legacy store, a
+            # restore) honour the same hold; a hold the legacy store registered is kept.
+            set_raw_hold(root, store._screening.hold())
+    except BaseException:
+        # A later step failed: take back the repositories this call created, so a
+        # failed create leaves nothing behind that it made.
+        for built in locations.values():
+            made = getattr(built.backend, "init_result", None)
+            if made is not None and made.created and built.root is not None:
+                shutil.rmtree(Path(built.root) / ".git", ignore_errors=True)
+        raise
     return store
 
 
@@ -1844,7 +1880,7 @@ class _HistoryAccess:
                 if not kept:
                     return inner.head()  # nothing but held raw files was named
                 args = (kept, *rest)
-            elif held and name in ("snapshot", "restore"):
+            elif held and name in ("snapshot", "restore", "seed"):
                 args, kwargs = self._facade._with_held(self._location, held, 1, args, kwargs)
             return getattr(inner, name)(*args, **kwargs)
 

@@ -122,6 +122,10 @@ def test_every_helper_uses_the_native_method_when_the_capability_is_declared() -
     }
 
 
+def test_required_only_hides_the_directories_capability() -> None:
+    assert RequiredOnly(MemoryBackend()).capabilities.directories is False
+
+
 def test_no_helper_calls_an_optional_method_the_backend_does_not_declare() -> None:
     spy = Spy()
     _exercise_emulated(spy)
