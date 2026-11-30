@@ -26,6 +26,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import errno
+import fcntl
 import hashlib
 import importlib
 import itertools
@@ -51,6 +52,7 @@ from athenaeum.request_context import (
     current_caller,
 )
 from athenaeum.storage import backend as _backend
+from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
 from athenaeum.storage import paths as _paths
@@ -68,6 +70,7 @@ from athenaeum.storage.authz import (
 from athenaeum.storage.backend import (
     ANY,
     Backend,
+    BackendKeyError,
     Capabilities,
     ConflictError,
     Key,
@@ -228,6 +231,7 @@ def _build_location(
     seed_message: str | None = None,
     created_dirs: list[_Created] | None = None,
     hooks_and_signing: bool | None = None,
+    read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -251,10 +255,13 @@ def _build_location(
                 seed_message=seed_message if name == DEFAULT_ADAPTER_NAME else None,
                 sensitive=adapter.sensitive,
                 hooks_and_signing=hooks_and_signing,
+                read_only_roots=read_only_roots,
             ),
         )
     else:
-        built = FilesBackend(root, layout, sensitive=adapter.sensitive)
+        built = FilesBackend(
+            root, layout, sensitive=adapter.sensitive, read_only_roots=read_only_roots
+        )
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
@@ -481,6 +488,10 @@ def open_store(
     locations: dict[str, _Location] = {}
     created_dirs: list[_Created] = []
     memory_main = main_store_backend(config) == "memory"
+    # athenaeum#3506: the outside folders a symlink under raw/ may lead to. Declared in
+    # ``storage.intake_roots``, read only, and none until the first run has recorded them.
+    # Each is pinned to the directory it was when checked here (device and inode).
+    intake = _intake_roots.usable(config, root, cache_dir)
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -511,6 +522,9 @@ def open_store(
                 seed_message,
                 created_dirs,
                 hooks_and_signing,
+                [(r.link, r.identity) for r in intake if r.identity is not None]
+                if name == DEFAULT_ADAPTER_NAME
+                else None,
             )
         for location in locations.values():
             if location.root is not None:
@@ -530,6 +544,7 @@ def open_store(
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
+            intake_roots=intake,
         )
         if store._screening.active and not has_raw_hold(root):
             # Whole-directory commits made behind the facade's back (the legacy store, a
@@ -580,9 +595,14 @@ def _same_tree(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bo
     the authorizer is asked rather than skipped.
     """
     try:
-        return _paths.is_within_path(one, other) or _paths.is_within_path(other, one)
+        return _related(one, other)
     except (_paths.PathRefused, PermissionError):
         return True
+
+
+def _related(one: str | os.PathLike[str], other: str | os.PathLike[str]) -> bool:
+    """:func:`_same_tree`, raising where a path cannot be resolved or examined."""
+    return _paths.is_within_path(one, other) or _paths.is_within_path(other, one)
 
 
 def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
@@ -601,6 +621,11 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     was dropped is reopened first (:func:`_revive`), and a covered root that was once
     opened in a way that can no longer be reopened refuses the call
     (:class:`~athenaeum.storage.local.LocalRefusal`), as does a reopening that fails.
+    Such a forgotten root covers what its store's own place covers: where the kernel
+    put it while it was described and, by identity, wherever that directory has been
+    renamed to since (:data:`_FORGOTTEN_PLACES`). So it does not refuse every repository
+    because the spelling it was opened by cannot be resolved; it does when a recorded
+    place no longer resolves, or when nothing was recorded.
     Facades opened the same way are asked once. A repository no store was opened on
     in this process asks nobody.
 
@@ -624,6 +649,7 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
             if registry is not None  # a memory token is in no repository
         ]
         forgotten = {lost_root: set(uids) for lost_root, uids in _FORGOTTEN.items()}
+        places = {lost_root: set(was) for lost_root, was in _FORGOTTEN_PLACES.items()}
     facades = sorted(_OPEN_FACADES, key=lambda f: f._serial)  # held for the whole call
     live = {f._description.uid for f in facades if f._description is not None}
     wanted: dict[int, _Description] = {}
@@ -648,8 +674,52 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
             )
         facades.append(reopened)
         live.add(description.uid)
+
+    above: set[tuple[int, int]] | None = None
+
+    def target_ids() -> set[tuple[int, int]]:
+        """Identity of every target's deepest existing directory and of each ancestor."""
+        nonlocal above
+        if above is None:
+            found: set[tuple[int, int]] = set()
+            for target in targets:
+                fd, _remaining = _paths._containing_dir(target)
+                try:
+                    found.update(_paths._ancestor_ids(fd))
+                finally:
+                    os.close(fd)
+            above = found
+        return above
+
+    def lost_covered(lost_root: str) -> bool:
+        """Whether a forgotten root holds, or is held by, a target.
+
+        Judged at each place the kernel put the root while it was described: by path,
+        and by the directory's identity, so a store renamed since is still found under
+        the target that now holds it. A recorded place that can no longer be resolved
+        is not provably elsewhere and refuses. The spelling the root was opened by is
+        judged too when it resolves; one the kernel cannot resolve (``..`` through a
+        directory that is not there) says nothing about where the store is, and refuses
+        only when no place was recorded.
+        """
+        was = places.get(lost_root, set())
+        try:
+            for place, ident in was:
+                if any(_related(place, target) for target in targets):
+                    return True
+                if ident is not None and ident in target_ids():
+                    return True
+        except (_paths.PathRefused, PermissionError):
+            return True
+        try:
+            return any(_related(lost_root, target) for target in targets)
+        except PermissionError:
+            return True
+        except _paths.PathRefused:
+            return not was
+
     for lost_root, uids in forgotten.items():
-        if uids - live and covered(lost_root):
+        if uids - live and lost_covered(lost_root):
             raise local.LocalRefusal(
                 f"{op} on the repository {root} is refused: it holds a store location "
                 "that was once opened in a way this process can no longer reopen, so its "
@@ -755,6 +825,51 @@ _UIDS = itertools.count(1)
 _FORGOTTEN: dict[str, set[int]] = {}
 _FORGOTTEN_TOKENS: list[str] = []
 
+#: Where each forgotten root was while it was described, keyed as :data:`_FORGOTTEN` is:
+#: ``(path, identity)`` pairs from :func:`_place_now`, taken when the store was opened
+#: and not when it was forgotten. The key keeps the caller's spelling, which may never
+#: have been resolvable (``t/new/../k`` where ``new`` never existed: the store is at
+#: ``t/k``) or may stop being so (``t/link/../k`` once ``link`` is removed: the store is
+#: wherever ``link`` led). Without this the repository gate could only call such a root
+#: "not provably elsewhere" and refuse every repository in the process (athenaeum#3513).
+_FORGOTTEN_PLACES: dict[str, set[tuple[str, tuple[int, int] | None]]] = {}
+
+#: The same for the roots still in :data:`_DESCRIBED`, by its key.
+_DESCRIBED_PLACES: dict[tuple[str, int], set[tuple[str, tuple[int, int] | None]]] = {}
+
+
+def _place_now(spelling: str) -> tuple[str, tuple[int, int] | None] | None:
+    """Where the kernel puts *spelling* at this moment, or ``None`` if it cannot say.
+
+    The path is the one the kernel reports for the deepest existing directory it
+    reaches (symlinks and ``..`` in an ``open``'s order, never the textual collapse,
+    which names another directory when ``..`` follows a symlink), with the names that
+    are yet to be created after it. The ``(st_dev, st_ino)`` is given when the directory
+    itself exists: a directory keeps its identity when it is renamed, so the place can
+    be recognised afterwards under another name.
+    """
+    try:
+        fd, remaining = _paths._containing_dir(spelling)
+    except (_paths.PathRefused, OSError):
+        return None
+    try:
+        ident = _paths.identity(fd)
+        getpath = getattr(fcntl, "F_GETPATH", None)
+        if getpath is not None:  # macOS
+            raw = fcntl.fcntl(fd, getpath, bytes(1024))
+            reached = os.fsdecode(raw.split(b"\0", 1)[0])
+        else:  # Linux
+            reached = os.readlink(f"/proc/self/fd/{fd}")
+        st = os.stat(reached)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if not os.path.isabs(reached) or (st.st_dev, st.st_ino) != ident:
+        return None  # not a name of the directory that was reached
+    return os.path.join(reached, *remaining), (None if remaining else ident)
+
+
 _BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "caller_audience")
 
 
@@ -804,10 +919,20 @@ def _describe(
                 else os.fspath(Path(location.root).expanduser().absolute())
             )
             _DESCRIBED[(text, description.uid)] = (description, registry)
+            if registry is not None:  # a memory token is at no place
+                _DESCRIBED_PLACES.setdefault((text, description.uid), set()).update(
+                    place
+                    for spelling in (registry, text)
+                    if (place := _place_now(spelling)) is not None
+                )
             _DESCRIBED.move_to_end((text, description.uid))
         while len(_DESCRIBED) > _DESCRIBED_MAX:
             (text, uid), (_gone, registry) = _DESCRIBED.popitem(last=False)
-            _FORGOTTEN.setdefault(text if registry is None else registry, set()).add(uid)
+            lost_root = text if registry is None else registry
+            _FORGOTTEN.setdefault(lost_root, set()).add(uid)
+            _FORGOTTEN_PLACES.setdefault(lost_root, set()).update(
+                _DESCRIBED_PLACES.pop((text, uid), ())
+            )
             if registry is None and text not in _FORGOTTEN_TOKENS:
                 _FORGOTTEN_TOKENS.append(text)
         store._description = description
@@ -1167,6 +1292,7 @@ class StorageFacade:
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
         caller_audience: CallerAudience | None = None,
+        intake_roots: Sequence[_intake_roots.IntakeRoot] = (),
     ) -> None:
         self._config = config
         self._classifier = classifier
@@ -1198,6 +1324,18 @@ class StorageFacade:
                 for loc in self._locations.values()
                 if (root := loc.root if loc.root is not None else loc.token) is not None
             ),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+        #: ``(directory text, declared root)`` of each intake root (athenaeum#3506), under
+        #: the text it was declared with and the text symlinks resolve it to, longest
+        #: first: a path under one maps to the raw key the link gives it.
+        self._intake_tokens = sorted(
+            {
+                (text, declared)
+                for declared in intake_roots
+                for text in (declared.target, os.fspath(local.probe(declared.target).resolved))
+            },
             key=lambda item: len(item[0]),
             reverse=True,
         )
@@ -1701,7 +1839,13 @@ class StorageFacade:
                     current = backend.stat(key)
                     if current is None or current.version != meta.version:
                         raise ConflictError("rewritten while being screened")
-            except (ScreeningError, ConflictError, NotFoundError, OSError) as exc:
+            except (
+                ScreeningError,
+                ConflictError,
+                NotFoundError,
+                OSError,
+                BackendKeyError,  # under a read-only intake root: it cannot be rewritten
+            ) as exc:
                 _log.warning("raw adoption: %s stays unadopted (%s)", item, type(exc).__name__)
                 report.failed.append(item)
                 continue
@@ -2398,6 +2542,17 @@ class StorageFacade:
         touches the filesystem: no ``stat``, no ``resolve``, no symlink
         following. Raises ``ValueError`` for a path that is relative, outside
         every root, a root itself, or in no namespace.
+
+        A path under a declared intake root (``storage.intake_roots``,
+        athenaeum#3506) maps to the ``raw`` name its link gives it: with
+        ``raw/auto-memory/x`` linked to ``/outside/x``, both
+        ``<root>/raw/auto-memory/x/a.md`` and ``/outside/x/a.md`` are
+        ``raw:auto-memory/x/a.md``. The text only chooses the name. Reading that
+        name walks the link, and the walk decides by device and inode whether
+        the link still leads to the declared folder. This one case does look at
+        the filesystem: an outside path is mapped only while the link at its
+        declared place leads to the declared folder, so a path under a folder
+        that is no longer linked maps to nothing.
         """
         text = os.path.normpath(os.fspath(path))
         if not os.path.isabs(text):
@@ -2411,6 +2566,17 @@ class StorageFacade:
                 if found is None:
                     raise ValueError(f"{os.fspath(path)!r} belongs to no namespace of {name!r}")
                 return Ref(found[0], found[1], None, name)
+        for target, declared in self._intake_tokens:
+            prefix = target.rstrip(os.sep) + os.sep
+            if text.startswith(prefix):
+                if not _intake_roots.leads_to(self._knowledge_root, declared):
+                    continue
+                relative = f"{declared.link}/{text[len(prefix) :].replace(os.sep, '/')}"
+                layout = self._locations[DEFAULT_ADAPTER_NAME].layout or {}
+                found = _classify(layout, relative)
+                if found is None:
+                    break
+                return Ref(found[0], found[1], None, DEFAULT_ADAPTER_NAME)
         raise ValueError(f"{os.fspath(path)!r} is under no registered location root")
 
     # -- recall --------------------------------------------------------------------

@@ -74,7 +74,9 @@ from typing import Any
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import local as _local_storage
 
 log = logging.getLogger(__name__)
 
@@ -334,6 +336,11 @@ def _parse_never_ingest_classes(raw_classes: Any) -> tuple[str, ...]:
     return tuple(classes)
 
 
+def _decode(raw: bytes) -> str:
+    """What ``Path.read_text(encoding="utf-8")`` returned: text-mode newline translation."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def load_authority_manifest(path: Path) -> AuthorityManifest:
     """Load + validate the manifest at *path*.
 
@@ -344,11 +351,11 @@ def load_authority_manifest(path: Path) -> AuthorityManifest:
     once an operator has started a manifest, a defect in it must be loud, not
     silently treated as "empty".
     """
-    if not path.is_file():
+    if not _local_storage.probe(path).is_file:
         return AuthorityManifest(version=SUPPORTED_MANIFEST_VERSION, sources=())
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        text = _decode(_local_storage.export(path).read())
+    except (OSError, _local_storage.LocalRefusal) as exc:
         raise AuthorityManifestError(
             f"authority manifest: could not read {path} ({exc})"
         ) from exc
@@ -468,16 +475,27 @@ def find_duplicates_in_wiki(
     needing conversion. Returns matches sorted by filename for deterministic
     output (the CLI lint's contract).
     """
-    if not wiki_root.is_dir():
+    if not _local_storage.probe(wiki_root).is_dir:
         return []
     index = manifest.topic_index()
     matches: list[DuplicateMatch] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    view = storage.dir_view(wiki_root)
+    top_level = sorted(
+        m.key.name for m in view.pages.list(hidden=True) if "/" not in m.key.name
+    )
+    for name in top_level:
+        path = wiki_root / name
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = view.pages.read(name)
+            if raw is None:
+                continue
+            text = _decode(raw)
+        except (
+            OSError,
+            UnicodeDecodeError,
+            _local_storage.LocalRefusal,
+            storage.BackendKeyError,
+        ):
             continue
         meta, _body = parse_frontmatter(text)
         if not isinstance(meta, dict) or not meta:
@@ -571,7 +589,10 @@ def convert_page_to_pointer_stub(
     this codebase uses, e.g. :mod:`athenaeum.repair`). Library-callable
     convenience so a caller doesn't have to hand-roll the read step.
     """
-    text = page_path.read_text(encoding="utf-8")
+    raw = storage.read_file(page_path)
+    if raw is None:
+        raise FileNotFoundError(f"no such page: {page_path}")
+    text = _decode(raw)
     return convert_to_pointer_stub(text, source, title=title)
 
 

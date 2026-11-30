@@ -193,6 +193,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "unmarked_vault_locations",
         "undeclared_vault_data",
         "storage_history",
+        "intake_roots",
         "multi_target_divergence",
         "raw_values_in_history",
         "quarantined_journals",

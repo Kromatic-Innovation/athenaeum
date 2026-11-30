@@ -13,6 +13,7 @@ Covers each acceptance criterion named in the issue:
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 from pathlib import Path
@@ -830,3 +831,76 @@ class TestAuthorityConvertCLI:
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert is_pointer_stub(meta)
         assert "dup body" not in body
+
+
+class TestAuthorityConvertConflict:
+    """``authority convert --apply`` re-plans against a page a concurrent writer changed."""
+
+    def _args(self, knowledge_root: Path, page: Path) -> argparse.Namespace:
+        return argparse.Namespace(
+            path=knowledge_root,
+            knowledge_root=None,
+            page=page,
+            source_slug="skill-dijkstra",
+            title=None,
+            apply=True,
+        )
+
+    def test_conflicting_write_is_replanned_not_dropped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum._cmd_authority import _cmd_authority_convert
+        from athenaeum.storage import wiki_dir
+
+        knowledge_root = tmp_path / "knowledge"
+        knowledge_root.mkdir(parents=True)
+        (knowledge_root / "authority-manifest.yaml").write_text(
+            _VALID_MANIFEST_YAML, encoding="utf-8"
+        )
+        page = _write_page(
+            knowledge_root / "wiki", "dup.md", topics=["lean-development-workflow"], body="dup"
+        )
+        real_put = wiki_dir._Files.put
+        calls: list[str] = []
+
+        def racing_put(self, name, data, **kw):  # type: ignore[no-untyped-def]
+            calls.append(name)
+            if len(calls) == 1:
+                page.write_text(
+                    page.read_text(encoding="utf-8").replace("---\n", "---\nconcurrent: yes\n", 1),
+                    encoding="utf-8",
+                )
+            return real_put(self, name, data, **kw)
+
+        monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
+
+        assert _cmd_authority_convert(self._args(knowledge_root, page)) == 0
+        assert len(calls) == 2
+        meta, _body = parse_frontmatter(page.read_text(encoding="utf-8"))
+        assert is_pointer_stub(meta)
+        assert meta.get("concurrent") == "yes" or meta.get("concurrent") is True
+
+    def test_gives_up_after_bounded_conflicts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from athenaeum._cmd_authority import _cmd_authority_convert
+        from athenaeum.storage import ConflictError, wiki_dir
+
+        knowledge_root = tmp_path / "knowledge"
+        knowledge_root.mkdir(parents=True)
+        (knowledge_root / "authority-manifest.yaml").write_text(
+            _VALID_MANIFEST_YAML, encoding="utf-8"
+        )
+        page = _write_page(
+            knowledge_root / "wiki", "dup.md", topics=["lean-development-workflow"], body="dup"
+        )
+        before = page.read_text(encoding="utf-8")
+
+        def always_conflict(self, name, data, **kw):  # type: ignore[no-untyped-def]
+            raise ConflictError(name)
+
+        monkeypatch.setattr(wiki_dir._Files, "put", always_conflict)
+
+        assert _cmd_authority_convert(self._args(knowledge_root, page)) == 1
+        assert "kept changing" in capsys.readouterr().err
+        assert page.read_text(encoding="utf-8") == before
