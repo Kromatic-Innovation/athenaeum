@@ -101,6 +101,7 @@ config.resolve_writer_registry_path(knowledge_root: Path, config: dict[str, Any]
 config.write_default_config(knowledge_root: Path, *, history: str='git') -> Path
 config.write_dimensions_config(knowledge_root: Path, dimensions_config: list[dict[str, Any]]) -> Path
 config.write_owner_config(knowledge_root: Path, *, uid: str, aliases: list[str] | None=None) -> bool
+contact_index_cache.erase_contact_record(contacts_root: Path, record_path: Path, *, cache_dir: Path, index: 'pii.ExcludedRecordIndex | None'=None, key_source: ErasureKeySource | None=None) -> bool
 contact_index_cache.invalidate_with_key_source(contacts_root: Path, cache_dir: Path, record_path: Path, key_source: ErasureKeySource | None) -> bool
 contact_index_cache.load_with_stats(contacts_root: Path, cache_dir: Path, *, key_source: ErasureKeySource | None=None) -> tuple[pii.ExcludedRecordIndex, LoadStats]
 contact_record_fold.fold_absorbed_contact_records(contacts_root: Path, absorbed_to_canonical: Iterable[tuple[str, str]], *, index: pii.ExcludedRecordIndex | None=None, dry_run: bool=False, attribution_context: 'pii_attribution.AttributionContext | None'=None) -> ContactFoldSummary
