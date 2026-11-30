@@ -159,20 +159,41 @@ def test_no_git_identity_sets_repo_local_identity(
     assert "repo-local" in err and "config user.name" in err
 
 
+def _failing_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str, stderr: str, code: int = 1
+) -> None:
+    """Put a ``git`` on PATH whose *verb* fails with *stderr*; every other call is real.
+
+    The storage layer runs ``git -c core.hooksPath=... <verb>``, so the verb is
+    not always the first argument.
+    """
+    import os
+    import shutil
+
+    real_git = shutil.which("git")
+    assert real_git
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    wrapper = bindir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'for a in "$@"; do if [ "$a" = {verb} ]; then\n'
+        f'  echo "{stderr}" >&2; exit {code}; fi; done\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+
+
 def test_failed_init_leaves_no_partial_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """athenaeum#2593: a failure after scaffolding rolls back a fresh dir."""
-    import subprocess
+    """athenaeum#2593: a failure after scaffolding rolls back a fresh dir.
 
-    original_run = subprocess.run
-
-    def mock_run(cmd, **kwargs):
-        if "commit" in cmd or cmd[:3] == ["git", "config", "--local"]:
-            raise subprocess.CalledProcessError(128, cmd, stderr=b"user.name unknown")
-        return original_run(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", mock_run)
+    The commit fails as a missing identity does, and still fails once the
+    repo-local identity is set.
+    """
+    _failing_git(tmp_path, monkeypatch, "commit", "user.name unknown", code=128)
     (tmp_path / "fresh").mkdir()
     target = tmp_path / "fresh" / "knowledge"
     with pytest.raises(SystemExit, match="Nothing was left behind"):
@@ -185,16 +206,7 @@ def test_failed_init_preserves_preexisting_content(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """athenaeum#2593: rollback never touches a pre-existing dir's content."""
-    import subprocess
-
-    original_run = subprocess.run
-
-    def mock_run(cmd, **kwargs):
-        if "commit" in cmd:
-            raise subprocess.CalledProcessError(1, cmd, stderr=b"boom")
-        return original_run(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", mock_run)
+    _failing_git(tmp_path, monkeypatch, "commit", "boom")
     target = tmp_path / "knowledge"
     (target / "raw").mkdir(parents=True)
     (target / "raw" / "keep.md").write_text("mine")
@@ -235,18 +247,9 @@ def test_non_identity_commit_failure_is_a_clean_message(
     """athenaeum#2730: a non-identity commit failure -> short message, rollback.
 
     The seed commit now runs with hooks disabled (athenaeum#2901), so a hook can
-    no longer be the trigger; the failure is simulated at the subprocess call.
+    no longer be the trigger; the failure is simulated by a ``git`` on PATH.
     """
-    import subprocess
-
-    original_run = subprocess.run
-
-    def mock_run(cmd, **kwargs):
-        if "commit" in cmd:
-            raise subprocess.CalledProcessError(1, cmd, stderr=b"hook says no")
-        return original_run(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", mock_run)
+    _failing_git(tmp_path, monkeypatch, "commit", "hook says no")
     monkeypatch.setenv("GIT_AUTHOR_NAME", "T")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "t@example.com")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "T")
@@ -267,23 +270,7 @@ def test_git_add_failure_is_a_clean_message(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """athenaeum#2730: a failing ``git add`` -> short message, rollback."""
-    import shutil
-
-    real_git = shutil.which("git")
-    assert real_git
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    wrapper = bindir / "git"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        # The storage layer runs ``git -c core.hooksPath=... add .``, so the verb is
-        # not always the first argument.
-        'for a in "$@"; do if [ "$a" = add ]; then\n'
-        '  echo "fatal: simulated add failure" >&2; exit 1; fi; done\n'
-        f'exec "{real_git}" "$@"\n'
-    )
-    wrapper.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    _failing_git(tmp_path, monkeypatch, "add", "fatal: simulated add failure")
 
     target = tmp_path / "knowledge"
     _assert_clean_git_failure(capsys, target, "git add .", "simulated add failure")
