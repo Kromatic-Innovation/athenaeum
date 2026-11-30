@@ -80,6 +80,7 @@ caller re-derives it.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -98,6 +99,8 @@ if TYPE_CHECKING:
         IdentifierValidity,
         RedactionMarker,
     )
+
+log = logging.getLogger(__name__)
 
 #: Minimal LOCAL email-shape check used only to DETECT a handle-shaped query
 #: (D2(a)). Never used for comparison/lookup — the matched substring is
@@ -783,11 +786,25 @@ def resolve_handle_query(
             # parse of every record. `None` (the default) keeps the fresh,
             # lazy, uncached build exactly as before.
             if cache_dir is not None:
-                from athenaeum.contact_index_cache import load_contact_index
+                from athenaeum.config import StorageConfigError
+                from athenaeum.contact_index_cache import load_with_stats
+                from athenaeum.erasure import key_source_from_config
 
-                excluded_index = load_contact_index(
-                    pii.contacts_surface_root(knowledge_root, config), cache_dir
-                )
+                contacts_root = pii.contacts_surface_root(knowledge_root, config)
+                try:
+                    # athenaeum#3477: the configured erasure key source, the same one the
+                    # retire path invalidates with. A refused configuration reads no key
+                    # and answers uncached; it never falls back to another key.
+                    key_source = key_source_from_config(
+                        config, knowledge_root=knowledge_root, cache_dir=cache_dir
+                    )
+                except StorageConfigError as exc:
+                    log.warning("contact index cache: %s; answering uncached", exc)
+                    excluded_index = pii.ExcludedRecordIndex(contacts_root)
+                else:
+                    excluded_index = load_with_stats(
+                        contacts_root, cache_dir, key_source=key_source
+                    )[0]
             else:
                 excluded_index = pii.ExcludedRecordIndex(
                     pii.contacts_surface_root(knowledge_root, config)
