@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.storage import (
@@ -48,7 +48,7 @@ from athenaeum.storage import (
     surface_visibility,
     vault_page_roots,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.store_boundary import (
     StoreBoundaryLinkError,
     link_forbidden,
@@ -121,7 +121,7 @@ class _TargetResolver:
             for k in (PurePosixPath(key).name, PurePosixPath(key).stem):
                 self._by_file.setdefault(k, path)  # wiki is iterated first
 
-    def resolve(self, ref: str) -> Path | None:
+    def target_for(self, ref: str) -> Path | None:
         path = self.index.get_by_uid(ref)
         if path is not None:
             return path
@@ -133,17 +133,34 @@ class _TargetResolver:
 
 def _resolved(path: Path) -> Path:
     try:
-        return path.resolve()
+        return local.probe(path).resolved
     except OSError:  # pragma: no cover - defensive
         return path
 
 
-def _page_uid(path: Path) -> str:
+def _page_text(path: Path) -> str | None:
+    """The page's text, or ``None`` when it is absent or cannot be read as a page."""
     try:
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        data = storage.dir_view(path.parent).pages.read(path.name)
+        return None if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError):
+        return None
+
+
+def _page_uid(path: Path) -> str:
+    text = _page_text(path)
+    if text is None:
         return ""
+    meta, _ = parse_frontmatter(text)
     return str(meta.get("uid") or "") if isinstance(meta, dict) else ""
+
+
+def _page_present(root: Path, name: str) -> bool:
+    """Whether *root* holds the page *name* (a name that is no page is not there)."""
+    try:
+        return storage.dir_view(root).pages.meta(name) is not None
+    except (OSError, local.LocalRefusal, storage.BackendKeyError):
+        return False
 
 
 def _violations_for(
@@ -171,7 +188,7 @@ def _violations_for(
     for kind, ref in extract_link_refs(meta, body):
         if skip and (kind, ref) in skip:
             continue
-        target = resolver.resolve(ref)
+        target = resolver.target_for(ref)
         if target is None:
             continue
         if involving is not None and not (
@@ -246,9 +263,8 @@ def _refuse_write(
     source: str,
 ) -> None:
     """Park *rendered*, ledger the *violations* and log them (the refusal's side effects)."""
-    rejected_dir = wiki_root / STORE_LINK_REJECTED_DIR_NAME
-    rejected_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(rejected_dir / filename, rendered)
+    view = storage.dir_view(wiki_root)
+    view.files.put(f"{STORE_LINK_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
     for v in violations:
         log.warning(
             "write REFUSED (%s): page %s on surface %r links to page %s on the "
@@ -267,8 +283,8 @@ def _refuse_write(
         "source": source,
         "violations": [v.__dict__ for v in violations],
     }
-    append_line_durable(
-        wiki_root / STORE_LINK_REJECTED_LEDGER_NAME,
+    view.files.append(
+        STORE_LINK_REJECTED_LEDGER_NAME,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
 
@@ -293,7 +309,7 @@ def _vault_link_violations(
     found: list[LinkViolation] = []
     refs = extract_link_refs(meta, body)
     for name, root in vault_roots.items():
-        if not refs or not root.is_dir():
+        if not refs or not local.probe(root).is_dir:
             continue
         index = load_entity_index(root)
         for kind, ref in refs:
@@ -304,9 +320,9 @@ def _vault_link_violations(
             if target is None:
                 target = next(
                     (
-                        p
-                        for p in (root / ref, root / f"{PurePosixPath(ref).stem}.md")
-                        if p.is_file()
+                        root / name
+                        for name in (ref, f"{PurePosixPath(ref).stem}.md")
+                        if _page_present(root, name)
                     ),
                     None,
                 )
@@ -370,12 +386,7 @@ def admit_page_write(
     if surfaces is None:
         index = load_entity_index(wiki_root, specs)
     assert index is not None
-    previous: str | None = None
-    if page_path.is_file():
-        try:
-            previous = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            previous = None
+    previous = _page_text(page_path)
     meta, _ = parse_frontmatter(content)
     return guard_entity_store_links(
         wiki_root,
@@ -417,10 +428,10 @@ def _scan(
         source_surface = override.get(_resolved(path)) or surface_name_of(index.locator, path)
         if surface_visibility(source_surface, config) <= 0:
             continue
-        try:
-            meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+        text = _page_text(path)
+        if text is None:
             continue
+        meta, body = parse_frontmatter(text)
         found.extend(
             _violations_for(
                 source_path=path,

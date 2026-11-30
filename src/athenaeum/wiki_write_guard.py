@@ -62,11 +62,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.entity_schema import declared_entity_classes
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
 
@@ -130,9 +129,8 @@ def guard_entity_write_type(
     if etype in admitted:
         return True
 
-    rejected_dir = wiki_root / TYPE_REJECTED_DIR_NAME
-    rejected_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(rejected_dir / filename, rendered)
+    view = storage.dir_view(wiki_root)
+    view.files.put(f"{TYPE_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     record = {
         "ts": now_iso(),
@@ -142,8 +140,8 @@ def guard_entity_write_type(
         "name": str(meta.get("name", "") or ""),
         "source": source,
     }
-    append_line_durable(
-        wiki_root / TYPE_REJECTED_LEDGER_NAME,
+    view.files.append(
+        TYPE_REJECTED_LEDGER_NAME,
         (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
     )
     log.warning(
@@ -166,11 +164,11 @@ def list_type_rejected(wiki_root: Path) -> list[dict[str, Any]]:
     convention every other ledger in this codebase follows (see e.g.
     ``athenaeum.calibration.read_calibration_ledger``).
     """
-    path = wiki_root / TYPE_REJECTED_LEDGER_NAME
-    if not path.exists():
+    raw = storage.dir_view(wiki_root).files.read(TYPE_REJECTED_LEDGER_NAME)
+    if raw is None:
         return []
     records: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
