@@ -488,3 +488,19 @@ def repo_elsewhere(tmp_path: Path) -> Repository:
     write(top / "wiki" / "ada.md", "ada\n")
     commit_all(top, "seed")
     return _handle(top)
+
+
+def test_a_forgotten_root_stays_refused_when_its_store_is_opened_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """As for a directory view: opening the store the same way again is a new
+    description, and does not answer for the one that was forgotten."""
+    authorizer = RecordingAuthorizer()
+    root, _excluded = _knowledge(tmp_path, authorizer=authorizer)
+    repo = _handle(root)
+    _forget_everything(tmp_path, monkeypatch)
+    held = storage.open_facade(GIT, root, cache_dir=tmp_path / "cache", authorizer=authorizer)
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+            repo.head()
+    assert held.locations()
