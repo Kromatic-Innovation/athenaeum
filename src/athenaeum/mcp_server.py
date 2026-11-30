@@ -121,6 +121,7 @@ from athenaeum.storage import (
     IndexedRoot,
     PageLocator,
     as_indexed_surface,
+    facade_for,
     is_excluded,
     is_recallable,
     resolve_locator_surfaces,
@@ -3483,7 +3484,17 @@ def remember_write(
         override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
         if override_error:
             return override_error
+    # athenaeum#3247: hold the store's facade across the write, so the raw-intake
+    # writer finds the store that owns ``target_dir`` and a memory-configured store is
+    # written in memory instead of on disk. Opened on demand from the config and root
+    # the screening above already used; ``facade_for`` returns a live one when a caller
+    # holds it.
+    store = facade_for(
+        knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent),
+        config,
+    )
     filepath = write_raw_intake(target_dir, final_content)
+    del store
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
     # any frontmatter the server replaced rides on following ``Note:`` lines.
     return "\n".join([f"Saved to {filepath}", *(f"Note: {n}" for n in replaced_notes)])

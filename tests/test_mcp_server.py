@@ -3580,3 +3580,30 @@ class TestParentSubPagesLaziness:
         monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
         recall_search(wiki, "Acme Finance sub-page")
         assert calls  # the child hit's Parent line resolved at least one uid
+
+
+class TestRememberWriteOpensTheConfiguredStore:
+    """athenaeum#3247: ``remember_write`` opens the configured store on demand, so a
+    memory-backed store is written in memory and raw intake never reaches the disk."""
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("athenaeum.storage.routing", fromlist=["x"]), "_facade_raw_target"),
+        reason="needs the raw-intake store routing of athenaeum#3555 (runs once it merges)",
+    )
+    def test_memory_config_writes_no_file(self, tmp_path: Path) -> None:
+        from athenaeum import storage
+
+        root = tmp_path / "knowledge"
+        (root / "raw").mkdir(parents=True)
+        (root / "wiki").mkdir()
+        config = {"storage": {"history": "none", "backend": "memory"}}
+        with storage.acting_as(storage.Caller.system("cli")):
+            result = mcp_server.remember_write(
+                root / "raw",
+                "Riley prefers terse status updates.",
+                wiki_root=root / "wiki",
+                config=config,
+                knowledge_root=root,
+            )
+        assert result.startswith("Saved to ")
+        assert [p for p in (root / "raw").rglob("*") if p.is_file()] == []
