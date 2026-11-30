@@ -68,16 +68,20 @@ class TestDiscoverRawBacklogBytes:
             "b" * 250, encoding="utf-8"
         )
 
-        real_stat = Path.stat
+        # The file vanishes after discovery listed it and before its size is read: a
+        # real race, simulated without depending on how the size is read.
+        import athenaeum.intake as intake
 
-        def flaky_stat(self: Path, *a: object, **kw: object) -> object:
-            if self.name.endswith("bbbbbbbb.md"):
-                raise OSError("vanished mid-scan")
-            return real_stat(self, *a, **kw)
+        real_discover = intake.discover_raw_files
 
-        monkeypatch.setattr(Path, "stat", flaky_stat)
-        # Only the file whose stat() succeeds counts; the flaky one is
-        # skipped rather than raising.
+        def discover_then_vanish(*args: object, **kwargs: object) -> object:
+            found = real_discover(*args, **kwargs)  # type: ignore[arg-type]
+            (source_dir / "20240101T000001Z-bbbbbbbb.md").unlink()
+            return found
+
+        monkeypatch.setattr(intake, "discover_raw_files", discover_then_vanish)
+        # Only the file that still exists counts; the vanished one is skipped
+        # rather than raising.
         assert discover_raw_backlog_bytes(raw_root) == 100
 
 

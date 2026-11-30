@@ -31,13 +31,13 @@ module stays light.
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from athenaeum.config import resolve_push_context_carryover
+from athenaeum.storage import local
 
 #: Characters kept from each piece of the previous turn (the athenaeum#3104
 #: A2 arm: "each cut to 1,500 characters").
@@ -65,14 +65,9 @@ class PreviousTurn:
 
 def _read_tail_lines(path: Path) -> list[str]:
     """The complete lines in the last :data:`TAIL_BYTES` of *path*."""
-    with path.open("rb") as fh:
-        fh.seek(0, os.SEEK_END)
-        size = fh.tell()
-        start = max(0, size - TAIL_BYTES)
-        fh.seek(start)
-        data = fh.read()
+    data, mid_file = local.export(path).read_tail(TAIL_BYTES)
     lines = data.decode("utf-8", errors="replace").splitlines()
-    if start > 0 and lines:
+    if mid_file and lines:
         # The first line is cut by the window; drop it rather than misparse it.
         lines = lines[1:]
     return lines

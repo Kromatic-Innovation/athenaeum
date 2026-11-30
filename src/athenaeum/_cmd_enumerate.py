@@ -183,16 +183,16 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     """Print one JSON document: ``{hits, next_cursor, known_classes}``."""
     from athenaeum.config import resolve_audience
     from athenaeum.enumeration import enumerate_entities
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.exists():
+    if not local.probe(wiki_root).exists:
         print(f"Wiki directory not found: {wiki_root}", file=sys.stderr)
         return 1
 
     cfg = load_config(knowledge_root)
-    cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
     extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
