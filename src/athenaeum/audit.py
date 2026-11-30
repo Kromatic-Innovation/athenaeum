@@ -168,7 +168,7 @@ _AUDIT_MAX_TOKENS = 1024
 #: convention — see the module docstring's "Where the prompt lives" note and
 #: `prompt_registry.py`'s ``("audit.audit_system", ...)`` entry; every edit
 #: here is regenerated into the golden and `docs/design/prompts.md` via
-#: ``python -m athenaeum.prompt_registry --write`` (issue athenaeum#1849).
+#: ``python scripts/regen_prompt_goldens.py`` (issue athenaeum#1849).
 AUDIT_SYSTEM = """\
 You are auditing ONE knowledge-base page. Read only the page's own body and \
 its cited sources below — never guess, never use outside knowledge.
