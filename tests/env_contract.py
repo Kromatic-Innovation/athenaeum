@@ -136,6 +136,43 @@ def _append_only_protection_enforced_unmet() -> str | None:
     return None
 
 
+def _folds(make: str, alias: str) -> bool:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / make).write_bytes(b"")
+        return (Path(tmp) / alias).exists()
+
+
+def _case_folding_volume_unmet() -> str | None:
+    # The storage path primitive (athenaeum#3505) has behaviour that only exists
+    # where two spellings of a name are one file. Linux CI runs on a volume that
+    # distinguishes case, so those tests skip there; the macOS job runs them, in
+    # strict mode, so a runner whose volume stopped folding fails instead of
+    # passing with the tests silently skipped.
+    if _folds("CaseProbe", "caseprobe"):
+        return None
+    return (
+        "the temporary directory is on a volume that distinguishes case "
+        "(`CaseProbe` and `caseprobe` are two files), which is the Linux default; "
+        "macOS's default volume folds case"
+    )
+
+
+def _normalisation_folding_volume_unmet() -> str | None:
+    import unicodedata
+
+    nfc = unicodedata.normalize("NFC", "\u00e9x")
+    nfd = unicodedata.normalize("NFD", "\u00e9x")
+    if _folds(nfc, nfd):
+        return None
+    return (
+        "the temporary directory is on a volume that distinguishes Unicode "
+        "normalisation forms (the composed and decomposed spellings of a name are "
+        "two files), which is the Linux default; macOS volumes treat them as one"
+    )
+
+
 #: name -> (one-line description for the docs, probe returning the unmet reason)
 PROPERTIES: dict[str, tuple[str, Callable[[], str | None]]] = {
     "vector_backend": (
@@ -153,6 +190,16 @@ PROPERTIES: dict[str, tuple[str, Callable[[], str | None]]] = {
         "(`chflags uappnd` on macOS; `chattr +a` on Linux, which needs a "
         "capability a non-root process does not have).",
         _append_only_protection_enforced_unmet,
+    ),
+    "case_folding_volume": (
+        "the temporary directory is on a volume where names that differ only by "
+        "case are one file (the macOS default; Linux distinguishes them).",
+        _case_folding_volume_unmet,
+    ),
+    "normalisation_folding_volume": (
+        "the temporary directory is on a volume where the Unicode normalisation "
+        "forms of a name are one file (macOS; Linux distinguishes them).",
+        _normalisation_folding_volume_unmet,
     ),
 }
 

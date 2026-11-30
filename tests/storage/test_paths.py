@@ -14,6 +14,7 @@ import pytest
 
 from athenaeum.storage import paths
 from athenaeum.storage.paths import PathRefused
+from tests.env_contract import require
 
 DIR = os.O_RDONLY | os.O_DIRECTORY
 
@@ -34,16 +35,6 @@ def case_insensitive(tmp: Path) -> bool:
         return (tmp / "caseprobe").exists()
     finally:
         probe.rmdir()
-
-
-def normalization_insensitive(tmp: Path) -> bool:
-    nfc = unicodedata.normalize("NFC", "éx")
-    nfd = unicodedata.normalize("NFD", "éx")
-    (tmp / nfc).write_text("x")
-    try:
-        return (tmp / nfd).exists()
-    finally:
-        (tmp / nfc).unlink()
 
 
 def resolve(root: Path, relative: str, **kw: object) -> tuple[str, str]:
@@ -237,10 +228,8 @@ def test_symlink_plus_dotdot_gets_the_verdict_of_the_file_a_write_would_create(
     assert not verdict and (outside / "k").exists()
 
 
-@pytest.mark.skipif(sys.platform == "linux", reason="needs a case-insensitive volume")
 def test_a_case_alias_of_the_root_is_inside(tmp_path: Path) -> None:
-    if not case_insensitive(tmp_path):
-        pytest.skip("case-sensitive filesystem")
+    require("case_folding_volume")
     root = tmp_path / "knowledge"
     root.mkdir()
     with opened(root) as rfd:
@@ -263,8 +252,7 @@ def test_is_within_path_handles_a_root_that_does_not_exist_yet(tmp_path: Path) -
 
 
 def test_an_existing_leaf_is_returned_as_the_name_the_directory_stores(tmp_path: Path) -> None:
-    if not case_insensitive(tmp_path):
-        pytest.skip("case-sensitive filesystem")
+    require("case_folding_volume")
     (tmp_path / "Ada.md").write_text("x")
     _, leaf = resolve(tmp_path, "ada.md")
     assert leaf == "Ada.md"
@@ -283,8 +271,7 @@ def test_a_case_variant_on_a_case_sensitive_volume_is_a_different_name(tmp_path:
 
 
 def test_a_unicode_normalisation_variant_resolves_to_the_stored_spelling(tmp_path: Path) -> None:
-    if not normalization_insensitive(tmp_path):
-        pytest.skip("filesystem distinguishes normalisation forms")
+    require("normalisation_folding_volume")
     nfc = unicodedata.normalize("NFC", "éa.md")
     nfd = unicodedata.normalize("NFD", "éa.md")
     (tmp_path / nfc).write_text("x")
@@ -432,3 +419,252 @@ def test_last_only_reports_what_rmdir_reported(tmp_path: Path) -> None:
         assert paths.remove_empty_dirs_under(rfd, ["gone", "x"], last_only=True) == []
         assert paths.remove_empty_dirs_under(rfd, ["a", "gone"], last_only=True) == []
     assert (tmp_path / "a" / "b" / "f").exists()
+
+
+# -- a root that does not exist yet (athenaeum#3505 review, B2) -------------------------
+
+
+def test_a_case_alias_of_a_root_that_does_not_exist_yet_is_inside(tmp_path: Path) -> None:
+    """Quine's probe: ``x/KNOWLEDGE/k`` under the absent root ``x/knowledge`` was outside."""
+    require("case_folding_volume")
+    store = tmp_path / "knowledge"
+    assert paths.is_within_path(tmp_path / "KNOWLEDGE" / "k", store)
+    assert paths.is_within_path(tmp_path / "Knowledge", store)
+    assert paths.is_within_path(tmp_path / "KNOWLEDGE" / "Logs" / "k.jsonl", store)
+    assert not paths.is_within_path(tmp_path / "KNOWLEDGE2" / "k", store)
+    assert not paths.is_within_path(tmp_path / "KNOWLEDG", store)
+    assert not store.exists() and list(tmp_path.iterdir()) == []
+
+
+def test_a_case_alias_below_the_nearest_existing_ancestor_is_inside(tmp_path: Path) -> None:
+    """Quine's probe: ``/x/STORE/SUB/k`` under ``/x/store/sub`` with only ``sub`` absent."""
+    require("case_folding_volume")
+    (tmp_path / "store").mkdir()
+    root = tmp_path / "store" / "sub"
+    assert paths.is_within_path(tmp_path / "STORE" / "SUB" / "k", root)
+    assert paths.is_within_path(tmp_path / "store" / "Sub", root)
+    assert not paths.is_within_path(tmp_path / "STORE" / "other" / "k", root)
+    assert not paths.is_within_path(tmp_path / "STORE", root)
+
+
+def test_a_normalisation_variant_of_a_root_that_does_not_exist_yet_is_inside(
+    tmp_path: Path,
+) -> None:
+    """Quine's probe: the decomposed spelling of an absent composed root was outside."""
+    require("normalisation_folding_volume")
+    nfc = unicodedata.normalize("NFC", "café")
+    nfd = unicodedata.normalize("NFD", "café")
+    assert nfc != nfd
+    assert paths.is_within_path(tmp_path / nfd / "k", tmp_path / nfc)
+    assert paths.is_within_path(tmp_path / nfc / "k", tmp_path / nfd)
+    assert not paths.is_within_path(tmp_path / "cafe" / "k", tmp_path / nfc)
+
+
+def test_names_that_differ_by_case_stay_distinct_where_the_volume_distinguishes_them(
+    tmp_path: Path,
+) -> None:
+    if case_insensitive(tmp_path):
+        pytest.skip("case-insensitive filesystem")
+    store = tmp_path / "knowledge"
+    assert not paths.is_within_path(tmp_path / "KNOWLEDGE" / "k", store)
+    assert paths.is_within_path(tmp_path / "knowledge" / "k", store)
+    (tmp_path / "store").mkdir()
+    assert not paths.is_within_path(tmp_path / "STORE" / "SUB" / "k", tmp_path / "store" / "sub")
+
+
+def test_the_volume_is_asked_how_it_matches_names(tmp_path: Path) -> None:
+    """The fold decision agrees with what the volume does to a real pair of names."""
+    (tmp_path / "Cased").mkdir()
+    with opened(tmp_path) as fd:
+        assert paths._folds_case(fd) is (tmp_path / "cASED").exists()
+    with opened(tmp_path / "Cased") as fd:  # empty: asked of the volume, or of its own name
+        assert paths._folds_case(fd) is (tmp_path / "cASED").exists()
+
+
+def test_a_root_that_is_a_file_holds_only_itself(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("x")
+    assert paths.is_within_path(tmp_path / "file", tmp_path / "file")
+    assert not paths.is_within_path(tmp_path / "other", tmp_path / "file")
+    assert not paths.is_within_path(tmp_path, tmp_path / "file")
+
+
+@pytest.mark.parametrize("root_exists", [True, False])
+def test_an_unresolvable_path_is_refused_whether_or_not_the_root_exists(
+    tmp_path: Path, root_exists: bool
+) -> None:
+    """It used to be an exception under an existing root and ``False`` under an absent one."""
+    root = tmp_path / "store"
+    if root_exists:
+        root.mkdir()
+    (tmp_path / "loopa").symlink_to("loopb")
+    (tmp_path / "loopb").symlink_to("loopa")
+    with pytest.raises(PathRefused):
+        paths.is_within_path(tmp_path / "loopa" / "k", root)
+    with pytest.raises(PathRefused):
+        paths.is_within_path(tmp_path / "nope" / ".." / "k", root)
+
+
+def test_a_refused_containment_question_leaks_no_descriptor(tmp_path: Path) -> None:
+    """The root's descriptor was left open when the path could not be resolved."""
+    before = _open_fds()
+    for _ in range(20):
+        with pytest.raises(PathRefused):
+            paths.is_within_path(tmp_path / "nope" / ".." / "k", tmp_path / "absent-root")
+        paths.is_within_path(tmp_path / "a" / "k", tmp_path / "absent-root")
+    assert _open_fds() == before
+
+
+def test_a_refused_normalisation_leaks_no_descriptor(tmp_path: Path) -> None:
+    """The original parent's descriptor was left open when the collapsed parent was missing:
+    the refused symlink-plus-``..`` case."""
+    (tmp_path / "b" / "c").mkdir(parents=True)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "b" / "c", target_is_directory=True)
+    (tmp_path / "b" / "xx").mkdir()  # exists through the link, not through the collapse
+    before = _open_fds()
+    for _ in range(20):
+        with pytest.raises(PathRefused):
+            paths.physical_normalize(tmp_path / "a" / "link" / ".." / "xx" / "f")
+        with pytest.raises(PathRefused):
+            paths.physical_normalize(tmp_path / "missing" / ".." / "f")
+    assert _open_fds() == before
+
+
+def test_a_dotdot_path_whose_parent_is_yet_to_be_made_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    with pytest.raises(PathRefused, match="cannot be resolved"):
+        paths.physical_normalize(tmp_path / "a" / ".." / "later" / "f")
+    assert paths.physical_normalize(tmp_path / "a" / ".." / "f") == str(tmp_path / "f")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passes every permission check")
+def test_an_ancestor_that_can_be_searched_but_not_read_is_no_obstacle(tmp_path: Path) -> None:
+    """``..`` was opened for reading, so an ``--x`` ancestor raised ``PermissionError``."""
+    locked = tmp_path / "a711"
+    (locked / "b" / "cache").mkdir(parents=True)
+    store = tmp_path / "store"
+    store.mkdir()
+    locked.chmod(0o111)
+    try:
+        assert not paths.is_within_path(locked / "b" / "cache" / "f", store)
+        assert paths.is_within_path(locked / "b" / "cache" / "f", locked / "b")
+        assert not paths.is_within_path(locked / "b" / "new" / "f", tmp_path / "later")
+        with opened(store) as sfd:
+            assert not paths.is_within(locked / "b" / "cache", sfd)
+    finally:
+        locked.chmod(0o755)
+
+
+# -- the stored spelling: cost and races (B3, B4) ---------------------------------------
+
+
+def test_an_entry_that_vanishes_while_its_spelling_is_looked_up_is_just_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read racing a delete was a ``PathRefused`` (an escape) instead of a missing file."""
+    require("case_folding_volume")
+    (tmp_path / "Ada.md").write_text("x")
+    real_listdir = os.listdir
+
+    def vanish_then_list(where: object) -> list[str]:
+        (tmp_path / "Ada.md").unlink(missing_ok=True)
+        return real_listdir(where)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(paths, "_kernel_spelling", lambda *a: None)  # force the listing path
+    monkeypatch.setattr(os, "listdir", vanish_then_list)
+    _, leaf = resolve(tmp_path, "ada.md")
+    assert leaf == "ada.md"
+
+
+def test_a_stale_lstat_is_not_an_escape(tmp_path: Path) -> None:
+    (tmp_path / "Ada.md").write_text("x")
+    with opened(tmp_path) as fd:
+        st = os.stat("Ada.md", dir_fd=fd, follow_symlinks=False)
+        (tmp_path / "Ada.md").unlink()
+        assert paths._stored_name(fd, "ada.md", st) == "ada.md"
+
+
+def test_the_spelling_lookup_can_be_skipped(tmp_path: Path) -> None:
+    require("case_folding_volume")
+    (tmp_path / "Ada.md").write_text("x")
+    assert resolve(tmp_path, "ada.md", stored_name=False)[1] == "ada.md"
+    assert resolve(tmp_path, "ada.md")[1] == "Ada.md"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="F_GETPATH is macOS")
+def test_the_stored_spelling_is_read_from_the_entry_not_by_listing_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require("case_folding_volume")
+    nfc = unicodedata.normalize("NFC", "Zoë.md")
+    for name in ("Ada.md", nfc):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "Link.md").symlink_to("nowhere")
+
+    def no_listing(*_: object) -> list[str]:
+        raise AssertionError("the directory was listed to find one name")
+
+    monkeypatch.setattr(os, "listdir", no_listing)
+    assert resolve(tmp_path, "ADA.MD")[1] == "Ada.md"
+    assert resolve(tmp_path, unicodedata.normalize("NFD", "zoë.md"))[1] == nfc
+    assert resolve(tmp_path, "link.md")[1] == "Link.md"
+
+
+def test_a_hard_link_under_another_name_does_not_mislead_the_spelling(tmp_path: Path) -> None:
+    """The kernel may report a file under another of its links; that answer is not used."""
+    require("case_folding_volume")
+    (tmp_path / "Ada.md").write_text("x")
+    os.link(tmp_path / "Ada.md", tmp_path / "other.md")
+    assert resolve(tmp_path, "ada.md")[1] == "Ada.md"
+    assert resolve(tmp_path, "OTHER.md")[1] == "other.md"
+
+
+# -- make_dir ---------------------------------------------------------------------------
+
+
+def test_make_dir_serialises_threads_and_lets_the_loser_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two threads never run ``mkdir`` on the same name at once, and the one that did not
+    make the directory waits for it to settle, outside the lock."""
+    import threading
+    import time
+
+    real_mkdir = os.mkdir
+    state = {"inside": 0, "most": 0}
+    waits: list[tuple[float, bool]] = []
+    guard = threading.Lock()
+
+    def slow_mkdir(*args: object, **kw: object) -> None:
+        with guard:
+            state["inside"] += 1
+            state["most"] = max(state["most"], state["inside"])
+        try:
+            time.sleep(0.02)
+            real_mkdir(*args, **kw)  # type: ignore[arg-type]
+        finally:
+            with guard:
+                state["inside"] -= 1
+
+    real_sleep = time.sleep
+
+    def recording_sleep(seconds: float) -> None:
+        if seconds == paths._MKDIR_SETTLE_SECONDS:
+            waits.append((seconds, paths._MKDIR_LOCK.locked()))
+        real_sleep(seconds)
+
+    monkeypatch.setattr(os, "mkdir", slow_mkdir)
+    monkeypatch.setattr(paths.time, "sleep", recording_sleep)
+    results: list[bool] = []
+    with opened(tmp_path) as fd:
+        threads = [
+            threading.Thread(target=lambda: results.append(paths.make_dir("d", 0o700, fd)))
+            for _ in range(6)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert state["most"] == 1, "two threads were inside mkdir at once"
+    assert sorted(results) == [False] * 5 + [True]
+    assert len(waits) == 5, "each loser waits once for the winner's directory to settle"

@@ -44,6 +44,7 @@ from __future__ import annotations
 import errno
 import os
 import stat as stat_mod
+import sys
 import threading
 import time
 import unicodedata
@@ -71,6 +72,21 @@ _DIR_NOFOLLOW = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC
 #: Open a directory, following the kernel's own resolution (trusted anchors).
 _DIR_FOLLOW = os.O_RDONLY | os.O_DIRECTORY | _CLOEXEC
 _MAX_LINKS = 40
+#: Open a directory only to pass through it or identify it: search permission is
+#: enough (``O_SEARCH`` on macOS, ``O_PATH`` on Linux), read permission is not needed.
+_SEARCH = getattr(os, "O_SEARCH", None) or getattr(os, "O_PATH", None)
+#: ``_PC_CASE_SENSITIVE`` of Darwin's ``<sys/unistd.h>`` (absent from ``os.pathconf_names``).
+_PC_CASE_SENSITIVE = 11
+#: ``FS_IOC_GETFLAGS`` and ``FS_CASEFOLD_FL`` of Linux's ``<linux/fs.h>``.
+_FS_IOC_GETFLAGS = 0x80086601
+_FS_CASEFOLD_FL = 0x40000000
+#: How many directory entries the case-folding probe looks at before giving up.
+_PROBE_ENTRIES = 512
+
+try:  # pragma: no cover - always present on the supported platforms
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 
 class PathRefused(ValueError):
@@ -244,13 +260,20 @@ def _fold(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
-def _on_disk_name(parent_fd: int, name: str, st: os.stat_result) -> str:
+def _stored_name(parent_fd: int, name: str, st: os.stat_result) -> str:
     """The spelling *parent_fd* stores for the existing entry *name* (``st`` is its lstat).
 
     On a case-sensitive, normalisation-sensitive directory a name that opens is
     its own on-disk spelling, and one ``lstat`` of a case-swapped probe proves
     it: on a case-insensitive one the probe of an existing name always exists
-    and is the same object. Only then is the directory listed.
+    and is the same object. Only then is the spelling looked up: from the
+    opened entry itself where the kernel reports it (``F_GETPATH``, macOS), so
+    the cost does not grow with the directory, and otherwise by listing the
+    directory.
+
+    An entry that vanished while it was being looked at is returned as *name*:
+    the caller's own open then reports it missing. Refused only when two
+    entries are the same object under spellings that fold together.
     """
     for probe in _alias_probes(name):
         try:
@@ -261,6 +284,9 @@ def _on_disk_name(parent_fd: int, name: str, st: os.stat_result) -> str:
             break
     else:
         return name
+    reported = _kernel_spelling(parent_fd, name, st)
+    if reported is not None:
+        return reported
     entries = os.listdir(parent_fd)
     if name in entries:
         return name
@@ -274,9 +300,46 @@ def _on_disk_name(parent_fd: int, name: str, st: os.stat_result) -> str:
                 matches.append(entry)
         except OSError:
             continue
+    if not matches:
+        return name  # removed since the lstat: a missing entry, not an escape
     if len(matches) != 1:
         raise PathRefused(f"{name!r} has no unique on-disk spelling")
     return matches[0]
+
+
+def _kernel_spelling(parent_fd: int, name: str, st: os.stat_result) -> str | None:
+    """The stored spelling of *name* as the kernel reports it for the opened entry, or ``None``.
+
+    macOS only (``F_GETPATH``). The entry is opened without following it and
+    without needing read permission. A file with several hard links can be
+    reported under another link's path, so the answer is used only when it
+    folds to *name* and is the same object in this directory.
+    """
+    getpath = getattr(fcntl, "F_GETPATH", None)
+    flags = getattr(os, "O_EVTONLY", None)
+    nofollow = getattr(os, "O_SYMLINK", None)
+    if getpath is None or flags is None or nofollow is None:
+        return None
+    try:
+        fd = os.open(name, flags | nofollow | os.O_NONBLOCK | _CLOEXEC, dir_fd=parent_fd)
+    except OSError:
+        return None
+    try:
+        if identity(fd) != _ident(st):
+            return None
+        raw = fcntl.fcntl(fd, getpath, bytes(1024))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    stored = os.fsdecode(raw.split(b"\0", 1)[0]).rpartition("/")[2]
+    if not stored or _fold(stored) != _fold(name):
+        return None
+    try:
+        same = _ident(os.stat(stored, dir_fd=parent_fd, follow_symlinks=False)) == _ident(st)
+    except OSError:
+        return None
+    return stored if same else None
 
 
 def resolve_beneath(
@@ -286,14 +349,20 @@ def resolve_beneath(
     external_roots: Sequence[int] = (),
     create_mode: int | None = None,
     on_create: Callable[[int], None] | None = None,
+    stored_name: bool = True,
 ) -> tuple[int, str]:
     """Resolve *relative* beneath *root_fd*: ``(open parent directory fd, on-disk leaf name)``.
 
     The caller owns (and must close) the returned descriptor. The leaf is not
     followed and need not exist: when it does, the name returned is the one the
     directory stores (a case or Unicode-normalisation variant is replaced by the
-    on-disk spelling, or refused when that is ambiguous); when it does not, the
-    name is returned as given.
+    on-disk spelling, or refused when that is ambiguous); when it does not, or
+    it vanishes while being looked at, the name is returned as given.
+
+    ``stored_name=False`` skips that lookup and returns the leaf as given. Every
+    spelling of an entry opens the same object, so a caller that only opens,
+    stats or unlinks the leaf does not need it; a caller that reports the name
+    back, or renames onto it, does.
 
     Refused with :class:`PathRefused`: an absolute path, a NUL byte, an empty
     segment, a final ``..``, a ``..`` that would climb above the root (or above
@@ -312,12 +381,14 @@ def resolve_beneath(
     stack = _walk(root_fd, parts[:-1], external, create_mode, on_create)
     try:
         top = stack[-1]
-        try:
-            st = os.stat(leaf, dir_fd=top.fd, follow_symlinks=False)
-        except (FileNotFoundError, NotADirectoryError):
-            name = leaf
-        else:
-            name = _on_disk_name(top.fd, leaf, st)
+        name = leaf
+        if stored_name:
+            try:
+                st = os.stat(leaf, dir_fd=top.fd, follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            else:
+                name = _stored_name(top.fd, leaf, st)
         if top.owned:
             stack.pop()
             return top.fd, name
@@ -438,23 +509,42 @@ def _read_link(name: str, dir_fd: int | None) -> str | None:
         return None
 
 
+def _open_search(name: str | os.PathLike[str], dir_fd: int | None = None) -> int:
+    """Open the directory *name* (links followed) to pass through or identify it.
+
+    Search permission is enough where the platform has a flag for it; where it
+    has none, or the directory grants read but not search, a plain read-only
+    open is used.
+    """
+    if _SEARCH is not None:
+        try:
+            return os.open(name, _SEARCH | os.O_DIRECTORY | _CLOEXEC, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EINVAL):
+                raise
+    return os.open(name, _DIR_FOLLOW, dir_fd=dir_fd)
+
+
 def _containing_dir(path: str | os.PathLike[str]) -> tuple[int, list[str]]:
     """Open the deepest existing directory the kernel reaches for *path*.
 
-    ``(descriptor, missing names)``: the names are the trailing components that
-    do not exist, outermost first. The kernel resolves symlinks and ``..`` in the order the
-    writer's own ``open`` would; a symlinked leaf is followed too. A file's
-    containing directory is returned for a file.
+    ``(descriptor, remaining names)``: the names are the trailing components
+    below that directory, outermost first (the ones that do not exist yet, and
+    the name of a file when the path names a file). The kernel resolves
+    symlinks and ``..`` in the order the writer's own ``open`` would; a
+    symlinked leaf is followed too. A file's containing directory is returned
+    for a file. The directory is opened for search only, so an ancestor the
+    caller may pass through but not list is no obstacle.
     """
     current = os.fspath(path)
     if not current:
         raise PathRefused("empty path")
     if "\x00" in current:
         raise PathRefused("NUL byte in path")
-    missing: list[str] = []
+    remaining: list[str] = []
     for _ in range(_MAX_LINKS * 4):
         try:
-            return os.open(current, _DIR_FOLLOW), missing[::-1]
+            return _open_search(current), remaining[::-1]
         except OSError as exc:
             if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
                 raise
@@ -466,8 +556,7 @@ def _containing_dir(path: str | os.PathLike[str]) -> tuple[int, list[str]]:
             continue
         if tail in ("", ".", ".."):
             raise PathRefused(f"cannot resolve {current!r}")
-        if not os.path.lexists(current):
-            missing.append(tail)
+        remaining.append(tail)
         current = head
     raise PathRefused(f"too many symbolic links in {os.fspath(path)!r}")
 
@@ -480,7 +569,7 @@ def _dir_within(fd: int, root_id: tuple[int, int]) -> bool:
             here = identity(cur)
             if here == root_id:
                 return True
-            parent = os.open("..", _DIR_FOLLOW, dir_fd=cur)
+            parent = _open_search("..", cur)
             if identity(parent) == here:
                 os.close(parent)
                 return False
@@ -507,44 +596,162 @@ def is_within(path_or_fd: int | str | os.PathLike[str], root_fd: int) -> bool:
         if not stat_mod.S_ISDIR(os.fstat(path_or_fd).st_mode):
             raise ValueError("a descriptor must be a directory; pass a path for a file")
         return _dir_within(path_or_fd, root_id)
-    fd, _missing = _containing_dir(path_or_fd)
+    fd, _remaining = _containing_dir(path_or_fd)
     try:
         return _dir_within(fd, root_id)
     finally:
         os.close(fd)
 
 
+def _probe_folds_case(fd: int) -> bool | None:
+    """Ask the directory *fd*: does a case-swapped spelling of an entry name the same entry?
+
+    ``None`` when it has no entry with a cased letter (or cannot be listed).
+    """
+    try:
+        with os.scandir(fd) as entries:
+            for count, entry in enumerate(entries):
+                if count >= _PROBE_ENTRIES:
+                    break
+                alias = entry.name.swapcase()
+                if alias == entry.name:
+                    continue
+                try:
+                    there = os.stat(alias, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    continue
+                try:
+                    here = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                return _ident(there) == _ident(here)
+    except OSError:
+        return None
+    return None
+
+
+def _own_name_folds_case(fd: int) -> bool | None:
+    """The same question asked of the directory's own name in its parent (same device only)."""
+    try:
+        here = os.fstat(fd)
+        parent = os.open("..", _DIR_FOLLOW, dir_fd=fd)
+    except OSError:
+        return None
+    try:
+        if os.fstat(parent).st_dev != here.st_dev:
+            return None
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                alias = entry.name.swapcase()
+                if entry.inode() != here.st_ino or alias == entry.name:
+                    continue
+                try:
+                    there = os.stat(alias, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    return None
+                return _ident(there) == _ident(here)
+    except OSError:
+        return None
+    finally:
+        os.close(parent)
+    return None
+
+
+def _folds_case(fd: int) -> bool:
+    """Whether a name made in the directory *fd* is matched without regard to case.
+
+    Asked of the volume where it answers (``pathconf`` on macOS, the casefold
+    flag on Linux), else of the directory's entries, else of its own name. With
+    no evidence at all (an empty directory with an uncased name) the platform's
+    usual answer stands: Linux distinguishes case, everything else is assumed to
+    fold, which errs towards "inside".
+    """
+    if sys.platform == "darwin":
+        try:
+            return os.fpathconf(fd, _PC_CASE_SENSITIVE) == 0
+        except (OSError, ValueError):
+            pass
+    try:
+        readable = os.open(".", _DIR_FOLLOW, dir_fd=fd)
+    except OSError:
+        return not sys.platform.startswith("linux")
+    try:
+        if sys.platform.startswith("linux") and fcntl is not None:
+            try:
+                raw = fcntl.ioctl(readable, _FS_IOC_GETFLAGS, bytes(8))
+                if int.from_bytes(raw[:4], sys.byteorder) & _FS_CASEFOLD_FL:
+                    return True
+            except OSError:
+                pass
+        verdict = _probe_folds_case(readable)
+        if verdict is None:
+            verdict = _own_name_folds_case(readable)
+    finally:
+        os.close(readable)
+    if verdict is None:
+        return not sys.platform.startswith("linux")
+    return verdict
+
+
+def _name_key(fd: int) -> Callable[[str], str]:
+    """How two names not yet made in the directory *fd* compare once they exist.
+
+    A folding volume matches case and Unicode normalisation together. macOS
+    volumes that distinguish case (APFS, HFS+) still treat the normalisation
+    forms of a name as one name. Anything else compares names as written.
+    """
+    if _folds_case(fd):
+        return _fold
+    if sys.platform == "darwin":
+        return lambda name: unicodedata.normalize("NFC", name)
+    return lambda name: name
+
+
 def is_within_path(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
     """:func:`is_within` for a root named by path, which need not exist yet.
 
     A root that does not exist holds nothing now; a path *planned* under it is
-    inside when both reach the same deepest existing directory and the path's
-    missing names start with the root's.
+    inside when both reach the same deepest existing directory (by identity)
+    and the path's remaining names start with the root's. Those remaining names
+    are not on disk, so they are compared the way that directory's volume will
+    match them once they are: case and Unicode normalisation are folded where
+    the volume folds them. A case alias of a root that is yet to be created is
+    therefore the same root.
+
+    A path the kernel cannot resolve (a symlink loop, ``..`` through a missing
+    directory) raises :class:`PathRefused` whether or not the root exists: it is
+    not provably outside, and the caller decides which way to fail.
     """
     try:
-        root_fd = os.open(root, _DIR_FOLLOW)
-    except (FileNotFoundError, NotADirectoryError):
-        pass
+        root_fd = _open_search(root)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise
     else:
         try:
             return is_within(path, root_fd)
         finally:
             os.close(root_fd)
+    root_dir, root_rest = _containing_dir(root)
     try:
-        root_dir, root_missing = _containing_dir(root)
-        path_dir, path_missing = _containing_dir(path)
-    except PathRefused:
-        return False
-    try:
-        if ".." in root_missing or ".." in path_missing:
-            return False
-        return identity(root_dir) == identity(path_dir) and (
-            path_missing[: len(root_missing)] == root_missing
-            and len(path_missing) >= len(root_missing)
-        )
+        path_dir, path_rest = _containing_dir(path)
+        try:
+            if not root_rest:  # the root appeared since the open above
+                return _dir_within(path_dir, identity(root_dir))
+            if identity(root_dir) != identity(path_dir) or len(path_rest) < len(root_rest):
+                return False
+            key = _name_key(root_dir)
+            return [key(name) for name in path_rest[: len(root_rest)]] == [
+                key(name) for name in root_rest
+            ]
+        finally:
+            os.close(path_dir)
     finally:
         os.close(root_dir)
-        os.close(path_dir)
 
 
 def chase_leaf(parent_fd: int, leaf: str) -> tuple[int, str, bool]:
@@ -608,6 +815,10 @@ def physical_normalize(path: str | os.PathLike[str]) -> str:
     returned only if it reaches the same directory as the original by identity;
     otherwise :class:`PathRefused`. A path with no ``..`` is returned unchanged
     (``.`` and ``//`` removed).
+
+    Both parents must exist to be compared, so a ``..`` path whose parent
+    directory is yet to be created is refused too: there is nothing to prove
+    the collapse against.
     """
     pure = PurePath(os.fspath(path))
     if ".." not in pure.parts:
@@ -615,20 +826,24 @@ def physical_normalize(path: str | os.PathLike[str]) -> str:
     collapsed = os.path.normpath(str(pure))
     if collapsed == str(pure):
         return collapsed
+    refusal = f"{os.fspath(path)!r}: '..' cannot be resolved"
     try:
-        original_fd = os.open(os.path.dirname(str(pure)) or ".", _DIR_FOLLOW)
-        collapsed_fd = os.open(os.path.dirname(collapsed) or ".", _DIR_FOLLOW)
+        original_fd = _open_search(os.path.dirname(str(pure)) or ".")
     except OSError as exc:
-        raise PathRefused(f"{os.fspath(path)!r}: '..' cannot be resolved") from exc
+        raise PathRefused(refusal) from exc
     try:
-        if identity(original_fd) != identity(collapsed_fd) or os.path.basename(str(pure)) in (
-            "..",
-            "",
-        ):
-            raise PathRefused(
-                f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ"
-            )
+        try:
+            collapsed_fd = _open_search(os.path.dirname(collapsed) or ".")
+        except OSError as exc:
+            raise PathRefused(refusal) from exc
+        try:
+            same = identity(original_fd) == identity(collapsed_fd)
+        finally:
+            os.close(collapsed_fd)
     finally:
         os.close(original_fd)
-        os.close(collapsed_fd)
+    if not same or os.path.basename(str(pure)) in ("..", ""):
+        raise PathRefused(
+            f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ"
+        )
     return collapsed
