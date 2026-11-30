@@ -70,7 +70,7 @@ import os
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import Store, StoreKey, dir_view, local
+from athenaeum.storage import ConflictError, Store, StoreKey, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -223,14 +223,39 @@ class _ViewOps:
                     prefixes[source_root] + source_key, prefixes[dest_root] + dest_key
                 )
                 return
-            except local.LocalRefusal:
-                pass  # a view over that directory is refused (the home directory, say)
+            except local.LocalRefusal as exc:
+                # Only a refusal of the shared *view itself* (its common directory is the
+                # home directory, the filesystem root or the cache) may fall back to one
+                # view per root. Any other refusal on this write path propagates.
+                if not str(exc).startswith("a directory view over "):
+                    raise
+        self._move_between_views(source_root, source_key, dest_root, dest_key)
+
+    @staticmethod
+    def _move_between_views(
+        source_root: str, source_key: str, dest_root: str, dest_key: str
+    ) -> None:
+        """Copy then delete, the delete guarded by the source version that was copied.
+
+        A source changed after it was read (``ConflictError`` on the delete) is re-read and
+        its newer bytes copied over the destination copy, so a concurrent write is never
+        deleted unseen. Bounded; a source that will not hold still raises.
+        """
         source = dir_view(source_root).files
-        data = source.read(source_key)
-        if data is None:
-            raise FileNotFoundError(f"move source {source_key!r} does not exist")
-        dir_view(dest_root).files.put(dest_key, data, expect=None)
-        source.delete(source_key)
+        dest = dir_view(dest_root).files
+        dest_version: str | None | object = None
+        for _attempt in range(5):
+            meta = source.meta(source_key)
+            data = source.read(source_key)
+            if meta is None or data is None:
+                raise FileNotFoundError(f"move source {source_key!r} does not exist")
+            dest_version = dest.put(dest_key, data, expect=dest_version)
+            try:
+                source.delete(source_key, expect=meta.version)
+            except ConflictError:
+                continue
+            return
+        raise ConflictError(f"move source {source_key!r} kept changing during the move")
 
     def hold(self, original_key: str, quarantine_key: str) -> None:
         assert self._raw_root is not None

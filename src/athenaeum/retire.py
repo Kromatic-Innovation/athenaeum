@@ -227,6 +227,24 @@ def _prune_empty_dirs(root: Path, rel_paths: list[str]) -> None:
                 break  # not empty: it and everything above it stay
 
 
+def _hold_after_page_conflict(
+    report: RetireReport, entry: MergedWikiEntry, members: list[Path]
+) -> None:
+    """Re-classify *entry*'s moved members as held: its wiki page changed under the pass."""
+    held = {str(m) for m in members}
+    report.moved = [m for m in report.moved if m not in held]
+    report.held.extend(sorted(held))
+    if entry.filename in report.wiki_updated:
+        report.wiki_updated.remove(entry.filename)
+    for disp in report.dispositions:
+        if disp.path in held and disp.disposition == MOVE:
+            disp.disposition = HOLD
+            disp.reason = f"wiki/{entry.filename} changed during the pass — held, retried next run"
+    log.warning(
+        "retire: wiki/%s changed during the pass; held %d member(s)", entry.filename, len(held)
+    )
+
+
 def _move_eligibility(
     entry: MergedWikiEntry, wiki_root: Path, members: list[Path]
 ) -> tuple[bool, str]:
@@ -691,26 +709,68 @@ def _plan_index_sweep(
 
     plan: dict[Path, tuple[str, list[str]]] = {}
     for scope_dir, retired_names in retired_by_scope.items():
-        index_path = scope_dir / INDEX_FILENAME
-        if not local.probe(index_path).is_file:
-            continue
-        try:
-            text = _read_text(index_path)
-        except _READ_ERRORS:
-            continue
-        should_drop: Callable[[str], bool]
-        if require_absent:
-            # Fail closed (athenaeum#682): retired this pass AND now absent on disk. Both
-            # captured names are used immediately (passed to rewrite_index on the
-            # next line), so closing over the loop variables is safe.
-            def should_drop(target: str) -> bool:
-                return target in retired_names and not local.probe(scope_dir / target).exists
-        else:
-            should_drop = retired_names.__contains__
-        new_text, dropped = rewrite_index(text, should_drop)
-        if dropped:
-            plan[index_path] = (new_text, dropped)
+        planned = _plan_one_index(scope_dir, retired_names, require_absent=require_absent)
+        if planned is not None:
+            new_text, dropped, _version = planned
+            plan[scope_dir / INDEX_FILENAME] = (new_text, dropped)
     return plan
+
+
+def _plan_one_index(
+    scope_dir: Path, retired_names: set[str], *, require_absent: bool
+) -> tuple[str, list[str], str | None] | None:
+    """Plan one scope's ``MEMORY.md`` rewrite: ``(new_text, dropped, version_read)``.
+
+    ``version_read`` is the index's storage version taken BEFORE its bytes were read, so
+    a write guarded by ``expect=version_read`` is refused if anyone replaced or appended
+    to the index in between (athenaeum#3255). ``None`` when nothing is to be rewritten.
+    """
+    index_path = scope_dir / INDEX_FILENAME
+    if not local.probe(index_path).is_file:
+        return None
+    try:
+        stat = dir_view(scope_dir).files.meta(INDEX_FILENAME)
+        text = _read_text(index_path)
+    except _READ_ERRORS:
+        return None
+    should_drop: Callable[[str], bool]
+    if require_absent:
+        # Fail closed (athenaeum#682): retired this pass AND now absent on disk.
+        def should_drop(target: str) -> bool:
+            return target in retired_names and not local.probe(scope_dir / target).exists
+    else:
+        should_drop = retired_names.__contains__
+    new_text, dropped = rewrite_index(text, should_drop)
+    if not dropped:
+        return None
+    return new_text, dropped, None if stat is None else stat.version
+
+
+# Bounded re-plan attempts when a concurrent writer replaces a file between our read and write.
+_REPLAN_ATTEMPTS = 5
+
+
+def _sweep_one_index(scope_dir: Path, retired_names: set[str]) -> list[str] | None:
+    """Rewrite one scope's index guarded by the version read; re-plan on a lost race.
+
+    Returns the dropped targets (``None`` when there is nothing to drop). A
+    :class:`ConflictError` (a concurrent append or edit between read and write) re-reads
+    and re-plans against the fresh text, so the other writer's change is kept; after
+    :data:`_REPLAN_ATTEMPTS` the conflict propagates rather than overwriting blind.
+    """
+    for _attempt in range(_REPLAN_ATTEMPTS):
+        planned = _plan_one_index(scope_dir, retired_names, require_absent=True)
+        if planned is None:
+            return None
+        new_text, dropped, version = planned
+        try:
+            dir_view(scope_dir).files.put(
+                INDEX_FILENAME, new_text.encode("utf-8"), expect=version
+            )
+        except ConflictError:
+            continue
+        return dropped
+    raise ConflictError(f"{scope_dir / INDEX_FILENAME} kept changing under the retire sweep")
 
 
 def run_retire_pass(
@@ -964,6 +1024,13 @@ def run_retire_pass(
         op="retire",
     )
 
+    # The version of every page this pass will rewrite, read now so the write below is
+    # guarded: a page edited in between is held, never overwritten (athenaeum#3255).
+    page_versions: dict[str, str | None] = {}
+    for entry, _members in retiring:
+        found = dir_view(wiki_root).pages.meta(entry.filename)
+        page_versions[entry.filename] = None if found is None else found.version
+
     # Commit A — provenance snapshot. Commits the raw intake about to be
     # retired (scoped add, Quine C2) so every file we are about to git rm is
     # recoverable from history. Issue athenaeum#682: ALSO snapshot each affected scope's
@@ -1002,11 +1069,25 @@ def run_retire_pass(
     # Move: enrich each retiring entry's wiki page (verified footnotes +
     # per-fact markers + retired flag) and overwrite it.
     wiki_rel: list[str] = []
-    for entry, _members in retiring:
+    written: list[tuple[MergedWikiEntry, list[Path]]] = []
+    pages = dir_view(wiki_root).pages
+    for entry, members in retiring:
         _enrich_entry(entry, projects_root)
         page = wiki_root / entry.filename
-        dir_view(wiki_root).pages.put(entry.filename, render_merged_entry(entry).encode("utf-8"))
+        data = render_merged_entry(entry).encode("utf-8")
+        try:
+            pages.put(entry.filename, data, expect=page_versions[entry.filename])
+        except ConflictError:
+            # The page changed after this pass read it. Overwriting would drop that edit;
+            # a render of this entry cannot be re-planned onto it. Unless the page already
+            # holds exactly these bytes, HOLD the entry: its raw members stay, and the
+            # next pass merges against the page as it now is.
+            if pages.read(entry.filename) != data:
+                _hold_after_page_conflict(report, entry, members)
+                continue
+        written.append((entry, members))
         wiki_rel.append(str(local.probe(page).resolved.relative_to(kr)))
+    retiring = written
 
     # Retire: git rm the moved raw files (staged deletion, recoverable). Issue
     # athenaeum#682: this happens BEFORE the index sweep so the sweep's fail-closed
@@ -1038,10 +1119,15 @@ def run_retire_pass(
     # — a present target (e.g. a hardlinked live memory git rm could not unlink)
     # keeps its pointer, and every drop is logged BY NAME, not merely counted.
     index_rel: list[str] = []
-    for index_path, (new_text, dropped) in _plan_index_sweep(
-        retiring, require_absent=True
-    ).items():
-        dir_view(index_path.parent).files.put(index_path.name, new_text.encode("utf-8"))
+    retired_by_scope: dict[Path, set[str]] = {}
+    for _entry, members in retiring:
+        for m in members:
+            retired_by_scope.setdefault(m.parent, set()).add(m.name)
+    for scope_dir, retired_names in retired_by_scope.items():
+        dropped = _sweep_one_index(scope_dir, retired_names)
+        if not dropped:
+            continue
+        index_path = scope_dir / INDEX_FILENAME
         index_rel.append(str(local.probe(index_path).resolved.relative_to(kr)))
         report.index_pruned.extend(f"{index_path.parent.name}/{t}" for t in dropped)
         for target in dropped:
