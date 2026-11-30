@@ -1083,7 +1083,7 @@ CATALOG = {
     "push_failure_state": ("push_failure_state.json", False, "state"),
     "zero_yield_state": ("zero_yield_state.json", False, "state"),
     "recovery_yield_state": ("recovery_yield_state.json", False, "state"),
-    "import_memory_state": ("import_memory_state.json", False, "state"),
+    "import_memory_state": ("import_memory_state.json", True, "state"),
     "full_rebuild_marker": ("full-rebuild-required.json", False, "state"),
     "full_compile_stamp": ("full-compile-stamp.json", False, "state"),
     "ingest_manifest": ("ingest-manifest.json", False, "state"),

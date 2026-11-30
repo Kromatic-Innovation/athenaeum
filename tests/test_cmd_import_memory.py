@@ -141,6 +141,14 @@ class TestResumableState:
         state = load_state(tmp_path)
         assert state == {"version": 1, "imported": {}}
 
+    def test_state_file_is_private_after_write_and_overwrite(self, tmp_path: Path) -> None:
+        # Mode regression (athenaeum#3253): the old atomic writer made it 0600.
+        path = tmp_path / "import_memory_state.json"
+        save_state(tmp_path, {"version": 1, "imported": {}})
+        assert (path.stat().st_mode & 0o777) == 0o600
+        save_state(tmp_path, {"version": 1, "imported": {"a": {"size_bytes": 1}}})
+        assert (path.stat().st_mode & 0o777) == 0o600
+
     def test_pending_files_excludes_imported(self, tmp_path: Path) -> None:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md", "topic.md"]})
         project = discovered[0]
