@@ -97,7 +97,11 @@ def test_a_seeded_open_without_an_identity_records_the_fallback(
     assert _log(fresh) == ["seed it"]
 
 
-def test_a_seeded_open_that_fails_leaves_no_repository(tmp_path: Path, clean_git_env: Path) -> None:
+def test_a_seeded_open_that_fails_leaves_no_repository(
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # signing is off unless the operator opts in, so opt in to make the commit fail
+    monkeypatch.setenv("ATHENAEUM_GIT_HOOKS_AND_SIGNING", "1")
     git(tmp_path, "config", "--global", "user.name", "T")
     git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
     git(tmp_path, "config", "--global", "commit.gpgsign", "true")

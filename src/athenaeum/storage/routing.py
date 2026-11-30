@@ -76,11 +76,13 @@ from athenaeum.config import (
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
+    resolve_storage_git_hooks_and_signing,
     resolve_storage_history,
     resolve_storage_mapping,
     resolve_storage_routes,
 )
 from athenaeum.storage import load_config
+from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 
 # One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
@@ -1928,6 +1930,13 @@ def open_store(
     }
     if extra_roots:
         roots.update(extra_roots)
+    # athenaeum#3507: a store opened WITH a config records its hooks-and-signing setting
+    # against its own roots; one opened without (``config=None``) records nothing, so it
+    # cannot switch another store's setting off.
+    if config is not None:
+        enabled = resolve_storage_git_hooks_and_signing(config)
+        for git_root in (knowledge_root, *roots.values()):
+            set_repo_hooks_and_signing(git_root, enabled)
     non_purgeable = {
         name for name, adapter in available_adapters(config).items() if not adapter.purgeable
     }

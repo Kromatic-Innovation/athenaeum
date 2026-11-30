@@ -347,3 +347,142 @@ def test_an_own_directory_ref_takes_no_page_type_and_honours_a_pinned_location(
     with pytest.raises(BackendKeyError):
         store.remove_empty_dir(Ref("pages", "", None, "excluded"))
     assert (root / "excluded").is_dir()
+
+
+# -- a reserved file name is never a directory -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("queue", "_index.md"),
+        ("ledgers", "_index.md"),
+        ("queue", "_retired_names.yaml"),
+        ("ledgers", "_pending_questions.md"),
+        ("state", "_pending_questions.md"),
+        ("state", "_index.md"),
+    ],
+)
+def test_a_reserved_file_name_is_never_made_a_directory(
+    backend: Any, namespace: str, name: str
+) -> None:
+    before = _entries(backend)
+    with pytest.raises(BackendKeyError):
+        backend.ensure_dir(Key(namespace, name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key(namespace, name))
+    assert _entries(backend) == before
+
+
+def test_a_reserved_file_can_still_be_written_after_a_refused_directory(
+    tmp_path: Path, as_cli: None
+) -> None:
+    root = tmp_path / "kb"
+    store = open_store(None, root, create=True, create_surfaces=False)
+    with pytest.raises(BackendKeyError):
+        store.ensure_dir(Ref("queue", "_index.md", None, "wiki-markdown-embedded"))
+    assert place_file(root / "wiki" / "_index.md", b"x") == "written"
+    assert (root / "wiki" / "_index.md").is_file()
+
+
+def test_the_directories_init_needs_are_still_addressable(backend: Any) -> None:
+    for key in (
+        Key("raw", "sessions"),
+        Key("raw", "auto-memory"),
+        Key("raw", "claude-session"),
+        Key("raw", "remote-session"),
+        Key("config", "wiki/_schema"),
+        Key("config", "templates"),
+        Key("config", "rules"),
+    ):
+        assert backend.ensure_dir(key) is True, key
+    assert backend.ensure_dir("raw") is False and backend.ensure_dir("pages") is False
+
+
+# -- an unseeded create when git is missing -------------------------------------------------------
+
+
+def test_a_missing_git_is_history_unavailable_not_a_raw_error_and_leaves_no_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.backends.git import GIT_MISSING_MESSAGE, HistoryUnavailable
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-bin"))
+    with pytest.raises(HistoryUnavailable) as raised:
+        open_store(None, fresh / "a" / "kb", create=True, create_surfaces=False)
+    assert raised.value.reason == GIT_MISSING_MESSAGE
+    assert sorted(p.name for p in fresh.iterdir()) == []  # root and ancestors taken back
+
+
+def test_an_unseeded_backend_create_without_git_is_history_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.storage.backends.git import HistoryUnavailable
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-bin"))
+    with pytest.raises(HistoryUnavailable):
+        GitBackend.open(kb, initialize=True)
+    assert not (kb / ".git").exists()
+
+
+def test_a_failing_git_init_is_history_unavailable_naming_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from athenaeum.storage.backends.git import HistoryUnavailable
+
+    real = shutil.which("git")
+    assert real
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    wrapper = bindir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = init ]; then echo "fatal: simulated init failure" >&2; exit 1; fi\n'
+        "done\n"
+        f'exec "{real}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    with pytest.raises(HistoryUnavailable, match="git init -q failed: .*simulated init failure"):
+        GitBackend.open(kb, initialize=True)
+    assert not (kb / ".git").exists()
+
+
+# -- decided by the path: a file path another namespace owns is never a directory -----------------
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("queue", "_foo.yaml"),
+        ("ledgers", "_foo.yml"),
+        ("state", "_foo.yaml"),
+        ("config", "wiki/_foo.md"),
+        ("config", "wiki/_x.json"),
+        ("config", "wiki/_x.jsonl"),
+        ("queue", "_x.json"),
+        ("ledgers", "_x.md"),
+        ("state", "registry.json"),
+        ("config", "athenaeum.yaml"),
+        ("state", "compiled-exempt.json"),
+        ("config", "writer-registry.yaml"),
+    ],
+)
+def test_a_path_another_namespace_keeps_a_file_at_is_never_a_directory(
+    backend: Any, namespace: str, name: str
+) -> None:
+    before = _entries(backend)
+    with pytest.raises(BackendKeyError):
+        backend.ensure_dir(Key(namespace, name))
+    with pytest.raises(BackendKeyError):
+        backend.remove_empty_dir(Key(namespace, name))
+    assert _entries(backend) == before

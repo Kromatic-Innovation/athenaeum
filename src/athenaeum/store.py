@@ -146,7 +146,6 @@ from athenaeum.storage.backends.git import (  # noqa: F401
     RawHold,
     WorkingTreeNotCleanError,
     _commit_all,
-    _git_env_c,
     _git_out,
     _git_z,
     _held_raw_paths,

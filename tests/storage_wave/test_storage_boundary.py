@@ -777,7 +777,7 @@ def test_the_scan_covers_the_tree_and_skips_only_storage() -> None:
 
 def test_the_scan_finds_hits_in_a_known_offender() -> None:
     """Control: a tree that is never red proves nothing."""
-    assert scan_tree()["init"], "init.py touches files and git; the scan must see it"
+    assert scan_tree()["librarian"], "librarian.py touches files and git; the scan must see it"
 
 
 def test_hit_summary_adds_up() -> None:
