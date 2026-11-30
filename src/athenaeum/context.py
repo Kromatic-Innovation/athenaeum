@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum.context_schema import SCHEMA_VERSION
 from athenaeum.recall_overflow import render_overflow_line
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 if TYPE_CHECKING:
     from athenaeum.turn_context import PreviousTurn
@@ -194,14 +195,16 @@ def _resolve_stopwords(cache_dir: Path) -> frozenset[str]:
     condition — so there is nothing here a caller could handle better.
     """
     try:
-        raw = (cache_dir / _STOPWORDS_CACHE_FILE).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = local.text("stopwords_cache", cache_dir=cache_dir).read()
+    except (OSError, local.LocalRefusal):
         # UnicodeDecodeError as well as OSError: a truncated or non-UTF-8
         # cache file is a decode failure, not an I/O one, and it must not be
         # allowed to escape. Nothing above this call has a try/except, so an
         # exception here would abort the whole retrieval -- and the packaged
         # adapter would swallow it (its own fail-safe), leaving the turn with
         # no context at all rather than a degraded one.
+        return _FALLBACK_STOPWORDS
+    if raw is None:
         return _FALLBACK_STOPWORDS
     words = frozenset(line.strip() for line in raw.splitlines() if line.strip())
     return words or _FALLBACK_STOPWORDS
@@ -257,10 +260,11 @@ def _recall_disabled(cache_dir: Path) -> bool:
         if val in _KILLSWITCH_ALL:
             return True
         # unrecognised/empty -> defer to the file, same as killswitch.py
-    path = cache_dir / "disabled"
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw_text = local.text("kill_switch", cache_dir=cache_dir).read()
+    except (OSError, local.LocalRefusal):
+        return False
+    if raw_text is None:
         return False
     stripped = raw_text.strip()
     if not stripped:
@@ -382,7 +386,7 @@ class _Schema:
         return " ".join(cols)
 
 
-def _open_ro(db_file: Path) -> sqlite3.Connection:
+def _open_ro(cache_dir: Path) -> sqlite3.Connection:
     """Open the index read-only, with a busy timeout.
 
     Read-only (``mode=ro``) so this reader never itself becomes the lock
@@ -396,9 +400,7 @@ def _open_ro(db_file: Path) -> sqlite3.Connection:
     not the common path — see the callers' own ``OperationalError`` handling
     for what happens if contention still outlasts it.
     """
-    conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
-    conn.execute("PRAGMA busy_timeout = 2000")
-    return conn
+    return local.sqlite("wiki_index", cache_dir=cache_dir, read_only=True, busy_timeout_ms=2000)
 
 
 def _probe_schema(conn: sqlite3.Connection) -> _Schema:
@@ -499,8 +501,7 @@ def _query_vector(
     lives here, inside the function, reached only when the caller actually
     asks for the vector backend.
     """
-    vector_dir = cache_dir / "wiki-vectors"
-    if not vector_dir.is_dir():
+    if not local.dir_info("wiki_vectors", cache_dir=cache_dir).exists:
         return []
     try:
         from athenaeum.search import query_vector_index
@@ -826,13 +827,13 @@ _ELLIPSIS = "\u2026"
 _BLANK_LINE_RE = re.compile(r"\n\s*\n")
 
 
-def _fetch_body(db_file: Path, filename: str) -> str:
+def _fetch_body(cache_dir: Path, filename: str) -> str:
     """The indexed body of *filename* (frontmatter already stripped by the
     indexer), or ``""``. One bounded read-only lookup; any failure, including a
     legacy index with no ``body`` column, degrades to no excerpt."""
     try:
-        conn = _open_ro(db_file)
-    except sqlite3.Error:
+        conn = _open_ro(cache_dir)
+    except (sqlite3.Error, OSError):
         return ""
     try:
         row = conn.execute(
@@ -920,7 +921,7 @@ def _render_excerpt(name: str, excerpt: str) -> str:
 def _build_excerpt(
     top: Candidate,
     *,
-    db_file: Path,
+    cache_dir: Path,
     terms: Sequence[str],
     excerpt_chars: int,
     tokens_left: int,
@@ -941,7 +942,7 @@ def _build_excerpt(
     room = min(excerpt_chars, tokens_left * 4 - overhead, chars_left - overhead)
     if room < EXCERPT_MIN_CHARS:
         return ""
-    body = _fetch_body(db_file, top.filename)
+    body = _fetch_body(cache_dir, top.filename)
     excerpt = select_excerpt(body, terms, room)
     if not excerpt:
         return ""
@@ -976,10 +977,12 @@ def _resolve_parent_names(candidates: list[Candidate], wiki_root: Path | None) -
 
     parent_name_cache: dict[str, str | None] = {}
     for c in candidates:
-        page_path = wiki_root / c.filename
         try:
-            text = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = dir_view(wiki_root).pages.read(c.filename)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, BackendKeyError):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:
@@ -1084,8 +1087,11 @@ def _collect_neighbours(
     edges: list[str] = []
     for c in hits:
         try:
-            text = (wiki_root / c.filename).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = dir_view(wiki_root).pages.read(c.filename)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, BackendKeyError):
             continue
         meta, _body = parse_frontmatter(text)
         if not meta:
@@ -1278,7 +1284,7 @@ def build_context(
     if _recall_disabled(cache_dir):
         return _empty_envelope(prompt, session_id, budget, search_backend, t0)
 
-    db_file = cache_dir / "wiki-index.db"
+    index_present = local.probe(cache_dir / "wiki-index.db").is_file
     # Issue athenaeum#1912: an explicit `stopwords=` still wins (the CLI and
     # the unit tests pass one), but the DEFAULT is now the canonical list the
     # SessionStart hook caches beside this very index — not the baked-in
@@ -1310,8 +1316,8 @@ def build_context(
     conn: sqlite3.Connection | None = None
     schema: _Schema | None = None
 
-    if terms and db_file.is_file():
-        conn = _open_ro(db_file)
+    if terms and index_present:
+        conn = _open_ro(cache_dir)
         try:
             schema = _probe_schema(conn)
             fts_query = build_fts_query(terms)
@@ -1329,7 +1335,11 @@ def build_context(
                 )
         finally:
             conn.close()
-    elif terms and search_backend == "vector" and (cache_dir / "wiki-vectors").is_dir():
+    elif (
+        terms
+        and search_backend == "vector"
+        and local.dir_info("wiki_vectors", cache_dir=cache_dir).exists
+    ):
         vector_query = " ".join(terms) or prompt
         vector_candidates = _query_vector(
             cache_dir, vector_query, n=window, exclude=exclude, conn=None, schema=None
@@ -1369,14 +1379,14 @@ def build_context(
     # Issue athenaeum#3032: the top hit's excerpt, inside whatever the token
     # budget and the hook output cap leave after the preamble and bullets.
     excerpt = ""
-    if excerpt_chars > 0 and packed and db_file.is_file():
+    if excerpt_chars > 0 and packed and index_present:
         base_text = render_text(packed)
         if overflow:
             base_text = f"{base_text}\n{overflow}"
         used_tokens = estimate_tokens(PREAMBLE) + sum(c.token_cost for c in packed)
         excerpt = _build_excerpt(
             packed[0],
-            db_file=db_file,
+            cache_dir=cache_dir,
             terms=terms,
             excerpt_chars=excerpt_chars,
             tokens_left=budget - used_tokens,
@@ -1720,7 +1730,7 @@ def record_declared_skip(
     )
 
 
-def _seen_file(cache_dir: Path, session_id: str) -> Path:
+def _seen_file(cache_dir: Path, session_id: str) -> local.Text:
     """Session-dedup bookkeeping (issue athenaeum#1358 scope: "session dedup").
 
     Mirrors the pre-convergence shell hook's ``/tmp/knowledge-seen-<session_id>``
@@ -1732,26 +1742,24 @@ def _seen_file(cache_dir: Path, session_id: str) -> Path:
     turn's context never repeats a candidate the session already saw.
     """
     safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id) or "unknown"
-    return cache_dir / f"context-seen-{safe_id}.txt"
+    return local.text("context_seen", cache_dir=cache_dir, key=safe_id)
 
 
-def _read_seen(path: Path) -> frozenset[str]:
+def _read_seen(seen: local.Text) -> frozenset[str]:
     try:
-        return frozenset(
-            line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
-        )
-    except OSError:
+        raw = seen.read()
+    except (OSError, local.LocalRefusal):
         return frozenset()
+    if raw is None:
+        return frozenset()
+    return frozenset(line.strip() for line in raw.splitlines() if line.strip())
 
 
-def _append_seen(path: Path, filenames: list[str]) -> None:
+def _append_seen(seen: local.Text, filenames: list[str]) -> None:
     if not filenames:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            for fn in filenames:
-                f.write(fn + "\n")
+        seen.append_line("\n".join(filenames))
     except OSError:
         pass  # best-effort — a dedup-bookkeeping failure must never break the push
 
@@ -1885,8 +1893,8 @@ def build_context_for_turn(
                 )
             prompt = user_text
 
-    seen_path = _seen_file(cache_dir, session_id)
-    exclude = _read_seen(seen_path)
+    seen = _seen_file(cache_dir, session_id)
+    exclude = _read_seen(seen)
 
     # Issue athenaeum#2978: the push path's own relevance floor, resolved per
     # candidate backend (FTS5 and vector each in their own units and
@@ -1918,7 +1926,7 @@ def build_context_for_turn(
         neighbour_lines=neighbour_lines,
         previous_turn=previous_turn,
     )
-    _append_seen(seen_path, [c["filename"] for c in envelope["candidates"]])
+    _append_seen(seen, [c["filename"] for c in envelope["candidates"]])
 
     # Issue athenaeum#1362: route this turn's push through the same durable
     # ledger the MCP `recall` path writes, tagged `"source":"sidecar"`.
