@@ -124,7 +124,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 try:  # pragma: no cover - non-POSIX
     import fcntl
@@ -351,6 +351,16 @@ class NamespaceLayout:
     descends: Callable[[str], bool] = _descend_all
     mode: int = 0o600
     mounts: tuple[Mount, ...] = ()
+    #: ``(name, mode)`` pairs: a file with exactly that name gets that mode instead of
+    #: ``mode`` (the rest of the namespace keeps ``mode``).
+    name_modes: tuple[tuple[str, int], ...] = ()
+
+    def mode_for(self, name: str) -> int:
+        """The mode a new file called *name* gets (before the umask)."""
+        for listed, mode in self.name_modes:
+            if listed == name:
+                return mode
+        return self.mode
 
     @property
     def all_mounts(self) -> tuple[Mount, ...]:
@@ -764,7 +774,7 @@ class FilesBackend:
             fd = os.open(
                 tmp,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600 if self._sensitive else layout.mode,
+                0o600 if self._sensitive else layout.mode_for(key.name),
             )
             try:
                 with os.fdopen(fd, "wb") as fh:
@@ -822,14 +832,91 @@ class FilesBackend:
 
     # -- optional: empty directories ---------------------------------------------------------
 
-    def ensure_dir(self, key: Key) -> bool:
+    #: Children tried to ask a mount whether a directory belongs to it: a directory is
+    #: addressable when a file of any usual kind inside it would be accepted.
+    _PROBES = tuple("probe" + ext for ext in ("", ".md", ".json", ".jsonl", ".yaml"))
+
+    def _dir_of_key(self, key: Key) -> str:
+        """The path of the directory *key* names.
+
+        A directory belongs to the namespace that would own a file inside it, decided by
+        the same ``accepts`` rule as for files (so ownership, the ``strip`` prefix and the
+        refusal of case variants are the files' own). The name itself being an accepted
+        name also counts (a directory named like a page). Never decided by ``descends``,
+        which only prunes a listing walk.
+        """
+        layout = self._layout_for(key.namespace)
+        for mount in layout.all_mounts:
+            if not key.name.startswith(mount.strip):
+                continue
+            if mount.accepts(key.name) or any(
+                mount.accepts(f"{key.name}/{probe}") for probe in self._PROBES
+            ):
+                relative = key.name[len(mount.strip) :]
+                if not relative:
+                    continue
+                path = os.path.join(self._mount_dir(mount), *relative.split("/"))
+                if not self._inside(path):
+                    raise BackendKeyError(f"{key} resolves outside the location")
+                self._refuse_a_file_path(key, mount, relative, path)
+                return path
+        raise BackendKeyError(f"{key} does not belong to namespace {key.namespace!r}")
+
+    #: File names the engine reserves under ``wiki/`` and at the root: never a directory.
+    _RESERVED_FILES = _STATE_FILES | _QUEUE_FILES | _CONFIG_FILES | _ROOT_STATE_FILES | (
+        _ROOT_CONFIG_FILES
+    )
+
+    def _refuse_a_file_path(self, key: Key, mount: Mount, relative: str, path: str) -> None:
+        """Refuse a directory at a path some namespace classifies as a file.
+
+        The probes only ask the extension rule, which does not know a reserved FILE name
+        (``_index.md``) from a directory, so a directory could be made where init later
+        writes that file. Refused when the name is a reserved file name under ``wiki/`` or
+        the root, or when any other namespace's mount accepts the name as a file at this
+        very path, decided by the path (:meth:`key_for`, the classifier files use, prefixes
+        included) and not by the requested name.
+        """
+        if mount.directory in ("wiki", "") and relative in self._RESERVED_FILES:
+            raise BackendKeyError(f"{key} is a reserved file name, not a directory")
+        rel = os.path.relpath(path, self._root)
+        if rel.startswith(".."):
+            return  # a redirected mount: not a path under the root
+        owner = self.key_for(PurePosixPath(*Path(rel).parts))
+        if owner is not None and owner.namespace != key.namespace:
+            raise BackendKeyError(
+                f"{key} would be a directory where namespace {owner.namespace!r} keeps a file"
+            )
+
+    def _dir_path(self, target: Key | str, *, removing: bool) -> str:
+        """The directory *target* names: a key, or a namespace (``str``) for its own directory.
+
+        A namespace's own directory is the primary mount's (``wiki`` for pages, raw
+        ``raw``, ...). The location root itself (the ``config`` namespace's mount) and a
+        redirected mount (the journal) are not addressable this way when *removing*,
+        and a redirected mount never is: :class:`BackendKeyError`.
+        """
+        if isinstance(target, Key):
+            return self._dir_of_key(target)
+        mount = self._layout_for(target).all_mounts[0]
+        if mount.directory in self._redirects:
+            raise BackendKeyError(f"namespace {target!r} lives outside the location root")
+        if removing and not mount.directory:
+            raise BackendKeyError(f"namespace {target!r} is the location root; it is not removed")
+        path = self._mount_dir(mount)
+        if not self._inside(path):
+            raise BackendKeyError(f"namespace {target!r} resolves outside the location")
+        return path
+
+    def ensure_dir(self, key: Key | str) -> bool:
         """Make the directory *key* names (and its parents); ``True`` when it was created.
 
         The key addresses a directory the way it would address an object at the same
-        path. A path that is a file, or that has a file in the way, or that is a
-        symlink, is a :class:`ConflictError`.
+        path; a namespace name (``str``) addresses that namespace's own directory
+        (``raw/``, ``wiki/``), which a key cannot name. A path that is a file, or that
+        has a file in the way, or that is a symlink, is a :class:`ConflictError`.
         """
-        path = self._path(key)
+        path = self._dir_path(key, removing=False)
         if os.path.islink(path):
             raise ConflictError(f"ensure_dir({key}) refused: it is a symlink")
         if os.path.isdir(path):
@@ -842,16 +929,19 @@ class FilesBackend:
             raise ConflictError(f"ensure_dir({key}) refused: a file is in the way")
         return True
 
-    def remove_empty_dir(self, key: Key) -> bool:
-        """Remove the directory *key* names only when it holds nothing.
+    def remove_empty_dir(self, key: Key | str) -> bool:
+        """Remove the directory *key* names (a namespace name: its own directory) only
+        when it holds nothing.
 
         ``False`` when there is no such directory. A directory with anything in it
         (a file, a subdirectory), or a symlink, is a :class:`ConflictError` and is left
-        alone.
+        alone, as is a path that is a file.
         """
-        path = self._path(key)
+        path = self._dir_path(key, removing=True)
         if os.path.islink(path):
             raise ConflictError(f"remove_empty_dir({key}) refused: it is a symlink")
+        if os.path.lexists(path) and not os.path.isdir(path):
+            raise ConflictError(f"remove_empty_dir({key}) refused: it is not a directory")
         if not os.path.isdir(path):
             return False
         parent = os.path.dirname(path)
@@ -860,6 +950,8 @@ class FilesBackend:
         except OSError as exc:
             if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 raise ConflictError(f"remove_empty_dir({key}) refused: not empty") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ConflictError(f"remove_empty_dir({key}) refused: not a directory") from exc
             raise
         _fsync_dir(parent)
         return True
@@ -901,7 +993,7 @@ class FilesBackend:
         fd = os.open(
             path,
             os.O_APPEND | os.O_CREAT | os.O_WRONLY,
-            0o600 if self._sensitive else layout.mode,
+            0o600 if self._sensitive else layout.mode_for(key.name),
         )
         try:
             view = memoryview(payload)

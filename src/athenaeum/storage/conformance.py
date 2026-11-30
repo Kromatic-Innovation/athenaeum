@@ -208,6 +208,31 @@ class BackendConformanceTests:
             self.backend.ensure_dir(key)  # type: ignore[attr-defined]
         assert self.backend.read(key) == b"1"
 
+    def test_a_namespace_own_directory_is_created_and_removed_only_when_empty(self) -> None:
+        if not getattr(self.backend.capabilities, "directories", False):
+            return
+        try:
+            self.backend.ensure_dir(self.ns)  # type: ignore[attr-defined]
+        except b.BackendKeyError:
+            return  # this namespace's directory is not addressable (a redirected mount)
+        assert self.backend.ensure_dir(self.ns) is False  # type: ignore[attr-defined]
+        try:
+            removed = self.backend.remove_empty_dir(self.ns)  # type: ignore[attr-defined]
+        except b.BackendKeyError:
+            return  # the location root is never removed
+        assert removed is True
+        assert self.backend.remove_empty_dir(self.ns) is False  # type: ignore[attr-defined]
+        assert self.backend.ensure_dir(self.ns) is True  # type: ignore[attr-defined]
+        key = self.key("inside")
+        self.backend.put(key, b"1")
+        with _raises(ConflictError):
+            self.backend.remove_empty_dir(self.ns)  # type: ignore[attr-defined]
+        assert self.backend.read(key) == b"1"
+
+    def test_an_empty_name_is_still_not_a_key(self) -> None:
+        with _raises(b.BackendKeyError):
+            Key(self.ns, "")
+
     def test_read_of_a_missing_key_raises_not_found(self) -> None:
         with _raises(NotFoundError):
             self.backend.read(self.key("missing.md"))
