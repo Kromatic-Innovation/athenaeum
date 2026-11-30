@@ -474,6 +474,15 @@ class TestSessionEndComposition:
 
 
 class TestReindexGateOnStaleness:
+    @pytest.fixture(autouse=True)
+    def _as_the_installs_hook(self):  # type: ignore[no-untyped-def]
+        # The session-end hook is the install itself, which may read every location
+        # (the index build reads through the store, athenaeum#3486).
+        from athenaeum.request_context import Caller, acting_as
+
+        with acting_as(Caller.system("hook")):
+            yield
+
     """The reindex gate must consult the INDEX, not the ingest stamp (athenaeum#1456).
 
     Ingest and the index keep separate manifests. A raw file ingest has already

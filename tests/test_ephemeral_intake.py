@@ -81,9 +81,9 @@ def intake_root(tmp_path: Path) -> Path:
 
 class TestDiscoverDropsEphemeral:
     def test_ephemeral_scope_and_flag_dropped_legit_kept(
-        self, intake_root: Path
+        self, intake_root: Path, content_reader
     ) -> None:
-        files = discover_auto_memory_files(intake_root)
+        files = discover_auto_memory_files(intake_root, reader=content_reader)
         names = {f.path.name for f in files}
         # Legit note kept...
         assert "reference_recall_architecture.md" in names
@@ -92,8 +92,8 @@ class TestDiscoverDropsEphemeral:
         assert "feedback_install_token_boilerplate.md" not in names
         assert len(files) == 1
 
-    def test_legit_record_unaffected(self, intake_root: Path) -> None:
-        files = discover_auto_memory_files(intake_root)
+    def test_legit_record_unaffected(self, intake_root: Path, content_reader) -> None:
+        files = discover_auto_memory_files(intake_root, reader=content_reader)
         (legit,) = files
         assert legit.origin_scope == LEGIT_SCOPE
         assert legit.name == "Recall architecture"

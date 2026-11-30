@@ -910,3 +910,14 @@ pytest_plugins = [
     "tests.fixtures.default_root_guard",
     "tests.fixtures.promptwitness_append_only_guard",
 ]
+
+
+@pytest.fixture
+def content_reader(tmp_path: Path) -> Any:
+    """The shared content reader (athenaeum#3486): a facade over ``tmp_path`` plus its reader.
+
+    Every path under ``tmp_path`` is readable through it. See ``tests/reader_support.py``.
+    """
+    from tests.reader_support import reader_over
+
+    return reader_over(tmp_path)

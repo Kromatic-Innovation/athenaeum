@@ -179,7 +179,7 @@ class TestLockEnforcement:
 # ---------------------------------------------------------------------------
 
 
-def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path) -> None:
+def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path, content_reader) -> None:
     """A receipt ledger under ``wiki/`` is never swept up as auto-memory intake.
 
     Uses ``config=None`` (the DEFAULT ``recall.extra_intake_roots`` —
@@ -207,7 +207,7 @@ def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path) -> None:
     scope_dir = knowledge_root / "raw" / "auto-memory" / "scopeA"
     member = _write_member(scope_dir, "feedback_real.md", body="a real memory")
 
-    found = discover_auto_memory_files(knowledge_root, config=None)
+    found = discover_auto_memory_files(knowledge_root, config=None, reader=content_reader)
     assert [f.path for f in found] == [member]
 
 
@@ -1590,7 +1590,7 @@ def _write_config(knowledge_root: Path) -> None:
 
 
 class TestWriteReceiptsForFiles:
-    def test_flag_off_writes_nothing(self, tmp_path: Path) -> None:
+    def test_flag_off_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = tmp_path / "knowledge"
@@ -1600,7 +1600,7 @@ class TestWriteReceiptsForFiles:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=pr)
+        files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
         wiki = knowledge_root / "wiki"
         lock = RunLock(knowledge_root)
         with lock:
@@ -1615,7 +1615,7 @@ class TestWriteReceiptsForFiles:
         assert not (wiki / "_transcript_receipts").exists()
 
     def test_flag_on_writes_one_receipt_per_resolvable_file_idempotently(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
@@ -1626,7 +1626,7 @@ class TestWriteReceiptsForFiles:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=pr)
+        files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
         assert len(files) == 1
         wiki = knowledge_root / "wiki"
         lock = RunLock(knowledge_root)
@@ -1650,7 +1650,7 @@ class TestWriteReceiptsForFiles:
 
 
 def _stats_member(
-    tmp_path: Path, name: str, *, claim: str, session_id: str | None
+    tmp_path: Path, name: str, *, claim: str, session_id: str | None, content_reader
 ) -> AutoMemoryFile:
     member = tmp_path / "mem" / f"{name}.md"
     member.parent.mkdir(parents=True, exist_ok=True)
@@ -1661,28 +1661,45 @@ def _stats_member(
         memory_type="feedback",
         origin_session_id=session_id,
         origin_turn=1,
+        reader=content_reader,
     )
 
 
 class TestReceiptsRunStats:
     """Issue athenaeum#2129 AC1: the writer exposes the counts it already knows."""
 
-    def test_one_file_per_category_counts_each(self, tmp_path: Path) -> None:
+    def test_one_file_per_category_counts_each(self, tmp_path: Path, content_reader) -> None:
         pr = tmp_path / "projects"
         wiki = tmp_path / "wiki"
 
         # (1) processed: origin session + a transcript carrying the claim.
         _write_transcript(pr, "scopeA", "sess-ok", [_user_record("claim ok")])
-        ok = _stats_member(tmp_path, "ok", claim="claim ok", session_id="sess-ok")
+        ok = _stats_member(
+            tmp_path, "ok", claim="claim ok", session_id="sess-ok", content_reader=content_reader
+        )
         # (2) no_origin: nothing to look a transcript up by.
-        no_origin = _stats_member(tmp_path, "nosess", claim="claim nosess", session_id=None)
+        no_origin = _stats_member(
+            tmp_path, "nosess", claim="claim nosess", session_id=None, content_reader=content_reader
+        )
         # (3) transcript_missing: origin session declared, transcript rolled off.
-        gone = _stats_member(tmp_path, "gone", claim="claim gone", session_id="sess-gone")
+        gone = _stats_member(
+            tmp_path,
+            "gone",
+            claim="claim gone",
+            session_id="sess-gone",
+            content_reader=content_reader,
+        )
         # (4) not_classified: transcript PRESENT but carrying no utterance at
         #     all, so the classification is "unavailable" and no receipt is
         #     minted from it (the remainder this count exists to name).
         _write_transcript(pr, "scopeA", "sess-blank", [])
-        blank = _stats_member(tmp_path, "blank", claim="claim blank", session_id="sess-blank")
+        blank = _stats_member(
+            tmp_path,
+            "blank",
+            claim="claim blank",
+            session_id="sess-blank",
+            content_reader=content_reader,
+        )
 
         lock = RunLock(tmp_path)
         config = {"librarian": {"transcript_receipts_enabled": True}}
@@ -1712,7 +1729,9 @@ class TestReceiptsRunStats:
         )
         assert int(stats) == len(iter_receipts(wiki))
 
-    def test_flag_off_is_distinguishable_from_nothing_resolvable(self, tmp_path: Path) -> None:
+    def test_flag_off_is_distinguishable_from_nothing_resolvable(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The counter-example the pre-athenaeum#2129 bare ``int`` could not express.
 
         Both runs below returned ``0`` before this issue, which is precisely
@@ -1720,7 +1739,9 @@ class TestReceiptsRunStats:
         """
         pr = tmp_path / "projects"
         pr.mkdir()
-        member = _stats_member(tmp_path, "nosess", claim="claim nosess", session_id=None)
+        member = _stats_member(
+            tmp_path, "nosess", claim="claim nosess", session_id=None, content_reader=content_reader
+        )
         lock = RunLock(tmp_path)
         with lock:
             off = write_receipts_for_files(
@@ -1811,12 +1832,14 @@ def _phases(ctx: Any) -> dict[str, Any]:
 
 class TestLibrarianReceiptsInstrumentation:
     def test_zero_receipts_still_logs_one_line_and_one_summary_entry(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         from athenaeum.librarian import _write_transcript_receipts
 
         (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
-        member = _stats_member(tmp_path, "nosess", claim="claim nosess", session_id=None)
+        member = _stats_member(
+            tmp_path, "nosess", claim="claim nosess", session_id=None, content_reader=content_reader
+        )
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(
             tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock
@@ -1837,13 +1860,15 @@ class TestLibrarianReceiptsInstrumentation:
         assert entry["skipped_no_origin"] == 1
 
     def test_flag_off_logs_nothing_and_adds_no_summary_entry(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """The run summary stays byte-identical to a pre-athenaeum#2129 one."""
         from athenaeum.librarian import _write_transcript_receipts
 
         _write_transcript(tmp_path / "projects", "scopeA", "sess-ok", [_user_record("claim ok")])
-        member = _stats_member(tmp_path, "ok", claim="claim ok", session_id="sess-ok")
+        member = _stats_member(
+            tmp_path, "ok", claim="claim ok", session_id="sess-ok", content_reader=content_reader
+        )
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {}, lock)  # flag resolves off
         with lock, caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
@@ -1903,7 +1928,7 @@ class TestRunReadBudget:
     """athenaeum#2048 AC1/AC2: bounded ledger and transcript reads per run."""
 
     def test_one_ledger_read_per_run_and_one_transcript_read_per_memory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         n = 12
         pr = tmp_path / "projects"
@@ -1921,6 +1946,7 @@ class TestRunReadBudget:
                     memory_type="feedback",
                     origin_session_id=f"sess{i}",
                     origin_turn=1,
+                    reader=content_reader,
                 )
             )
         opens: dict[str, int] = {"ledger": 0, "transcript": 0}
@@ -1959,7 +1985,7 @@ class TestRunReadBudget:
         assert len(iter_receipts(wiki)) == n
 
     def test_witness_ledger_opened_at_most_once_per_partition_per_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2158's own read-budget AC, extending this class:
         the witness ledger is built ONCE per run (one partition here), never
@@ -2004,6 +2030,7 @@ class TestRunReadBudget:
                     memory_type="feedback",
                     origin_session_id=f"sess{i}",
                     origin_turn=1,
+                    reader=content_reader,
                 )
             )
         assert len(ledger.list_partitions(witness_dir)) == 1
@@ -2049,7 +2076,9 @@ class TestRunReadBudget:
 
 
 class TestRecoveredSessionIntegration:
-    def test_recovered_session_receipt_reaches_the_gate(self, tmp_path: Path) -> None:
+    def test_recovered_session_receipt_reaches_the_gate(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.intake import discover_auto_memory_files
         from athenaeum.resolutions import _transcript_authorizes_correct
         from tests.test_native_memory_source_recovery import (
@@ -2121,7 +2150,9 @@ class TestRecoveredSessionIntegration:
             ],
         )
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert len(files) == 1
         # Pin that recovery actually resolved via the WRITE-CITED rung
         # specifically (session_recovery.BASIS_WRITE_CITED) — not the

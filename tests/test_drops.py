@@ -187,16 +187,22 @@ class TestDropLedger:
 
 
 class TestQuarantineAndRestore:
-    def _raw_file(self, tmp_path: Path, content: str) -> RawFile:
+    def _raw_file(self, tmp_path: Path, content: str, content_reader) -> RawFile:
         raw_root = tmp_path / "raw"
         (raw_root / "sessions").mkdir(parents=True)
         path = raw_root / "sessions" / "20260101T000000Z-aaaaaaaa.md"
         path.write_text(content, encoding="utf-8")
-        return RawFile(path=path, source="sessions", timestamp="20260101T000000Z", uuid8="aaaaaaaa")
+        return RawFile(
+            path=path,
+            source="sessions",
+            timestamp="20260101T000000Z",
+            uuid8="aaaaaaaa",
+            reader=content_reader,
+        )
 
-    def test_quarantine_moves_file(self, tmp_path: Path) -> None:
+    def test_quarantine_moves_file(self, tmp_path: Path, content_reader) -> None:
         cache_dir = tmp_path / "cache"
-        raw = self._raw_file(tmp_path, "dropped content")
+        raw = self._raw_file(tmp_path, "dropped content", content_reader=content_reader)
         original_path = raw.path
         dest = quarantine_raw_file(cache_dir, raw)
         assert not original_path.exists()
@@ -205,7 +211,7 @@ class TestQuarantineAndRestore:
         assert dest.read_text(encoding="utf-8") == "dropped content"
 
     def test_quarantine_survives_cross_device_rename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Seer review on PR athenaeum#2639, Finding 2: the quarantine dir
         (cache dir) and the raw file (knowledge root) are independently
@@ -219,7 +225,7 @@ class TestQuarantineAndRestore:
         import os
 
         cache_dir = tmp_path / "cache"
-        raw = self._raw_file(tmp_path, "cross-device content")
+        raw = self._raw_file(tmp_path, "cross-device content", content_reader=content_reader)
         original_path = raw.path
 
         real_rename = os.rename
@@ -241,14 +247,16 @@ class TestQuarantineAndRestore:
         with pytest.raises(LookupError):
             restore_drop(tmp_path / "cache", tmp_path / "raw", "sessions/none.md")
 
-    def test_restore_from_quarantine_recovers_full_content(self, tmp_path: Path) -> None:
+    def test_restore_from_quarantine_recovers_full_content(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Restore re-queues the dropped file's content as raw intake —
         when quarantined, the FULL original content (not the capped
         excerpt) is what gets re-queued."""
         cache_dir = tmp_path / "cache"
         raw_root = tmp_path / "raw"
         full_content = "A" * 900  # exceeds DROP_EXCERPT_MAX_CHARS (500)
-        raw = self._raw_file(tmp_path, full_content)
+        raw = self._raw_file(tmp_path, full_content, content_reader=content_reader)
         record_drop(
             cache_dir,
             raw_ref=raw.ref,
@@ -336,7 +344,9 @@ class TestHandledNoOpIsNotADrop:
         assert result.created == []
         assert result.updated == []
 
-    def test_handle_upsert_no_delta_sets_handled_no_op(self, tmp_path: Path) -> None:
+    def test_handle_upsert_no_delta_sets_handled_no_op(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Mirrors tests/test_librarian.py::TestTier0HandleUpsert::test_reseed_no_delta_is_noop,
         driven through process_one instead of tier0_handle_upsert directly."""
         wiki = tmp_path / "wiki"
@@ -355,13 +365,15 @@ class TestHandledNoOpIsNotADrop:
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
         client = MagicMock()
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["company"],
@@ -371,7 +383,7 @@ class TestHandledNoOpIsNotADrop:
         self._assert_no_entity_change_and_llm_untouched(result, client)
         assert result.handled_no_op is True
 
-    def test_bounce_mark_sets_handled_no_op(self, tmp_path: Path) -> None:
+    def test_bounce_mark_sets_handled_no_op(self, tmp_path: Path, content_reader) -> None:
         """Mirrors tests/test_bounce_mark.py::TestProcessOneShortCircuits::
         test_llm_client_never_called."""
         wiki = tmp_path / "wiki"
@@ -385,13 +397,19 @@ class TestHandledNoOpIsNotADrop:
             "Diagnostic: 550 5.1.1 user unknown.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="voltaire-bounce-relay", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path,
+            source="voltaire-bounce-relay",
+            timestamp="",
+            uuid8="",
+            reader=content_reader,
+        )
         client = MagicMock()
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -402,7 +420,9 @@ class TestHandledNoOpIsNotADrop:
         self._assert_no_entity_change_and_llm_untouched(result, client)
         assert result.handled_no_op is True
 
-    def test_bounce_verdict_mark_no_op_sets_handled_no_op(self, tmp_path: Path) -> None:
+    def test_bounce_verdict_mark_no_op_sets_handled_no_op(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Companion to tests/test_bounce_verdict_mark.py — that file covers
         the CHANGED=True stamp; this covers the idempotent no-op (the page
         already carries a `bounced:` value), which it does not test."""
@@ -422,13 +442,19 @@ class TestHandledNoOpIsNotADrop:
         raw_dir.mkdir(parents=True)
         raw_path = raw_dir / "note.md"
         raw_path.write_text(_BARE_550_NOTE, encoding="utf-8")
-        raw = RawFile(path=raw_path, source="voltaire-bounce-relay", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path,
+            source="voltaire-bounce-relay",
+            timestamp="",
+            uuid8="",
+            reader=content_reader,
+        )
         client = MagicMock()
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -440,7 +466,9 @@ class TestHandledNoOpIsNotADrop:
         # Prior verdict is untouched, never clobbered.
         assert "prior verdict" in page.read_text(encoding="utf-8")
 
-    def test_do_not_email_mark_no_op_sets_handled_no_op(self, tmp_path: Path) -> None:
+    def test_do_not_email_mark_no_op_sets_handled_no_op(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Companion to tests/test_do_not_email_mark.py — that file covers
         the CHANGED=True stamp; this covers the idempotent no-op (the page
         already has do_not_email: true), which it does not test."""
@@ -462,13 +490,15 @@ class TestHandledNoOpIsNotADrop:
             "Do not email someone@example.com. Operator-directed opt-out.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="producer", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="producer", timestamp="", uuid8="", reader=content_reader
+        )
         client = MagicMock()
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],

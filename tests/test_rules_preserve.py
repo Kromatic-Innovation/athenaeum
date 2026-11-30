@@ -258,7 +258,7 @@ class TestPreserveMovesTheFile:
         assert "preserved as a source document" in log
 
     def test_unconfigured_area_falls_through_and_leaves_the_file_untouched(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # Opt-in twice over: a rule alone must not move anything.
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())
@@ -269,7 +269,7 @@ class TestPreserveMovesTheFile:
 
         assert summary["dispositions"] == {"preserve-unconfigured": 1}
         assert raw_path.exists()
-        assert discover_raw_files(tmp_path / "raw") != []
+        assert discover_raw_files(tmp_path / "raw", reader=content_reader) != []
 
     def test_observe_mode_moves_nothing(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule(mode="observe"))
@@ -289,7 +289,7 @@ class TestUnclaimedPreserve:
     `preserve` rule must set `correction: null`, already legal
     (`_CORRECTION_OPTIONAL`)."""
 
-    def test_preserve_moves_an_unclaimed_txt_file(self, tmp_path: Path) -> None:
+    def test_preserve_moves_an_unclaimed_txt_file(self, tmp_path: Path, content_reader) -> None:
         _write_rule(
             tmp_path / "rules",
             "r1.yaml",
@@ -304,7 +304,9 @@ class TestUnclaimedPreserve:
         raw_path = tmp_path / "raw" / "hestia-lanes" / "dump.txt"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -315,7 +317,7 @@ class TestUnclaimedPreserve:
         assert dest.read_text(encoding="utf-8") == "plain log text\n"
 
     def test_no_record_preserve_with_broken_field_correction_degrades_to_transform_error(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """`docs/design/shape-rules.md` §3.4: "a `preserve` rule may still carry a
         `correction` referencing a `$field`, but resolving it against an
@@ -339,7 +341,9 @@ class TestUnclaimedPreserve:
         raw_path = tmp_path / "raw" / "hestia-lanes" / "dump.txt"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -350,7 +354,7 @@ class TestUnclaimedPreserve:
         assert not (tmp_path / PRESERVED).exists()
 
     def test_preserve_moves_an_unclaimed_file_via_storage_adapter(
-        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, content_reader
     ) -> None:
         """issue athenaeum#1132's storage-adapter seam
         (``preserve_raw_file_via_store``) applied to an unclaimed candidate --
@@ -385,7 +389,9 @@ class TestUnclaimedPreserve:
         raw_path = tmp_path / "raw" / "hestia-lanes" / "dump.txt"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, config=config, unclaimed_candidates=candidates)
 
@@ -448,14 +454,16 @@ class TestPreservedLogIsNotIntake:
     """AC4: a preserved log is never compiled into wiki prose, and discovery
     does not re-consider it on subsequent runs."""
 
-    def test_discovery_does_not_see_the_preserved_file(self, tmp_path: Path) -> None:
+    def test_discovery_does_not_see_the_preserved_file(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())
         _write_raw_jsonl(
             tmp_path / "raw", "hestia-lanes", "20260815T000000Z-aa.jsonl", {"e": 1}
         )
-        assert len(discover_raw_files(tmp_path / "raw")) == 1
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
         _run(tmp_path)
-        assert discover_raw_files(tmp_path / "raw") == []
+        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
 
     def test_second_run_does_not_re_evaluate_it(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())
@@ -468,7 +476,7 @@ class TestPreservedLogIsNotIntake:
         assert second["dispositions"] == {}
 
     def test_preserve_does_not_use_the_compiled_exempt_manifest(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # The move is the mechanism, NOT an exempt row. Exempting `source/name`
         # would wrongly suppress a future, genuinely-new file that reuses the
@@ -480,7 +488,7 @@ class TestPreservedLogIsNotIntake:
 
         # A NEW file reusing the name is still seen.
         _write_raw_jsonl(tmp_path / "raw", "hestia-lanes", "today.jsonl", {"day": 2})
-        assert len(discover_raw_files(tmp_path / "raw")) == 1
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
 
     def test_preserved_area_is_outside_the_wiki_so_it_is_not_indexed(
         self, tmp_path: Path
@@ -618,7 +626,7 @@ class TestFactCarriesSourcePointer:
         assert source_rank(record["source"]) == source_rank("script:hestia-lane-log")
 
     def test_worked_example_round_trips_onto_the_pii_surface(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC6 end-to-end: the log record produces the bounce fact ON THE PII
         SURFACE, and that fact's recorded source resolves to the preserved log.
@@ -702,7 +710,7 @@ class TestFactCarriesSourcePointer:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda _r, _o: False,
         )

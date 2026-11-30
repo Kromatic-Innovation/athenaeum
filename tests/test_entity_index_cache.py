@@ -101,10 +101,12 @@ def cache_dir(tmp_path: Path) -> Path:
 
 
 class TestCacheEquivalence:
-    def test_cold_and_warm_match_full_build(self, wiki: Path, cache_dir: Path) -> None:
-        full = load_entity_index(wiki)
-        cold, cold_stats = eic.load_with_stats(wiki, cache_dir)
-        warm, warm_stats = eic.load_with_stats(wiki, cache_dir)
+    def test_cold_and_warm_match_full_build(
+        self, wiki: Path, cache_dir: Path, content_reader
+    ) -> None:
+        full = load_entity_index(wiki, reader=content_reader)
+        cold, cold_stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
+        warm, warm_stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert _shape(cold) == _shape(full)
         assert _shape(warm) == _shape(full)
         assert cold_stats.cache_was_valid is False and cold_stats.wrote is True
@@ -112,24 +114,24 @@ class TestCacheEquivalence:
         assert warm_stats.wrote is False
 
     def test_last_write_wins_collision_survives_an_edit_to_the_earlier_page(
-        self, wiki: Path, cache_dir: Path
+        self, wiki: Path, cache_dir: Path, content_reader
     ) -> None:
         # "aq" is an alias on both Ada (sorts first) and Bram (sorts second):
         # the full scan keeps Bram's. Re-parsing only Ada must not move it.
-        eic.load_entity_index(wiki, cache_dir)
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         _page(
             wiki,
             "aaaa1111-ada-quill.md",
             "uid: aaaa1111\nname: Ada Quill\ntype: person\naliases:\n  - Ada\n  - AQ\n  - Q\n",
         )
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.lookup("AQ").uid == "bbbb2222"
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
 
-    def test_lookup_methods_agree(self, wiki: Path, cache_dir: Path) -> None:
-        full = load_entity_index(wiki)
-        cached = eic.load_entity_index(wiki, cache_dir)
+    def test_lookup_methods_agree(self, wiki: Path, cache_dir: Path, content_reader) -> None:
+        full = load_entity_index(wiki, reader=content_reader)
+        cached = eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         for key in ("ada", "aq", "widgetworks", "dora nouid", "gale exact", "missing"):
             assert cached.lookup(key) == full.lookup(key)
         for uid in ("aaaa1111", "cccc3333", "eeee5555", "ffff6666", "gggg7777"):
@@ -140,33 +142,33 @@ class TestCacheEquivalence:
 
 
 class TestCacheInvalidation:
-    def test_added_page_is_indexed(self, wiki: Path, cache_dir: Path) -> None:
-        eic.load_entity_index(wiki, cache_dir)
+    def test_added_page_is_indexed(self, wiki: Path, cache_dir: Path, content_reader) -> None:
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         _page(wiki, "hhhh8888-hal-new.md", "uid: hhhh8888\nname: Hal New\ntype: person\n")
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.get_by_uid("hhhh8888") == wiki / "hhhh8888-hal-new.md"
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
 
-    def test_edited_page_is_reparsed(self, wiki: Path, cache_dir: Path) -> None:
-        eic.load_entity_index(wiki, cache_dir)
+    def test_edited_page_is_reparsed(self, wiki: Path, cache_dir: Path, content_reader) -> None:
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         _page(
             wiki,
             "cccc3333-widgetworks.md",
             "uid: cccc3333\nname: Gadgetworks Incorporated\ntype: company\n",
         )
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.lookup("widgetworks") is None
         assert cached.lookup("gadgetworks incorporated").uid == "cccc3333"
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
 
     def test_same_size_edit_with_mtime_restored_is_still_seen(
-        self, wiki: Path, cache_dir: Path
+        self, wiki: Path, cache_dir: Path, content_reader
     ) -> None:
         target = wiki / "cccc3333-widgetworks.md"
         before = target.stat()
-        eic.load_entity_index(wiki, cache_dir)
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         replacement = target.with_name("tmp-replacement")
         replacement.write_text(
             target.read_text(encoding="utf-8").replace("Widgetworks", "Widgetwerks"),
@@ -176,18 +178,18 @@ class TestCacheInvalidation:
         os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert target.stat().st_size == before.st_size
         assert target.stat().st_mtime_ns == before.st_mtime_ns
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.lookup("widgetwerks").uid == "cccc3333"
 
-    def test_deleted_page_is_dropped(self, wiki: Path, cache_dir: Path) -> None:
-        eic.load_entity_index(wiki, cache_dir)
+    def test_deleted_page_is_dropped(self, wiki: Path, cache_dir: Path, content_reader) -> None:
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         (wiki / "bbbb2222-bram-quill.md").unlink()
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.removed == 1 and stats.wrote is True
         assert cached.get_by_uid("bbbb2222") is None
         assert cached.lookup("aq").uid == "aaaa1111"
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
         names = json.loads(eic.cache_path(wiki, cache_dir).read_text(encoding="utf-8"))["pages"]
         assert "bbbb2222-bram-quill.md" not in names
 
@@ -204,7 +206,9 @@ class TestCacheRobustness:
             "BAD_ENTRY",
         ],
     )
-    def test_corrupt_cache_rebuilds(self, wiki: Path, cache_dir: Path, content: str) -> None:
+    def test_corrupt_cache_rebuilds(
+        self, wiki: Path, cache_dir: Path, content: str, content_reader
+    ) -> None:
         path = eic.cache_path(wiki, cache_dir)
         path.parent.mkdir(parents=True)
         root = str(wiki.resolve())
@@ -221,45 +225,47 @@ class TestCacheRobustness:
                 }
             )
         path.write_text(content, encoding="utf-8")
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.cache_was_valid is False
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
         # ...and the rebuilt file is a valid cache for the next call.
-        assert eic.load_with_stats(wiki, cache_dir)[1].reparsed == 0
+        assert eic.load_with_stats(wiki, cache_dir, reader=content_reader)[1].reparsed == 0
 
     def test_poisoned_record_with_valid_stamps_is_trusted_only_while_stamps_match(
-        self, wiki: Path, cache_dir: Path
+        self, wiki: Path, cache_dir: Path, content_reader
     ) -> None:
         # A cache entry is a claim about a specific file version; once the
         # file changes, the claim is discarded however plausible it looks.
-        eic.load_entity_index(wiki, cache_dir)
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         path = eic.cache_path(wiki, cache_dir)
         raw = json.loads(path.read_text(encoding="utf-8"))
         raw["pages"]["cccc3333-widgetworks.md"][0][0] -= 1
         raw["pages"]["cccc3333-widgetworks.md"][1][1] = "Stale Name"
         path.write_text(json.dumps(raw), encoding="utf-8")
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.lookup("stale name") is None
 
-    def test_modes(self, wiki: Path, cache_dir: Path) -> None:
-        eic.load_entity_index(wiki, cache_dir)
+    def test_modes(self, wiki: Path, cache_dir: Path, content_reader) -> None:
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         path = eic.cache_path(wiki, cache_dir)
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
         os.chmod(path, 0o644)
         _page(wiki, "hhhh8888-hal-new.md", "uid: hhhh8888\nname: Hal New\n")
-        eic.load_entity_index(wiki, cache_dir)
+        eic.load_entity_index(wiki, cache_dir, reader=content_reader)
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
-    def test_unwritable_cache_dir_still_answers(self, wiki: Path, tmp_path: Path) -> None:
+    def test_unwritable_cache_dir_still_answers(
+        self, wiki: Path, tmp_path: Path, content_reader
+    ) -> None:
         blocker = tmp_path / "blocker"
         blocker.write_text("a file where the cache dir should be", encoding="utf-8")
-        cached, stats = eic.load_with_stats(wiki, blocker)
+        cached, stats = eic.load_with_stats(wiki, blocker, reader=content_reader)
         assert stats.wrote is False
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
 
-    def test_concurrent_cold_rebuilds(self, wiki: Path, cache_dir: Path) -> None:
+    def test_concurrent_cold_rebuilds(self, wiki: Path, cache_dir: Path, content_reader) -> None:
         for i in range(200):
             _page(wiki, f"p{i:04d}-person.md", f"uid: p{i:04d}\nname: Person {i}\ntype: person\n")
         src = str(Path(athenaeum.__file__).resolve().parents[1])
@@ -267,7 +273,10 @@ class TestCacheRobustness:
             "import json, sys\n"
             "from pathlib import Path\n"
             "from athenaeum import entity_index_cache as eic\n"
-            "ix = eic.load_entity_index(Path(sys.argv[1]), Path(sys.argv[2]))\n"
+            "from athenaeum.storage import content_reader_for\n"
+            "wiki = Path(sys.argv[1])\n"
+            "reader = content_reader_for(wiki.parent)\n"
+            "ix = eic.load_entity_index(wiki, Path(sys.argv[2]), reader=reader)\n"
             "print(json.dumps(sorted((k, str(v)) for k, v in ix._by_uid.items())))\n"
         )
         env = dict(os.environ, PYTHONPATH=src)
@@ -286,11 +295,13 @@ class TestCacheRobustness:
             out, err = proc.communicate(timeout=120)
             assert proc.returncode == 0, err
             outputs.append(json.loads(out))
-        expected = sorted((k, str(v)) for k, v in load_entity_index(wiki)._by_uid.items())
+        expected = sorted(
+            (k, str(v)) for k, v in load_entity_index(wiki, reader=content_reader)._by_uid.items()
+        )
         assert all(o == [list(pair) for pair in expected] for o in outputs)
-        cached, stats = eic.load_with_stats(wiki, cache_dir)
+        cached, stats = eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         assert stats.cache_was_valid is True and stats.reparsed == 0
-        assert _shape(cached) == _shape(load_entity_index(wiki))
+        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
         leftovers = [
             p for p in eic.cache_path(wiki, cache_dir).parent.iterdir() if p.suffix == ".tmp"
         ]
@@ -419,11 +430,11 @@ class TestHandleResolutionFastPath:
         assert result is not None and result.uid == "bbbb2222"
 
     def test_two_prefixed_pages_with_the_uid_fall_back(
-        self, knowledge: Path, cache_dir: Path
+        self, knowledge: Path, cache_dir: Path, content_reader
     ) -> None:
         wiki = knowledge / "wiki"
         _page(wiki, "aaaa1111-ada-quill-copy.md", "uid: aaaa1111\nname: Ada Copy\ntype: person\n")
-        assert eic.page_by_uid_filename(wiki, "aaaa1111") is None
+        assert eic.page_by_uid_filename(wiki, "aaaa1111", reader=content_reader) is None
         uncached = identity_resolution.resolve_handle_query(
             knowledge, wiki, "ada@example.org", config=EXCLUDED_CONFIG
         )
@@ -433,8 +444,10 @@ class TestHandleResolutionFastPath:
         assert cached.to_dict() == uncached.to_dict()
 
     @pytest.mark.parametrize("uid", ["../aaaa1111", "aaaa*", "a/b", "", "[a]"])
-    def test_unsafe_uid_skips_the_filename_glob(self, knowledge: Path, uid: str) -> None:
-        assert eic.page_by_uid_filename(knowledge / "wiki", uid) is None
+    def test_unsafe_uid_skips_the_filename_glob(
+        self, knowledge: Path, uid: str, content_reader
+    ) -> None:
+        assert eic.page_by_uid_filename(knowledge / "wiki", uid, reader=content_reader) is None
 
     def test_contact_surface_scanned_once_per_call(
         self, knowledge: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch

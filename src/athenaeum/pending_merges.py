@@ -1392,10 +1392,18 @@ def list_pending_merges(
     pre-athenaeum#431 behavior (no truncation marker fields added beyond the two
     always-present booleans/lengths), so normal-sized merges are unaffected.
     """
+    from typing import cast
+
     from athenaeum.config import resolve_merge_body_preview_chars
+    from athenaeum.models import ContentReader
     from athenaeum.storage import all_sources_authorized, content_reader_for
 
-    reader = content_reader_for(knowledge_root)
+    # The owner is authorized without a read, so no store is opened for one.
+    reader = (
+        content_reader_for(knowledge_root if knowledge_root is not None else merges_path.parent)
+        if caller_audience is not None
+        else cast(ContentReader, None)
+    )
     preview_chars = resolve_merge_body_preview_chars(config)
     out = []
     for pm in parse_pending_merges(merges_path):
@@ -1404,9 +1412,7 @@ def list_pending_merges(
         # Issue athenaeum#538: a restricted caller sees a merge only if authorized for
         # EVERY source page — the same fail-closed predicate ``recall`` applies,
         # so ``draft_merged_body`` never leaks content ``recall`` would withhold.
-        if not all_sources_authorized(
-            reader, pm.sources, caller_audience, base=knowledge_root
-        ):
+        if not all_sources_authorized(reader, pm.sources, caller_audience, base=knowledge_root):
             continue
         full = pm.draft_merged_body
         if full_body:

@@ -24,21 +24,22 @@ from athenaeum.tiers import (
 )
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
-def _index_with_names(tmp_path: Path, names: list[str]) -> EntityIndex:
+def _index_with_names(tmp_path: Path, names: list[str], content_reader) -> EntityIndex:
     """An EntityIndex populated with exactly *names* (no filesystem pages needed)."""
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    idx = load_entity_index(wiki)
+    idx = load_entity_index(wiki, reader=content_reader)
     for i, name in enumerate(names):
         idx._by_name[name.lower()] = (f"uid-{i}", wiki / f"page-{i}.md")
     return idx
@@ -68,22 +69,22 @@ _DENSITY_GATE_OFF = {"mention_density_min_occurrences": 1}
 # ---------------------------------------------------------------------------
 
 
-def test_named_junk_matches_are_filtered(tmp_path: Path) -> None:
-    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES)
-    raw = _make_raw(_REPRESENTATIVE_CONTENT)
+def test_named_junk_matches_are_filtered(tmp_path: Path, content_reader) -> None:
+    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES, content_reader=content_reader)
+    raw = _make_raw(_REPRESENTATIVE_CONTENT, content_reader=content_reader)
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     # None of the measured junk names survive to become a Tier-3 call.
     assert names.isdisjoint(set(_JUNK_NAMES))
 
 
-def test_legitimate_short_name_entity_is_not_filtered(tmp_path: Path) -> None:
+def test_legitimate_short_name_entity_is_not_filtered(tmp_path: Path, content_reader) -> None:
     """The load-bearing test — a real short entity must survive the filter.
 
     ``ibm`` (3 chars) and ``ada`` are legitimate and are NOT junk words, so they
     must still match. Fails if the filter is made too aggressive (e.g. a broad
     min-length floor that swallows short real names)."""
-    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES)
-    raw = _make_raw(_REPRESENTATIVE_CONTENT)
+    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES, content_reader=content_reader)
+    raw = _make_raw(_REPRESENTATIVE_CONTENT, content_reader=content_reader)
     # Density gate off (athenaeum#1168): this test is about the junk filter,
     # not mention density, and "ibm"/"ada" are single-token, single-mention
     # in the fixture content.
@@ -94,15 +95,15 @@ def test_legitimate_short_name_entity_is_not_filtered(tmp_path: Path) -> None:
     assert "acme corp" in names
 
 
-def test_before_after_call_count_on_representative_file(tmp_path: Path) -> None:
+def test_before_after_call_count_on_representative_file(tmp_path: Path, content_reader) -> None:
     """The measurement AC — before/after Tier-3-call count on a representative file.
 
     Each surviving Tier-1 match issues one Tier-3 merge call. With the filter
     OFF (everything allow-listed) all 8 names match; with the filter ON only the
     3 legitimate names remain — 5 junk calls removed, 0 legitimate calls lost.
     """
-    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES)
-    raw = _make_raw(_REPRESENTATIVE_CONTENT)
+    index = _index_with_names(tmp_path, _JUNK_NAMES + _LEGIT_NAMES, content_reader=content_reader)
+    raw = _make_raw(_REPRESENTATIVE_CONTENT, content_reader=content_reader)
 
     # Filter OFF: allow-list every name so the junk filter is a no-op. Density
     # gate also off (athenaeum#1168) -- this AC is about the junk filter.
@@ -124,15 +125,15 @@ def test_before_after_call_count_on_representative_file(tmp_path: Path) -> None:
     assert before - after == set(_JUNK_NAMES)  # exactly the junk was dropped
 
 
-def test_allowlist_unfilters_a_real_entity_named_like_junk(tmp_path: Path) -> None:
+def test_allowlist_unfilters_a_real_entity_named_like_junk(tmp_path: Path, content_reader) -> None:
     """The escape hatch: a real company literally named "Reach" must be keepable.
 
     Without the allow-list ``reach`` is filtered (it's a default junk word); with
     it, the match survives. This is also the "verify it fails if the filter is
     made too aggressive" guard — remove the allow-list and the legit match dies.
     """
-    index = _index_with_names(tmp_path, ["reach", "acme corp"])
-    raw = _make_raw("Reach signed with Acme Corp.")
+    index = _index_with_names(tmp_path, ["reach", "acme corp"], content_reader=content_reader)
+    raw = _make_raw("Reach signed with Acme Corp.", content_reader=content_reader)
 
     default = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "reach" not in default  # filtered by default
@@ -145,9 +146,9 @@ def test_allowlist_unfilters_a_real_entity_named_like_junk(tmp_path: Path) -> No
     assert "reach" in kept  # allow-listed back in (case-insensitively)
 
 
-def test_operator_stopwords_extend_the_default(tmp_path: Path) -> None:
-    index = _index_with_names(tmp_path, ["acme corp", "widget"])
-    raw = _make_raw("Acme Corp shipped the widget.")
+def test_operator_stopwords_extend_the_default(tmp_path: Path, content_reader) -> None:
+    index = _index_with_names(tmp_path, ["acme corp", "widget"], content_reader=content_reader)
+    raw = _make_raw("Acme Corp shipped the widget.", content_reader=content_reader)
     cfg = {"librarian": {"junk_match_stopwords": ["widget"]}}
     names = {n for n, _, _ in tier1_programmatic_match(raw, index, config=cfg)}
     assert "widget" not in names  # operator-declared junk is filtered

@@ -73,11 +73,11 @@ _MURAL_FIXTURE_CONTENT = (
 )
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "board.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "board.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _classified(name: str, *, observations: str = "") -> ClassifiedEntity:
@@ -253,7 +253,7 @@ class TestLedgerRoundTrip:
 
 class TestEndToEndCompile:
     def _compile_fixture(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> tuple[Path, str, RawFile]:
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
@@ -261,7 +261,11 @@ class TestEndToEndCompile:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw(knowledge / "raw" / "mural-board-summary", _MURAL_FIXTURE_CONTENT)
+        raw = _raw(
+            knowledge / "raw" / "mural-board-summary",
+            _MURAL_FIXTURE_CONTENT,
+            content_reader=content_reader,
+        )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
             return [
@@ -291,7 +295,7 @@ class TestEndToEndCompile:
         usage = TokenUsage()
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -307,13 +311,15 @@ class TestEndToEndCompile:
         return page_path, uid, raw
 
     def test_compiled_page_carries_no_adapter_fields(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3: the unlisted key (and every OTHER adapter key) must not
         reach the compiled page under mechanism (b) -- the page carries
         nothing from the adapter's frontmatter beyond what Tier 2/3 already
         wrote through its own fixed field set."""
-        page_path, _uid, _raw_file = self._compile_fixture(tmp_path, monkeypatch)
+        page_path, _uid, _raw_file = self._compile_fixture(
+            tmp_path, monkeypatch, content_reader=content_reader
+        )
         page_text = page_path.read_text(encoding="utf-8")
         assert "mural_board_id" not in page_text
         assert "archive_path" not in page_text
@@ -321,12 +327,14 @@ class TestEndToEndCompile:
         assert "template_only" not in page_text
 
     def test_resolve_source_for_page_after_raw_unlinked(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4: compile a fixture record, then resolve page -> source
         object WITHOUT reading the raw file -- proven here by actually
         deleting the raw file before resolving."""
-        page_path, uid, raw = self._compile_fixture(tmp_path, monkeypatch)
+        page_path, uid, raw = self._compile_fixture(
+            tmp_path, monkeypatch, content_reader=content_reader
+        )
 
         # Simulate raw-record unlinking -- the librarian's own post-compile
         # retire pass deletes the raw file once it has been folded into a

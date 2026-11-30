@@ -105,6 +105,7 @@ __all__ = [
     "StorageFacade",
     "UnclassifiedPathError",
     "acting_as",
+    "content_reader_for",
     "open_store",
 ]
 
@@ -302,6 +303,21 @@ def open_store(
         # restore) honour the same hold; a hold the legacy store registered is kept.
         set_raw_hold(root, store._screening.hold())
     return store
+
+
+def content_reader_for(
+    knowledge_root: Path | str, config: dict[str, Any] | None = None
+) -> _ContentReader:
+    """The content reader of the store at *knowledge_root*, opening it (athenaeum#3486).
+
+    For a caller that holds a path and no store. *config* defaults to the one at
+    *knowledge_root*, so a configured surface is classified as the store does.
+    A caller that already holds a store passes ``store.content_reader()`` instead.
+    """
+    from athenaeum.storage.loading import load_config
+
+    root = Path(knowledge_root)
+    return open_store(config if config is not None else load_config(root), root).content_reader()
 
 
 #: Every live facade, so :func:`place_file` can find the one that owns a path.

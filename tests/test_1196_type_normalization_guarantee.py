@@ -80,13 +80,14 @@ def _wiki_root(tmp_path: Path) -> Path:
     return wiki_root
 
 
-def _raw(content: str, name: str = "20260807T090000Z-aabb0011.md") -> RawFile:
+def _raw(content: str, name: str = "20260807T090000Z-aabb0011.md", *, content_reader) -> RawFile:
     return RawFile(
         path=Path(f"/tmp/fake/raw/claude-session/{name}"),
         source="claude-session",
         timestamp="20260807T090000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -143,15 +144,15 @@ def _tier2_response(entity_type: str, name: str, observations: str) -> str:
 
 class TestAC1ForeignShapedIntakeNormalizes:
     def test_claude_code_memory_shape_normalizes_via_real_pipeline(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Input (a). tier0_passthrough must reject this shape (no top-level
         uid/type -- only 'name' is top-level, 'type' is nested under
         metadata) and fall through to Tier 1/2/3, which must land a properly
         typed, properly shaped entity page."""
         wiki_root = _wiki_root(tmp_path)
-        raw = _raw(CLAUDE_CODE_MEMORY_SHAPE)
-        index = load_entity_index(wiki_root)
+        raw = _raw(CLAUDE_CODE_MEMORY_SHAPE, content_reader=content_reader)
+        index = load_entity_index(wiki_root, reader=content_reader)
 
         # The classify (Tier 2) response deliberately proposes the SAME
         # foreign type the raw file itself declared ("feedback") -- feedback
@@ -210,15 +211,17 @@ class TestAC1ForeignShapedIntakeNormalizes:
         assert meta.get("source", "").startswith("claude:tier3-create:")
 
     def test_arbitrary_yaml_novel_type_normalizes_via_real_pipeline(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Input (b). A completely novel type nobody declared must still be
         clamped by the REAL parse_tier2_entities code, not a mock of it."""
         wiki_root = _wiki_root(tmp_path)
         raw = _raw(
-            ARBITRARY_YAML_NOVEL_TYPE, name="20260808T090000Z-ccdd2222.md"
+            ARBITRARY_YAML_NOVEL_TYPE,
+            name="20260808T090000Z-ccdd2222.md",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
 
         classify_client = FakeLLMClient(
             text=_tier2_response(
@@ -255,7 +258,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
 
 class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
     def test_foreign_shaped_note_merges_into_existing_entity_with_field_sources(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A foreign-shaped raw file that MENTIONS an existing entity by name
         drives Tier 1 to dispatch a real Tier-3 merge (not a create). This
@@ -285,7 +288,7 @@ class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
             ),
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
 
         # Foreign-shaped raw (Claude Code memory shape) that happens to
         # mention an existing entity by name -- Tier 1's programmatic match
@@ -308,6 +311,7 @@ class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
                 """
             ),
             name="20260809T090000Z-eeff3333.md",
+            content_reader=content_reader,
         )
 
         classify_client = FakeLLMClient(text="[]")
@@ -394,12 +398,16 @@ class TestAC2MergeCannotIntroduceForeignType:
     """
 
     def test_merge_targeting_missing_page_is_skipped_not_created(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(wiki_root)  # empty -- no existing pages at all
-        raw = _raw("Some note mentioning a page that does not exist.")
+        index = load_entity_index(
+            wiki_root, reader=content_reader
+        )  # empty -- no existing pages at all
+        raw = _raw(
+            "Some note mentioning a page that does not exist.", content_reader=content_reader
+        )
 
         actions = [
             EntityAction(
@@ -429,7 +437,7 @@ class TestAC2MergeCannotIntroduceForeignType:
         assert list(wiki_root.glob("*.md")) == []
 
     def test_merge_response_cannot_set_type_even_via_the_write_boundary(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Belt-and-suspenders: even if a future code path DID let a merge
         response influence frontmatter beyond `updated`/`field_sources`, the
@@ -448,8 +456,8 @@ class TestAC2MergeCannotIntroduceForeignType:
             "---\nuid: a1b2c3d4\ntype: company\nname: Acme Corp\n---\n\nbody\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root)
-        raw = _raw("Acme Corp note.")
+        index = load_entity_index(wiki_root, reader=content_reader)
+        raw = _raw("Acme Corp note.", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
         # pending_updates is exactly the shape tier3_derive_actions returns
@@ -487,12 +495,12 @@ class TestAC2MergeCannotIntroduceForeignType:
 
 class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
     def test_apply_tier3_results_refuses_a_foreign_type_new_entity(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(wiki_root)
-        raw = _raw("irrelevant")
+        index = load_entity_index(wiki_root, reader=content_reader)
+        raw = _raw("irrelevant", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
         # A WikiEntity with a type no upstream clamp would ever admit --
@@ -527,14 +535,14 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
         assert records[0]["source"] == "tier3-create"
 
     def test_declared_type_new_entity_still_writes_normally(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Non-regression: a legitimate declared-type write still passes
         through the guard untouched."""
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(wiki_root)
-        raw = _raw("irrelevant")
+        index = load_entity_index(wiki_root, reader=content_reader)
+        raw = _raw("irrelevant", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
         good = WikiEntity(

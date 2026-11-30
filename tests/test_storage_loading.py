@@ -72,8 +72,10 @@ def _reference_entries(wiki: Path) -> dict[str, tuple[str, Path, str | None]]:
 
 
 class TestLoadEntityIndex:
-    def test_returns_the_same_entries_as_the_old_constructor(self, wiki: Path) -> None:
-        index = storage.load_entity_index(wiki)
+    def test_returns_the_same_entries_as_the_old_constructor(
+        self, wiki: Path, content_reader
+    ) -> None:
+        index = storage.load_entity_index(wiki, reader=content_reader)
 
         expected = _reference_entries(wiki)
         assert {k: tuple(v) for k, v in index.items()} == expected
@@ -90,36 +92,40 @@ class TestLoadEntityIndex:
             ("person-alex", "Alex Doe", wiki / "alex.md")
         ]
 
-    def test_missing_wiki_is_an_empty_index(self, tmp_path: Path) -> None:
-        index = storage.load_entity_index(tmp_path / "absent")
+    def test_missing_wiki_is_an_empty_index(self, tmp_path: Path, content_reader) -> None:
+        index = storage.load_entity_index(tmp_path / "absent", reader=content_reader)
         assert len(index) == 0
 
-    def test_same_result_as_from_page_records(self, wiki: Path) -> None:
-        loaded = storage.load_entity_index(wiki)
+    def test_same_result_as_from_page_records(self, wiki: Path, content_reader) -> None:
+        loaded = storage.load_entity_index(wiki, reader=content_reader)
         records = []
         for fpath in sorted(wiki.glob("*.md")):
-            parsed = EntityIndex.read_page_record(fpath)
+            parsed = EntityIndex.read_page_record(fpath, reader=content_reader)
             if parsed is not None and not fpath.name.startswith("_"):
                 records.append((fpath, parsed[0]))
-        built = EntityIndex.from_page_records(wiki, records, storage.PageLocator(wiki))
+        built = EntityIndex.from_page_records(
+            wiki, records, storage.PageLocator(wiki, reader=content_reader)
+        )
         assert dict(loaded.items()) == dict(built.items())
 
-    def test_index_carries_its_locator(self, wiki: Path) -> None:
-        index = storage.load_entity_index(wiki)
+    def test_index_carries_its_locator(self, wiki: Path, content_reader) -> None:
+        index = storage.load_entity_index(wiki, reader=content_reader)
         assert isinstance(index.locator, storage.PageLocator)
         assert index.locator.wiki_root == wiki
 
-    def test_locator_index_loads_through_storage(self, wiki: Path) -> None:
-        locator = storage.PageLocator(wiki)
+    def test_locator_index_loads_through_storage(self, wiki: Path, content_reader) -> None:
+        locator = storage.PageLocator(wiki, reader=content_reader)
         assert locator.locate_uid("person-alex") == wiki / "alex.md"
         assert locator.locate_name("al") == wiki / "alex.md"
 
-    def test_empty_index_is_constructible_from_a_locator_and_registers(self, wiki: Path) -> None:
-        index = EntityIndex(wiki, storage.PageLocator(wiki))
+    def test_empty_index_is_constructible_from_a_locator_and_registers(
+        self, wiki: Path, content_reader
+    ) -> None:
+        index = EntityIndex(wiki, storage.PageLocator(wiki, reader=content_reader))
         assert len(index) == 0
         record = PageIndexRecord("u-1", "One", "", ())
         built = EntityIndex.from_page_records(
-            wiki, [(wiki / "one.md", record)], storage.PageLocator(wiki)
+            wiki, [(wiki / "one.md", record)], storage.PageLocator(wiki, reader=content_reader)
         )
         assert built.get_by_uid("u-1") == wiki / "one.md"
 

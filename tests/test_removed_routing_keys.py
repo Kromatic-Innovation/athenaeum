@@ -92,7 +92,7 @@ def _tree(root: Path) -> dict[str, str]:
     }
 
 
-def _correct(root: Path, cfg: dict[str, Any], field: str) -> str:
+def _correct(root: Path, cfg: dict[str, Any], field: str, content_reader) -> str:
     record = {
         "record": "correction",
         "target": {"uid": UID},
@@ -114,7 +114,7 @@ def _correct(root: Path, cfg: dict[str, Any], field: str) -> str:
     result = process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         registry_entities={UID: {"type": "person", "handles": {"emails": ["alex@example.org"]}}},
         config=cfg,
@@ -122,7 +122,7 @@ def _correct(root: Path, cfg: dict[str, Any], field: str) -> str:
     return str(result.disposition)
 
 
-def scenario(tmp_path: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+def scenario(tmp_path: Path, cfg: dict[str, Any], content_reader) -> dict[str, Any]:
     """Reads and writes on the fixture, in a shape both releases can produce."""
     out: dict[str, Any] = {"reads": {}, "writes": {}}
     root = _fixture_root(tmp_path / "reads")
@@ -136,7 +136,10 @@ def scenario(tmp_path: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     out["reads"]["tree"] = _tree(root)  # a read moves and writes nothing
     for field in ("nickname", "title"):
         wroot = _fixture_root(tmp_path / f"write-{field}")
-        out["writes"][field] = {"disposition": _correct(wroot, cfg, field), "tree": _tree(wroot)}
+        out["writes"][field] = {
+            "disposition": _correct(wroot, cfg, field, content_reader=content_reader),
+            "tree": _tree(wroot),
+        }
     return out
 
 
@@ -210,9 +213,10 @@ def test_both_keys_are_registered_as_removed() -> None:
 
 def test_pasting_the_printed_routes_gives_the_previous_releases_reads_and_writes(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert scenario(tmp_path / "pasted", _pasted(OLD)) == golden
+    assert scenario(tmp_path / "pasted", _pasted(OLD), content_reader=content_reader) == golden
 
 
 # --- AC4: records written under the old keys are read in place ---------------

@@ -41,7 +41,9 @@ def test_declared_types_accepts_a_one_shot_iterable() -> None:
         validate_wiki_meta(dict(META), declared_types=(t for t in ["recipe"]))
 
 
-def test_tier0_passthrough_with_declared_type_is_warning_free(tmp_path: Path) -> None:
+def test_tier0_passthrough_with_declared_type_is_warning_free(
+    tmp_path: Path, content_reader
+) -> None:
     from athenaeum.intake import tier0_passthrough
 
     wiki = tmp_path / "wiki"
@@ -51,8 +53,10 @@ def test_tier0_passthrough_with_declared_type_is_warning_free(tmp_path: Path) ->
         "---\nuid: recipe-x\ntype: recipe\nname: X\naccess: internal\n---\n\n# X\n",
         encoding="utf-8",
     )
-    raw = RawFile(path=raw_path, source="recipes", timestamp="", uuid8="")
+    raw = RawFile(path=raw_path, source="recipes", timestamp="", uuid8="", reader=content_reader)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        out = tier0_passthrough(raw, load_entity_index(wiki), wiki, ["recipe"])
+        out = tier0_passthrough(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["recipe"]
+        )
     assert out is not None and out.uid == "recipe-x"

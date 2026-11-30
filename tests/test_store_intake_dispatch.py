@@ -92,23 +92,27 @@ def test_store_raw_dir_refuses_a_name_that_is_not_a_store_id(kb: Kb) -> None:
 # AC2: discovery skips raw/_stores/ -----------------------------------------
 
 
-def test_discover_raw_files_skips_store_raw_intake(kb: Kb) -> None:
+def test_discover_raw_files_skips_store_raw_intake(kb: Kb, content_reader) -> None:
     kb.drop(TARGET, "2026-11-18-note.md", "---\nname: x\n---\nbody\n")
     (kb.raw / "_stores" / TARGET / "2026-11-18-top.md").write_text("hi", encoding="utf-8")
-    assert [f for f in discover_raw_files(kb.raw, kb.config) if "_stores" in str(f.path)] == []
-    assert discover_raw_files(kb.raw, kb.config) == []
+    assert [
+        f
+        for f in discover_raw_files(kb.raw, kb.config, reader=content_reader)
+        if "_stores" in str(f.path)
+    ] == []
+    assert discover_raw_files(kb.raw, kb.config, reader=content_reader) == []
 
 
 # AC6: counter-example ------------------------------------------------------
 
 
-def test_personal_raw_note_under_raw_is_still_discovered(kb: Kb) -> None:
+def test_personal_raw_note_under_raw_is_still_discovered(kb: Kb, content_reader) -> None:
     src = kb.raw / "session"
     src.mkdir(parents=True)
     note = src / "20261118T093000Z-abcd1234.md"
     note.write_text("---\nname: n\n---\nbody\n", encoding="utf-8")
     kb.drop(TARGET, "2026-11-18-note.md", "---\nname: x\n---\nbody\n")
-    found = discover_raw_files(kb.raw, kb.config)
+    found = discover_raw_files(kb.raw, kb.config, reader=content_reader)
     assert [f.path for f in found] == [note]
 
 
@@ -180,14 +184,18 @@ def test_default_registry_has_raise_handler() -> None:
 # AC4: non-conforming file is raised as a decision, never classified --------
 
 
-def test_nonconforming_file_is_raised_as_a_decision_in_the_stores_queue(kb: Kb) -> None:
+def test_nonconforming_file_is_raised_as_a_decision_in_the_stores_queue(
+    kb: Kb, content_reader
+) -> None:
     p = kb.drop(TARGET, "junk.jsonl", "this is not a batch\n")
     report = kb.run()
     assert report.nonconforming == 1
     queue = load_queue(kb.kr, TARGET)
     assert [d["kind"] for d in queue] == [sid.DECISION_KIND_NONCONFORMING]
     assert p.exists()  # never deleted or moved
-    assert discover_raw_files(kb.raw, kb.config) == []  # never in personal classify
+    assert (
+        discover_raw_files(kb.raw, kb.config, reader=content_reader) == []
+    )  # never in personal classify
     kb.run()
     assert len(load_queue(kb.kr, TARGET)) == 1  # not re-raised every run
 

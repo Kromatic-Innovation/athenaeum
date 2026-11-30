@@ -92,11 +92,11 @@ def _prose_note(
     return "\n".join(lines)
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "summary.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "summary.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _write_page(wiki_root: Path, uid: str, *, name: str) -> Path:
@@ -308,6 +308,7 @@ def _compile(
     note: str,
     classified: list[ClassifiedEntity],
     config: dict[str, object] | None = None,
+    content_reader,
 ) -> tuple[Path, object]:
     """Run one prose note through ``process_one`` with Tier 2/3 stubbed out.
 
@@ -319,7 +320,7 @@ def _compile(
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     wiki.mkdir(parents=True, exist_ok=True)
-    raw = _raw(knowledge / "raw" / "voltaire", note)
+    raw = _raw(knowledge / "raw" / "voltaire", note, content_reader=content_reader)
 
     monkeypatch.setattr(
         "athenaeum.librarian.tier2_classify",
@@ -351,7 +352,7 @@ def _compile(
 
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,
@@ -385,10 +386,14 @@ class TestAttributionSeamWiring:
     mode."""
 
     def test_observe_mode_is_unchanged_and_logs_a_pass(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
@@ -410,13 +415,14 @@ class TestAttributionSeamWiring:
         assert all(_ADDRESS not in json.dumps(r) for r in rows)  # no value in the log
 
     def test_d1_narrow_is_enforced_and_parked_non_shadow(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
             monkeypatch,
             note=_prose_note(address="noreply@example.org"),
             classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         # The write primitive was never even called: no mint, no classify.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
@@ -453,7 +459,7 @@ class TestEnforceModeWithholdsASuspectValue:
     pre-athenaeum#2220 (``TestAttributionSeamWiring``) behaviour."""
 
     def test_enforce_mode_withholds_and_parks_non_shadow(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -461,6 +467,7 @@ class TestEnforceModeWithholdsASuspectValue:
             note=_prose_note(address=_ROLE_ADDRESS),
             classified=[_person(_DISPLAY)],
             config=dict(_ENFORCE_CONFIG),
+            content_reader=content_reader,
         )
         # The write primitive was never called under enforce: no mint.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
@@ -475,7 +482,7 @@ class TestEnforceModeWithholdsASuspectValue:
         assert "D1-role" in meta["checks"]
 
     def test_observe_mode_is_byte_identical_to_pre_2220_behaviour(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -483,6 +490,7 @@ class TestEnforceModeWithholdsASuspectValue:
             note=_prose_note(address=_ROLE_ADDRESS),
             classified=[_person(_DISPLAY)],
             config=dict(_OBSERVE_CONFIG),
+            content_reader=content_reader,
         )
         # Written exactly as it always has been: a suspect verdict (not
         # D1-narrow) never blocked the write before this issue.
@@ -502,10 +510,14 @@ class TestEnforceModeWithholdsASuspectValue:
 
 class TestProseCompileRecordsTheAddress:
     def test_address_lands_on_the_excluded_record_with_provenance(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
@@ -525,10 +537,14 @@ class TestProseCompileRecordsTheAddress:
         assert entry["observed_at"] == _OBSERVED_AT
 
     def test_the_address_never_reaches_the_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         page = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
         page_text = page.read_text(encoding="utf-8")
@@ -539,18 +555,22 @@ class TestProseCompileRecordsTheAddress:
             assert _ADDRESS not in other.read_text(encoding="utf-8")
 
     def test_a_note_naming_no_correspondent_records_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         plain = "---\nobserved_at: 2026-09-30\n---\n\nA note about tiered pricing.\n"
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=plain, classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=plain,
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
         contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
 
     def test_a_created_company_page_never_gets_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """An email address identifies a person; a company page must not carry one."""
         company = ClassifiedEntity(
@@ -563,7 +583,11 @@ class TestProseCompileRecordsTheAddress:
             observations="They asked about tiered pricing.",
         )
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[company]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[company],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
         contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
@@ -572,7 +596,7 @@ class TestProseCompileRecordsTheAddress:
 
 class TestLaterCorrectionResolves:
     def test_email_keyed_correction_resolves_at_tier_0_to_the_created_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2 — the defect this issue exists to close, asserted end to end.
 
@@ -581,14 +605,18 @@ class TestLaterCorrectionResolves:
         correction raised a tier again.
         """
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         created = result.created[0]  # type: ignore[attr-defined]
         page_path = knowledge / "wiki" / created.filename
 
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS}},
-            index=load_entity_index(knowledge / "wiki"),
+            index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
             knowledge_root=knowledge,
             config=dict(EXCLUDED_CONFIG),
@@ -596,15 +624,19 @@ class TestLaterCorrectionResolves:
         assert resolved == page_path
 
     def test_resolution_is_case_insensitive_on_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         page_path = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS.upper()}},
-            index=load_entity_index(knowledge / "wiki"),
+            index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
             knowledge_root=knowledge,
             config=dict(EXCLUDED_CONFIG),
@@ -628,7 +660,7 @@ class TestResolvedCorrespondentRecordsNothing:
     """
 
     def test_writes_nothing_and_does_not_escalate(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "uid-incumbent", name="Robin Vance")
@@ -638,7 +670,11 @@ class TestResolvedCorrespondentRecordsNothing:
         before = other.read_text(encoding="utf-8")
 
         _, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
 
@@ -656,7 +692,7 @@ class TestResolvedCorrespondentRecordsNothing:
 
 class TestAmbiguityIsPreserved:
     def test_address_tied_to_an_orphan_uid_writes_nothing_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3 — the OBSERVED_CONTACT_OTHER_ENTITY decline still escalates.
 
@@ -680,7 +716,11 @@ class TestAmbiguityIsPreserved:
         before = other.read_text(encoding="utf-8")
 
         _, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
 
@@ -697,13 +737,14 @@ class TestAmbiguityIsPreserved:
             assert _ADDRESS not in item.entity_name
 
     def test_several_created_people_and_no_name_match_declines(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
             monkeypatch,
             note=_prose_note(display_name=None),
             classified=[_person(_DISPLAY), _person("Robin Vance")],
+            content_reader=content_reader,
         )
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
@@ -715,13 +756,14 @@ class TestAmbiguityIsPreserved:
         )
 
     def test_several_created_people_with_a_name_match_picks_the_correspondent(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
             monkeypatch,
             note=_prose_note(),
             classified=[_person("Robin Vance"), _person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
@@ -732,7 +774,7 @@ class TestAmbiguityIsPreserved:
         assert pii.uid_on_record(records[0]) == dana.uid
 
     def test_address_on_a_record_naming_no_entity_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The address is known, but nothing on the surface says whose it is.
 
@@ -747,7 +789,11 @@ class TestAmbiguityIsPreserved:
         before = unowned.read_text(encoding="utf-8")
 
         _, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
         assert unowned.read_text(encoding="utf-8") == before
@@ -759,7 +805,7 @@ class TestAmbiguityIsPreserved:
         )
 
     def test_a_surface_write_that_raises_never_fails_the_compile(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Fail-open: the wiki writes have already landed, so this cannot raise."""
 
@@ -770,7 +816,11 @@ class TestAmbiguityIsPreserved:
             "athenaeum.librarian.record_observed_contact_value", _boom
         )
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         # The page still landed, and the compile reported it as created.
         assert len(result.created) == 1  # type: ignore[attr-defined]
@@ -793,10 +843,14 @@ class TestNameRequiredWhenPresent:
     """
 
     def test_one_created_page_that_matches_is_recorded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
@@ -806,7 +860,7 @@ class TestNameRequiredWhenPresent:
         assert pii.uid_on_record(records[0]) == result.created[0].uid  # type: ignore[attr-defined]
 
     def test_one_created_page_that_does_not_match_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The note names ``Dana Quill``; the only created page is someone else."""
         knowledge, result = _compile(
@@ -814,6 +868,7 @@ class TestNameRequiredWhenPresent:
             monkeypatch,
             note=_prose_note(),  # correspondent_name: "Dana Quill"
             classified=[_person("Robin Vance")],
+            content_reader=content_reader,
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
@@ -834,7 +889,7 @@ class TestNameRequiredWhenPresent:
 
 class TestNoNameLocalPartMatchEndToEnd:
     def test_matching_local_part_is_recorded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """No correspondent_name; the address's local part is ``dana.quill``
         (``first.last``), which name-matches the one created page."""
@@ -843,12 +898,13 @@ class TestNoNameLocalPartMatchEndToEnd:
             monkeypatch,
             note=_prose_note(display_name=None),
             classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
 
     def test_non_matching_local_part_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """No correspondent_name; the one created page is someone else
         entirely, so the local part cannot name-match it."""
@@ -857,6 +913,7 @@ class TestNoNameLocalPartMatchEndToEnd:
             monkeypatch,
             note=_prose_note(display_name=None),
             classified=[_person("Robin Vance")],
+            content_reader=content_reader,
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
@@ -932,7 +989,7 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         return pending.read_text(encoding="utf-8")
 
     def test_no_display_name_decline_masks_the_title(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """No display name: `entity_name` used to fall back to `ref.address`,
         making the raw address the rendered block's own title."""
@@ -941,6 +998,7 @@ class TestMaskedEscalationsNeverLeakTheAddress:
             monkeypatch,
             note=_prose_note(display_name=None),
             classified=[_person("Robin Vance")],  # local part does not match
+            content_reader=content_reader,
         )
         escalated = result.escalated  # type: ignore[attr-defined]
         assert escalated
@@ -949,13 +1007,14 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         assert pii.mask_contact_address(_ADDRESS) in rendered
 
     def test_name_mismatch_decline_masks_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         _, result = _compile(
             tmp_path,
             monkeypatch,
             note=_prose_note(),  # correspondent_name: "Dana Quill"
             classified=[_person("Robin Vance")],
+            content_reader=content_reader,
         )
         escalated = result.escalated  # type: ignore[attr-defined]
         assert escalated
@@ -963,13 +1022,17 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         assert _ADDRESS not in rendered
 
     def test_other_entity_decline_masks_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         _write_record(knowledge, "orphan-contact.md", uid="uid-ghost", emails=[_ADDRESS])
 
         _, result = _compile(
-            tmp_path, monkeypatch, note=_prose_note(), classified=[_person(_DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            note=_prose_note(),
+            classified=[_person(_DISPLAY)],
+            content_reader=content_reader,
         )
         escalated = result.escalated  # type: ignore[attr-defined]
         assert escalated
@@ -977,13 +1040,14 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         assert _ADDRESS not in rendered
 
     def test_several_pages_no_match_decline_masks_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         _, result = _compile(
             tmp_path,
             monkeypatch,
             note=_prose_note(display_name=None),
             classified=[_person(_DISPLAY), _person("Robin Vance")],
+            content_reader=content_reader,
         )
         escalated = result.escalated  # type: ignore[attr-defined]
         assert escalated

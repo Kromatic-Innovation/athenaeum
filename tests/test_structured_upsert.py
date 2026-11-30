@@ -157,28 +157,34 @@ def wiki(tmp_path: Path) -> Path:
     return w
 
 
-def _raw(tmp_path: Path, content: str, name: str = "r1.md") -> RawFile:
+def _raw(tmp_path: Path, content: str, name: str = "r1.md", *, content_reader) -> RawFile:
     d = tmp_path / "raw" / "recipes"
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
     p.write_text(content, encoding="utf-8")
-    return RawFile(path=p, source="recipes", timestamp="", uuid8="")
+    return RawFile(path=p, source="recipes", timestamp="", uuid8="", reader=content_reader)
 
 
 def _page(wiki: Path) -> tuple[dict, str]:
     return parse_frontmatter((wiki / f"{UID}.md").read_text(encoding="utf-8"))
 
 
-def _upsert(raw: RawFile, wiki: Path, **kw):
-    return tier0_structured_upsert(raw, load_entity_index(wiki), wiki, TYPES, config=CONFIG, **kw)
+def _upsert(raw: RawFile, wiki: Path, content_reader, **kw):
+    return tier0_structured_upsert(
+        raw, load_entity_index(wiki, reader=content_reader), wiki, TYPES, config=CONFIG, **kw
+    )
 
 
 def _headings(body: str) -> list[str]:
     return [ln for ln in body.splitlines() if ln.startswith("#")]
 
 
-def test_link_only_to_full_inserts_sections_in_canonical_order(tmp_path: Path, wiki: Path) -> None:
-    out = _upsert(_raw(tmp_path, FULL_RAW), wiki)
+def test_link_only_to_full_inserts_sections_in_canonical_order(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    out = _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied" and out.uid == UID
     meta, body = _page(wiki)
     # The page's own H1 survives; the raw's different H1 is not adopted.
@@ -213,21 +219,35 @@ def test_link_only_to_full_inserts_sections_in_canonical_order(tmp_path: Path, w
     assert meta["updated"] != "2026-10-01"
 
 
-def test_reapply_is_a_byte_identical_noop(tmp_path: Path, wiki: Path) -> None:
-    _upsert(_raw(tmp_path, FULL_RAW), wiki)
+def test_reapply_is_a_byte_identical_noop(tmp_path: Path, wiki: Path, content_reader) -> None:
+    _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     path = wiki / f"{UID}.md"
     after_first = path.read_text(encoding="utf-8")
     mtime = path.stat().st_mtime_ns
-    out = _upsert(_raw(tmp_path, FULL_RAW, "r2.md"), wiki)
+    out = _upsert(
+        _raw(tmp_path, FULL_RAW, "r2.md", content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "noop"
     assert path.read_text(encoding="utf-8") == after_first
     assert path.stat().st_mtime_ns == mtime  # no write at all
 
 
-def test_note_only_raw_appends_notes_and_leaves_structure(tmp_path: Path, wiki: Path) -> None:
-    _upsert(_raw(tmp_path, FULL_RAW), wiki)
+def test_note_only_raw_appends_notes_and_leaves_structure(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     _, before = _page(wiki)
-    out = _upsert(_raw(tmp_path, NOTE_ONLY_RAW, "r2.md"), wiki)
+    out = _upsert(
+        _raw(tmp_path, NOTE_ONLY_RAW, "r2.md", content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "applied"
     meta, body = _page(wiki)
     assert "Emily found it a touch sweet." in body
@@ -238,65 +258,98 @@ def test_note_only_raw_appends_notes_and_leaves_structure(tmp_path: Path, wiki: 
 
 
 def test_fetch_status_never_downgrades_and_missing_rank_is_ignored(
-    tmp_path: Path, wiki: Path
+    tmp_path: Path, wiki: Path, content_reader
 ) -> None:
-    _upsert(_raw(tmp_path, FULL_RAW), wiki)
+    _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     odd = NOTE_ONLY_RAW.replace("link-only", "mystery")
-    out = _upsert(_raw(tmp_path, odd, "r2.md"), wiki)
+    out = _upsert(
+        _raw(tmp_path, odd, "r2.md", content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None
     assert _page(wiki)[0]["fetch_status"] == "full"
 
 
-def test_empty_set_key_never_blanks_existing_value(tmp_path: Path, wiki: Path) -> None:
+def test_empty_set_key_never_blanks_existing_value(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     raw = NOTE_ONLY_RAW.replace("fetch_status: link-only", "recipe_url: ''")
-    _upsert(_raw(tmp_path, raw), wiki)
+    _upsert(_raw(tmp_path, raw, content_reader=content_reader), wiki, content_reader=content_reader)
     assert _page(wiki)[0]["recipe_url"] == "https://bakes.example/lemon-pistachio-loaf"
 
 
 def test_type_mismatch_is_refused_loudly(
-    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     (wiki / f"{UID}.md").write_text(
         LINK_ONLY_PAGE.replace("type: recipe", "type: concept"), encoding="utf-8"
     )
     before = (wiki / f"{UID}.md").read_text(encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        out = _upsert(_raw(tmp_path, FULL_RAW), wiki)
+        out = _upsert(
+            _raw(tmp_path, FULL_RAW, content_reader=content_reader),
+            wiki,
+            content_reader=content_reader,
+        )
     assert out is not None and out.status == "refused"
     assert out.skipped_label == "structured-upsert-type-mismatch"
     assert any(r.levelno == logging.WARNING for r in caplog.records)
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == before
 
 
-def test_unconfigured_type_and_no_config_are_inert(tmp_path: Path, wiki: Path) -> None:
-    raw = _raw(tmp_path, FULL_RAW.replace("type: recipe", "type: company"))
-    assert _upsert(raw, wiki) is None
+def test_unconfigured_type_and_no_config_are_inert(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    raw = _raw(
+        tmp_path, FULL_RAW.replace("type: recipe", "type: company"), content_reader=content_reader
+    )
+    assert _upsert(raw, wiki, content_reader=content_reader) is None
     assert (
         tier0_structured_upsert(
-            _raw(tmp_path, FULL_RAW, "r3.md"), load_entity_index(wiki), wiki, TYPES, config=None
+            _raw(tmp_path, FULL_RAW, "r3.md", content_reader=content_reader),
+            load_entity_index(wiki, reader=content_reader),
+            wiki,
+            TYPES,
+            config=None,
         )
         is None
     )
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
 
-def test_unconfigured_raw_section_is_refused_not_dropped(tmp_path: Path, wiki: Path) -> None:
+def test_unconfigured_raw_section_is_refused_not_dropped(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     raw = FULL_RAW + "\n## Nutrition\n\n- 300 kcal\n"
-    out = _upsert(_raw(tmp_path, raw), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "refused"
     assert out.reason == "unappliable"
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
 
-def test_hash_comment_in_fenced_block_is_not_a_heading(tmp_path: Path, wiki: Path) -> None:
+def test_hash_comment_in_fenced_block_is_not_a_heading(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     raw = FULL_RAW.replace("3. Bake for 45 minutes.", "```\n## not a heading\n```")
-    out = _upsert(_raw(tmp_path, raw), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
     assert "## not a heading" in _page(wiki)[1]
 
 
-def test_dry_run_writes_nothing(tmp_path: Path, wiki: Path) -> None:
-    out = _upsert(_raw(tmp_path, FULL_RAW), wiki, dry_run=True)
+def test_dry_run_writes_nothing(tmp_path: Path, wiki: Path, content_reader) -> None:
+    out = _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader),
+        wiki,
+        dry_run=True,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "applied"
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
@@ -334,10 +387,10 @@ def _no_llm() -> MagicMock:
     return client
 
 
-def _run(raw: RawFile, wiki: Path, client: MagicMock):
+def _run(raw: RawFile, wiki: Path, client: MagicMock, content_reader):
     return process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         TYPES,
@@ -347,23 +400,28 @@ def _run(raw: RawFile, wiki: Path, client: MagicMock):
     )
 
 
-def test_process_one_applies_without_llm(tmp_path: Path, wiki: Path) -> None:
+def test_process_one_applies_without_llm(tmp_path: Path, wiki: Path, content_reader) -> None:
     client = _no_llm()
-    result = _run(_raw(tmp_path, FULL_RAW), wiki, client)
+    result = _run(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader),
+        wiki,
+        client,
+        content_reader=content_reader,
+    )
     assert result.updated == [UID]
     assert not result.skipped and not result.retain_raw and not result.created
     assert client.mock_calls == []
 
 
 def test_process_one_refusal_skips_retains_and_never_reaches_llm(
-    tmp_path: Path, wiki: Path
+    tmp_path: Path, wiki: Path, content_reader
 ) -> None:
     (wiki / f"{UID}.md").write_text(
         LINK_ONLY_PAGE.replace("type: recipe", "type: concept"), encoding="utf-8"
     )
     client = _no_llm()
-    raw = _raw(tmp_path, FULL_RAW)
-    result = _run(raw, wiki, client)
+    raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
+    result = _run(raw, wiki, client, content_reader=content_reader)
     assert result.skipped == ["structured-upsert-type-mismatch"]
     assert result.retain_raw is True
     assert not result.updated and not result.created
@@ -376,7 +434,7 @@ class _ReachedNextTier(Exception):
 
 
 def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
-    tmp_path: Path, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, wiki: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     """No structured_upsert config: the raw is not claimed and proceeds, exactly as it
     did before this step existed, to the uid-bind / Tier-3 path (a sentinel stands in
@@ -386,11 +444,11 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
         raise _ReachedNextTier
 
     monkeypatch.setattr("athenaeum.librarian.tier3_derive_actions", reached)
-    raw = _raw(tmp_path, FULL_RAW)
+    raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
     with pytest.raises(_ReachedNextTier):
         process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             MagicMock(),
             TYPES,
@@ -413,11 +471,11 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
     ids=["ineligible"],
 )
 def test_process_one_ineligible_refuses(
-    tmp_path: Path, wiki: Path, raw_text: str, label: str
+    tmp_path: Path, wiki: Path, raw_text: str, label: str, content_reader
 ) -> None:
     client = _no_llm()
-    raw = _raw(tmp_path, raw_text)
-    result = _run(raw, wiki, client)
+    raw = _raw(tmp_path, raw_text, content_reader=content_reader)
+    result = _run(raw, wiki, client, content_reader=content_reader)
     assert result.skipped == [label]
     assert result.retain_raw is True
     assert not result.updated and not result.created
@@ -425,15 +483,15 @@ def test_process_one_ineligible_refuses(
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
 
-def test_process_one_unresolved_uid_refuses(tmp_path: Path, wiki: Path) -> None:
+def test_process_one_unresolved_uid_refuses(tmp_path: Path, wiki: Path, content_reader) -> None:
     """The index knows the uid (so passthrough declines) but the page file is gone.
 
     A uid the index has never seen is a NEW page and is created by passthrough, so
     this stale-index shape is how a configured raw reaches the unresolved refusal."""
-    index = load_entity_index(wiki)
+    index = load_entity_index(wiki, reader=content_reader)
     (wiki / f"{UID}.md").unlink()
     client = _no_llm()
-    raw = _raw(tmp_path, FULL_RAW)
+    raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
     result = process_one(
         raw, index, wiki, client, TYPES, ["baking"], ["internal", "public"], config=CONFIG
     )
@@ -457,11 +515,11 @@ OPEN_FENCE_RAW = FULL_RAW.replace("- 80 g pistachios", "- 80 g pistachios\n```")
     "raw_text", [INTRO_RAW, NO_H2_RAW, OPEN_FENCE_RAW], ids=["intro", "no-h2", "open-fence"]
 )
 def test_unplaceable_raw_body_is_refused_unappliable(
-    tmp_path: Path, wiki: Path, raw_text: str
+    tmp_path: Path, wiki: Path, raw_text: str, content_reader
 ) -> None:
     client = _no_llm()
-    raw = _raw(tmp_path, raw_text)
-    result = _run(raw, wiki, client)
+    raw = _raw(tmp_path, raw_text, content_reader=content_reader)
+    result = _run(raw, wiki, client, content_reader=content_reader)
     assert result.skipped == ["structured-upsert-unappliable"]
     assert result.retain_raw is True and not result.updated
     assert client.mock_calls == []
@@ -481,9 +539,11 @@ def test_run_keeps_raw_with_unplaceable_preamble_on_disk(
 
 
 def test_lower_ranked_raw_does_not_replace_sections_but_still_appends(
-    tmp_path: Path, wiki: Path
+    tmp_path: Path, wiki: Path, content_reader
 ) -> None:
-    _upsert(_raw(tmp_path, FULL_RAW), wiki)
+    _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     _, full_body = _page(wiki)
     attach = (
         FULL_RAW.replace("fetch_status: full", "fetch_status: attachment-only")
@@ -491,7 +551,11 @@ def test_lower_ranked_raw_does_not_replace_sections_but_still_appends(
         .replace("- Lee swapped in almonds.", "- Photo attached from Lee.")
         .replace("  - citrus", "  - citrus\n  - holiday")
     )
-    out = _upsert(_raw(tmp_path, attach, "r2.md"), wiki)
+    out = _upsert(
+        _raw(tmp_path, attach, "r2.md", content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "applied"
     meta, body = _page(wiki)
     assert "200 g flour" in body and "999 g mystery" not in body  # Ingredients kept
@@ -506,7 +570,7 @@ def test_lower_ranked_raw_does_not_replace_sections_but_still_appends(
 # --- batch transport ----------------------------------------------------------
 
 
-def _batch(root: Path, raw: RawFile, wiki: Path):
+def _batch(root: Path, raw: RawFile, wiki: Path, content_reader):
     from athenaeum.batch import process_batch_run
     from athenaeum.models import TokenUsage
 
@@ -515,7 +579,7 @@ def _batch(root: Path, raw: RawFile, wiki: Path):
     client.messages.batches.create.side_effect = AssertionError("batch client reached")
     result = process_batch_run(
         [raw],
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         TYPES,
@@ -530,21 +594,21 @@ def _batch(root: Path, raw: RawFile, wiki: Path):
     return result, client
 
 
-def test_batch_applies_and_deletes_raw(tmp_path: Path, wiki: Path) -> None:
-    raw = _raw(tmp_path, FULL_RAW)
-    result, client = _batch(tmp_path, raw, wiki)
+def test_batch_applies_and_deletes_raw(tmp_path: Path, wiki: Path, content_reader) -> None:
+    raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
+    result, client = _batch(tmp_path, raw, wiki, content_reader=content_reader)
     assert result.updated == 1 and result.skipped == 0 and result.created == 0
     assert not raw.path.exists()
     assert _page(wiki)[0]["fetch_status"] == "full"
     assert client.mock_calls == []
 
 
-def test_batch_refusal_retains_raw(tmp_path: Path, wiki: Path) -> None:
+def test_batch_refusal_retains_raw(tmp_path: Path, wiki: Path, content_reader) -> None:
     (wiki / f"{UID}.md").write_text(
         LINK_ONLY_PAGE.replace("type: recipe", "type: concept"), encoding="utf-8"
     )
-    raw = _raw(tmp_path, FULL_RAW)
-    result, client = _batch(tmp_path, raw, wiki)
+    raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
+    result, client = _batch(tmp_path, raw, wiki, content_reader=content_reader)
     assert result.skipped == 1 and result.updated == 0
     assert raw.path.read_text(encoding="utf-8") == FULL_RAW
     assert client.mock_calls == []
@@ -635,19 +699,25 @@ _H1_RAW = "# Lemon Pistachio Loaf (imported)\n\n## Ingredients"
     ["    # preheat to 180C", "# Serves 8, keeps 3 days", "### Overview", "<!-- imported -->"],
     ids=["indented-code", "second-h1", "h3", "html-comment"],
 )
-def test_any_non_h1_preamble_text_is_refused(tmp_path: Path, wiki: Path, loose: str) -> None:
+def test_any_non_h1_preamble_text_is_refused(
+    tmp_path: Path, wiki: Path, loose: str, content_reader
+) -> None:
     head = "# Lemon Pistachio Loaf (imported)"
     raw_text = FULL_RAW.replace(_H1_RAW, f"{head}\n\n{loose}\n\n## Ingredients")
     assert raw_text != FULL_RAW
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "refused" and out.reason == "unappliable"
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
 
-def test_whitespace_only_preamble_still_applies(tmp_path: Path, wiki: Path) -> None:
+def test_whitespace_only_preamble_still_applies(tmp_path: Path, wiki: Path, content_reader) -> None:
     head = "# Lemon Pistachio Loaf (imported)"
     raw_text = FULL_RAW.replace(_H1_RAW, f"{head}\n\n   \n\t\n\n## Ingredients")
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
 
 
@@ -657,9 +727,11 @@ def test_whitespace_only_preamble_still_applies(tmp_path: Path, wiki: Path) -> N
     ids=["missing", "unranked"],
 )
 def test_missing_or_unranked_raw_rank_does_not_replace_sections(
-    tmp_path: Path, wiki: Path, status_line: str
+    tmp_path: Path, wiki: Path, status_line: str, content_reader
 ) -> None:
-    _upsert(_raw(tmp_path, FULL_RAW), wiki)
+    _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     weak = (
         FULL_RAW.replace("fetch_status: full\n", status_line)
         .replace("- 200 g flour", "- 999 g mystery")
@@ -667,7 +739,11 @@ def test_missing_or_unranked_raw_rank_does_not_replace_sections(
         .replace("  - citrus", "  - citrus\n  - holiday")
     )
     assert "fetch_status: full" not in weak
-    out = _upsert(_raw(tmp_path, weak, "r2.md"), wiki)
+    out = _upsert(
+        _raw(tmp_path, weak, "r2.md", content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "applied"
     meta, body = _page(wiki)
     assert "200 g flour" in body and "999 g mystery" not in body
@@ -675,12 +751,18 @@ def test_missing_or_unranked_raw_rank_does_not_replace_sections(
     assert meta["fetch_status"] == "full"
 
 
-def test_unranked_page_value_does_not_gate_replacement(tmp_path: Path, wiki: Path) -> None:
+def test_unranked_page_value_does_not_gate_replacement(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     """The gate only protects a page that holds a ranked value."""
     (wiki / f"{UID}.md").write_text(
         LINK_ONLY_PAGE.replace("fetch_status: link-only\n", ""), encoding="utf-8"
     )
-    out = _upsert(_raw(tmp_path, FULL_RAW.replace("fetch_status: full\n", "")), wiki)
+    out = _upsert(
+        _raw(tmp_path, FULL_RAW.replace("fetch_status: full\n", ""), content_reader=content_reader),
+        wiki,
+        content_reader=content_reader,
+    )
     assert out is not None and out.status == "applied"
     assert "200 g flour" in _page(wiki)[1]
 
@@ -691,21 +773,27 @@ def test_unranked_page_value_does_not_gate_replacement(tmp_path: Path, wiki: Pat
     ids=["long-backtick-holds-short", "backtick-holds-tilde", "long-tilde-holds-short"],
 )
 def test_balanced_fence_holding_other_fence_applies(
-    tmp_path: Path, wiki: Path, opener: str, inner: str, closer: str
+    tmp_path: Path, wiki: Path, opener: str, inner: str, closer: str, content_reader
 ) -> None:
     raw_text = FULL_RAW.replace(
         "3. Bake for 45 minutes.",
         f"{opener}\n{inner}\n## still code\n{closer}\n3. Bake for 45 minutes.",
     )
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
     body = _page(wiki)[1]
     assert "## still code" in body and "## Notes" in body
 
 
-def test_shorter_closer_does_not_close_a_longer_fence(tmp_path: Path, wiki: Path) -> None:
+def test_shorter_closer_does_not_close_a_longer_fence(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     raw_text = FULL_RAW.replace("3. Bake for 45 minutes.", "````\n```\n3. Bake for 45 minutes.")
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "refused" and out.reason == "unappliable"
 
 
@@ -715,39 +803,49 @@ _EXTRA = "servings: '8'\nemail_shape: link\nextra_note: x\n"
 
 
 def test_unknown_raw_frontmatter_key_is_refused_naming_it(
-    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     raw_text = FULL_RAW.replace("servings: '8'\n", _EXTRA)
     with caplog.at_level(logging.WARNING):
-        out = _upsert(_raw(tmp_path, raw_text), wiki)
+        out = _upsert(
+            _raw(tmp_path, raw_text, content_reader=content_reader),
+            wiki,
+            content_reader=content_reader,
+        )
     assert out is not None and out.status == "refused" and out.reason == "unappliable"
     assert "email_shape" in caplog.text and "extra_note" in caplog.text
     assert (wiki / f"{UID}.md").read_text(encoding="utf-8") == LINK_ONLY_PAGE
 
 
 def test_unknown_raw_key_is_skipped_and_retained_through_process_one(
-    tmp_path: Path, wiki: Path
+    tmp_path: Path, wiki: Path, content_reader
 ) -> None:
     client = _no_llm()
-    raw = _raw(tmp_path, FULL_RAW.replace("servings: '8'\n", _EXTRA))
-    result = _run(raw, wiki, client)
+    raw = _raw(tmp_path, FULL_RAW.replace("servings: '8'\n", _EXTRA), content_reader=content_reader)
+    result = _run(raw, wiki, client, content_reader=content_reader)
     assert result.skipped == ["structured-upsert-unappliable"]
     assert result.retain_raw is True and client.mock_calls == []
     assert raw.path.exists()
 
 
-def test_keep_keys_page_value_wins_and_raw_still_applies(tmp_path: Path, wiki: Path) -> None:
+def test_keep_keys_page_value_wins_and_raw_still_applies(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     # The raw carries shared_at 2026-11-08; the page's first-share date must stay.
-    out = _upsert(_raw(tmp_path, FULL_RAW), wiki)
+    out = _upsert(
+        _raw(tmp_path, FULL_RAW, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
     meta, body = _page(wiki)
     assert meta["shared_at"] == "2026-10-01"
     assert "200 g flour" in body and meta["fetch_status"] == "full"
 
 
-def test_differing_raw_name_keeps_the_page_name(tmp_path: Path, wiki: Path) -> None:
+def test_differing_raw_name_keeps_the_page_name(tmp_path: Path, wiki: Path, content_reader) -> None:
     raw_text = FULL_RAW.replace("name: Lemon-Pistachio Loaf", "name: Other")
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
     assert _page(wiki)[0]["name"] == "Lemon-Pistachio Loaf"
 
@@ -903,7 +1001,7 @@ def person_wiki(tmp_path: Path) -> Path:
 
 
 def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
-    tmp_path: Path, person_wiki: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, person_wiki: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     """AC (a) Misfit detection: a second, different deal record for the same
     person does not overwrite, interleave, or drop either value. This is the
@@ -911,11 +1009,11 @@ def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
     athenaeum#2197 (defect 1): every comparable field (`crm_deal_name` AND
     `crm_deal_amount`) disagrees -- nothing anchors this raw to the record
     already on the page -- so it is still refused exactly as before."""
-    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
+    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
     with caplog.at_level(logging.WARNING):
         out = tier0_structured_upsert(
             raw,
-            load_entity_index(person_wiki),
+            load_entity_index(person_wiki, reader=content_reader),
             person_wiki,
             PERSON_TYPES,
             config=FIELD_GROUP_CONFIG,
@@ -936,12 +1034,21 @@ def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
     assert raw.path.read_text(encoding="utf-8") == _second_deal_raw()
 
 
-def test_matching_value_is_not_a_misfit(tmp_path: Path, person_wiki: Path) -> None:
+def test_matching_value_is_not_a_misfit(tmp_path: Path, person_wiki: Path, content_reader) -> None:
     """Re-filing the SAME deal (no conflicting value) is the ordinary no-op
     case, not a misfit -- a misfit requires two DIFFERENT values."""
-    raw = _raw(tmp_path, _second_deal_raw(name="Acme Renewal", amount="5000"), "deal_same.md")
+    raw = _raw(
+        tmp_path,
+        _second_deal_raw(name="Acme Renewal", amount="5000"),
+        "deal_same.md",
+        content_reader=content_reader,
+    )
     out = tier0_structured_upsert(
-        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+        raw,
+        load_entity_index(person_wiki, reader=content_reader),
+        person_wiki,
+        PERSON_TYPES,
+        config=FIELD_GROUP_CONFIG,
     )
     assert out is not None and out.status == "noop"
     assert out.field_group_misfits == ()
@@ -968,16 +1075,22 @@ crm_deal_stage: {stage}
 """
 
 
-def test_same_record_update_applies_and_raises_no_misfit(tmp_path: Path, person_wiki: Path) -> None:
+def test_same_record_update_applies_and_raises_no_misfit(
+    tmp_path: Path, person_wiki: Path, content_reader
+) -> None:
     """Defect 1 (post-merge review of athenaeum#2197): an ordinary update to
     the SAME deal -- its stage moving from one value to another while its
     name/amount stay exactly as already held -- must apply normally, not be
     misread as a second, conflicting record. `crm_deal_name` and
     `crm_deal_amount` agreeing is the anchor that identifies this as the
     record already on the page."""
-    raw = _raw(tmp_path, _stage_update_raw(), "stage_update.md")
+    raw = _raw(tmp_path, _stage_update_raw(), "stage_update.md", content_reader=content_reader)
     out = tier0_structured_upsert(
-        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+        raw,
+        load_entity_index(person_wiki, reader=content_reader),
+        person_wiki,
+        PERSON_TYPES,
+        config=FIELD_GROUP_CONFIG,
     )
     assert out is not None and out.status == "applied"
     assert out.field_group_misfits == ()
@@ -988,17 +1101,21 @@ def test_same_record_update_applies_and_raises_no_misfit(tmp_path: Path, person_
 
 
 def test_no_declared_groups_means_the_misfit_path_never_fires(
-    tmp_path: Path, person_wiki: Path
+    tmp_path: Path, person_wiki: Path, content_reader
 ) -> None:
     """AC: No implicit groups. With no `field_groups` entry for this page
     type, the misfit path never fires, however related the field names look
     -- today's ordinary last-write-wins overwrite is unchanged."""
-    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
+    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
     config_without_groups = {
         "librarian": {"structured_upsert": FIELD_GROUP_CONFIG["librarian"]["structured_upsert"]}
     }
     out = tier0_structured_upsert(
-        raw, load_entity_index(person_wiki), person_wiki, PERSON_TYPES, config=config_without_groups
+        raw,
+        load_entity_index(person_wiki, reader=content_reader),
+        person_wiki,
+        PERSON_TYPES,
+        config=config_without_groups,
     )
     assert out is not None and out.status == "applied"
     assert out.field_group_misfits == ()
@@ -1009,11 +1126,11 @@ def test_no_declared_groups_means_the_misfit_path_never_fires(
 
 
 def test_declared_group_for_a_different_page_type_does_not_apply_here(
-    tmp_path: Path, person_wiki: Path
+    tmp_path: Path, person_wiki: Path, content_reader
 ) -> None:
     """A group declared under a DIFFERENT page type never reaches this one --
     reinforces "declared ONLY", keyed by the raw's own `type`."""
-    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
+    raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
     config_other_type_group = {
         "librarian": {
             "structured_upsert": FIELD_GROUP_CONFIG["librarian"]["structured_upsert"],
@@ -1022,7 +1139,7 @@ def test_declared_group_for_a_different_page_type_does_not_apply_here(
     }
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(person_wiki),
+        load_entity_index(person_wiki, reader=content_reader),
         person_wiki,
         PERSON_TYPES,
         config=config_other_type_group,
@@ -1031,7 +1148,9 @@ def test_declared_group_for_a_different_page_type_does_not_apply_here(
     assert out.field_group_misfits == ()
 
 
-def test_dry_run_misfit_writes_no_proposal_ledger_entry(tmp_path: Path, person_wiki: Path) -> None:
+def test_dry_run_misfit_writes_no_proposal_ledger_entry(
+    tmp_path: Path, person_wiki: Path, content_reader
+) -> None:
     """Defect 2 (post-merge review of athenaeum#2197): a `dry_run=True`
     `process_one` call that hits a genuine field-group misfit must still
     report the refusal (AC: a dry run observes, it doesn't adopt a
@@ -1040,10 +1159,10 @@ def test_dry_run_misfit_writes_no_proposal_ledger_entry(tmp_path: Path, person_w
     pending decision -- a read-only preview must not mutate persistent
     state."""
     ledger_path = person_wiki / "_schema_amendment_proposals.jsonl"
-    raw = _raw(tmp_path, _second_deal_raw(), "deal2_dry_run.md")
+    raw = _raw(tmp_path, _second_deal_raw(), "deal2_dry_run.md", content_reader=content_reader)
     result = process_one(
         raw,
-        load_entity_index(person_wiki),
+        load_entity_index(person_wiki, reader=content_reader),
         person_wiki,
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1058,16 +1177,16 @@ def test_dry_run_misfit_writes_no_proposal_ledger_entry(tmp_path: Path, person_w
 
 
 def test_live_run_misfit_does_write_a_proposal_ledger_entry(
-    tmp_path: Path, person_wiki: Path
+    tmp_path: Path, person_wiki: Path, content_reader
 ) -> None:
     """Same raw as the dry-run test above, with `dry_run=False` (today's
     default): the proposal ledger entry IS written -- confirms the dry-run
     test above is actually exercising the guard, not a dead code path."""
     ledger_path = person_wiki / "_schema_amendment_proposals.jsonl"
-    raw = _raw(tmp_path, _second_deal_raw(), "deal2_live_run.md")
+    raw = _raw(tmp_path, _second_deal_raw(), "deal2_live_run.md", content_reader=content_reader)
     result = process_one(
         raw,
-        load_entity_index(person_wiki),
+        load_entity_index(person_wiki, reader=content_reader),
         person_wiki,
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1272,6 +1391,7 @@ recipe_format: kitchen-v1
 
 def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """AC1: a converted-recipe raw shaped exactly like a `remember` write
     (carrying `source`/`model`/`originSessionId`) replaces the page's old
@@ -1282,9 +1402,11 @@ def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     wiki = tmp_path / "kitchen-wiki"
     wiki.mkdir()
     (wiki / f"{KITCHEN_UID}.md").write_text(KITCHEN_OLD_PAGE, encoding="utf-8")
-    raw = _raw(tmp_path, KITCHEN_RAW, "kitchen.md")
+    raw = _raw(tmp_path, KITCHEN_RAW, "kitchen.md", content_reader=content_reader)
 
-    out = tier0_structured_upsert(raw, load_entity_index(wiki), wiki, TYPES, config=KITCHEN_CONFIG)
+    out = tier0_structured_upsert(
+        raw, load_entity_index(wiki, reader=content_reader), wiki, TYPES, config=KITCHEN_CONFIG
+    )
     assert out is not None and out.status == "applied"
 
     meta, body = parse_frontmatter((wiki / f"{KITCHEN_UID}.md").read_text(encoding="utf-8"))
@@ -1323,7 +1445,9 @@ def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     )
 
 
-def test_drop_sections_skipped_when_raw_ranks_below_the_page(tmp_path: Path) -> None:
+def test_drop_sections_skipped_when_raw_ranks_below_the_page(
+    tmp_path: Path, content_reader
+) -> None:
     """A drop rule is gated by *allow_replace* exactly like `replace_sections`:
     a lower-ranked raw must not retire a higher-ranked page's sections."""
     ranked_config: dict = {
@@ -1347,8 +1471,8 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(tmp_path: Path) -> 
     )
 
     out = tier0_structured_upsert(
-        _raw(tmp_path, raw, "kitchen.md"),
-        load_entity_index(wiki),
+        _raw(tmp_path, raw, "kitchen.md", content_reader=content_reader),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         TYPES,
         config=ranked_config,
@@ -1361,7 +1485,7 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(tmp_path: Path) -> 
 
 
 def test_unknown_raw_key_other_than_remember_provenance_is_still_refused(
-    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, wiki: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     """Accepting `remember`'s provenance keys does not widen the refusal gate
     for anything else: a genuinely unconfigured key is still refused, naming
@@ -1373,14 +1497,20 @@ def test_unknown_raw_key_other_than_remember_provenance_is_still_refused(
         "servings: '8'\nmodel: claude-sonnet-5\noriginSessionId: s-1\nbogus_key: x\n",
     )
     with caplog.at_level(logging.WARNING):
-        out = _upsert(_raw(tmp_path, raw_text), wiki)
+        out = _upsert(
+            _raw(tmp_path, raw_text, content_reader=content_reader),
+            wiki,
+            content_reader=content_reader,
+        )
     assert out is not None and out.status == "refused" and out.reason == "unappliable"
     assert "bogus_key" in caplog.text
     assert "model" not in caplog.text
     assert "originSessionId" not in caplog.text
 
 
-def test_remember_shaped_raw_is_applied_not_refused(tmp_path: Path, wiki: Path) -> None:
+def test_remember_shaped_raw_is_applied_not_refused(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
     """The common path this issue is about: a raw carrying exactly the keys
     `remember` stamps when its caller omits `sources` (`source` is already
     declared in the module `CONFIG`'s `set_keys` above; `model` and
@@ -1390,7 +1520,9 @@ def test_remember_shaped_raw_is_applied_not_refused(tmp_path: Path, wiki: Path) 
         "servings: '8'\n",
         "servings: '8'\nmodel: claude-sonnet-5\noriginSessionId: s-1\n",
     )
-    out = _upsert(_raw(tmp_path, raw_text), wiki)
+    out = _upsert(
+        _raw(tmp_path, raw_text, content_reader=content_reader), wiki, content_reader=content_reader
+    )
     assert out is not None and out.status == "applied"
     meta, _ = _page(wiki)
     assert "model" not in meta and "originSessionId" not in meta

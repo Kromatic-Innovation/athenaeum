@@ -326,13 +326,13 @@ def test_policy_categories_skips_route_rows():
     assert policy_categories(_parse(SECTION_5_1)) == ["personal", "personal/travel"]
 
 
-def test_tier2_request_is_byte_identical_with_route_rows_removed(tmp_path):
+def test_tier2_request_is_byte_identical_with_route_rows_removed(tmp_path, content_reader):
     from athenaeum.models import RawFile
     from athenaeum.tiers import tier2_request_params
 
     raw_path = tmp_path / "20260101T000000Z-aaaaaaaa.md"
     raw_path.write_text("Some note.\n")
-    raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa")
+    raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa", reader=content_reader)
     with_routes = _parse(SECTION_5_1)
     without = _parse(
         "".join(

@@ -232,21 +232,27 @@ class TestGateAgreement:
     """
 
     @staticmethod
-    def _raw(tmp_path: Path, name: str, content: str) -> RawFile:
+    def _raw(tmp_path: Path, name: str, content: str, content_reader) -> RawFile:
         raw_dir = tmp_path / "raw" / "bounce-relay"
         raw_dir.mkdir(parents=True, exist_ok=True)
         path = raw_dir / f"{name}.md"
         path.write_text(content, encoding="utf-8")
-        return RawFile(path=path, source="bounce-relay", timestamp="", uuid8="")
+        return RawFile(
+            path=path, source="bounce-relay", timestamp="", uuid8="", reader=content_reader
+        )
 
     @pytest.mark.parametrize("name", sorted(ALL_FIXTURES))
-    def test_check_verdict_matches_the_gate(self, name: str, tmp_path: Path) -> None:
+    def test_check_verdict_matches_the_gate(
+        self, name: str, tmp_path: Path, content_reader
+    ) -> None:
         note = ALL_FIXTURES[name]
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
 
         check = check_tier0_bounce_conformance(note)
-        fact = tier0_bounce_mark(self._raw(tmp_path, name, note), wiki, dry_run=True)
+        fact = tier0_bounce_mark(
+            self._raw(tmp_path, name, note, content_reader=content_reader), wiki, dry_run=True
+        )
 
         assert check.conforms is (fact is not None), (
             f"{name}: check says conforms={check.conforms}, gate says {fact!r}"
@@ -256,7 +262,7 @@ class TestGateAgreement:
             assert check.diagnostic == fact.diagnostic
 
     def test_the_gate_still_writes_the_mark_for_a_conforming_note(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # Guards the other half of the refactor: the check decides, the gate
         # still marks. A check that agreed with a gate that had stopped
@@ -268,7 +274,9 @@ class TestGateAgreement:
         wiki.mkdir(parents=True)
 
         fact = tier0_bounce_mark(
-            self._raw(tmp_path, "conforming", CONFORMING), wiki, config=config
+            self._raw(tmp_path, "conforming", CONFORMING, content_reader=content_reader),
+            wiki,
+            config=config,
         )
 
         assert fact is not None

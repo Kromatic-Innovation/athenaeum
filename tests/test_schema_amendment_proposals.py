@@ -87,12 +87,12 @@ def wiki(tmp_path: Path) -> Path:
     return w
 
 
-def _raw(tmp_path: Path, content: str, name: str) -> RawFile:
+def _raw(tmp_path: Path, content: str, name: str, content_reader) -> RawFile:
     d = tmp_path / "raw" / "crm"
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
     p.write_text(content, encoding="utf-8")
-    return RawFile(path=p, source="crm", timestamp="", uuid8="")
+    return RawFile(path=p, source="crm", timestamp="", uuid8="", reader=content_reader)
 
 
 class TestProposalItemId:
@@ -213,14 +213,18 @@ class TestRecordSchemaMisfit:
 
 class TestRecordFieldGroupMisfits:
     def test_two_fields_of_the_same_group_on_one_raw_record_the_page_once(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / f"{PERSON_UID}.md").write_text(PERSON_PAGE, encoding="utf-8")
-        raw = _raw(tmp_path, _second_deal_raw(), "deal2.md")
+        raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
         out = tier0_structured_upsert(
-            raw, load_entity_index(wiki), wiki, PERSON_TYPES, config=FIELD_GROUP_CONFIG
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            wiki,
+            PERSON_TYPES,
+            config=FIELD_GROUP_CONFIG,
         )
         assert out is not None and out.status == "refused"
         assert len(out.field_group_misfits) == 2  # both crm_deal_* fields collided

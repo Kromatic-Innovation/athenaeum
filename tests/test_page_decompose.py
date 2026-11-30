@@ -239,35 +239,41 @@ class TestSubjectExtraction:
 
 
 class TestResolutionOrder:
-    def test_exact_lookup_wins_and_is_type_scoped(self, workspace: Path) -> None:
-        index = load_entity_index(workspace / "wiki")
+    def test_exact_lookup_wins_and_is_type_scoped(self, workspace: Path, content_reader) -> None:
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         uid, page, _ = resolve_subject("Acme Corp", index, SOURCE_UID)
         assert (uid, page) == ("tgt00001", "tgt00001-acme-corp.md")
 
-    def test_a_non_company_non_person_page_never_resolves(self, workspace: Path) -> None:
-        index = load_entity_index(workspace / "wiki")
+    def test_a_non_company_non_person_page_never_resolves(
+        self, workspace: Path, content_reader
+    ) -> None:
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         uid, _, note = resolve_subject("Pipeline Directory", index, SOURCE_UID)
         assert uid == ""
         assert "no company/person page" in note
 
-    def test_the_source_page_never_resolves_to_itself(self, workspace: Path) -> None:
-        index = load_entity_index(workspace / "wiki")
+    def test_the_source_page_never_resolves_to_itself(
+        self, workspace: Path, content_reader
+    ) -> None:
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         assert resolve_subject("Fixture Pipeline Tool", index, SOURCE_UID)[0] == ""
 
-    def test_loose_match_resolves_only_when_unique(self, workspace: Path) -> None:
-        index = load_entity_index(workspace / "wiki")
+    def test_loose_match_resolves_only_when_unique(self, workspace: Path, content_reader) -> None:
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         # "Acme Corp 🦁" differs from the indexed key only by a symbol, which
         # `normalize_name` strips — exactly one candidate, so it resolves.
         uid, _, _ = resolve_subject("Acme Corp \N{LION FACE}", index, SOURCE_UID)
         assert uid == "tgt00001"
 
-    def test_two_loose_candidates_are_unresolved_never_a_guess(self, workspace: Path) -> None:
+    def test_two_loose_candidates_are_unresolved_never_a_guess(
+        self, workspace: Path, content_reader
+    ) -> None:
         twin = workspace / "wiki" / "tgt00099-acme-corp-twin.md"
         twin.write_text(
             "---\nuid: tgt00099\ntype: company\n"
             "name: 'Acme Corp \N{BLACK STAR}'\n---\n\nTwin.\n"
         )
-        index = load_entity_index(workspace / "wiki")
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         uid, _, note = resolve_subject("Acme Corp \N{LION FACE}", index, SOURCE_UID)
         assert uid == ""
         assert "loose candidates" in note
@@ -411,12 +417,14 @@ class TestApply:
         assert '- X Labs reached the pilot stage, logging "one intro email".[^2]' in body
         assert "[^2]: **Source:** `drive/d004-x-labs.md`" in body
 
-    def test_dropped_count_is_not_stale_on_a_second_apply(self, applied: Path) -> None:
+    def test_dropped_count_is_not_stale_on_a_second_apply(
+        self, applied: Path, content_reader
+    ) -> None:
         # Sentry LOW finding (athenaeum#1914): re-running apply on an
         # already-decomposed page (its source now has zero bullets) must
         # not double-count the SAME resolutions-file "drop" rulings as new
         # drops. dropped must reflect only bullets present in THIS report.
-        index = load_entity_index(applied / "wiki")
+        index = load_entity_index(applied / "wiki", reader=content_reader)
         report2 = build_report(
             applied / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, index=index
         )
@@ -461,10 +469,10 @@ class TestApply:
                 FIXTURE_DIR / "wiki" / name
             ).read_bytes()
 
-    def test_source_is_rewritten_small_and_link_clean(self, applied: Path) -> None:
+    def test_source_is_rewritten_small_and_link_clean(self, applied: Path, content_reader) -> None:
         meta, body = parse_frontmatter((applied / "wiki" / SOURCE_PAGE).read_text())
         assert len(body.encode("utf-8")) < 2048
-        index = load_entity_index(applied / "wiki")
+        index = load_entity_index(applied / "wiki", reader=content_reader)
         assert validate_rewrite(body, str(meta.get("description", "")), [], index) == []
 
     def test_no_fixture_subject_name_survives_anywhere_on_the_source(
@@ -547,7 +555,7 @@ class TestApplyAllOrNothing:
     """
 
     def test_a_second_target_failing_validation_leaves_the_first_untouched(
-        self, workspace: Path, capsys: pytest.CaptureFixture[str]
+        self, workspace: Path, capsys: pytest.CaptureFixture[str], content_reader
     ) -> None:
         # Bullet order on the fixture page attaches to tgt00001 (Acme Corp)
         # first and tgt00004 (X) second. Corrupt tgt00004's ``field_sources``
@@ -561,7 +569,10 @@ class TestApplyAllOrNothing:
         meta, body = parse_frontmatter(target4.read_text(encoding="utf-8"))
         meta["field_sources"] = ["not-a-dict"]
         target4.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
-        assert load_entity_index(workspace / "wiki").get_by_uid("tgt00004") is not None
+        assert (
+            load_entity_index(workspace / "wiki", reader=content_reader).get_by_uid("tgt00004")
+            is not None
+        )
 
         before = _digests(workspace / "wiki")
         rc = main(_apply_argv(workspace))
@@ -574,39 +585,54 @@ class TestApplyAllOrNothing:
 
 
 class TestRewriteValidation:
-    def _index(self, workspace: Path) -> EntityIndex:
-        return load_entity_index(workspace / "wiki")
+    def _index(self, workspace: Path, content_reader) -> EntityIndex:
+        return load_entity_index(workspace / "wiki", reader=content_reader)
 
-    def test_an_oversize_body_is_refused(self, workspace: Path) -> None:
-        problems = validate_rewrite("x" * 3000, DESCRIPTION, [], self._index(workspace))
+    def test_an_oversize_body_is_refused(self, workspace: Path, content_reader) -> None:
+        problems = validate_rewrite(
+            "x" * 3000, DESCRIPTION, [], self._index(workspace, content_reader=content_reader)
+        )
         assert any("over the" in p for p in problems)
 
-    def test_a_link_to_a_missing_page_is_refused(self, workspace: Path) -> None:
+    def test_a_link_to_a_missing_page_is_refused(self, workspace: Path, content_reader) -> None:
         problems = validate_rewrite(
-            "See [[No Such Page]].", DESCRIPTION, [], self._index(workspace)
+            "See [[No Such Page]].",
+            DESCRIPTION,
+            [],
+            self._index(workspace, content_reader=content_reader),
         )
         assert any("not a wiki page" in p for p in problems)
 
-    def test_a_markdown_link_to_a_missing_file_is_refused(self, workspace: Path) -> None:
+    def test_a_markdown_link_to_a_missing_file_is_refused(
+        self, workspace: Path, content_reader
+    ) -> None:
         problems = validate_rewrite(
-            "See [here](tgt99999-nope.md).", DESCRIPTION, [], self._index(workspace)
+            "See [here](tgt99999-nope.md).",
+            DESCRIPTION,
+            [],
+            self._index(workspace, content_reader=content_reader),
         )
         assert any("not a file in the wiki" in p for p in problems)
 
-    def test_a_surviving_subject_name_in_the_body_is_refused(self, workspace: Path) -> None:
+    def test_a_surviving_subject_name_in_the_body_is_refused(
+        self, workspace: Path, content_reader
+    ) -> None:
         problems = validate_rewrite(
-            "Still about Acme Corp.", DESCRIPTION, ["Acme Corp"], self._index(workspace)
+            "Still about Acme Corp.",
+            DESCRIPTION,
+            ["Acme Corp"],
+            self._index(workspace, content_reader=content_reader),
         )
         assert any("still names a decomposed subject" in p for p in problems)
 
     def test_a_surviving_subject_name_in_the_description_is_refused(
-        self, workspace: Path
+        self, workspace: Path, content_reader
     ) -> None:
         problems = validate_rewrite(
             "Clean body.",
             "Pipeline history for Acme Corp.",
             ["Acme Corp"],
-            self._index(workspace),
+            self._index(workspace, content_reader=content_reader),
         )
         assert any("still names a decomposed subject" in p for p in problems)
 
@@ -726,8 +752,10 @@ class TestDomainErrors:
             )
         assert _digests(workspace / "wiki") == before
 
-    def test_index_entry_without_a_type_never_resolves(self, workspace: Path) -> None:
-        index = load_entity_index(workspace / "wiki")
+    def test_index_entry_without_a_type_never_resolves(
+        self, workspace: Path, content_reader
+    ) -> None:
+        index = load_entity_index(workspace / "wiki", reader=content_reader)
         index._by_name["typeless"] = IndexEntry("tgt00098", workspace / "wiki" / "x.md", None)
         assert resolve_subject("typeless", index, SOURCE_UID)[0] == ""
 

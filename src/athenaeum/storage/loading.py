@@ -16,8 +16,6 @@ imports them one way only:
   :class:`~athenaeum.models.ContentReader` and hand the text to the pure parsers
   :func:`~athenaeum.models.parse_schema_list` and
   :func:`~athenaeum.models.is_page_authorized` (athenaeum#3486).
-* :func:`content_reader_for` opens the store at a knowledge root and returns its
-  reader, for a caller that holds a path and no store.
 
 Resolved lazily through :mod:`athenaeum.storage` (``from athenaeum.storage import
 load_config``), which imports nothing at module scope.
@@ -45,7 +43,6 @@ from athenaeum.models import (
 __all__ = [
     "PageLocator",
     "all_sources_authorized",
-    "content_reader_for",
     "is_page_authorized_at",
     "load_config",
     "load_entity_index",
@@ -72,21 +69,6 @@ def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
             pass  # fall back to defaults
 
     return parse_config(text, knowledge_root)
-
-
-def content_reader_for(
-    knowledge_root: Path | str, config: dict[str, Any] | None = None
-) -> ContentReader:
-    """The content reader of the store at *knowledge_root*, opening it (athenaeum#3486).
-
-    For a caller that holds a path and no store. *config* defaults to the one at
-    *knowledge_root*, so a configured surface is classified as the store does.
-    A caller that already holds a store passes ``store.content_reader()`` instead.
-    """
-    from athenaeum.storage.facade import open_store
-
-    root = Path(knowledge_root)
-    return open_store(config if config is not None else load_config(root), root).content_reader()
 
 
 def load_entity_index(

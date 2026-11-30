@@ -23,6 +23,7 @@ from athenaeum.storage import (
     route_for,
     route_target_summary,
 )
+from tests.reader_support import reader_over
 
 UID = "person-alex"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
@@ -77,7 +78,7 @@ def _knowledge(tmp_path: Path) -> Path:
 
 
 def _apply(
-    root: Path, cfg: dict[str, Any], op: str, field: str, value: str, **extra: Any
+    root: Path, cfg: dict[str, Any], op: str, field: str, value: str, content_reader, **extra: Any
 ) -> Any:
     envelope = {
         "record": "batch",
@@ -100,7 +101,7 @@ def _apply(
     return process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         registry_entities={UID: {"type": "person", "handles": {}}},
         config=cfg,
@@ -170,10 +171,10 @@ def test_a_read_only_target_in_a_list_raises_storage_config_error(tmp_path: Path
 # --- AC2/AC3: a write goes to every target, idempotently ---------------------------
 
 
-def test_a_correction_is_written_to_every_target_in_order(tmp_path: Path) -> None:
+def test_a_correction_is_written_to_every_target_in_order(tmp_path: Path, content_reader) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    result = _apply(root, cfg, "add", "emails", "alex@example.org")
+    result = _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     assert result.disposition == "routed-elsewhere"
     for vault in ("vault_a", "vault_b"):
         assert _meta(root, vault)["emails"] == ["alex@example.org"]
@@ -181,7 +182,7 @@ def test_a_correction_is_written_to_every_target_in_order(tmp_path: Path) -> Non
 
 
 def test_a_failing_target_raises_naming_it_and_a_rerun_completes_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
@@ -196,40 +197,50 @@ def test_a_failing_target_raises_naming_it_and_a_rerun_completes_it(
 
     monkeypatch.setattr(corrections_mod, "_write_surface_record", flaky)
     with pytest.raises(StorageTargetError, match="vault_b") as err:
-        _apply(root, cfg, "add", "emails", "alex@example.org")
+        _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     assert err.value.target == "vault_b"
     assert _meta(root, "vault_a")["emails"] == ["alex@example.org"]
     assert not (root / "vault_b" / f"{UID}.md").exists()
 
     # The same correction again: the primary already holds it, the rest is completed.
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     assert _meta(root, "vault_a")["emails"] == _meta(root, "vault_b")["emails"]
     assert _meta(root, "vault_b")["emails"] == ["alex@example.org"]
     # And once more: nothing is duplicated on any target.
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     assert _meta(root, "vault_a")["emails"] == _meta(root, "vault_b")["emails"] == [
         "alex@example.org"
     ]
 
 
-def test_healing_a_later_target_still_classifies_the_primary(tmp_path: Path) -> None:
+def test_healing_a_later_target_still_classifies_the_primary(
+    tmp_path: Path, content_reader
+) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     # Out-of-band: the later target lost the record, and neither is classified.
     (root / "vault_b" / f"{UID}.md").unlink()
     assert "contact_classification" not in _meta(root, "vault_a")
 
-    result = _apply(root, cfg, "add", "emails", "alex@example.org", usage_class="observed")
+    result = _apply(
+        root,
+        cfg,
+        "add",
+        "emails",
+        "alex@example.org",
+        usage_class="observed",
+        content_reader=content_reader,
+    )
     assert result.disposition == "routed-elsewhere"
     for vault in ("vault_a", "vault_b"):
         entries = _meta(root, vault).get("contact_classification") or []
         assert [e["usage_class"] for e in entries] == ["observed"], vault
 
 
-def test_a_scalar_set_reaches_every_target(tmp_path: Path) -> None:
+def test_a_scalar_set_reaches_every_target(tmp_path: Path, content_reader) -> None:
     root = _knowledge(tmp_path)
-    _apply(root, _cfg(tmp_path, [FIELD_RULE]), "set", "ssn", "123")
+    _apply(root, _cfg(tmp_path, [FIELD_RULE]), "set", "ssn", "123", content_reader=content_reader)
     assert _meta(root, "vault_a")["ssn"] == _meta(root, "vault_b")["ssn"] == "123"
 
 
@@ -273,10 +284,11 @@ def test_a_routed_free_text_value_is_written_to_each_vault_and_rerun_is_idempote
 
 def test_doctor_reports_a_value_on_a_later_target_missing_from_the_primary(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     assert doctor.check_multi_target_divergence(cfg, root).status == "ok"
 
     # An out-of-band edit leaves the value only on the later target.
@@ -299,30 +311,32 @@ def test_doctor_divergence_is_ok_without_a_multi_target_rule(tmp_path: Path) -> 
 # --- AC5: removal and erasure reach every target ------------------------------------
 
 
-def test_removing_a_value_applies_to_every_target(tmp_path: Path) -> None:
+def test_removing_a_value_applies_to_every_target(tmp_path: Path, content_reader) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
-    _apply(root, cfg, "remove", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
+    _apply(root, cfg, "remove", "emails", "alex@example.org", content_reader=content_reader)
     for vault in ("vault_a", "vault_b"):
         assert _meta(root, vault)["emails"] == []
 
 
-def test_removal_names_an_unreachable_target(tmp_path: Path) -> None:
+def test_removal_names_an_unreachable_target(tmp_path: Path, content_reader) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     import shutil
 
     shutil.rmtree(root / "vault_b")
     with pytest.raises(StorageTargetError, match="vault_b"):
-        _apply(root, cfg, "remove", "emails", "alex@example.org")
+        _apply(root, cfg, "remove", "emails", "alex@example.org", content_reader=content_reader)
 
 
-def test_erasing_an_entity_removes_its_record_from_every_later_target(tmp_path: Path) -> None:
+def test_erasing_an_entity_removes_its_record_from_every_later_target(
+    tmp_path: Path, content_reader
+) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [FIELD_RULE])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     other = root / "vault_b" / "person-other.md"
     other.write_text("---\nuid: person-other\n---\n")
     report = RetireRunReport()
@@ -332,10 +346,10 @@ def test_erasing_an_entity_removes_its_record_from_every_later_target(tmp_path: 
     assert other.exists()
 
 
-def test_erasure_treats_a_missing_target_root_as_empty(tmp_path: Path) -> None:
+def test_erasure_treats_a_missing_target_root_as_empty(tmp_path: Path, content_reader) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     import shutil
 
     shutil.rmtree(root / "vault_b")
@@ -347,10 +361,11 @@ def test_erasure_treats_a_missing_target_root_as_empty(tmp_path: Path) -> None:
 
 def test_erasure_names_an_unreachable_target_and_still_reaches_the_rest(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     import shutil
 
     # A file where the directory should be: exists, but cannot be listed.
@@ -364,12 +379,13 @@ def test_erasure_names_an_unreachable_target_and_still_reaches_the_rest(
 
 def test_a_secondary_target_without_compile_refuses_the_run_before_any_delete(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     from athenaeum.retire_targets import RetirePlan, RetireTarget, apply_plan
 
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])
-    _apply(root, cfg, "add", "emails", "alex@example.org")
+    _apply(root, cfg, "add", "emails", "alex@example.org", content_reader=content_reader)
     # A declaration that is present but invalid resolves as reader only.
     (root / "vault_b" / "_store").mkdir()
     (root / "vault_b" / "_store" / "access.yaml").write_text("version: 99\n", encoding="utf-8")
@@ -475,6 +491,7 @@ def test_librarian_correspondent_write_reaches_every_target_in_order(
         note=_prose_note(address="dana@example.org"),
         classified=[_person("Dana Quill")],
         config=_contact_cfg(tmp_path),
+        content_reader=reader_over(tmp_path),
     )
     assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
     assert order[-2:] == ["vault_a", "vault_b"]
@@ -503,6 +520,7 @@ def test_librarian_correspondent_write_raises_naming_a_failing_later_target(
             note=_prose_note(address="dana@example.org"),
             classified=[_person("Dana Quill")],
             config=_contact_cfg(tmp_path),
+            content_reader=reader_over(tmp_path),
         )
 
 
@@ -579,7 +597,7 @@ def test_batch_compile_routes_a_free_text_value_to_every_target(tmp_path: Path) 
         "---\nuid: note-2\ntype: reference\nname: Mail note\naccess: internal\n---\n\n"
         f"Reach them at {SENTINEL_EMAIL} soon.\n"
     )
-    knowledge = _batch_compile(tmp_path, cfg, raw_text)
+    knowledge = _batch_compile(tmp_path, cfg, raw_text, content_reader=reader_over(tmp_path))
     a = sorted((knowledge / "vault_a" / "sensitivity" / "pii").glob("*.md"))
     b = sorted((knowledge / "vault_b" / "sensitivity" / "pii").glob("*.md"))
     assert len(a) == 1 and [p.name for p in a] == [p.name for p in b]

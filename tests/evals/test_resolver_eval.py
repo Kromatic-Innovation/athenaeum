@@ -94,6 +94,7 @@ def _load_cases() -> list[dict[str, Any]]:
 def _materialise_members(
     scope_dir: Path,
     case: dict[str, Any],
+    content_reader,
 ) -> list[AutoMemoryFile]:
     scope_dir.mkdir(parents=True, exist_ok=True)
     members: list[AutoMemoryFile] = []
@@ -114,6 +115,7 @@ def _materialise_members(
                 name=str(fm.get("name", spec["filename"])),
                 source_type=str(fm.get("source_type", "inferred")),
                 source_ref=str(fm.get("source_ref", "")),
+                reader=content_reader,
             )
         )
     return members
@@ -164,9 +166,10 @@ def test_resolver_case(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     scope_dir = tmp_path / f"scope-{case['id']}"
-    members = _materialise_members(scope_dir, case)
+    members = _materialise_members(scope_dir, case, content_reader=content_reader)
     detector = _detector_result(case, members)
 
     inner = build_live_client()

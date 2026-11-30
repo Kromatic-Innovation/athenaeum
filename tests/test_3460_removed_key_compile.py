@@ -103,7 +103,7 @@ def test_compile_with_removed_sensitive_fields_key_exits_zero_and_skips_correcti
     assert "routes:" in text and "page_type: person" in text
 
 
-def test_correction_phase_summary_records_the_skip(tmp_path: Path) -> None:
+def test_correction_phase_summary_records_the_skip(tmp_path: Path, content_reader) -> None:
     from athenaeum.corrections import run_correction_phase
     from athenaeum.storage import load_entity_index
 
@@ -115,7 +115,7 @@ def test_correction_phase_summary_records_the_skip(tmp_path: Path) -> None:
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         config=load_config(root),
         escalate_one=lambda _r, _o: False,
     )

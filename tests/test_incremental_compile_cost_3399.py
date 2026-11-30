@@ -77,9 +77,11 @@ def _embed(files, provider, cache_dir, **kw):
 
 
 class TestWikiEmbeddingCache:
-    def test_uncached_pass_embeds_every_page_every_run(self, big_wiki: Path) -> None:
+    def test_uncached_pass_embeds_every_page_every_run(
+        self, big_wiki: Path, content_reader
+    ) -> None:
         """Lead 1 (verified): with no cache, two runs each embed all pages."""
-        files = discover_wiki_dedupe_candidates(big_wiki)
+        files = discover_wiki_dedupe_candidates(big_wiki, reader=content_reader)
         assert len(files) == N_PAGES
         provider = CountingProvider()
         _resolve_wiki_embeddings(files, embedding_provider=provider)
@@ -87,10 +89,10 @@ class TestWikiEmbeddingCache:
         assert len(provider.texts) == 2 * N_PAGES
 
     def test_second_run_embeds_nothing_and_five_changes_embed_five(
-        self, big_wiki: Path, tmp_path: Path
+        self, big_wiki: Path, tmp_path: Path, content_reader
     ) -> None:
         cache = tmp_path / "cache"
-        files = discover_wiki_dedupe_candidates(big_wiki)
+        files = discover_wiki_dedupe_candidates(big_wiki, reader=content_reader)
         provider = CountingProvider()
 
         first, first_sources = _embed(files, provider, cache)
@@ -110,7 +112,7 @@ class TestWikiEmbeddingCache:
         for i in changed:
             _write_page(big_wiki, i, body=f"Rewritten body {i} with new content.")
         try:
-            files = discover_wiki_dedupe_candidates(big_wiki)
+            files = discover_wiki_dedupe_candidates(big_wiki, reader=content_reader)
             third, _ = _embed(files, provider, cache)
         finally:
             for i in changed:
@@ -128,12 +130,12 @@ class TestWikiEmbeddingCache:
         assert base != _page_embed_key("text", "emb-a", 450)
         assert base != _page_embed_key("text!", "emb-a", 900)
 
-    def test_embedder_change_re_embeds(self, tmp_path: Path) -> None:
+    def test_embedder_change_re_embeds(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(5):
             _write_page(wiki, i)
-        files = discover_wiki_dedupe_candidates(wiki)
+        files = discover_wiki_dedupe_candidates(wiki, reader=content_reader)
         provider = CountingProvider()
         cache = tmp_path / "cache"
         _resolve_wiki_embeddings(
@@ -145,27 +147,27 @@ class TestWikiEmbeddingCache:
         )
         assert len(provider.texts) == 5
 
-    def test_pages_that_no_longer_exist_are_evicted(self, tmp_path: Path) -> None:
+    def test_pages_that_no_longer_exist_are_evicted(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(6):
             _write_page(wiki, i)
         cache = tmp_path / "cache"
         provider = CountingProvider()
-        _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+        _embed(discover_wiki_dedupe_candidates(wiki, reader=content_reader), provider, cache)
         (wiki / "page-00002.md").unlink()
         (wiki / "page-00004.md").unlink()
-        _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+        _embed(discover_wiki_dedupe_candidates(wiki, reader=content_reader), provider, cache)
         with sqlite3.connect(cache / WIKI_EMBED_CACHE_NAME) as conn:
             paths = sorted(Path(r[0]).name for r in conn.execute("SELECT path FROM page_vec_v2"))
         assert paths == ["page-00000.md", "page-00001.md", "page-00003.md", "page-00005.md"]
 
-    def test_fallback_vectors_are_never_cached(self, tmp_path: Path) -> None:
+    def test_fallback_vectors_are_never_cached(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(4):
             _write_page(wiki, i)
-        files = discover_wiki_dedupe_candidates(wiki)
+        files = discover_wiki_dedupe_candidates(wiki, reader=content_reader)
         cache = tmp_path / "cache"
 
         def down(_texts: list[str]) -> None:
@@ -183,16 +185,19 @@ class TestWikiEmbeddingCache:
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
         assert len(provider.texts) == 4
 
-    def test_no_cache_dir_means_no_cache_file(self, tmp_path: Path) -> None:
+    def test_no_cache_dir_means_no_cache_file(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_page(wiki, 0)
         _resolve_wiki_embeddings(
-            discover_wiki_dedupe_candidates(wiki), embedding_provider=CountingProvider()
+            discover_wiki_dedupe_candidates(wiki, reader=content_reader),
+            embedding_provider=CountingProvider(),
         )
         assert not list(tmp_path.rglob(WIKI_EMBED_CACHE_NAME))
 
-    def test_corrupt_cache_degrades_to_embedding_everything(self, tmp_path: Path) -> None:
+    def test_corrupt_cache_degrades_to_embedding_everything(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(3):
@@ -201,11 +206,13 @@ class TestWikiEmbeddingCache:
         cache.mkdir()
         (cache / WIKI_EMBED_CACHE_NAME).write_bytes(b"not a sqlite database at all")
         provider = CountingProvider()
-        vectors, sources = _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+        vectors, sources = _embed(
+            discover_wiki_dedupe_candidates(wiki, reader=content_reader), provider, cache
+        )
         assert len(vectors) == 3 and len(provider.texts) == 3
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
 
-    def test_corrupt_cache_is_moved_aside_and_rebuilt(self, tmp_path: Path) -> None:
+    def test_corrupt_cache_is_moved_aside_and_rebuilt(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(3):
@@ -213,7 +220,7 @@ class TestWikiEmbeddingCache:
         cache = tmp_path / "cache"
         cache.mkdir()
         (cache / WIKI_EMBED_CACHE_NAME).write_bytes(b"not a sqlite database at all")
-        files = discover_wiki_dedupe_candidates(wiki)
+        files = discover_wiki_dedupe_candidates(wiki, reader=content_reader)
         provider = CountingProvider()
         _embed(files, provider, cache)
         assert len(provider.texts) == 3
@@ -223,7 +230,9 @@ class TestWikiEmbeddingCache:
         _embed(files, provider, cache)
         assert provider.texts == []
 
-    def test_two_roots_sharing_a_cache_dir_do_not_evict_each_other(self, tmp_path: Path) -> None:
+    def test_two_roots_sharing_a_cache_dir_do_not_evict_each_other(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         cache = tmp_path / "cache"
         roots = []
         for name in ("a", "b"):
@@ -234,16 +243,16 @@ class TestWikiEmbeddingCache:
             roots.append(wiki)
         provider = CountingProvider()
         for wiki in roots:
-            _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+            _embed(discover_wiki_dedupe_candidates(wiki, reader=content_reader), provider, cache)
         assert len(provider.texts) == 8
         provider.texts.clear()
         # Alternating runs must be served entirely from cache.
         for wiki in (*roots, *roots):
-            _embed(discover_wiki_dedupe_candidates(wiki), provider, cache)
+            _embed(discover_wiki_dedupe_candidates(wiki, reader=content_reader), provider, cache)
         assert provider.texts == []
         # Eviction stays inside the current root's scope.
         (roots[0] / "page-00000.md").unlink()
-        _embed(discover_wiki_dedupe_candidates(roots[0]), provider, cache)
+        _embed(discover_wiki_dedupe_candidates(roots[0], reader=content_reader), provider, cache)
         with sqlite3.connect(cache / WIKI_EMBED_CACHE_NAME) as conn:
             counts = dict(conn.execute("SELECT root, COUNT(*) FROM page_vec_v2 GROUP BY root"))
         assert sorted(counts.values()) == [3, 4]
@@ -267,14 +276,14 @@ class TestWikiEmbeddingCache:
         )
         assert (cache / WIKI_EMBED_CACHE_NAME).is_file()
 
-    def test_chunking_change_re_embeds(self, tmp_path: Path, monkeypatch) -> None:
+    def test_chunking_change_re_embeds(self, tmp_path: Path, monkeypatch, content_reader) -> None:
         """A change to the chunking parameter invalidates every entry, end to end
         (the key test above pins the hash; this pins that the resolver uses it)."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(5):
             _write_page(wiki, i)
-        files = discover_wiki_dedupe_candidates(wiki)
+        files = discover_wiki_dedupe_candidates(wiki, reader=content_reader)
         provider = CountingProvider()
         cache = tmp_path / "cache"
         _embed(files, provider, cache)

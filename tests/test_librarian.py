@@ -51,17 +51,17 @@ def raw_dir(tmp_path: Path) -> Path:
 
 
 class TestDiscoverRawFiles:
-    def test_finds_all_files(self, raw_dir: Path) -> None:
+    def test_finds_all_files(self, raw_dir: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         # 3 standard + 1 non-standard = 4 (skips .gitkeep)
         assert len(files) == 4
 
-    def test_extracts_metadata(self, raw_dir: Path) -> None:
+    def test_extracts_metadata(self, raw_dir: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         standard = [f for f in files if f.timestamp]
         assert len(standard) == 3
         session_files = [f for f in standard if f.source == "sessions"]
@@ -69,22 +69,22 @@ class TestDiscoverRawFiles:
         import_files = [f for f in standard if f.source == "imports"]
         assert len(import_files) == 1
 
-    def test_non_standard_filename(self, raw_dir: Path) -> None:
+    def test_non_standard_filename(self, raw_dir: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         non_standard = [f for f in files if not f.timestamp]
         assert len(non_standard) == 1
         assert non_standard[0].path.name == "random-notes.md"
 
-    def test_skips_gitkeep(self, raw_dir: Path) -> None:
+    def test_skips_gitkeep(self, raw_dir: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         names = [f.path.name for f in files]
         assert ".gitkeep" not in names
 
-    def test_skips_answers_source(self, tmp_path: Path) -> None:
+    def test_skips_answers_source(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#414: raw/answers/*.md are resolution OUTPUT, not intake.
 
         Re-discovering them re-feeds already-settled rulings through tier1-2
@@ -110,7 +110,7 @@ class TestDiscoverRawFiles:
             "Met with a new prospect about lean coaching.\n"
         )
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         sources = {f.source for f in files}
         assert "answers" not in sources
         assert all(f.path.parent.name != "answers" for f in files)
@@ -118,7 +118,9 @@ class TestDiscoverRawFiles:
         assert "sessions" in sources
         assert len(files) == 1
 
-    def test_unconfigured_non_intake_sources_is_unchanged(self, raw_dir: Path) -> None:
+    def test_unconfigured_non_intake_sources_is_unchanged(
+        self, raw_dir: Path, content_reader
+    ) -> None:
         """Issue athenaeum#843: no config key set => byte-identical to before.
 
         Pins the default: `config=None`, an empty config, and a config whose
@@ -127,17 +129,19 @@ class TestDiscoverRawFiles:
         """
         from athenaeum.librarian import discover_raw_files
 
-        baseline = discover_raw_files(raw_dir)
+        baseline = discover_raw_files(raw_dir, reader=content_reader)
         assert len(baseline) == 4  # same corpus the sibling tests assert
 
         def refs(files: list[RawFile]) -> list[Path]:
             return sorted(f.path for f in files)
 
-        assert refs(discover_raw_files(raw_dir, None)) == refs(baseline)
-        assert refs(discover_raw_files(raw_dir, {})) == refs(baseline)
-        assert refs(discover_raw_files(raw_dir, {"librarian": {}})) == refs(baseline)
+        assert refs(discover_raw_files(raw_dir, None, reader=content_reader)) == refs(baseline)
+        assert refs(discover_raw_files(raw_dir, {}, reader=content_reader)) == refs(baseline)
+        assert refs(discover_raw_files(raw_dir, {"librarian": {}}, reader=content_reader)) == refs(
+            baseline
+        )
 
-    def test_configured_non_intake_source_is_excluded(self, tmp_path: Path) -> None:
+    def test_configured_non_intake_source_is_excluded(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#843: a listed source dir drops out of discovery.
 
         The live case: `raw/contact-sync/` holds the contact-sync tool's own
@@ -167,7 +171,7 @@ class TestDiscoverRawFiles:
         )
 
         config = {"librarian": {"non_intake_sources": ["contact-sync"]}}
-        files = discover_raw_files(raw, config)
+        files = discover_raw_files(raw, config, reader=content_reader)
 
         sources = {f.source for f in files}
         assert "contact-sync" not in sources
@@ -178,10 +182,10 @@ class TestDiscoverRawFiles:
 
         # Without the config the same tree yields all three files, proving the
         # exclusion (not some other filter) is what removed them.
-        assert len(discover_raw_files(raw)) == 3
+        assert len(discover_raw_files(raw, reader=content_reader)) == 3
 
     def test_non_intake_sources_tolerates_malformed_config(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#843: a malformed value degrades to empty, never raises.
 
@@ -203,17 +207,17 @@ class TestDiscoverRawFiles:
             {"librarian": {"non_intake_sources": [None, 7, {}]}},  # no str members
             {"librarian": {"non_intake_sources": ["", "   "]}},  # blank members
         ):
-            files = discover_raw_files(raw, bad)
+            files = discover_raw_files(raw, bad, reader=content_reader)
             assert len(files) == 1, f"malformed config changed discovery: {bad!r}"
 
         # A well-formed list with junk mixed in still honours its string members.
         files = discover_raw_files(
-            raw, {"librarian": {"non_intake_sources": [None, "sessions", 7]}}
+            raw, {"librarian": {"non_intake_sources": [None, "sessions", 7]}}, reader=content_reader
         )
         assert files == []
 
     def test_max_content_bytes_defaults_resolved_onto_every_file(
-        self, raw_dir: Path
+        self, raw_dir: Path, content_reader
     ) -> None:
         """Issue athenaeum#898: discover_raw_files is the ONE place that resolves
         the byte bound (env > yaml > default) and sets it on every RawFile it
@@ -221,33 +225,35 @@ class TestDiscoverRawFiles:
         uniformly."""
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         assert files  # sanity: the fixture is non-empty
         assert all(f.max_content_bytes == 5 * 1024 * 1024 for f in files)
 
-    def test_max_content_bytes_honours_config(self, raw_dir: Path) -> None:
+    def test_max_content_bytes_honours_config(self, raw_dir: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir, {"librarian": {"raw_file_max_bytes": 10}})
+        files = discover_raw_files(
+            raw_dir, {"librarian": {"raw_file_max_bytes": 10}}, reader=content_reader
+        )
         assert files
         assert all(f.max_content_bytes == 10 for f in files)
 
-    def test_empty_dir(self, tmp_path: Path) -> None:
+    def test_empty_dir(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         empty = tmp_path / "empty_raw"
         empty.mkdir()
-        files = discover_raw_files(empty)
+        files = discover_raw_files(empty, reader=content_reader)
         assert files == []
 
-    def test_nonexistent_dir(self, tmp_path: Path) -> None:
+    def test_nonexistent_dir(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(tmp_path / "does_not_exist")
+        files = discover_raw_files(tmp_path / "does_not_exist", reader=content_reader)
         assert files == []
 
     def test_characterization_md_corpus_unchanged_by_jsonl_widening(
-        self, raw_dir: Path
+        self, raw_dir: Path, content_reader
     ) -> None:
         """Regression pin (issue athenaeum#797): widening the glob/regex to also
         accept `.jsonl` must not change discovery output over the existing
@@ -258,7 +264,7 @@ class TestDiscoverRawFiles:
         """
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(raw_dir)
+        files = discover_raw_files(raw_dir, reader=content_reader)
         assert len(files) == 4
         assert {f.path.name for f in files} == {
             "20240406T120000Z-aabb0011.md",
@@ -295,30 +301,30 @@ class TestDiscoverRawFilesCorrections:
         (raw / "graph-writer").mkdir(parents=True)
         return raw
 
-    def test_valid_envelope_batch_is_skipped(self, tmp_path: Path) -> None:
+    def test_valid_envelope_batch_is_skipped(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-9f3ac1d2.jsonl"
         batch.write_text(self._VALID_ENVELOPE)
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert files == []
 
-    def test_not_json_reaches_ordinary_intake(self, tmp_path: Path) -> None:
+    def test_not_json_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-11111111.jsonl"
         batch.write_text("this is not json at all\nsecond line\n")
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-11111111.jsonl"]
         assert files[0].timestamp == "20260806T140211Z"
         assert files[0].uuid8 == "11111111"
 
     def test_valid_json_wrong_record_reaches_ordinary_intake(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.librarian import discover_raw_files
 
@@ -326,11 +332,11 @@ class TestDiscoverRawFilesCorrections:
         batch = raw / "graph-writer" / "20260806T140211Z-22222222.jsonl"
         batch.write_text('{"record":"note","text":"just a note"}\n')
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-22222222.jsonl"]
 
     def test_unknown_schema_version_reaches_ordinary_intake(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Adjudicated contradiction (design doc §3.1 vs §8): an unknown
         `schema_version` is NOT a valid envelope and MUST reach ordinary
@@ -345,20 +351,20 @@ class TestDiscoverRawFilesCorrections:
             '"batch_id":"b1","created_at":"2026-08-06T14:02:11Z"}\n'
         )
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-33333333.jsonl"]
 
-    def test_zero_byte_jsonl_reaches_ordinary_intake(self, tmp_path: Path) -> None:
+    def test_zero_byte_jsonl_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
         batch = raw / "graph-writer" / "20260806T140211Z-44444444.jsonl"
         batch.write_text("")
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-44444444.jsonl"]
 
-    def test_missing_batch_id_reaches_ordinary_intake(self, tmp_path: Path) -> None:
+    def test_missing_batch_id_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
         raw = self._mkraw(tmp_path)
@@ -368,11 +374,11 @@ class TestDiscoverRawFilesCorrections:
             '"created_at":"2026-08-06T14:02:11Z"}\n'
         )
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-55555555.jsonl"]
 
     def test_malformed_batch_alongside_ordinary_md_both_discovered(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A malformed batch must not eclipse ordinary sibling intake, and
         must itself still be discovered (not seen by nothing)."""
@@ -386,7 +392,7 @@ class TestDiscoverRawFilesCorrections:
         valid_batch = raw / "graph-writer" / "20260806T160000Z-88888888.jsonl"
         valid_batch.write_text(self._VALID_ENVELOPE)
 
-        files = discover_raw_files(raw)
+        files = discover_raw_files(raw, reader=content_reader)
         names = {f.path.name for f in files}
         assert names == {
             "20260806T140211Z-66666666.jsonl",
@@ -400,12 +406,13 @@ class TestDiscoverRawFilesCorrections:
 
 
 class TestRawFileContent:
-    def test_lazy_loading(self, raw_dir: Path) -> None:
+    def test_lazy_loading(self, raw_dir: Path, content_reader) -> None:
         raw = RawFile(
             path=raw_dir / "sessions" / "20240406T120000Z-aabb0011.md",
             source="sessions",
             timestamp="20240406T120000Z",
             uuid8="aabb0011",
+            reader=content_reader,
         )
         # _content is None before access
         assert raw._content is None
@@ -414,34 +421,40 @@ class TestRawFileContent:
         # Now cached
         assert raw._content is not None
 
-    def test_ref_format(self) -> None:
+    def test_ref_format(self, content_reader) -> None:
         raw = RawFile(
             path=Path("/tmp/knowledge/raw/sessions/20240406T120000Z-aabb0011.md"),
             source="sessions",
             timestamp="20240406T120000Z",
             uuid8="aabb0011",
+            reader=content_reader,
         )
         assert raw.ref == "sessions/20240406T120000Z-aabb0011.md"
 
-    def test_unbounded_by_default(self, tmp_path: Path) -> None:
+    def test_unbounded_by_default(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#898: ``max_content_bytes=None`` (the default for a
         directly-constructed RawFile, e.g. every test double in this suite
         that predates athenaeum#898) preserves pre-athenaeum#898 behaviour verbatim —
         a large file reads fine with no bound applied."""
         big = tmp_path / "big.md"
         big.write_text("x" * 10_000, encoding="utf-8")
-        raw = RawFile(path=big, source="sessions", timestamp="", uuid8="")
+        raw = RawFile(path=big, source="sessions", timestamp="", uuid8="", reader=content_reader)
         assert raw.max_content_bytes is None
         assert len(raw.content) == 10_000
 
-    def test_byte_bound_raises_before_reading(self, tmp_path: Path) -> None:
+    def test_byte_bound_raises_before_reading(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#898 AC 1: a file over its bound is refused — checked
         via ``stat()``, so no read is attempted (the concrete failure this
         bound exists to prevent: reading a 9.7MB poison file whole)."""
         big = tmp_path / "big.md"
         big.write_text("x" * 1000, encoding="utf-8")
         raw = RawFile(
-            path=big, source="sessions", timestamp="", uuid8="", max_content_bytes=100
+            path=big,
+            source="sessions",
+            timestamp="",
+            uuid8="",
+            max_content_bytes=100,
+            reader=content_reader,
         )
         with pytest.raises(RawFileTooLargeError) as excinfo:
             _ = raw.content
@@ -451,7 +464,9 @@ class TestRawFileContent:
         # Never read into memory — _content stays unset on the raised path.
         assert raw._content is None
 
-    def test_oversize_file_is_refused_without_reading_it(self, tmp_path: Path) -> None:
+    def test_oversize_file_is_refused_without_reading_it(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """athenaeum#3482: a sparse 256 MiB file against a 1 KiB bound is refused
         with peak allocation far below its size, and no read of more than
         limit+1 bytes is ever requested."""
@@ -463,7 +478,12 @@ class TestRawFileContent:
         with big.open("wb") as fh:
             fh.truncate(256 * 1024 * 1024)
         raw = RawFile(
-            path=big, source="sessions", timestamp="", uuid8="", max_content_bytes=1024
+            path=big,
+            source="sessions",
+            timestamp="",
+            uuid8="",
+            max_content_bytes=1024,
+            reader=content_reader,
         )
         asked: list[int | None] = []
         real_read = local.Export.read
@@ -486,7 +506,7 @@ class TestRawFileContent:
         assert all(a is not None and a <= 1025 for a in asked)
         assert raw._content is None
 
-    def test_byte_bound_within_limit_reads_normally(self, tmp_path: Path) -> None:
+    def test_byte_bound_within_limit_reads_normally(self, tmp_path: Path, content_reader) -> None:
         small = tmp_path / "small.md"
         small.write_text("hello", encoding="utf-8")
         raw = RawFile(
@@ -495,6 +515,7 @@ class TestRawFileContent:
             timestamp="",
             uuid8="",
             max_content_bytes=100,
+            reader=content_reader,
         )
         assert raw.content == "hello"
 
@@ -549,24 +570,21 @@ class TestTier0Passthrough:
         wiki.mkdir()
         return wiki
 
-    def _make_raw(self, tmp_path: Path, content: str) -> RawFile:
+    def _make_raw(self, tmp_path: Path, content: str, content_reader) -> RawFile:
         raw_dir = tmp_path / "raw" / "contact-wiki"
         raw_dir.mkdir(parents=True)
         path = raw_dir / "35297ed5-nadia.md"
         path.write_text(content, encoding="utf-8")
         return RawFile(
-            path=path,
-            source="contact-wiki",
-            timestamp="",
-            uuid8="",
+            path=path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
         )
 
-    def test_promotes_prestructured_verbatim(self, tmp_path: Path) -> None:
+    def test_promotes_prestructured_verbatim(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
-        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -590,12 +608,12 @@ class TestTier0Passthrough:
         # Body preserved
         assert "# Nadia Sorensen" in written
 
-    def test_registers_in_index(self, tmp_path: Path) -> None:
+    def test_registers_in_index(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
-        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -604,7 +622,7 @@ class TestTier0Passthrough:
         assert hit is not None
         assert hit[0] == "35297ed5"
 
-    def test_idempotent_on_existing_uid(self, tmp_path: Path) -> None:
+    def test_idempotent_on_existing_uid(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
@@ -615,8 +633,8 @@ class TestTier0Passthrough:
             "access: personal\ntags: [active]\n---\n\n# Nicole\n",
             encoding="utf-8",
         )
-        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         result = tier0_passthrough(raw, index, wiki, ["person"])
 
@@ -625,38 +643,40 @@ class TestTier0Passthrough:
         # Existing wiki page untouched.
         assert "Nicole" in existing.read_text()
 
-    def test_falls_through_when_unstructured(self, tmp_path: Path) -> None:
+    def test_falls_through_when_unstructured(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(
             tmp_path,
             "Met with someone about something. No frontmatter at all.\n",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
         # No wiki file written.
         assert list(wiki.glob("*.md")) == []
 
-    def test_falls_through_when_type_not_in_schema(self, tmp_path: Path) -> None:
+    def test_falls_through_when_type_not_in_schema(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(
             tmp_path,
             "---\nuid: deadbeef\ntype: alien\nname: E.T.\n---\n\nbody\n",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
 
-    def test_dry_run_does_not_write(self, tmp_path: Path) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_passthrough
 
         wiki = self._make_wiki_root(tmp_path)
-        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(
             raw,
@@ -669,7 +689,7 @@ class TestTier0Passthrough:
         assert entity is not None  # caller still gets the entity descriptor
         assert list(wiki.glob("*.md")) == []  # but nothing on disk
 
-    def test_provenance_round_trips_byte_for_byte(self, tmp_path: Path) -> None:
+    def test_provenance_round_trips_byte_for_byte(self, tmp_path: Path, content_reader) -> None:
         """source + field_sources must round-trip raw → wiki unchanged."""
         from athenaeum.librarian import tier0_passthrough
 
@@ -691,8 +711,8 @@ class TestTier0Passthrough:
             "\n"
             "# Sourced Sam\n"
         )
-        raw = self._make_raw(tmp_path, sourced)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -705,7 +725,7 @@ class TestTier0Passthrough:
         assert "  emails: api:apollo:2026-05-07" in out
         assert "  current_title: linkedin:sourced-sam-1234" in out
 
-    def test_per_value_field_sources_round_trip(self, tmp_path: Path) -> None:
+    def test_per_value_field_sources_round_trip(self, tmp_path: Path, content_reader) -> None:
         """Per-value field_sources list shape (athenaeum#102) must round-trip
         byte-for-byte through tier0_passthrough — the shape contract in
         docs/design/provenance-shape.md §3."""
@@ -731,8 +751,8 @@ class TestTier0Passthrough:
             "\n"
             "# Per Value Pat\n"
         )
-        raw = self._make_raw(tmp_path, sourced)
-        index = load_entity_index(wiki)
+        raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
+        index = load_entity_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -770,12 +790,14 @@ class TestTier0HandleUpsert:
     through to the LLM tiers unchanged.
     """
 
-    def _make_raw(self, tmp_path: Path, content: str) -> RawFile:
+    def _make_raw(self, tmp_path: Path, content: str, content_reader) -> RawFile:
         raw_dir = tmp_path / "raw" / "contact-wiki"
         raw_dir.mkdir(parents=True)
         path = raw_dir / "seed.md"
         path.write_text(content, encoding="utf-8")
-        return RawFile(path=path, source="contact-wiki", timestamp="", uuid8="")
+        return RawFile(
+            path=path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
     def _existing(self, wiki: Path, extra_fm: str = "") -> Path:
         wiki.mkdir(parents=True, exist_ok=True)
@@ -787,7 +809,7 @@ class TestTier0HandleUpsert:
         )
         return page
 
-    def test_merges_handles_onto_existing_page(self, tmp_path: Path) -> None:
+    def test_merges_handles_onto_existing_page(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -796,8 +818,9 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         out = tier0_handle_upsert(raw, index, wiki, ["company"])
         assert out is not None
@@ -809,7 +832,7 @@ class TestTier0HandleUpsert:
         # Body untouched — not flattened into it.
         assert "Body." in page.read_text()
 
-    def test_reseed_no_delta_is_noop(self, tmp_path: Path) -> None:
+    def test_reseed_no_delta_is_noop(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -819,14 +842,17 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+        )
         assert out is not None
         _, changed = out
         assert changed is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
-    def test_dry_run_does_not_write(self, tmp_path: Path) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -836,12 +862,15 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"], dry_run=True)
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"], dry_run=True
+        )
         assert out is not None and out[1] is True  # reports a delta...
         assert page.read_text(encoding="utf-8") == before  # ...but writes nothing
 
-    def test_new_entity_falls_through(self, tmp_path: Path) -> None:
+    def test_new_entity_falls_through(self, tmp_path: Path, content_reader) -> None:
         """No existing page → tier0_passthrough owns it; upsert declines."""
         from athenaeum.librarian import tier0_handle_upsert
 
@@ -851,10 +880,18 @@ class TestTier0HandleUpsert:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n"
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
+            content_reader=content_reader,
         )
-        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            )
+            is None
+        )
 
-    def test_prestructured_but_no_handles_falls_through(self, tmp_path: Path) -> None:
+    def test_prestructured_but_no_handles_falls_through(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """An ordinary note re-intake (no source handles) is left to the LLM tiers."""
         from athenaeum.librarian import tier0_handle_upsert
 
@@ -863,35 +900,46 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: X\n---\n\n# X\n\nnew note\n",
+            content_reader=content_reader,
         )
-        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            )
+            is None
+        )
 
-    def test_unstructured_and_wrong_type_fall_through(self, tmp_path: Path) -> None:
+    def test_unstructured_and_wrong_type_fall_through(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         # No frontmatter at all.
-        raw_none = self._make_raw(tmp_path, "just prose, no frontmatter\n")
+        raw_none = self._make_raw(
+            tmp_path, "just prose, no frontmatter\n", content_reader=content_reader
+        )
         assert tier0_handle_upsert(raw_none, index, wiki, ["company"]) is None
         # type not in the allowlist.
         raw_bad = RawFile(
             path=self._make_raw(
                 tmp_path / "b",
-                "---\nuid: company-x\ntype: alien\nname: X\n"
-                "domains:\n  - x.example\n---\n\nseed\n",
+                "---\nuid: company-x\ntype: alien\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+                content_reader=content_reader,
             ).path,
             source="contact-wiki",
             timestamp="",
             uuid8="",
+            reader=content_reader,
         )
         assert tier0_handle_upsert(raw_bad, index, wiki, ["company"]) is None
 
     # --- athenaeum#692: a seed with source handles + type/name but NO uid must resolve
     # the existing entity by name and land as frontmatter, not degrade to prose.
 
-    def test_uid_less_seed_resolves_by_name_and_merges(self, tmp_path: Path) -> None:
+    def test_uid_less_seed_resolves_by_name_and_merges(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -901,8 +949,11 @@ class TestTier0HandleUpsert:
             # No `uid:` — the realistic shape (the seed names the entity, not its
             # internal wiki uid).
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+        )
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -911,7 +962,7 @@ class TestTier0HandleUpsert:
         assert "domains:" in text and "x.example" in text  # landed as frontmatter
         assert "Body." in text  # body untouched, not flattened into it
 
-    def test_uid_less_seed_resolves_by_alias(self, tmp_path: Path) -> None:
+    def test_uid_less_seed_resolves_by_alias(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -919,12 +970,15 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: Xco\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+        )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text()
 
-    def test_uid_less_reseed_is_idempotent_noop(self, tmp_path: Path) -> None:
+    def test_uid_less_reseed_is_idempotent_noop(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -933,24 +987,36 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+        )
         assert out is not None and out[1] is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
-    def test_uid_less_seed_without_handles_falls_through(self, tmp_path: Path) -> None:
+    def test_uid_less_seed_without_handles_falls_through(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """A uid-less raw carrying no source handles is left to the LLM tiers."""
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
         raw = self._make_raw(
-            tmp_path, "---\ntype: company\nname: X\n---\n\njust a note\n"
+            tmp_path,
+            "---\ntype: company\nname: X\n---\n\njust a note\n",
+            content_reader=content_reader,
         )
-        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            )
+            is None
+        )
 
     def test_uid_less_seed_naming_no_entity_declines_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """A handle seed that resolves to no existing entity fails LOUDLY (WARNING)
         rather than silently degrading to prose — the athenaeum#692 defect."""
@@ -963,14 +1029,18 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: Nonesuch\ndomains:\n  - n.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
         with caplog.at_level(logging.WARNING):
-            assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
-        assert any(
-            "names no existing entity" in r.getMessage() for r in caplog.records
-        )
+            assert (
+                tier0_handle_upsert(
+                    raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                )
+                is None
+            )
+        assert any("names no existing entity" in r.getMessage() for r in caplog.records)
 
-    def test_uid_less_seed_cross_type_declines(self, tmp_path: Path) -> None:
+    def test_uid_less_seed_cross_type_declines(self, tmp_path: Path, content_reader) -> None:
         """A name that resolves to a same-named entity of a DIFFERENT type is not
         upserted cross-type."""
         from athenaeum.librarian import tier0_handle_upsert
@@ -985,9 +1055,13 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
         assert (
-            tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company", "person"]) is None
+            tier0_handle_upsert(
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
+            )
+            is None
         )
         assert "x.example" not in (wiki / "person-x.md").read_text()
 
@@ -1027,7 +1101,7 @@ class TestTier0HandleUpsert:
         return company, person
 
     def test_ambiguous_name_index_resolves_to_last_sorted_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Two same-named entities collide on one name key; last sorted wins.
 
@@ -1042,14 +1116,14 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         _company, person = self._two_same_named(wiki)
 
-        resolved = load_entity_index(wiki).lookup("X")
+        resolved = load_entity_index(wiki, reader=content_reader).lookup("X")
         assert resolved is not None
         resolved_uid, resolved_path = resolved.uid, resolved.path
         assert (resolved_uid, resolved_path) == ("person-x", person)
         assert resolved.type == "person"
 
     def test_ambiguous_name_match_cross_type_declines_and_writes_nothing(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """Ambiguous name + seed type != winner's type -> clean fallthrough.
 
@@ -1072,10 +1146,11 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
         with caplog.at_level(logging.WARNING):
             out = tier0_handle_upsert(
-                raw, load_entity_index(wiki), wiki, ["company", "person"]
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
             )
 
         assert out is None  # falls through to the LLM tiers
@@ -1089,7 +1164,7 @@ class TestTier0HandleUpsert:
         assert person.read_text(encoding="utf-8") == person_before
 
     def test_ambiguous_name_match_upserts_only_the_winning_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Ambiguous name + seed type == winner's type -> upserts the winner only.
 
@@ -1110,10 +1185,12 @@ class TestTier0HandleUpsert:
             # source handle (see registry.SOURCE_HANDLE_KEYS), so seeding it
             # would decline on "no populated handles" and never reach the
             # branch under test.
-            "---\ntype: person\nname: X\n"
-            "linkedin_url: https://linkedin.com/in/x\n---\n\nseed\n",
+            "---\ntype: person\nname: X\nlinkedin_url: https://linkedin.com/in/x\n---\n\nseed\n",
+            content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company", "person"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
+        )
 
         assert out is not None
         entity, changed = out
@@ -1126,7 +1203,7 @@ class TestTier0HandleUpsert:
         assert company.read_text(encoding="utf-8") == company_before
 
     def test_missing_condition_branches_fall_through_unchanged(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Each individually-missing eligibility condition declines cleanly.
 
@@ -1147,7 +1224,7 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # uid: company-x, type: company, name: X
         before = page.read_text(encoding="utf-8")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         handles = "domains:\n  - x.example\n"
         cases = {
@@ -1169,7 +1246,7 @@ class TestTier0HandleUpsert:
             raw_path = raw_dir / "seed.md"
             raw_path.write_text(content, encoding="utf-8")
             raw = RawFile(
-                path=raw_path, source="contact-wiki", timestamp="", uuid8=""
+                path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
             )
 
             assert (
@@ -1179,7 +1256,9 @@ class TestTier0HandleUpsert:
                 page.read_text(encoding="utf-8") == before
             ), f"{label}: declined but still wrote to the page"
 
-    def test_type_allowlist_gate_declines_in_isolation(self, tmp_path: Path) -> None:
+    def test_type_allowlist_gate_declines_in_isolation(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The `type not in valid_types` gate, isolated from every other clause.
 
         Deliberately NOT the obvious shape. Seeding an off-allowlist type like
@@ -1202,22 +1281,30 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: X\ndomains:\n  - x.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
 
         # Everything else about this seed is eligible; only `company` being
         # absent from the allowlist stands in the way.
-        assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["person"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw, load_entity_index(wiki, reader=content_reader), wiki, ["person"]
+            )
+            is None
+        )
         assert page.read_text(encoding="utf-8") == before
 
         # Control: widen the allowlist to include `company` and the SAME seed
         # now upserts — proving the decline above was the allowlist, not some
         # other unmet condition.
-        out = tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"])
+        out = tier0_handle_upsert(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+        )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text(encoding="utf-8")
 
     def test_uid_less_seed_matching_non_entity_page_declines_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """A name matching a uid-less (non-entity-format) page declines LOUDLY.
 
@@ -1243,9 +1330,15 @@ class TestTier0HandleUpsert:
         raw = self._make_raw(
             tmp_path,
             "---\ntype: company\nname: Y\ndomains:\n  - y.example\n---\n\nseed\n",
+            content_reader=content_reader,
         )
         with caplog.at_level(logging.WARNING):
-            assert tier0_handle_upsert(raw, load_entity_index(wiki), wiki, ["company"]) is None
+            assert (
+                tier0_handle_upsert(
+                    raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                )
+                is None
+            )
 
         assert any("matched a non-entity page" in r.getMessage() for r in caplog.records)
         assert note.read_text(encoding="utf-8") == before
@@ -1267,7 +1360,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         return r
 
     def test_new_entity_seed_with_handles_and_no_uid_raises_instead_of_compiling(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A raw carrying populated source handles for a genuinely NEW entity
         (no ``uid``, and no existing page for its name) is ineligible for
@@ -1298,7 +1391,9 @@ class TestUnplaceableSourceHandleFailsLoudly:
             "New vendor, seeded with source handles, no internal uid known.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
         classify_client = MagicMock()
         classify_client.messages.create.return_value = self._resp(
@@ -1322,7 +1417,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         with pytest.raises(UnplaceableSourceHandleError) as excinfo:
             process_one(
                 raw,
-                load_entity_index(wiki_root),
+                load_entity_index(wiki_root, reader=content_reader),
                 wiki_root,
                 classify_client,
                 valid_types=["company"],
@@ -1336,7 +1431,9 @@ class TestUnplaceableSourceHandleFailsLoudly:
         # Nothing was written for this raw — no partial, prose-only page.
         assert list(wiki_root.glob("*.md")) == []
 
-    def test_handles_that_do_reach_frontmatter_do_not_raise(self, tmp_path: Path) -> None:
+    def test_handles_that_do_reach_frontmatter_do_not_raise(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Control: a populated-handle seed that resolves normally through
         tier0 (existing entity, matched by name) is unaffected — the check
         only fires when NOTHING written for the raw carries the handle."""
@@ -1355,11 +1452,13 @@ class TestUnplaceableSourceHandleFailsLoudly:
             "---\ntype: company\nname: Acme\ndomains:\n  - acme.example\n---\n\nseed\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             client=MagicMock(),  # never called — tier0_handle_upsert handles it
             valid_types=["company"],
@@ -1426,7 +1525,7 @@ class TestRebuildIndex:
 
 class TestProcessOnePerKnobClientRouting:
     @staticmethod
-    def _raw_file(tmp_path: Path) -> RawFile:
+    def _raw_file(tmp_path: Path, content_reader) -> RawFile:
         raw_path = tmp_path / "raw" / "note.md"
         raw_path.parent.mkdir(parents=True, exist_ok=True)
         raw_path.write_text(
@@ -1434,7 +1533,11 @@ class TestProcessOnePerKnobClientRouting:
             encoding="utf-8",
         )
         return RawFile(
-            path=raw_path, source="claude-session", timestamp="", uuid8="deadbeef"
+            path=raw_path,
+            source="claude-session",
+            timestamp="",
+            uuid8="deadbeef",
+            reader=content_reader,
         )
 
     @staticmethod
@@ -1444,7 +1547,7 @@ class TestProcessOnePerKnobClientRouting:
         return r
 
     def test_tier2_uses_classify_client_tier3_uses_write_client(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         import json
 
@@ -1452,7 +1555,7 @@ class TestProcessOnePerKnobClientRouting:
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        raw = self._raw_file(tmp_path)
+        raw = self._raw_file(tmp_path, content_reader=content_reader)
 
         classify_client = MagicMock()
         classify_client.messages.create.return_value = self._resp(
@@ -1475,7 +1578,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],
@@ -1489,7 +1592,7 @@ class TestProcessOnePerKnobClientRouting:
         write_client.messages.create.assert_called_once()
         assert classify_client is not write_client
 
-    def test_no_write_client_falls_back_to_client_ac6(self, tmp_path: Path) -> None:
+    def test_no_write_client_falls_back_to_client_ac6(self, tmp_path: Path, content_reader) -> None:
         """AC6: every pre-athenaeum#841 caller only ever passed ``client=`` —
         omitting ``write_client`` must still serve BOTH tiers off the ONE
         client, byte-identical to before."""
@@ -1499,7 +1602,7 @@ class TestProcessOnePerKnobClientRouting:
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        raw = self._raw_file(tmp_path)
+        raw = self._raw_file(tmp_path, content_reader=content_reader)
 
         client = MagicMock()
         client.messages.create.side_effect = [
@@ -1523,7 +1626,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference", "person"],
@@ -1544,7 +1647,7 @@ class TestProcessOneProseCompileScrub:
     """
 
     def test_create_scrubs_third_party_address_and_parks_it(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         import json
 
@@ -1560,7 +1663,11 @@ class TestProcessOneProseCompileScrub:
             encoding="utf-8",
         )
         raw = RawFile(
-            path=raw_path, source="claude-session", timestamp="", uuid8="deadbeef"
+            path=raw_path,
+            source="claude-session",
+            timestamp="",
+            uuid8="deadbeef",
+            reader=content_reader,
         )
 
         classify_client = MagicMock()
@@ -1596,7 +1703,7 @@ class TestProcessOneProseCompileScrub:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],

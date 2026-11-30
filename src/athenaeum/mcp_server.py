@@ -121,6 +121,7 @@ from athenaeum.storage import (
     IndexedRoot,
     PageLocator,
     as_indexed_surface,
+    content_reader_for,
     is_excluded,
     is_recallable,
     resolve_locator_surfaces,

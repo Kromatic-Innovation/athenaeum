@@ -80,11 +80,11 @@ def _classified(
     )
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _write_page(
@@ -184,7 +184,7 @@ class TestIsCreateNameVariantOfMatchedPage:
 
 
 class TestPromptCarriesEvidence:
-    def test_prompt_carries_candidate_evidence_fields(self, tmp_path: Path) -> None:
+    def test_prompt_carries_candidate_evidence_fields(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -194,7 +194,7 @@ class TestPromptCarriesEvidence:
             type_="project",
             body="A short study of transit options.\n",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         matched = [("bracklemoor transit study", "bt-uid-1", wiki / "bracklemoor.md")]
         c = _classified(
             "Bracklemoor Transit Study (phase two)",
@@ -229,7 +229,9 @@ class TestPromptCarriesEvidence:
 
 
 class TestFoldMintUnparseable:
-    def _matched_and_index(self, tmp_path: Path) -> tuple[EntityIndex, list[tuple[str, str, Path]]]:
+    def _matched_and_index(
+        self, tmp_path: Path, content_reader
+    ) -> tuple[EntityIndex, list[tuple[str, str, Path]]]:
         wiki = tmp_path / "wiki"
         path = _write_page(
             wiki,
@@ -239,10 +241,12 @@ class TestFoldMintUnparseable:
             type_="project",
             body="Keelbridge is a rollout programme.\n",
         )
-        return load_entity_index(wiki), [("keelbridge", "kb-uid-1", path)]
+        return load_entity_index(wiki, reader=content_reader), [("keelbridge", "kb-uid-1", path)]
 
-    def test_fold_rewrites_to_update_with_existing_uid(self, tmp_path: Path) -> None:
-        index, matched = self._matched_and_index(tmp_path)
+    def test_fold_rewrites_to_update_with_existing_uid(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        index, matched = self._matched_and_index(tmp_path, content_reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="More rollout detail.")
         client = _fold_client("kb-uid-1")
 
@@ -265,8 +269,8 @@ class TestFoldMintUnparseable:
         assert outcome.rejected == ()
         assert outcome.escalations == ()
 
-    def test_mint_keeps_the_create_unchanged(self, tmp_path: Path) -> None:
-        index, matched = self._matched_and_index(tmp_path)
+    def test_mint_keeps_the_create_unchanged(self, tmp_path: Path, content_reader) -> None:
+        index, matched = self._matched_and_index(tmp_path, content_reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="A narrower, separate thing.")
         client = _mint_client()
 
@@ -284,9 +288,9 @@ class TestFoldMintUnparseable:
         assert outcome.kept == [c]
 
     def test_unparseable_reply_keeps_the_create_and_logs(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
-        index, matched = self._matched_and_index(tmp_path)
+        index, matched = self._matched_and_index(tmp_path, content_reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="Some detail.")
         client = MagicMock()
         client.messages.create.return_value = _decision_response("not json at all")
@@ -307,9 +311,9 @@ class TestFoldMintUnparseable:
         assert any("tier3-create-name-variant" in rec.message for rec in caplog.records)
 
     def test_no_client_available_keeps_the_create_and_logs(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
-        index, matched = self._matched_and_index(tmp_path)
+        index, matched = self._matched_and_index(tmp_path, content_reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="Some detail.")
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.tiers"):
@@ -356,7 +360,7 @@ class TestNoModelCallWithoutAVariant:
         assert outcome.kept == [c]
         client.messages.create.assert_not_called()
 
-    def test_tier1_match_present_but_not_a_variant(self, tmp_path: Path) -> None:
+    def test_tier1_match_present_but_not_a_variant(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         path = _write_page(wiki, "acme.md", uid="a1", name="Acme", type_="company")
         c = _classified("Totally Unrelated Widget Co", observations="text", entity_type="company")
@@ -366,7 +370,7 @@ class TestNoModelCallWithoutAVariant:
             [c],
             "raw/ref.md",
             "text",
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             client=client,
             tier1_matched_entities=[("acme", "a1", path)],
             variant_candidate_builder=collect_create_name_variant_candidates,
@@ -375,7 +379,9 @@ class TestNoModelCallWithoutAVariant:
         assert outcome.kept == [c]
         client.messages.create.assert_not_called()
 
-    def test_no_builder_supplied_even_with_a_real_variant(self, tmp_path: Path) -> None:
+    def test_no_builder_supplied_even_with_a_real_variant(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """``tier1_matched_entities`` alone is not enough -- the caller must
         ALSO inject ``variant_candidate_builder`` (issue athenaeum#1657's
         dependency-injection seam, required because ``tiers.py`` must never
@@ -393,7 +399,7 @@ class TestNoModelCallWithoutAVariant:
             [c],
             "raw/ref.md",
             "text",
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             client=client,
             tier1_matched_entities=[("keelbridge", "kb-uid-1", path)],
         )
@@ -409,7 +415,7 @@ class TestNoModelCallWithoutAVariant:
 
 class TestMergedBodyThresholdHasAProductionCaller:
     def test_oversize_candidate_reports_false_verdict_in_the_prompt(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         path = _write_page(
@@ -420,7 +426,7 @@ class TestMergedBodyThresholdHasAProductionCaller:
             type_="project",
             body="x" * 500,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="y" * 500)
         client = _mint_client()
         # A tiny configured threshold forces the REAL
@@ -451,7 +457,7 @@ class TestMergedBodyThresholdHasAProductionCaller:
 
 class TestSyncTransportWiring:
     def test_variant_create_folds_into_matched_page_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         from athenaeum.librarian import process_one
 
@@ -469,6 +475,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Notes from the Bracklemoor transit study (phase two) kickoff.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -494,7 +501,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -522,7 +529,7 @@ class TestSyncTransportWiring:
 
 class TestBatchTransportWiring:
     def test_variant_create_folds_into_matched_page_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         from athenaeum.batch import process_batch_run
 
@@ -540,6 +547,7 @@ class TestBatchTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Notes from the Bracklemoor transit study (phase two) kickoff.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -565,7 +573,7 @@ class TestBatchTransportWiring:
 
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

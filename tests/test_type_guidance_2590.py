@@ -221,8 +221,10 @@ class TestNoOp:
         got = _all_builders(_wiki(tmp_path), "recipe")[builder]
         assert json.loads(json.dumps(got)) == expected[builder]
 
-    def test_tier2_untouched_by_guidance_files(self, tmp_path: Path) -> None:
-        raw = RawFile(path=tmp_path / "r.md", source="sessions", timestamp="", uuid8="")
+    def test_tier2_untouched_by_guidance_files(self, tmp_path: Path, content_reader) -> None:
+        raw = RawFile(
+            path=tmp_path / "r.md", source="sessions", timestamp="", uuid8="", reader=content_reader
+        )
         raw.path.write_text("I like my onions diced very fine.\n", encoding="utf-8")
 
         def build(wiki: Path) -> dict[str, Any]:
@@ -242,7 +244,7 @@ class TestNoOp:
 
 
 class TestNotPages:
-    def test_walkers_and_index_skip_per_type_files(self, tmp_path: Path) -> None:
+    def test_walkers_and_index_skip_per_type_files(self, tmp_path: Path, content_reader) -> None:
         wiki = _with_guidance(_wiki(tmp_path))
         page = "---\nuid: zz999999\ntype: recipe\nname: Decoy\n---\n\n# Decoy\n"
         (wiki / "_schema" / "_type-guidance-preference.md").write_text(page, encoding="utf-8")
@@ -255,7 +257,7 @@ class TestNotPages:
             names = [p.name for p in walker(wiki)]
             assert "lemon-tart.md" in names
             assert not [n for n in names if n.startswith(("_type-guidance-", "_entity-template-"))]
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         assert index.get_by_uid("zz999999") is None
         assert index.get_by_uid("abc12345") is not None
 
@@ -308,7 +310,9 @@ class TestFallbackAndParity:
         for call in client.calls:
             assert _GUIDANCE in _content(call)
 
-    def test_sync_and_batch_merge_build_identical_params(self, tmp_path: Path) -> None:
+    def test_sync_and_batch_merge_build_identical_params(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         classify = json.dumps(
             [
                 {
@@ -333,15 +337,24 @@ class TestFallbackAndParity:
             raw_path = root / "knowledge" / "raw" / "sessions" / "n.md"
             raw_path.parent.mkdir(parents=True)
             raw_path.write_text("Chill the curd overnight before baking.\n", encoding="utf-8")
-            return wiki, RawFile(path=raw_path, source="sessions", timestamp="", uuid8="")
+            return wiki, RawFile(
+                path=raw_path, source="sessions", timestamp="", uuid8="", reader=content_reader
+            )
 
         types, tags, access = ["recipe", "preference"], ["food"], ["internal"]
         (tmp_path / "s").mkdir()
         wiki_s, raw_s = seed(tmp_path / "s")
         sync_client = _Queued([classify, ops])
         process_one(
-            raw_s, load_entity_index(wiki_s), wiki_s, sync_client, types, tags, access,
-            usage=TokenUsage(), config={},
+            raw_s,
+            load_entity_index(wiki_s, reader=content_reader),
+            wiki_s,
+            sync_client,
+            types,
+            tags,
+            access,
+            usage=TokenUsage(),
+            config={},
         )
         sync_merge = [c for c in sync_client.calls if "## Existing page content" in _content(c)]
 
@@ -383,9 +396,19 @@ class TestFallbackAndParity:
             messages=SimpleNamespace(create=None, batches=_Batches())
         )
         process_batch_run(
-            [raw_b], load_entity_index(wiki_b), wiki_b, _Queued([classify]), types, tags, access,
-            usage=TokenUsage(), config={}, max_api_calls=100, write_client=write_client,
-            batch_classify=False, batch_write=True,
+            [raw_b],
+            load_entity_index(wiki_b, reader=content_reader),
+            wiki_b,
+            _Queued([classify]),
+            types,
+            tags,
+            access,
+            usage=TokenUsage(),
+            config={},
+            max_api_calls=100,
+            write_client=write_client,
+            batch_classify=False,
+            batch_write=True,
         )
         batch_merge = [
             r["params"] for r in submitted if "## Existing page content" in _content(r["params"])

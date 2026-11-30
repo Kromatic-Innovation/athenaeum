@@ -89,8 +89,10 @@ def _fake_client(relation: str) -> MagicMock:
     return client
 
 
-def _raw_uid(path: Path) -> str:
-    am = AutoMemoryFile(path=path, origin_scope=path.parent.name, memory_type="feedback")
+def _raw_uid(path: Path, content_reader) -> str:
+    am = AutoMemoryFile(
+        path=path, origin_scope=path.parent.name, memory_type="feedback", reader=content_reader
+    )
     return page_id_for_path(path, root=auto_memory_root(am))
 
 
@@ -384,13 +386,17 @@ class TestHashRecomputeOnSubjectStamp:
     def test_subject_not_in_system_metadata_keys(self) -> None:
         assert "subject" not in SYSTEM_METADATA_KEYS
 
-    def test_stamping_subject_invalidates_memoization(self, tmp_path: Path) -> None:
+    def test_stamping_subject_invalidates_memoization(self, tmp_path: Path, content_reader) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha", body="claim a")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="beta", body="claim b")
         client = _fake_client(ContentRelation.COMPATIBLE)
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
@@ -436,8 +442,12 @@ class TestHashRecomputeOnSubjectStamp:
             mark_pairs_stale(tmp_path, reasons, lock=lock)
 
             # Fresh AutoMemoryFile objects -- .content is cached per-instance.
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             third = run_cluster_comparator(
                 [fresh_a, fresh_b], client,
                 config={"librarian": {"comparator_enabled": True}},
@@ -457,7 +467,9 @@ class TestHashRecomputeOnSubjectStamp:
 
 
 class TestReleaseAndHoldPaths:
-    def test_specialization_release_after_subject_stamped(self, tmp_path: Path) -> None:
+    def test_specialization_release_after_subject_stamped(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         a = _write_raw(
             tmp_path,
             "scope-a",
@@ -476,8 +488,12 @@ class TestReleaseAndHoldPaths:
         client = _fake_client(ContentRelation.CONFLICTING)
         config = {"librarian": {"comparator_enabled": True}}
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
@@ -502,8 +518,12 @@ class TestReleaseAndHoldPaths:
 
             _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
 
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )
@@ -521,7 +541,9 @@ class TestReleaseAndHoldPaths:
         assert eligible is True
         assert reason == ""
 
-    def test_contradiction_stays_hold_after_subject_stamped(self, tmp_path: Path) -> None:
+    def test_contradiction_stays_hold_after_subject_stamped(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """No dimension reads CONTAINS on either side -- after stamping
         subject EQUAL, the pair moves from underdetermined to
         contradiction, and stays HELD."""
@@ -534,8 +556,12 @@ class TestReleaseAndHoldPaths:
         client = _fake_client(ContentRelation.CONFLICTING)
         config = {"librarian": {"comparator_enabled": True}}
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
@@ -552,8 +578,12 @@ class TestReleaseAndHoldPaths:
 
             _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
 
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )

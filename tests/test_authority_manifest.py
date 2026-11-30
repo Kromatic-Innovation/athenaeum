@@ -555,7 +555,7 @@ class TestIsPointerStub:
 
 class TestStubExcludedFromMergeProposals:
     def test_pointer_stub_excluded_from_dedupe_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
@@ -568,7 +568,7 @@ class TestStubExcludedFromMergeProposals:
             body="Stub title — see some/path (authoritative: some-slug)",
         )
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root)
+        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 

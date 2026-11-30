@@ -83,7 +83,7 @@ def test_template_empty_handles_yield_no_registry_entry(template: str) -> None:
     assert collect_handles(meta) == {}
 
 
-def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path) -> None:
+def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path, content_reader) -> None:
     """The keys must survive tier0 passthrough (the reason they live on the
     entity page). Regression guard for the Tier 2/3 allowlist dropping them."""
     from athenaeum.librarian import tier0_passthrough
@@ -107,8 +107,10 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path) -> None:
         "---\n\n# Acme\n\nBody.\n",
         encoding="utf-8",
     )
-    raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
-    index = load_entity_index(wiki)
+    raw = RawFile(
+        path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+    )
+    index = load_entity_index(wiki, reader=content_reader)
 
     entity = tier0_passthrough(raw, index, wiki, ["company"])
     assert entity is not None
@@ -134,7 +136,7 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _cbusa_seed_raw(raw_dir: Path) -> "RawFile":  # noqa: F821 (local import below)
+def _cbusa_seed_raw(raw_dir: Path, content_reader) -> "RawFile":  # noqa: F821 (local import below)
     """A raw-intake seed carrying athenaeum#453's source-handle block for CBUSA.
 
     Uses the CBUSA shape the live incident (2026-07-27) hit — note ``cbusa.us``,
@@ -156,7 +158,9 @@ def _cbusa_seed_raw(raw_dir: Path) -> "RawFile":  # noqa: F821 (local import bel
         "---\n\n# CBUSA\n\nseed body — must not become the entity's prose.\n",
         encoding="utf-8",
     )
-    return RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+    return RawFile(
+        path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+    )
 
 
 def _existing_cbusa_page(wiki: Path) -> Path:
@@ -171,7 +175,7 @@ def _existing_cbusa_page(wiki: Path) -> Path:
     return page
 
 
-def _run_seed(wiki: Path, raw: "RawFile"):  # noqa: F821
+def _run_seed(wiki: Path, raw: "RawFile", content_reader):  # noqa: F821
     """Compile ``raw`` through ``process_one`` with a client that MUST NOT run.
 
     A structured source-handle seed onto a known entity is handled by the
@@ -190,7 +194,7 @@ def _run_seed(wiki: Path, raw: "RawFile"):  # noqa: F821
     )
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["company", "person"],
@@ -201,15 +205,17 @@ def _run_seed(wiki: Path, raw: "RawFile"):  # noqa: F821
     return result
 
 
-def test_seed_onto_existing_entity_lands_as_frontmatter_not_prose(tmp_path: Path) -> None:
+def test_seed_onto_existing_entity_lands_as_frontmatter_not_prose(
+    tmp_path: Path, content_reader
+) -> None:
     """A raw-intake source-handle seed for an entity that already exists compiles
     onto the page's frontmatter (matching athenaeum#453's schema) — never folded into the
     body prose — and the registry resolves it end to end (issue athenaeum#486 acceptance)."""
     wiki = tmp_path / "wiki"
     page = _existing_cbusa_page(wiki)
-    raw = _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki")
+    raw = _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki", content_reader=content_reader)
 
-    result = _run_seed(wiki, raw)
+    result = _run_seed(wiki, raw, content_reader=content_reader)
     assert result.updated == ["company-cbusa"]
     assert not result.created
 
@@ -239,29 +245,41 @@ def test_seed_onto_existing_entity_lands_as_frontmatter_not_prose(tmp_path: Path
     }
 
 
-def test_reseeding_the_same_handles_is_a_noop(tmp_path: Path) -> None:
+def test_reseeding_the_same_handles_is_a_noop(tmp_path: Path, content_reader) -> None:
     """Idempotent re-seed (issue athenaeum#486 AC #4): seeding the same handles twice must
     not duplicate, re-flatten, or otherwise change the compiled page — the second
     pass is a byte-for-byte no-op and reports no update."""
     wiki = tmp_path / "wiki"
     page = _existing_cbusa_page(wiki)
 
-    _run_seed(wiki, _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki"))
+    _run_seed(
+        wiki,
+        _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki", content_reader=content_reader),
+        content_reader=content_reader,
+    )
     after_first = page.read_text(encoding="utf-8")
 
     # Second, identical seed (fresh raw dir so it is a distinct intake file).
-    result2 = _run_seed(wiki, _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki-2"))
+    result2 = _run_seed(
+        wiki,
+        _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki-2", content_reader=content_reader),
+        content_reader=content_reader,
+    )
 
     assert result2.updated == []  # no handle delta → nothing reported as updated
     assert page.read_text(encoding="utf-8") == after_first  # byte-for-byte stable
 
 
-def test_seed_updates_a_changed_handle_value(tmp_path: Path) -> None:
+def test_seed_updates_a_changed_handle_value(tmp_path: Path, content_reader) -> None:
     """A seed that CHANGES a handle re-lands it as frontmatter (not a stale
     no-op) while leaving untouched handle keys intact (issue athenaeum#486)."""
     wiki = tmp_path / "wiki"
     _existing_cbusa_page(wiki)
-    _run_seed(wiki, _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki"))
+    _run_seed(
+        wiki,
+        _cbusa_seed_raw(tmp_path / "raw" / "contact-wiki", content_reader=content_reader),
+        content_reader=content_reader,
+    )
 
     # Re-seed with an added slack channel.
     from athenaeum.models import RawFile
@@ -274,7 +292,13 @@ def test_seed_updates_a_changed_handle_value(tmp_path: Path) -> None:
         "slack_channels:\n  - cbusa-team\n  - cbusa-exec\n---\n\n# CBUSA\n\nseed\n",
         encoding="utf-8",
     )
-    result = _run_seed(wiki, RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8=""))
+    result = _run_seed(
+        wiki,
+        RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        ),
+        content_reader=content_reader,
+    )
 
     assert result.updated == ["company-cbusa"]
     registry = build_registry(wiki)
@@ -418,6 +442,7 @@ def test_ac5_hand_applied_handles_survive_a_recompile(tmp_path: Path) -> None:
 
 def test_ac5_unrelated_reintake_does_not_disturb_hand_applied_handles(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """A routine, UNRELATED re-intake naming one of these entities (no new
     handle data of its own) must not strip or alter the hand-applied handles
@@ -442,7 +467,11 @@ def test_ac5_unrelated_reintake_does_not_disturb_hand_applied_handles(
         encoding="utf-8",
     )
     result = _run_seed(
-        wiki, RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        wiki,
+        RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        ),
+        content_reader=content_reader,
     )
     assert result.updated == ["company-northwind"]
 

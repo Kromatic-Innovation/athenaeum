@@ -192,7 +192,7 @@ class TestMalformedRuleSkip:
         assert len(errors) == 1
 
     def test_malformed_rules_matching_files_take_ordinary_ladder(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A raw file that WOULD have matched a malformed rule is simply
         never evaluated against it -- it stays ordinary intake, discoverable
@@ -215,7 +215,7 @@ class TestMalformedRuleSkip:
         assert summary["rules_skipped_malformed"] == 1
         assert raw_path.exists()
         # Ordinary tiered ladder still sees it (untouched, unclaimed).
-        discovered = discover_raw_files(tmp_path / "raw")
+        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
 
@@ -253,38 +253,38 @@ class TestFieldPredicate:
 
 
 class TestMatchSpec:
-    def _raw(self, tmp_path: Path, source: str, name: str) -> RawFile:
+    def _raw(self, tmp_path: Path, source: str, name: str, content_reader) -> RawFile:
         d = tmp_path / "raw" / source
         d.mkdir(parents=True, exist_ok=True)
         p = d / name
         p.write_text("{}\n", encoding="utf-8")
-        return RawFile(path=p, source=source, timestamp="", uuid8="")
+        return RawFile(path=p, source=source, timestamp="", uuid8="", reader=content_reader)
 
-    def test_source_match(self, tmp_path: Path) -> None:
+    def test_source_match(self, tmp_path: Path, content_reader) -> None:
         spec = MatchSpec.model_validate({"source": "delivery-monitor"})
-        raw = self._raw(tmp_path, "delivery-monitor", "a.jsonl")
-        other = self._raw(tmp_path, "other-source", "a.jsonl")
+        raw = self._raw(tmp_path, "delivery-monitor", "a.jsonl", content_reader=content_reader)
+        other = self._raw(tmp_path, "other-source", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="jsonl")
         assert not spec.matches(raw=other, record={}, fmt="jsonl")
 
-    def test_format_match(self, tmp_path: Path) -> None:
+    def test_format_match(self, tmp_path: Path, content_reader) -> None:
         spec = MatchSpec.model_validate({"format": "jsonl"})
-        raw = self._raw(tmp_path, "s", "a.jsonl")
+        raw = self._raw(tmp_path, "s", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="jsonl")
         assert not spec.matches(raw=raw, record={}, fmt="md")
 
-    def test_filename_glob_match(self, tmp_path: Path) -> None:
+    def test_filename_glob_match(self, tmp_path: Path, content_reader) -> None:
         spec = MatchSpec.model_validate({"filename_glob": "*-export.csv.md"})
-        raw = self._raw(tmp_path, "s", "20260806-export.csv.md")
-        other = self._raw(tmp_path, "s", "20260806-other.md")
+        raw = self._raw(tmp_path, "s", "20260806-export.csv.md", content_reader=content_reader)
+        other = self._raw(tmp_path, "s", "20260806-other.md", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="md")
         assert not spec.matches(raw=other, record={}, fmt="md")
 
-    def test_key_fingerprint_match(self, tmp_path: Path) -> None:
+    def test_key_fingerprint_match(self, tmp_path: Path, content_reader) -> None:
         record = {"status": "bounced", "email": "a@example.com"}
         fp = record_key_fingerprint(record)
         spec = MatchSpec.model_validate({"key_fingerprint": fp})
-        raw = self._raw(tmp_path, "s", "a.jsonl")
+        raw = self._raw(tmp_path, "s", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw, record=record, fmt="jsonl")
         assert not spec.matches(raw=raw, record={"other": 1}, fmt="jsonl")
 
@@ -297,19 +297,21 @@ class TestMatchSpec:
         with pytest.raises(PydanticValidationError):
             MatchSpec.model_validate({"key_fingerprint": "not-hex!"})
 
-    def test_field_predicate_match_and_absent_field(self, tmp_path: Path) -> None:
+    def test_field_predicate_match_and_absent_field(self, tmp_path: Path, content_reader) -> None:
         spec = MatchSpec.model_validate({"fields": {"status": {"exact": "bounced"}}})
-        raw = self._raw(tmp_path, "s", "a.jsonl")
+        raw = self._raw(tmp_path, "s", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw, record={"status": "bounced"}, fmt="jsonl")
         assert not spec.matches(raw=raw, record={"status": "delivered"}, fmt="jsonl")
         assert not spec.matches(raw=raw, record={}, fmt="jsonl")
 
-    def test_all_present_keys_are_anded(self, tmp_path: Path) -> None:
+    def test_all_present_keys_are_anded(self, tmp_path: Path, content_reader) -> None:
         spec = MatchSpec.model_validate(
             {"source": "delivery-monitor", "fields": {"status": {"exact": "bounced"}}}
         )
-        raw_match = self._raw(tmp_path, "delivery-monitor", "a.jsonl")
-        raw_wrong_source = self._raw(tmp_path, "other", "a.jsonl")
+        raw_match = self._raw(
+            tmp_path, "delivery-monitor", "a.jsonl", content_reader=content_reader
+        )
+        raw_wrong_source = self._raw(tmp_path, "other", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw_match, record={"status": "bounced"}, fmt="jsonl")
         assert not spec.matches(
             raw=raw_wrong_source, record={"status": "bounced"}, fmt="jsonl"
@@ -318,58 +320,58 @@ class TestMatchSpec:
     # -- issue athenaeum#974 AC1: nested frontmatter key resolution --------------
 
     def test_nested_field_one_level_below_record_root_matches(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The AC1 case named literally in the issue: a ``log_group`` value
         one level below the record root."""
         spec = MatchSpec.model_validate(
             {"fields": {"session.log_group": {"glob": "hestia-lanes-*"}}}
         )
-        raw = self._raw(tmp_path, "hestia", "a.md")
+        raw = self._raw(tmp_path, "hestia", "a.md", content_reader=content_reader)
         record = {"uid": "x", "session": {"log_group": "hestia-lanes-974"}}
         assert spec.matches(raw=raw, record=record, fmt="md")
         other = {"uid": "x", "session": {"log_group": "other-group"}}
         assert not spec.matches(raw=raw, record=other, fmt="md")
 
     def test_nested_field_missing_intermediate_key_no_match(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         spec = MatchSpec.model_validate(
             {"fields": {"session.log_group": {"exact": "hestia-lanes-974"}}}
         )
-        raw = self._raw(tmp_path, "hestia", "a.md")
+        raw = self._raw(tmp_path, "hestia", "a.md", content_reader=content_reader)
         assert not spec.matches(raw=raw, record={"uid": "x"}, fmt="md")
 
     def test_nested_field_non_dict_intermediate_no_match(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         spec = MatchSpec.model_validate(
             {"fields": {"session.log_group": {"exact": "hestia-lanes-974"}}}
         )
-        raw = self._raw(tmp_path, "hestia", "a.md")
+        raw = self._raw(tmp_path, "hestia", "a.md", content_reader=content_reader)
         # "session" resolves to a scalar, not a dict -- the path cannot walk
         # further, so this is "absent", never a crash.
         assert not spec.matches(raw=raw, record={"session": "not-a-dict"}, fmt="md")
 
     def test_exact_top_level_key_wins_over_dotted_interpretation(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Backward compatibility (issue athenaeum#974, non-negotiable): a
         literal top-level key that happens to contain a dot resolves as
         THAT key first -- this change must never reinterpret an existing
         rule's exact-key lookup as a nested path."""
         spec = MatchSpec.model_validate({"fields": {"a.b": {"exact": "literal"}}})
-        raw = self._raw(tmp_path, "s", "a.md")
+        raw = self._raw(tmp_path, "s", "a.md", content_reader=content_reader)
         record = {"a.b": "literal", "a": {"b": "nested-would-be-wrong"}}
         assert spec.matches(raw=raw, record=record, fmt="md")
 
     def test_every_existing_top_level_fields_rule_keeps_matching(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Every pre-athenaeum#974 top-level `fields` predicate keeps matching
         exactly as before -- same record, same predicate, same result."""
         spec = MatchSpec.model_validate({"fields": {"status": {"exact": "bounced"}}})
-        raw = self._raw(tmp_path, "s", "a.jsonl")
+        raw = self._raw(tmp_path, "s", "a.jsonl", content_reader=content_reader)
         assert spec.matches(raw=raw, record={"status": "bounced"}, fmt="jsonl")
         assert not spec.matches(raw=raw, record={"status": "delivered"}, fmt="jsonl")
         assert not spec.matches(raw=raw, record={}, fmt="jsonl")
@@ -381,38 +383,38 @@ class TestMatchSpecUnclaimed:
     the hard partition `matches()` enforces between the two candidate
     kinds."""
 
-    def _raw(self, tmp_path: Path, source: str, name: str) -> RawFile:
+    def _raw(self, tmp_path: Path, source: str, name: str, content_reader) -> RawFile:
         d = tmp_path / "raw" / source
         d.mkdir(parents=True, exist_ok=True)
         p = d / name
         p.write_text("hello\n", encoding="utf-8")
-        return RawFile(path=p, source=source, timestamp="", uuid8="")
+        return RawFile(path=p, source=source, timestamp="", uuid8="", reader=content_reader)
 
     def test_default_is_false_and_only_matches_ordinary_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         spec = MatchSpec.model_validate({"source": "s"})
-        raw = self._raw(tmp_path, "s", "a.txt")
+        raw = self._raw(tmp_path, "s", "a.txt", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="txt")
         assert not spec.matches(raw=raw, record={}, fmt="txt", is_unclaimed=True)
 
     def test_unclaimed_true_matches_only_unclaimed_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         spec = MatchSpec.model_validate({"unclaimed": True, "source": "s"})
-        raw = self._raw(tmp_path, "s", "a.txt")
+        raw = self._raw(tmp_path, "s", "a.txt", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="txt", is_unclaimed=True)
         assert not spec.matches(raw=raw, record={}, fmt="txt", is_unclaimed=False)
 
     def test_partition_holds_even_with_an_otherwise_empty_match_block(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # Every OTHER key in `match:` is optional -- without the hard
         # partition, a bare `{unclaimed: true}` (or its false-default
         # sibling) would match every candidate of BOTH kinds.
         unclaimed_spec = MatchSpec.model_validate({"unclaimed": True})
         ordinary_spec = MatchSpec.model_validate({})
-        raw = self._raw(tmp_path, "s", "a.txt")
+        raw = self._raw(tmp_path, "s", "a.txt", content_reader=content_reader)
         assert unclaimed_spec.matches(raw=raw, record={}, fmt="txt", is_unclaimed=True)
         assert not unclaimed_spec.matches(
             raw=raw, record={}, fmt="txt", is_unclaimed=False
@@ -438,12 +440,12 @@ class TestMatchSpecUnclaimed:
             MatchSpec.model_validate({"unclaimed": True, "format": "md"})
 
     def test_unclaimed_source_and_filename_glob_are_legal(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         spec = MatchSpec.model_validate(
             {"unclaimed": True, "source": "s", "filename_glob": "*.txt"}
         )
-        raw = self._raw(tmp_path, "s", "a.txt")
+        raw = self._raw(tmp_path, "s", "a.txt", content_reader=content_reader)
         assert spec.matches(raw=raw, record={}, fmt="txt", is_unclaimed=True)
 
     def test_unclaimed_rule_rejects_emit_disposition_at_load_time(self) -> None:
@@ -574,7 +576,7 @@ class TestResolveFieldPath:
 
 class TestIntendedHestiaLanesRuleExpressible:
     def test_log_group_glob_rule_matches_nested_lane_fixture(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # A fixture record shaped like a real hestia-lane raw file: the
         # `log_group` frontmatter key lives one level below the record root,
@@ -602,7 +604,7 @@ class TestIntendedHestiaLanesRuleExpressible:
             encoding="utf-8",
         )
 
-        candidates = discover_raw_files(raw_root)
+        candidates = discover_raw_files(raw_root, reader=content_reader)
         assert len(candidates) == 2  # AC2: both nested files are discovered
 
         rule_spec = MatchSpec.model_validate(
@@ -945,40 +947,42 @@ class TestMachineTierGuard:
 
 
 class TestRecordExtraction:
-    def test_jsonl_first_line_parsed(self, tmp_path: Path) -> None:
+    def test_jsonl_first_line_parsed(self, tmp_path: Path, content_reader) -> None:
         raw = _write_raw_jsonl(tmp_path, "s", "a.jsonl", {"status": "bounced"})
-        rf = RawFile(path=raw, source="s", timestamp="", uuid8="")
+        rf = RawFile(path=raw, source="s", timestamp="", uuid8="", reader=content_reader)
         record, fmt = _record_and_format(rf)
         assert fmt == "jsonl"
         assert record == {"status": "bounced"}
 
-    def test_jsonl_malformed_first_line_is_empty_record(self, tmp_path: Path) -> None:
+    def test_jsonl_malformed_first_line_is_empty_record(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         d = tmp_path / "s"
         d.mkdir()
         p = d / "a.jsonl"
         p.write_text("not json\n", encoding="utf-8")
-        rf = RawFile(path=p, source="s", timestamp="", uuid8="")
+        rf = RawFile(path=p, source="s", timestamp="", uuid8="", reader=content_reader)
         record, fmt = _record_and_format(rf)
         assert record == {}
         assert fmt == "jsonl"
 
-    def test_md_frontmatter_is_the_record(self, tmp_path: Path) -> None:
+    def test_md_frontmatter_is_the_record(self, tmp_path: Path, content_reader) -> None:
         d = tmp_path / "s"
         d.mkdir()
         p = d / "a.md"
         p.write_text("---\nstatus: bounced\nemail: a@example.com\n---\nBody.\n", encoding="utf-8")
-        rf = RawFile(path=p, source="s", timestamp="", uuid8="")
+        rf = RawFile(path=p, source="s", timestamp="", uuid8="", reader=content_reader)
         record, fmt = _record_and_format(rf)
         assert fmt == "md"
         assert record["status"] == "bounced"
         assert record["email"] == "a@example.com"
 
-    def test_md_without_frontmatter_is_empty_record(self, tmp_path: Path) -> None:
+    def test_md_without_frontmatter_is_empty_record(self, tmp_path: Path, content_reader) -> None:
         d = tmp_path / "s"
         d.mkdir()
         p = d / "a.md"
         p.write_text("Just prose, no frontmatter.\n", encoding="utf-8")
-        rf = RawFile(path=p, source="s", timestamp="", uuid8="")
+        rf = RawFile(path=p, source="s", timestamp="", uuid8="", reader=content_reader)
         record, fmt = _record_and_format(rf)
         assert record == {}
         assert fmt == "md"
@@ -991,7 +995,7 @@ class TestRecordExtraction:
 
 
 class TestEmitDisposition:
-    def test_emit_writes_conformant_batch(self, tmp_path: Path) -> None:
+    def test_emit_writes_conformant_batch(self, tmp_path: Path, content_reader) -> None:
         # issue athenaeum#978 (S3): retirement now refuses against a store that
         # is not versioned rather than falling back to a silent unlink, so
         # this needs a real git repo to observe the compiled-away raw file.
@@ -1029,7 +1033,7 @@ class TestEmitDisposition:
 
         # And the file is now INVISIBLE to ordinary discovery -- claimed by
         # the correction phase, exactly as any other conformant batch is.
-        assert discover_raw_files(tmp_path / "raw") == []
+        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
 
     def test_emit_default_note_carries_rule_tag(self, tmp_path: Path) -> None:
         rule = _rule_dict(correction={k: v for k, v in _BASE_CORRECTION.items() if k != "note"})
@@ -1122,7 +1126,7 @@ class TestEmitDisposition:
 
 
 class TestFallthroughDisposition:
-    def test_fallthrough_leaves_file_untouched(self, tmp_path: Path) -> None:
+    def test_fallthrough_leaves_file_untouched(self, tmp_path: Path, content_reader) -> None:
         rule = _rule_dict(disposition="fallthrough", mode="live")
         del rule["correction"]
         _write_rule(tmp_path / "rules", "r1.yaml", rule)
@@ -1137,13 +1141,13 @@ class TestFallthroughDisposition:
         )
         assert summary["dispositions"] == {"fallthrough": 1}
         assert raw_path.exists()
-        discovered = discover_raw_files(tmp_path / "raw")
+        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
         # No correction batch was ever written.
         assert find_correction_batches(tmp_path / "raw") == []
 
-    def test_transform_error_degrades_to_fallthrough(self, tmp_path: Path) -> None:
+    def test_transform_error_degrades_to_fallthrough(self, tmp_path: Path, content_reader) -> None:
         rule = _rule_dict(
             mode="live",
             correction={**_BASE_CORRECTION, "value": {"fn": "date_of", "args": ["$status_date"]}},
@@ -1163,7 +1167,7 @@ class TestFallthroughDisposition:
         )
         assert summary["dispositions"] == {"transform-error": 1}
         assert raw_path.exists()
-        discovered = discover_raw_files(tmp_path / "raw")
+        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
 

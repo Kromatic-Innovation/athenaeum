@@ -26,7 +26,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.storage import PageLocator, load_config, resolve_locator_surfaces, surface_visibility
+from athenaeum.storage import (
+    PageLocator,
+    content_reader_for,
+    load_config,
+    resolve_locator_surfaces,
+    surface_visibility,
+)
 
 
 class StoreBoundaryError(ValueError):
@@ -46,7 +52,11 @@ def locator_for(wiki_root: Path, config: dict[str, Any] | None = None) -> PageLo
     knowledge_root = Path(wiki_root).parent
     if config is None:
         config = load_config(knowledge_root)
-    return PageLocator(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    return PageLocator(
+        wiki_root,
+        resolve_locator_surfaces(knowledge_root, config),
+        reader=content_reader_for(knowledge_root, config),
+    )
 
 
 #: The surface name :func:`surface_name_of` gives a path under no known surface root.

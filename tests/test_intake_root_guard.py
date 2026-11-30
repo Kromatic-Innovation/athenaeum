@@ -58,7 +58,7 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
     naming ``knowledge_root`` -- this is the EXACT repro from the issue body
     (``discover_auto_memory_files(raw, cfg)`` silently returning ``0``)."""
 
-    def test_raw_root_passed_as_knowledge_root_raises(self, tmp_path: Path) -> None:
+    def test_raw_root_passed_as_knowledge_root_raises(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         raw_root = knowledge_root / "raw"
@@ -66,23 +66,23 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
         # The wrong-but-plausible call: raw_root has the same Path type as
         # knowledge_root, and prior to this issue this call returned [].
         with pytest.raises(ValueError, match="knowledge_root"):
-            discover_auto_memory_files(raw_root)
+            discover_auto_memory_files(raw_root, reader=content_reader)
 
-    def test_error_names_the_offending_path(self, tmp_path: Path) -> None:
+    def test_error_names_the_offending_path(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         raw_root = knowledge_root / "raw"
 
         with pytest.raises(ValueError) as exc_info:
-            discover_auto_memory_files(raw_root)
+            discover_auto_memory_files(raw_root, reader=content_reader)
         assert str(raw_root) in str(exc_info.value)
 
-    def test_correct_call_still_finds_the_files(self, tmp_path: Path) -> None:
+    def test_correct_call_still_finds_the_files(self, tmp_path: Path, content_reader) -> None:
         """Sanity: the CORRECT call on the same tree is unaffected."""
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert len(files) == 1
 
 
@@ -97,24 +97,26 @@ class TestDiscoverAutoMemoryFilesCorrectlyEmpty:
     parallels.
     """
 
-    def test_bare_fresh_knowledge_root_returns_empty(self, tmp_path: Path) -> None:
+    def test_bare_fresh_knowledge_root_returns_empty(self, tmp_path: Path, content_reader) -> None:
         # A brand new knowledge root with NEITHER wiki/ nor raw/ created
         # yet -- a legitimate, if premature, call. No auto-memory/ (or any
         # other) directory sits directly inside it, so there is no
         # shifted-path signature of the raw_root mistake to detect.
         bare = tmp_path / "bare"
         bare.mkdir()
-        assert discover_auto_memory_files(bare) == []
+        assert discover_auto_memory_files(bare, reader=content_reader) == []
 
     def test_knowledge_root_with_recall_explicitly_disabled_returns_empty(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         # A genuine config that turns extras off entirely -- must return
         # [], not raise, even though raw/auto-memory exists on disk.
         config = {"recall": {"extra_intake_roots": []}}
-        assert discover_auto_memory_files(knowledge_root, config=config) == []
+        assert (
+            discover_auto_memory_files(knowledge_root, config=config, reader=content_reader) == []
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -139,28 +141,30 @@ class TestConfigNoneVersusEmptyDict:
     behavior change than documenting and testing the existing split.
     """
 
-    def test_config_none_loads_defaults_and_finds_files(self, tmp_path: Path) -> None:
+    def test_config_none_loads_defaults_and_finds_files(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         # No athenaeum.yaml on disk -> load_config() falls back to the
         # in-code defaults, whose recall.extra_intake_roots is
         # ["raw/auto-memory"].
-        files = discover_auto_memory_files(knowledge_root, config=None)
+        files = discover_auto_memory_files(knowledge_root, config=None, reader=content_reader)
         assert len(files) == 1
 
     def test_config_empty_dict_disables_extras_and_returns_empty(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         # config={} is NOT merged with defaults -- it is the whole config,
         # and it has no "recall" key, so resolve_extra_intake_roots finds
         # nothing configured. Distinct from config=None on the SAME tree.
-        files = discover_auto_memory_files(knowledge_root, config={})
+        files = discover_auto_memory_files(knowledge_root, config={}, reader=content_reader)
         assert files == []
 
     def test_config_recall_less_dict_also_disables_extras(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
@@ -168,7 +172,7 @@ class TestConfigNoneVersusEmptyDict:
         # same as {} -- confirms the distinction is about the presence of
         # the recall/extra_intake_roots key, not dict emptiness per se.
         files = discover_auto_memory_files(
-            knowledge_root, config={"vector": {"provider": "chromadb"}}
+            knowledge_root, config={"vector": {"provider": "chromadb"}}, reader=content_reader
         )
         assert files == []
 
@@ -191,27 +195,27 @@ def _build_knowledge_root_with_wiki_and_raw(tmp_path: Path) -> Path:
 
 
 class TestDiscoverRawFilesWrongRoot:
-    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path) -> None:
+    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
         with pytest.raises(ValueError, match="raw_root"):
-            discover_raw_files(knowledge_root)
+            discover_raw_files(knowledge_root, reader=content_reader)
 
-    def test_error_names_the_offending_path(self, tmp_path: Path) -> None:
+    def test_error_names_the_offending_path(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
         with pytest.raises(ValueError) as exc_info:
-            discover_raw_files(knowledge_root)
+            discover_raw_files(knowledge_root, reader=content_reader)
         assert str(knowledge_root) in str(exc_info.value)
 
-    def test_correct_call_still_finds_the_files(self, tmp_path: Path) -> None:
+    def test_correct_call_still_finds_the_files(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
-        files = discover_raw_files(knowledge_root / "raw")
+        files = discover_raw_files(knowledge_root / "raw", reader=content_reader)
         assert len(files) == 1
 
     def test_correctly_empty_raw_root_still_returns_empty(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC2 for discover_raw_files: an existing but empty raw root (no
         wiki/ or raw/ children of its own) returns [], never raises. Also
@@ -220,22 +224,22 @@ class TestDiscoverRawFilesWrongRoot:
         """
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_raw_files(empty_raw_root) == []
+        assert discover_raw_files(empty_raw_root, reader=content_reader) == []
 
 
 class TestDiscoverShapeRuleExtraIntakeFilesWrongRoot:
-    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path) -> None:
+    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
         with pytest.raises(ValueError, match="raw_root"):
-            discover_shape_rule_extra_intake_files(knowledge_root)
+            discover_shape_rule_extra_intake_files(knowledge_root, reader=content_reader)
 
     def test_correctly_empty_raw_root_still_returns_empty(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_shape_rule_extra_intake_files(empty_raw_root) == []
+        assert discover_shape_rule_extra_intake_files(empty_raw_root, reader=content_reader) == []
 
 
 class TestDiscoverRawBacklogBytesWrongRoot:
@@ -243,15 +247,15 @@ class TestDiscoverRawBacklogBytesWrongRoot:
     so the guard fires transitively -- pinned here so a future refactor
     that stops delegating gets caught by this test failing."""
 
-    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path) -> None:
+    def test_knowledge_root_passed_as_raw_root_raises(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = _build_knowledge_root_with_wiki_and_raw(tmp_path)
 
         with pytest.raises(ValueError, match="raw_root"):
-            discover_raw_backlog_bytes(knowledge_root)
+            discover_raw_backlog_bytes(knowledge_root, reader=content_reader)
 
     def test_correctly_empty_raw_root_still_returns_zero(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         empty_raw_root = tmp_path / "raw"
         empty_raw_root.mkdir()
-        assert discover_raw_backlog_bytes(empty_raw_root) == 0
+        assert discover_raw_backlog_bytes(empty_raw_root, reader=content_reader) == 0

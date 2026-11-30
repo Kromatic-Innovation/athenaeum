@@ -61,7 +61,7 @@ def _record(field: str, op: str, value: str) -> dict[str, Any]:
     }
 
 
-def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any]) -> Any:
+def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_reader) -> Any:
     envelope = {
         "record": "batch",
         "schema_version": 1,
@@ -74,7 +74,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any]) -> Any:
     return process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         registry_entities=registry,
         config=cfg,
@@ -124,7 +124,9 @@ def test_printed_replacement_includes_builtin_contact_fields() -> None:
     assert listed == [*pii.BUILTIN_CONTACT_FIELDS, "bounced"]
 
 
-def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(tmp_path: Path) -> None:
+def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(
+    tmp_path: Path, content_reader
+) -> None:
     # The old key's behaviour, spelled out: a routed field lands on the
     # surface record and leaves the page untouched.
     ref = _root(tmp_path / "ref")
@@ -146,8 +148,8 @@ def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(tmp_path: 
     }
     pasted = _root(tmp_path / "pasted")
     rec = _record("bounced", "set", "2026-08-06")
-    r_hand = _apply(hand, hand_cfg, rec)
-    r_pasted = _apply(pasted, _pasted_config(), rec)
+    r_hand = _apply(hand, hand_cfg, rec, content_reader=content_reader)
+    r_pasted = _apply(pasted, _pasted_config(), rec, content_reader=content_reader)
     assert r_hand.disposition == r_pasted.disposition == "routed-elsewhere"
     # Same bytes in both trees, and the page is untouched, as under the old key.
     assert _snapshot(hand) == _snapshot(pasted)
@@ -156,7 +158,7 @@ def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(tmp_path: 
     assert record["bounced"] == "2026-08-06"
 
 
-def test_default_routes_emails_to_the_separate_location(tmp_path: Path) -> None:
+def test_default_routes_emails_to_the_separate_location(tmp_path: Path, content_reader) -> None:
     # No corrections table at all: contact fields are kept on the excluded
     # location for every writer, so a correction to `emails` goes there.
     root = _root(tmp_path)
@@ -171,17 +173,21 @@ def test_default_routes_emails_to_the_separate_location(tmp_path: Path) -> None:
             ],
         },
     }
-    result = _apply(root, cfg, _record("emails", "add", "alex2@example.org"))
+    result = _apply(
+        root, cfg, _record("emails", "add", "alex2@example.org"), content_reader=content_reader
+    )
     assert result.disposition == "routed-elsewhere"
     assert page.read_bytes() == before
     record, _ = parse_frontmatter((root / "excluded" / f"{UID}.md").read_text(encoding="utf-8"))
     assert "alex2@example.org" in record["emails"]
 
 
-def test_no_separate_location_writes_in_place(tmp_path: Path) -> None:
+def test_no_separate_location_writes_in_place(tmp_path: Path, content_reader) -> None:
     root = _root(tmp_path)
     cfg = {"librarian": {"corrections": {"fields": _fields()}}}
-    result = _apply(root, cfg, _record("emails", "add", "alex2@example.org"))
+    result = _apply(
+        root, cfg, _record("emails", "add", "alex2@example.org"), content_reader=content_reader
+    )
     assert result.disposition == "applied"
     meta, _ = parse_frontmatter((root / "wiki" / "alex.md").read_text(encoding="utf-8"))
     assert "alex2@example.org" in meta["emails"]
@@ -216,7 +222,7 @@ def _batch_root(tmp_path: Path) -> Path:
     return root
 
 
-def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path) -> None:
+def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader) -> None:
     # athenaeum#3460: the unattended compile path must not raise (that failed every
     # scheduled compile); it skips the phase, reads nothing, writes nothing, and
     # records why. The interactive surfaces below still refuse.
@@ -228,7 +234,7 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path) -> None:
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         config=_old_config(),
         escalate_one=lambda _r, _o: False,
     )
@@ -240,7 +246,7 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path) -> None:
 
 
 def test_run_skip_logs_one_warning_with_the_replacement(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     root = _batch_root(tmp_path)
     with caplog.at_level("WARNING", logger="athenaeum.corrections"):
@@ -248,7 +254,7 @@ def test_run_skip_logs_one_warning_with_the_replacement(
             raw_root=root / "raw",
             wiki_root=root / "wiki",
             knowledge_root=root,
-            index=load_entity_index(root / "wiki"),
+            index=load_entity_index(root / "wiki", reader=content_reader),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
         )
@@ -266,13 +272,13 @@ def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
         )
 
 
-def test_run_with_replacement_config_applies(tmp_path: Path) -> None:
+def test_run_with_replacement_config_applies(tmp_path: Path, content_reader) -> None:
     root = _batch_root(tmp_path)
     summary = run_correction_phase(
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,
     )

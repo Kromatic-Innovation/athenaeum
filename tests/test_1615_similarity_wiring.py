@@ -61,11 +61,11 @@ def _classified(
     )
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _write_page(
@@ -106,7 +106,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
     to that ONE page instead of minting a second."""
 
     def test_decorated_name_mismatch_no_longer_duplicates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -121,6 +121,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Caught up with Bill Lennan today -- launching a coaching program.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -150,7 +151,7 @@ class TestMeaningBasedFallbackPreventsDuplicate:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -178,7 +179,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
     as a candidate — the tier-2 confirmer is expected to decline."""
 
     def test_same_name_different_person_confirmer_declines_stays_two_pages(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -193,6 +194,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Chris Martin (the plumber, not the musician) fixed the sink today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -227,7 +229,7 @@ class TestCounterFixtureSameNameDifferentPeopleStaysTwo:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -247,7 +249,7 @@ class TestDegradedEmbedderNeverMerges:
     is even attempted."""
 
     def test_embedder_unavailable_creates_new_page_no_merge(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -262,6 +264,7 @@ class TestDegradedEmbedderNeverMerges:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Caught up with Bill Lennan today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -284,7 +287,7 @@ class TestDegradedEmbedderNeverMerges:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -304,7 +307,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
     escalation and no merge."""
 
     def test_ambiguous_confirmation_escalates_no_page_created_no_merge(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -313,6 +316,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Bill Lennan called about the project today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -334,7 +338,7 @@ class TestAmbiguousResultEscalatesNeverMerges:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

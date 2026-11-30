@@ -258,7 +258,7 @@ class TestMergeHonorsMarkers:
         # Every member inactive → no live claim → row skipped.
         assert entries == []
 
-    def test_merge_cluster_row_excludes_deprecated(self, tmp_path: Path) -> None:
+    def test_merge_cluster_row_excludes_deprecated(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope-x"
         scope.mkdir(parents=True, exist_ok=True)
         (scope / "active.md").write_text(
@@ -274,7 +274,7 @@ class TestMergeHonorsMarkers:
             "member_paths": ["scope-x/active.md", "scope-x/dep.md"],
             "centroid_score": 0.95,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert "KEEPME" in entry.body
         assert "DROPME" not in entry.body

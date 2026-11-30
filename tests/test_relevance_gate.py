@@ -18,6 +18,7 @@ from athenaeum.relevance_policy import (
     gate_raw_content,
     load_relevance_policy,
 )
+from tests.reader_support import reader_over
 
 POLICY = (
     "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -321,7 +322,7 @@ def _collect_after_policy_change(tmp_path, monkeypatch, content):
 
     monkeypatch.setattr(tb, "_scripted_responder", no_observations)
     root, cache_dir, client, usage, raw_files = tb._spill_a_classify_batch(
-        tmp_path, "rp", [content]
+        tmp_path, "rp", [content], content_reader=reader_over(tmp_path)
     )
     # The policy arrives AFTER the batch was submitted.
     (root / "wiki" / "_schema").mkdir(exist_ok=True)
@@ -335,7 +336,14 @@ def _collect_after_policy_change(tmp_path, monkeypatch, content):
         return no_observations(params)
 
     write_client = tb._FakeClient(responder, allow_sync=True)
-    out = tb._collect(root, cache_dir, client, usage, write_client=write_client)
+    out = tb._collect(
+        root,
+        cache_dir,
+        client,
+        usage,
+        write_client=write_client,
+        content_reader=reader_over(root),
+    )
     return root, raw_files, out, write_prompts
 
 

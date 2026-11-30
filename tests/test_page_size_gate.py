@@ -88,13 +88,14 @@ from athenaeum.tiers import (
 )
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -388,7 +389,9 @@ class TestCheckPageSizeGate:
 
 
 class TestTier3DeriveActionsPageSizeGate:
-    def test_oversize_page_is_merged_and_flagged_needs_split(self, wiki_dir: Path) -> None:
+    def test_oversize_page_is_merged_and_flagged_needs_split(
+        self, wiki_dir: Path, content_reader
+    ) -> None:
         """Issue athenaeum#2078 AC1 (operator ruling 2026-10-15): an
         over-threshold existing page is no longer refused. The merge runs
         and the page is flagged ``needs_split: true`` for the split pass."""
@@ -409,8 +412,8 @@ class TestTier3DeriveActionsPageSizeGate:
         )
         from athenaeum.storage import load_entity_index
 
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("New note about Acme Corp.")
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw("New note about Acme Corp.", content_reader=content_reader)
         actions = [_update_action()]
 
         client = MagicMock()
@@ -437,15 +440,15 @@ class TestTier3DeriveActionsPageSizeGate:
         assert "New info landed." in body
         assert oversized_body.strip() in body  # nothing dropped
 
-    def test_under_threshold_page_merges_normally(self, wiki_dir: Path) -> None:
+    def test_under_threshold_page_merges_normally(self, wiki_dir: Path, content_reader) -> None:
         """Regression guard: the default fixture page (well under 10,000
         chars) must merge exactly as it did before athenaeum#1182."""
         import json
 
         from athenaeum.storage import load_entity_index
 
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("New note about Acme Corp.")
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw("New note about Acme Corp.", content_reader=content_reader)
         actions = [_update_action()]
 
         client = MagicMock()
@@ -633,7 +636,7 @@ class TestOversizePageLogDemote:
 
 class TestTier3DeriveActionsSplitAndLogDemote:
     def test_retired_split_via_real_dispatch_site_merges_and_flags_instead(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
         """Issue athenaeum#2550: ``librarian.oversize_page_action: split``
         through the REAL dispatch site now behaves exactly like ``review``
@@ -651,8 +654,8 @@ class TestTier3DeriveActionsSplitAndLogDemote:
             + oversized_sections
             + "\n"
         )
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("New note about Acme Corp.")
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw("New note about Acme Corp.", content_reader=content_reader)
         actions = [_update_action()]
         client = MagicMock()
         response = MagicMock()
@@ -681,13 +684,15 @@ class TestTier3DeriveActionsSplitAndLogDemote:
         # No split children were written -- the retired disposition never ran.
         assert set(wiki_dir.glob("*.md")) == before_files
 
-    def test_log_demote_via_real_dispatch_site_no_llm_call(self, wiki_dir: Path) -> None:
+    def test_log_demote_via_real_dispatch_site_no_llm_call(
+        self, wiki_dir: Path, content_reader
+    ) -> None:
         oversized_body = "Fintech startup, Series B. " * 500
         (wiki_dir / "a1b2c3d4-acme-corp.md").write_text(
             "---\nuid: a1b2c3d4\ntype: company\nname: Acme Corp\n---\n\n" + oversized_body
         )
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("New note about Acme Corp.")
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw("New note about Acme Corp.", content_reader=content_reader)
         actions = [_update_action()]
         client = MagicMock()
         knowledge_root = wiki_dir.parent
@@ -727,11 +732,13 @@ class TestTier3DeriveActionsSplitAndLogDemote:
 
 
 class TestOversizeLogDemotedCounter:
-    def test_apply_tier3_results_counts_only_log_demote(self, tmp_path: Path) -> None:
+    def test_apply_tier3_results_counts_only_log_demote(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        index = load_entity_index(wiki_root)
-        raw = _make_raw("irrelevant")
+        index = load_entity_index(wiki_root, reader=content_reader)
+        raw = _make_raw("irrelevant", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
         escalations = [
@@ -824,7 +831,9 @@ class TestLogDemoteRetiredNameGuard:
         assert record["aliases"] == ["Dijkstra the Developer"]
         assert record["demoted_to"] == str(dest)
 
-    def test_retired_sidecar_is_excluded_from_entity_index(self, tmp_path: Path) -> None:
+    def test_retired_sidecar_is_excluded_from_entity_index(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The sidecar's leading underscore keeps :meth:`EntityIndex._load`
         from ever reading it (that method skips any ``wiki_root.glob("*.md")``
         match starting with ``_``) -- so a retired record can never re-enter
@@ -835,7 +844,7 @@ class TestLogDemoteRetiredNameGuard:
         config = {"librarian": {"preserved_log_dir": "logs"}}
         _perform_oversize_log_demote(target, wiki, config)
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         assert index.lookup("dijkstra") is None
         assert list(index.items()) == []
@@ -1467,7 +1476,7 @@ class TestArchivedOversizeBlocksStillParse:
 
 class TestDemotedNameFullPipelineReMint:
     def test_demoted_name_mention_does_not_mint_a_new_person_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -1487,7 +1496,9 @@ class TestDemotedNameFullPipelineReMint:
         raw_dir.mkdir(parents=True)
         raw_path = raw_dir / "note.md"
         raw_path.write_text("dijkstra reviewed the PR today.\n", encoding="utf-8")
-        raw = RawFile(path=raw_path, source="sessions", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="sessions", timestamp="", uuid8="", reader=content_reader
+        )
 
         def _fake_tier2_classify(*_a: object, **_kw: object) -> list[ClassifiedEntity]:
             return [
@@ -1515,7 +1526,7 @@ class TestDemotedNameFullPipelineReMint:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=["person", "company", "concept"],
@@ -1536,7 +1547,7 @@ class TestDemotedNameFullPipelineReMint:
         assert [p for p in wiki.glob("*.md") if not p.name.startswith("_")] == []
 
     def test_never_demoted_name_mention_still_mints_normally(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4 (negative case, and the over-suppression counter-example): a
         wiki carrying a retired-name record for a DIFFERENT identity
@@ -1569,7 +1580,9 @@ class TestDemotedNameFullPipelineReMint:
         raw_dir.mkdir(parents=True)
         raw_path = raw_dir / "note.md"
         raw_path.write_text("Widget Inc shipped a new release today.\n", encoding="utf-8")
-        raw = RawFile(path=raw_path, source="sessions", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="sessions", timestamp="", uuid8="", reader=content_reader
+        )
 
         def _fake_tier2_classify(*_a: object, **_kw: object) -> list[ClassifiedEntity]:
             return [
@@ -1601,7 +1614,7 @@ class TestDemotedNameFullPipelineReMint:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=["person", "company", "concept"],

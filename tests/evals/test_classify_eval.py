@@ -100,13 +100,14 @@ def _load_cases() -> list[dict[str, Any]]:
     return list(yaml.safe_load(cases_path.read_text(encoding="utf-8")))
 
 
-def _make_raw(case: dict[str, Any]) -> RawFile:
+def _make_raw(case: dict[str, Any], content_reader) -> RawFile:
     return RawFile(
         path=Path(f"/tmp/eval-classify/sessions/{case['id']}.md"),
         source="sessions",
         timestamp="20260301T120000Z",
         uuid8="ee110001",
         _content=str(case["content"]),
+        reader=content_reader,
     )
 
 
@@ -157,13 +158,14 @@ def test_classify_case(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     """Run one classify case; record its outcome for the aggregate score.
 
     Individual case failure does NOT fail the test — the aggregate floor
     (see :func:`test_classify_aggregate_floor`) does.
     """
-    raw = _make_raw(case)
+    raw = _make_raw(case, content_reader=content_reader)
 
     inner = build_live_client()
     client = RecordingClient(inner, record=eval_record, layer=LAYER_CLASSIFY)

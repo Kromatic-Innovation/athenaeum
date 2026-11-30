@@ -259,9 +259,13 @@ class TestCompiledPageCarriesSources:
         (entry,) = merge_clusters_to_wiki(knowledge_root, projects_root=empty_projects)
         assert entry.sources == []
 
-    def test_intake_stamps_the_recovered_session(self, native_corpus: tuple[Path, Path]) -> None:
+    def test_intake_stamps_the_recovered_session(
+        self, native_corpus: tuple[Path, Path], content_reader
+    ) -> None:
         knowledge_root, projects_root = native_corpus
-        (am,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (am,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert am.origin_session_id == WRITER_SESSION
         # No turn is invented — the native writer stamps none.
         assert am.origin_turn is None
@@ -594,7 +598,7 @@ class TestWindowBoundsComeFromRecords:
 
 class TestMergeIgnoresProjectsRootWhenMembersSupplied:
     def test_supplied_members_win_and_projects_root_is_inert(
-        self, native_corpus: tuple[Path, Path]
+        self, native_corpus: tuple[Path, Path], content_reader
     ) -> None:
         """Pins the documented contract, so a future caller cannot regress it.
 
@@ -607,7 +611,9 @@ class TestMergeIgnoresProjectsRootWhenMembersSupplied:
         knowledge_root, projects_root = native_corpus
         no_transcripts = knowledge_root / "no-transcripts"
         no_transcripts.mkdir(exist_ok=True)
-        unrecovered = discover_auto_memory_files(knowledge_root, projects_root=no_transcripts)
+        unrecovered = discover_auto_memory_files(
+            knowledge_root, projects_root=no_transcripts, reader=content_reader
+        )
         (entry,) = merge_clusters_to_wiki(
             knowledge_root,
             auto_memory_files=unrecovered,
@@ -762,7 +768,9 @@ class TestProjectsRootDefault:
 
 
 class TestDeclaredProvenanceIsUntouched:
-    def test_a_file_declaring_its_session_is_left_verbatim(self, tmp_path: Path) -> None:
+    def test_a_file_declaring_its_session_is_left_verbatim(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The file's own claim always outranks a recovered one."""
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
@@ -795,11 +803,13 @@ class TestDeclaredProvenanceIsUntouched:
                 )
             ],
         )
-        (am,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (am,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert am.origin_session_id == "declared-sess"
         assert am.origin_turn == 12
 
-    def test_a_file_with_sources_is_not_touched(self, tmp_path: Path) -> None:
+    def test_a_file_with_sources_is_not_touched(self, tmp_path: Path, content_reader) -> None:
         """``sources[]`` is merge's source of truth; recovery must not intrude."""
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
@@ -829,7 +839,9 @@ class TestDeclaredProvenanceIsUntouched:
                 )
             ],
         )
-        (am,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (am,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert am.origin_session_id is None
         (entry,) = merge_clusters_to_wiki(knowledge_root, projects_root=projects_root)
         assert [s["session"] for s in entry.sources] == ["cited-sess"]
@@ -847,7 +859,7 @@ class TestDeclaredProvenanceIsUntouched:
 
 class TestRecoveryYieldSignalFromIntake:
     def test_basis_split_is_persisted_with_one_write_cited_and_one_time_window(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """One file resolves via each rung; the persisted split must tell them apart.
 
@@ -884,7 +896,9 @@ class TestRecoveryYieldSignalFromIntake:
             ],
         )
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         by_name = {f.path.name: f.origin_session_id for f in files}
         assert by_name[MEMORY_NAME] == WRITER_SESSION
         assert by_name[window_only_name] == OTHER_SESSION
@@ -897,6 +911,7 @@ class TestRecoveryYieldSignalFromIntake:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         """A rate below the resolved threshold must fire a WARNING, on its own.
 
@@ -927,7 +942,9 @@ class TestRecoveryYieldSignalFromIntake:
             [_text_record("start", 3), _text_record("end", 7)],
         )
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         by_name = {f.path.name: f.origin_session_id for f in files}
         assert by_name[MEMORY_NAME] == WRITER_SESSION
         assert by_name[unresolved_name] is None  # ambiguous window, correctly declined
@@ -944,6 +961,7 @@ class TestRecoveryYieldSignalFromIntake:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         native_corpus: tuple[Path, Path],
+        content_reader,
     ) -> None:
         """An unwritable cache dir must not raise or change discovery's return.
 
@@ -958,7 +976,9 @@ class TestRecoveryYieldSignalFromIntake:
         bogus_cache.write_text("occupied", encoding="utf-8")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(bogus_cache))
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert len(files) == 1
         assert files[0].origin_session_id == WRITER_SESSION
 
@@ -976,7 +996,7 @@ class TestRecoveryYieldSignalCoversEveryExit:
     """
 
     def test_no_intake_roots_still_records_a_truthful_zeroed_pass(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -993,7 +1013,12 @@ class TestRecoveryYieldSignalCoversEveryExit:
             "recall:\n  extra_intake_roots: []\n", encoding="utf-8"
         )
 
-        assert discover_auto_memory_files(knowledge_root, projects_root=tmp_path) == []
+        assert (
+            discover_auto_memory_files(
+                knowledge_root, projects_root=tmp_path, reader=content_reader
+            )
+            == []
+        )
 
         state = load_recovery_yield_state(cache_dir.resolve())
         assert state == {
@@ -1004,7 +1029,11 @@ class TestRecoveryYieldSignalCoversEveryExit:
         }, "the no-intake-roots early return left the previous pass's record standing"
 
     def test_no_intake_roots_pass_is_no_data_not_a_breach(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         """Recording an empty pass must not itself fire the alarm.
 
@@ -1023,7 +1052,12 @@ class TestRecoveryYieldSignalCoversEveryExit:
         )
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.intake"):
-            assert discover_auto_memory_files(knowledge_root, projects_root=tmp_path) == []
+            assert (
+                discover_auto_memory_files(
+                    knowledge_root, projects_root=tmp_path, reader=content_reader
+                )
+                == []
+            )
 
         assert "below threshold" not in caplog.text
 
@@ -1038,7 +1072,7 @@ class TestPersistRecoveredOriginSessionId:
     """
 
     def test_recovery_persists_into_frontmatter_under_lock(
-        self, native_corpus: tuple[Path, Path]
+        self, native_corpus: tuple[Path, Path], content_reader
     ) -> None:
         knowledge_root, projects_root = native_corpus
         member_path = knowledge_root / "raw" / "auto-memory" / SCOPE / MEMORY_NAME
@@ -1047,7 +1081,7 @@ class TestPersistRecoveredOriginSessionId:
 
         with RunLock(knowledge_root) as lock:
             (am,) = discover_auto_memory_files(
-                knowledge_root, projects_root=projects_root, lock=lock
+                knowledge_root, projects_root=projects_root, lock=lock, reader=content_reader
             )
         assert am.origin_session_id == WRITER_SESSION
 
@@ -1062,20 +1096,22 @@ class TestPersistRecoveredOriginSessionId:
         assert after == expected
 
     def test_no_lock_keeps_pre_athenaeum_2038_memory_only_behavior(
-        self, native_corpus: tuple[Path, Path]
+        self, native_corpus: tuple[Path, Path], content_reader
     ) -> None:
         """``lock=None`` (the default) must change nothing on disk."""
         knowledge_root, projects_root = native_corpus
         member_path = knowledge_root / "raw" / "auto-memory" / SCOPE / MEMORY_NAME
         before = member_path.read_text(encoding="utf-8")
 
-        (am,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (am,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert am.origin_session_id == WRITER_SESSION  # still recovered in memory
 
         after = member_path.read_text(encoding="utf-8")
         assert after == before, "lock=None must never write to disk"
 
-    def test_unresolved_recovery_writes_nothing(self, tmp_path: Path) -> None:
+    def test_unresolved_recovery_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         """A recovery that resolves to ``None`` must leave the file untouched."""
         knowledge_root = tmp_path / "knowledge"
         empty_projects = tmp_path / "empty-projects"
@@ -1087,7 +1123,7 @@ class TestPersistRecoveredOriginSessionId:
 
         with RunLock(knowledge_root) as lock:
             (am,) = discover_auto_memory_files(
-                knowledge_root, projects_root=empty_projects, lock=lock
+                knowledge_root, projects_root=empty_projects, lock=lock, reader=content_reader
             )
         assert am.origin_session_id is None
 

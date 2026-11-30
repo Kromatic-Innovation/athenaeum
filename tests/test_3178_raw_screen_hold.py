@@ -590,7 +590,9 @@ def test_one_of_several_vault_targets_failing_leaves_the_file_unscreened(tmp_pat
 # ---------------------------------------------------------------------------
 
 
-def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(tmp_path: Path) -> None:
+def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
+    tmp_path: Path, content_reader
+) -> None:
     from athenaeum import librarian
     from athenaeum.models import RawFile
 
@@ -599,7 +601,7 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(tmp_path: Pat
     raw_path = _put_raw(kb, f"Mail {ROUTED}.\n")
 
     def _raw() -> RawFile:
-        return RawFile(path=raw_path, source="src", timestamp="", uuid8="")
+        return RawFile(path=raw_path, source="src", timestamp="", uuid8="", reader=content_reader)
 
     ledger = librarian._load_stuck_ledger(kb / "wiki")
     librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=5)

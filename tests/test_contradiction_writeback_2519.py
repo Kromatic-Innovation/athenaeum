@@ -302,7 +302,7 @@ class TestWritebackSurvivesRawDeletion:
 
 class TestRawConsumptionUnchanged:
     def test_principled_escalation_does_not_retain_the_raw_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A raw file whose action produces a 'principled' contradiction
         escalation carries no `retain_raw` signal on the returned
@@ -324,7 +324,9 @@ class TestRawConsumptionUnchanged:
 
         raw_path = raw_dir / "20260601T120000Z-aabb.md"
         raw_path.write_text("Acme pivoted away from fintech.\n", encoding="utf-8")
-        raw = RawFile(path=raw_path, source="sessions", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="sessions", timestamp="", uuid8="", reader=content_reader
+        )
 
         def _fake_tier2_classify(*_a: object, **_k: object) -> list[ClassifiedEntity]:
             return [
@@ -352,7 +354,7 @@ class TestRawConsumptionUnchanged:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

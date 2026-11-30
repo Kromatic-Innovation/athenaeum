@@ -985,7 +985,9 @@ class TestPreparedIndexGatingParity:
     path. This is the one thing that must not regress: a prepared index must
     never become a way to bypass that gating."""
 
-    def test_restricted_caller_still_denied_on_prepared_path(self, tmp_path: Path) -> None:
+    def test_restricted_caller_still_denied_on_prepared_path(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """No `access:` on the page -> a restricted caller is unauthorized
         (fail-closed), exactly as on the unprepared path — even though both
         indexes are prepared and `with_pii=True` is requested."""
@@ -1000,7 +1002,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
         )
-        entity_index = load_entity_index(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1020,7 +1022,9 @@ class TestPreparedIndexGatingParity:
         assert result.contact_values == ()
         assert result.redactions == ()
 
-    def test_non_recallable_page_still_denied_on_prepared_path(self, tmp_path: Path) -> None:
+    def test_non_recallable_page_still_denied_on_prepared_path(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "alex", name="Alex Widget")
         _write_record(
@@ -1032,7 +1036,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, UNRECALLABLE_CONFIG)
         )
-        entity_index = load_entity_index(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1049,7 +1053,9 @@ class TestPreparedIndexGatingParity:
         assert result.reason == "no-match"
         assert result.contact_values == ()
 
-    def test_authorized_caller_still_receives_values_on_prepared_path(self, tmp_path: Path) -> None:
+    def test_authorized_caller_still_receives_values_on_prepared_path(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The positive control for the two denial tests above: a caller that
         legitimately survives both gates still gets values through the
         prepared path — the fix does not accidentally over-restrict either."""
@@ -1064,7 +1070,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
         )
-        entity_index = load_entity_index(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
 
         result = identity_resolution.resolve_handle_query(
             knowledge,
@@ -1082,11 +1088,13 @@ class TestPreparedIndexGatingParity:
         assert result.uid == "alex"
         assert result.contact_values[0].identifier == "alex@example.org"
 
-    def test_prepared_path_matches_unprepared_path_byte_for_byte(self, corpus: Path) -> None:
+    def test_prepared_path_matches_unprepared_path_byte_for_byte(
+        self, corpus: Path, content_reader
+    ) -> None:
         """Same query, same config: the prepared and unprepared paths must
         return identical `HandleResolution.to_dict()` payloads."""
         excluded_index = pii.ExcludedRecordIndex(pii.contacts_surface_root(corpus, EXCLUDED_CONFIG))
-        entity_index = load_entity_index(corpus / "wiki")
+        entity_index = load_entity_index(corpus / "wiki", reader=content_reader)
 
         unprepared = identity_resolution.resolve_handle_query(
             corpus, corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG, with_pii=True
@@ -1113,7 +1121,7 @@ class TestPreparedIndexCounterGuard:
     once and call `pii.iter_contact_records` exactly once, regardless of N."""
 
     def test_n_handles_build_entity_index_once_and_scan_contacts_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         contacts_root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
@@ -1131,10 +1139,10 @@ class TestPreparedIndexCounterGuard:
         entity_index_builds = 0
         original_read = loading._read_page_records
 
-        def _counting_read(locator: object) -> object:
+        def _counting_read(locator: object, reader: object) -> object:
             nonlocal entity_index_builds
             entity_index_builds += 1
-            return original_read(locator)
+            return original_read(locator, reader)
 
         monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
@@ -1151,7 +1159,7 @@ class TestPreparedIndexCounterGuard:
         # The one-time, process-lifetime build a caller like maecenas'
         # `default_resolver`/`default_uid_reader` closures perform once.
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
-        entity_index = load_entity_index(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # ExcludedRecordIndex is lazy
 

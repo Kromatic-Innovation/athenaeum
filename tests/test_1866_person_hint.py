@@ -45,13 +45,14 @@ def _write_person(root: Path, *, uid: str, name: str, body: str = "Body.\n") -> 
     return path
 
 
-def _make_raw(content: str, path: Path | None = None) -> RawFile:
+def _make_raw(content: str, path: Path | None = None, *, content_reader) -> RawFile:
     return RawFile(
         path=path or Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -89,17 +90,18 @@ _VALID_ACCESS = ["internal"]
 
 class TestAC1HintNeverClaimsTheFileWhole:
     def test_person_mention_reaches_tier2_and_other_entity_is_created_same_run(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw(
             "Caught up with Alice Zhang today. She mentioned Acme Corp is "
-            "raising a Series C round."
+            "raising a Series C round.",
+            content_reader=content_reader,
         )
         classify_text = json.dumps(
             [
@@ -153,7 +155,7 @@ class TestAC1HintNeverClaimsTheFileWhole:
 
 class TestAC5TierOneMatchedHintHasNoUnconditionalUpdate:
     def test_tier1_matched_hint_produces_only_the_hint_derived_action(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A person tier1 ALSO matches (exact name/alias hit) must not
         additionally produce the unconditional ``raw.content[:2000]``
@@ -162,10 +164,12 @@ class TestAC5TierOneMatchedHintHasNoUnconditionalUpdate:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
-        raw = _make_raw("Alice Zhang shipped the new onboarding flow this week.")
+        raw = _make_raw(
+            "Alice Zhang shipped the new onboarding flow this week.", content_reader=content_reader
+        )
         classify_text = json.dumps(
             [
                 {
@@ -203,7 +207,7 @@ class TestAC5TierOneMatchedHintHasNoUnconditionalUpdate:
 
 class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
     def test_classifier_silence_means_no_merge_call_and_byte_identical_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -214,10 +218,12 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
             body="# Alice Zhang\n\n## Notes\n\n- 2026-01-01: old note.\n",
         )
         before = page.read_text(encoding="utf-8")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
-        raw = _make_raw("Talked to Alice Zhang briefly in the hallway.")
+        raw = _make_raw(
+            "Talked to Alice Zhang briefly in the hallway.", content_reader=content_reader
+        )
         # Classifier affirms NOTHING — a passing mention.
         classify_text = json.dumps([])
         client = _QueuedClient([(classify_text, "end_turn")])
@@ -241,14 +247,18 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
         # AC2: no code path appends a dated Notes bullet.
         assert "(source:" not in after
 
-    def test_person_hint_decisions_records_not_asserted(self, tmp_path: Path) -> None:
+    def test_person_hint_decisions_records_not_asserted(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
-        raw = _make_raw("Talked to Alice Zhang briefly in the hallway.")
+        raw = _make_raw(
+            "Talked to Alice Zhang briefly in the hallway.", content_reader=content_reader
+        )
         client = _QueuedClient([(json.dumps([]), "end_turn")])
 
         result = process_one(
@@ -269,7 +279,7 @@ class TestAC6UnaffirmedCandidateGetsNoWriteCallAndNoPageChange:
 
 class TestAC8HintActionFanoutCap:
     def test_more_hinted_claims_than_the_fanout_cap_are_capped_and_logged(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -289,10 +299,10 @@ class TestAC8HintActionFanoutCap:
         # (which tier3_derive_actions's update branch resolves the write
         # target through, via ``index.get_by_uid``) snapshots the wiki at
         # construction time.
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
-        raw = _make_raw(" ".join(mentions))
+        raw = _make_raw(" ".join(mentions), content_reader=content_reader)
         classify_text = json.dumps(classify_items)
         merge_text = json.dumps(
             {
@@ -330,17 +340,18 @@ class TestAC8HintActionFanoutCap:
 
 class TestAC9PersonHintDecisionsLedger:
     def test_decisions_cover_merged_and_not_asserted_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_person(wiki, uid="person1a", name="Alice Zhang")
         _write_person(wiki, uid="person2b", name="Bob Diaz")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
         raw = _make_raw(
-            "Alice Zhang shipped onboarding. Bob Diaz was on the call too."
+            "Alice Zhang shipped onboarding. Bob Diaz was on the call too.",
+            content_reader=content_reader,
         )
         classify_text = json.dumps(
             [

@@ -181,10 +181,10 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
     phase, without disturbing `find_unclaimed_raw_files` or
     `discover_raw_files` themselves."""
 
-    def test_one_raw_file_per_unclaimed_file(self, tmp_path: Path) -> None:
+    def test_one_raw_file_per_unclaimed_file(self, tmp_path: Path, content_reader) -> None:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
-        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path)
+        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader)
         assert len(found) == 1
         assert isinstance(found[0], RawFile)
         assert found[0].path == raw / "daily-activity" / "20260410T090000Z.csv"
@@ -192,15 +192,15 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         assert found[0].uuid8 == ""
 
     def test_source_is_the_top_level_directory_for_a_simple_group_key(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
-        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path)
+        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader)
         assert found[0].source == "daily-activity"
 
     def test_source_is_the_top_level_directory_for_a_nested_group_key(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # `group_key` for an auto-memory scope dir is "source/scope" --
         # `RawFile.source` must still be just "source", not the full key,
@@ -208,34 +208,36 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         # would silently break.
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
-        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path)
+        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader)
         assert len(found) == 1
         assert found[0].source == "auto-memory"
         assert found[0].ref == "auto-memory/lane_foo.md"
 
-    def test_empty_when_nothing_unclaimed(self, tmp_path: Path) -> None:
+    def test_empty_when_nothing_unclaimed(self, tmp_path: Path, content_reader) -> None:
         raw = tmp_path / "raw"
         _write(raw, "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
-        assert discover_unclaimed_shape_rule_candidates(raw, tmp_path) == []
+        assert discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader) == []
 
-    def test_discover_raw_files_output_unaffected(self, tmp_path: Path) -> None:
+    def test_discover_raw_files_output_unaffected(self, tmp_path: Path, content_reader) -> None:
         # AC3's byte-for-byte guarantee starts here: this function is a pure
         # wrapper that reads the filesystem, it must never influence
         # ordinary intake discovery.
         raw = tmp_path / "raw"
         _write(raw, "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
-        before = discover_raw_files(raw, {})
-        discover_unclaimed_shape_rule_candidates(raw, tmp_path)
-        after = discover_raw_files(raw, {})
+        before = discover_raw_files(raw, {}, reader=content_reader)
+        discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader)
+        after = discover_raw_files(raw, {}, reader=content_reader)
         assert before == after
         assert len(before) == 1  # only the recognised sessions/ file
 
-    def test_max_content_bytes_resolved_from_config(self, tmp_path: Path) -> None:
+    def test_max_content_bytes_resolved_from_config(self, tmp_path: Path, content_reader) -> None:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
         config = {"librarian": {"raw_file_max_bytes": 5}}
-        found = discover_unclaimed_shape_rule_candidates(raw, tmp_path, config)
+        found = discover_unclaimed_shape_rule_candidates(
+            raw, tmp_path, config, reader=content_reader
+        )
         assert found[0].max_content_bytes == 5
 
 

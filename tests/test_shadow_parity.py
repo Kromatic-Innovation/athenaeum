@@ -213,12 +213,12 @@ class TestLoadParityCases:
 
 
 class TestMaterialiseMembers:
-    def test_writes_frontmatter_and_body_round_trip(self, tmp_path: Path) -> None:
+    def test_writes_frontmatter_and_body_round_trip(self, tmp_path: Path, content_reader) -> None:
         case = _case(
             "c1",
             (_member("a.md", "the body text", {"type": "project", "name": "a-name"}),),
         )
-        members = materialise_members(case, tmp_path / "scope")
+        members = materialise_members(case, tmp_path / "scope", reader=content_reader)
         assert len(members) == 1
         am = members[0]
         assert am.path.is_file()

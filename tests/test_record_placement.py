@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import subprocess
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -190,11 +191,11 @@ def test_store_off_corpus_keeps_targets_outside_git(root: Path) -> None:
     got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus")
     assert got.targets == ("vault", "vault2")
     (root / "vault").mkdir(exist_ok=True)
-    (root / "vault" / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", str(root / "vault")], check=True)
     got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus")
     assert (got.kind, got.targets) == ("vault", ("vault2",))
     (root / "vault2").mkdir(exist_ok=True)
-    (root / "vault2" / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", str(root / "vault2")], check=True)
     got = record_placement(root, cfg, UID, field="emails", retention_action="store-off-corpus")
     assert got.kind == "nowhere"
 

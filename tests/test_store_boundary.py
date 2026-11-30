@@ -76,8 +76,10 @@ def kroot(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _index(kroot: Path, cfg: dict[str, Any]) -> EntityIndex:
-    return load_entity_index(kroot / "wiki", resolve_locator_surfaces(kroot, cfg))
+def _index(kroot: Path, cfg: dict[str, Any], content_reader) -> EntityIndex:
+    return load_entity_index(
+        kroot / "wiki", resolve_locator_surfaces(kroot, cfg), reader=content_reader
+    )
 
 
 class TestVisibilityConfig:
@@ -105,18 +107,33 @@ class TestVisibilityConfig:
 
 
 class TestWriteBoundaryLinkGuard:
-    def _guard(self, kroot, cfg, page_path, meta, body, **kw):
+    def _guard(self, kroot, cfg, page_path, meta, body, content_reader, **kw):
         rendered = "---\nuid: x\n---\n\n" + body
         return guard_entity_store_links(
-            kroot / "wiki", page_path.name, rendered, meta, page_path=page_path,
-            index=_index(kroot, cfg), config=cfg, **kw,
+            kroot / "wiki",
+            page_path.name,
+            rendered,
+            meta,
+            page_path=page_path,
+            index=_index(kroot, cfg, content_reader=content_reader),
+            config=cfg,
+            **kw,
         )
 
-    def test_shared_to_private_is_refused_and_logged_with_both_uids(self, kroot, caplog) -> None:
+    def test_shared_to_private_is_refused_and_logged_with_both_uids(
+        self, kroot, caplog, content_reader
+    ) -> None:
         cfg = _config(1)
         src = kroot / "recipes" / "dddd4444-stew.md"
         with caplog.at_level(logging.WARNING):
-            ok = self._guard(kroot, cfg, src, {"uid": "dddd4444"}, f"Made with [[{PRIVATE_UID}]].")
+            ok = self._guard(
+                kroot,
+                cfg,
+                src,
+                {"uid": "dddd4444"},
+                f"Made with [[{PRIVATE_UID}]].",
+                content_reader=content_reader,
+            )
         assert ok is False
         assert "dddd4444" in caplog.text and PRIVATE_UID in caplog.text
         assert "recipes" in caplog.text and "wiki" in caplog.text
@@ -133,39 +150,99 @@ class TestWriteBoundaryLinkGuard:
             ({"uid": "dddd4444"}, "See [[Alice]]."),
         ],
     )
-    def test_every_link_shape_is_judged(self, kroot, meta, body) -> None:
+    def test_every_link_shape_is_judged(self, kroot, meta, body, content_reader) -> None:
         src = kroot / "recipes" / "dddd4444-stew.md"
-        assert self._guard(kroot, _config(1), src, meta, body) is False
+        assert (
+            self._guard(kroot, _config(1), src, meta, body, content_reader=content_reader) is False
+        )
 
-    def test_private_to_shared_is_allowed(self, kroot) -> None:
+    def test_private_to_shared_is_allowed(self, kroot, content_reader) -> None:
         src = kroot / "wiki" / "eeee5555-note.md"
-        assert self._guard(kroot, _config(1), src, {"uid": "eeee5555"}, f"[[{SHARED_UID}]]") is True
+        assert (
+            self._guard(
+                kroot,
+                _config(1),
+                src,
+                {"uid": "eeee5555"},
+                f"[[{SHARED_UID}]]",
+                content_reader=content_reader,
+            )
+            is True
+        )
 
-    def test_same_surface_and_unresolvable_targets_are_allowed(self, kroot) -> None:
+    def test_same_surface_and_unresolvable_targets_are_allowed(self, kroot, content_reader) -> None:
         src = kroot / "recipes" / "dddd4444-stew.md"
         body = f"[[{SHARED2_UID}]] and [[no-such-page]]"
-        assert self._guard(kroot, _config(1), src, {"uid": "dddd4444"}, body) is True
+        assert (
+            self._guard(
+                kroot, _config(1), src, {"uid": "dddd4444"}, body, content_reader=content_reader
+            )
+            is True
+        )
 
-    def test_unranked_deployment_refuses_nothing(self, kroot) -> None:
+    def test_unranked_deployment_refuses_nothing(self, kroot, content_reader) -> None:
         src = kroot / "recipes" / "dddd4444-stew.md"
-        assert self._guard(kroot, _config(None), src, {"uid": "dddd4444"}, f"[[{PRIVATE_UID}]]") is True
+        assert (
+            self._guard(
+                kroot,
+                _config(None),
+                src,
+                {"uid": "dddd4444"},
+                f"[[{PRIVATE_UID}]]",
+                content_reader=content_reader,
+            )
+            is True
+        )
 
-    def test_only_added_links_are_judged_on_update(self, kroot) -> None:
+    def test_only_added_links_are_judged_on_update(self, kroot, content_reader) -> None:
         src = kroot / "recipes" / f"{SHARED_UID}-soup.md"
         body = f"[[{PRIVATE_UID}]]"
         prev = "---\nuid: bbbb2222\n---\n\n" + body
-        assert self._guard(kroot, _config(1), src, {"uid": SHARED_UID}, body, previous_text=prev) is True
-        assert self._guard(kroot, _config(1), src, {"uid": SHARED_UID}, body) is False
+        assert (
+            self._guard(
+                kroot,
+                _config(1),
+                src,
+                {"uid": SHARED_UID},
+                body,
+                previous_text=prev,
+                content_reader=content_reader,
+            )
+            is True
+        )
+        assert (
+            self._guard(
+                kroot, _config(1), src, {"uid": SHARED_UID}, body, content_reader=content_reader
+            )
+            is False
+        )
 
-    def test_apply_tier3_results_refuses_a_shared_update_linking_private(self, kroot) -> None:
+    def test_apply_tier3_results_refuses_a_shared_update_linking_private(
+        self, kroot, content_reader
+    ) -> None:
         cfg = _config(1)
         target = kroot / "recipes" / f"{SHARED_UID}-soup.md"
         before = target.read_text()
         new = before + f"\nNow with [[{PRIVATE_UID}]].\n"
-        result = ProcessingResult(raw_file=RawFile(path=kroot / "r.md", source="claude-session", timestamp="20260807T090000Z", uuid8="aabb0011", _content="c"))
+        result = ProcessingResult(
+            raw_file=RawFile(
+                path=kroot / "r.md",
+                source="claude-session",
+                timestamp="20260807T090000Z",
+                uuid8="aabb0011",
+                _content="c",
+                reader=content_reader,
+            )
+        )
         _apply_tier3_results(
-            result, new_entities=[], pending_updates=[(target, new)], updated_uids=[SHARED_UID],
-            escalations=[], wiki_root=kroot / "wiki", index=_index(kroot, cfg), config=cfg,
+            result,
+            new_entities=[],
+            pending_updates=[(target, new)],
+            updated_uids=[SHARED_UID],
+            escalations=[],
+            wiki_root=kroot / "wiki",
+            index=_index(kroot, cfg, content_reader=content_reader),
+            config=cfg,
         )
         assert result.store_link_rejected == 1
         assert result.updated == []
@@ -181,10 +258,17 @@ class TestLint:
             "storage:\n  adapters:\n    recipes:\n      backing_store: markdown\n"
             "      surface_root: recipes\n      visibility: 1\n      corpus_policy:\n        embedded: true\n"
         )
-        _page(kroot / "recipes" / "dddd4444-stew.md", "dddd4444", "Stew", f"[[{PRIVATE_UID}]] [[{SHARED2_UID}]]")
+        _page(
+            kroot / "recipes" / "dddd4444-stew.md",
+            "dddd4444",
+            "Stew",
+            f"[[{PRIVATE_UID}]] [[{SHARED2_UID}]]",
+        )
         _page(kroot / "wiki" / "eeee5555-note.md", "eeee5555", "Note", f"[[{SHARED_UID}]]")
         report = scan_store_links(kroot)
-        assert [(v.source_uid, v.target_uid) for v in report.violations] == [("dddd4444", PRIVATE_UID)]
+        assert [(v.source_uid, v.target_uid) for v in report.violations] == [
+            ("dddd4444", PRIVATE_UID)
+        ]
         assert cmd_store_link_lint(self._args(kroot, as_json=True)) == EXIT_VIOLATIONS_FOUND
         payload = json.loads(capsys.readouterr().out)
         assert payload["ok"] is False and payload["violations"][0]["target_uid"] == PRIVATE_UID
@@ -249,12 +333,16 @@ class TestNoMergeAcrossStores:
 
 
 class TestOtherWritePaths:
-    def test_structured_upsert_refuses_and_leaves_page_and_raw(self, kroot, tmp_path) -> None:
+    def test_structured_upsert_refuses_and_leaves_page_and_raw(
+        self, kroot, tmp_path, content_reader
+    ) -> None:
         from athenaeum.structured_upsert import REASON_STORE_BOUNDARY, tier0_structured_upsert
 
         cfg = _config(1)
         cfg["librarian"] = {
-            "structured_upsert": {"reference": {"sections": ["Notes"], "append_sections": ["Notes"]}}
+            "structured_upsert": {
+                "reference": {"sections": ["Notes"], "append_sections": ["Notes"]}
+            }
         }
         page = kroot / "recipes" / f"{SHARED_UID}-soup.md"
         page.write_text(
@@ -267,18 +355,26 @@ class TestOtherWritePaths:
             f"---\nuid: {SHARED_UID}\ntype: reference\nname: Soup\n---\n\n# Soup\n\n## Notes\n\n- see [[{PRIVATE_UID}]]\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="src", timestamp="", uuid8="")
-        out = tier0_structured_upsert(raw, _index(kroot, cfg), kroot / "wiki", ["reference"], config=cfg)
+        raw = RawFile(path=raw_path, source="src", timestamp="", uuid8="", reader=content_reader)
+        out = tier0_structured_upsert(
+            raw,
+            _index(kroot, cfg, content_reader=content_reader),
+            kroot / "wiki",
+            ["reference"],
+            config=cfg,
+        )
         assert out is not None and out.status == "refused" and out.reason == REASON_STORE_BOUNDARY
         assert page.read_text() == before
         assert raw_path.exists()
 
-    def test_structured_upsert_allows_a_shared_link(self, kroot) -> None:
+    def test_structured_upsert_allows_a_shared_link(self, kroot, content_reader) -> None:
         from athenaeum.structured_upsert import tier0_structured_upsert
 
         cfg = _config(1)
         cfg["librarian"] = {
-            "structured_upsert": {"reference": {"sections": ["Notes"], "append_sections": ["Notes"]}}
+            "structured_upsert": {
+                "reference": {"sections": ["Notes"], "append_sections": ["Notes"]}
+            }
         }
         page = kroot / "recipes" / f"{SHARED_UID}-soup.md"
         page.write_text(
@@ -290,11 +386,17 @@ class TestOtherWritePaths:
             f"---\nuid: {SHARED_UID}\ntype: reference\nname: Soup\n---\n\n# Soup\n\n## Notes\n\n- see [[{SHARED2_UID}]]\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="src", timestamp="", uuid8="")
-        out = tier0_structured_upsert(raw, _index(kroot, cfg), kroot / "wiki", ["reference"], config=cfg)
+        raw = RawFile(path=raw_path, source="src", timestamp="", uuid8="", reader=content_reader)
+        out = tier0_structured_upsert(
+            raw,
+            _index(kroot, cfg, content_reader=content_reader),
+            kroot / "wiki",
+            ["reference"],
+            config=cfg,
+        )
         assert out is not None and out.status == "applied"
 
-    def test_batch_refusal_retains_the_raw(self, tmp_path, monkeypatch) -> None:
+    def test_batch_refusal_retains_the_raw(self, tmp_path, monkeypatch, content_reader) -> None:
         from athenaeum import batch as batch_mod
         from athenaeum.batch import process_batch_run
         from athenaeum.intake import discover_raw_files
@@ -309,30 +411,52 @@ class TestOtherWritePaths:
 
         monkeypatch.setattr(batch_mod, "admit_page_write", lambda *a, **k: False)
         root = _seed_root(tmp_path, "k", ["Standalone fact about WidgetPlate gadget.\n"])
-        raws = discover_raw_files(root / "raw")
+        raws = discover_raw_files(root / "raw", reader=content_reader)
         result = process_batch_run(
-            raws, load_entity_index(root / "wiki"), root / "wiki",
-            _FakeClient(_scripted_responder, allow_sync=False), ["concept", "reference"],
-            FALLBACK_TAGS, FALLBACK_ACCESS, usage=TokenUsage(), config=None, max_api_calls=100,
+            raws,
+            load_entity_index(root / "wiki", reader=content_reader),
+            root / "wiki",
+            _FakeClient(_scripted_responder, allow_sync=False),
+            ["concept", "reference"],
+            FALLBACK_TAGS,
+            FALLBACK_ACCESS,
+            usage=TokenUsage(),
+            config=None,
+            max_api_calls=100,
         )
         assert result.created == 0
         assert all(r.path.exists() for r in raws)
 
-    def test_admit_page_write_is_one_shape_and_notices_an_unindexed_surface(self, kroot) -> None:
+    def test_admit_page_write_is_one_shape_and_notices_an_unindexed_surface(
+        self, kroot, content_reader
+    ) -> None:
         from athenaeum.store_links import admit_page_write
 
         cfg = _config(1)
         bad = f"---\nuid: dddd4444\n---\n\n[[{PRIVATE_UID}]]"
         page = kroot / "recipes" / "dddd4444-stew.md"
         # index built WITHOUT the surfaces: the helper still judges correctly
-        assert admit_page_write(kroot / "wiki", page, bad, index=load_entity_index(kroot / "wiki"), config=cfg) is False
+        assert (
+            admit_page_write(
+                kroot / "wiki",
+                page,
+                bad,
+                index=load_entity_index(kroot / "wiki", reader=content_reader),
+                config=cfg,
+            )
+            is False
+        )
         assert admit_page_write(kroot / "wiki", kroot / "wiki" / "x.md", bad, config=cfg) is True
 
-    def test_dedupe_merge_refused_when_it_would_add_a_private_link(self, kroot, monkeypatch) -> None:
+    def test_dedupe_merge_refused_when_it_would_add_a_private_link(
+        self, kroot, monkeypatch
+    ) -> None:
         from athenaeum import dedupe
 
         calls: list[str] = []
-        monkeypatch.setattr(dedupe, "admit_page_write", lambda *a, **k: calls.append(k["source"]) or False)
+        monkeypatch.setattr(
+            dedupe, "admit_page_write", lambda *a, **k: calls.append(k["source"]) or False
+        )
         a = _page(kroot / "wiki" / "ffff6666-a.md", "ffff6666", "Same")
         b = _page(kroot / "wiki" / "ffff7777-b.md", "ffff7777", "Same")
         pair = DuplicatePair("ffff6666", "ffff7777", "name_exact", "HIGH", str(a), str(b))
@@ -351,7 +475,10 @@ class TestPendingMergesAcrossSurfaces:
         from athenaeum.pending_merges import resolve_source_path, resolve_target_page
 
         self._surface_cfg(kroot)
-        assert resolve_target_page("Soup", kroot / "wiki") == kroot / "recipes" / f"{SHARED_UID}-soup.md"
+        assert (
+            resolve_target_page("Soup", kroot / "wiki")
+            == kroot / "recipes" / f"{SHARED_UID}-soup.md"
+        )
         assert resolve_source_path(f"{SHARED2_UID}-bread.md", wiki_root=kroot / "wiki") == (
             kroot / "recipes" / f"{SHARED2_UID}-bread.md"
         )
@@ -365,7 +492,9 @@ class TestPendingMergesAcrossSurfaces:
             rationale="same", draft_merged_body="merged", confidence=0.9,
         )
         before = merges.read_text()
-        res = resolve_merge(merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki")
+        res = resolve_merge(
+            merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki"
+        )
         assert res["error_code"] == CROSS_STORE_MERGE_ERROR_CODE
         assert merges.read_text() == before
         assert not (kroot / "wiki" / "soup.md").exists()
@@ -378,13 +507,17 @@ class TestPendingMergesAcrossSurfaces:
             sources=[str(kroot / "recipes" / f"{SHARED_UID}-soup.md")],
             rationale="same", draft_merged_body="merged", confidence=0.9,
         )
-        res = resolve_merge(merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki")
+        res = resolve_merge(
+            merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kroot / "wiki"
+        )
         assert res["error_code"] == CROSS_STORE_MERGE_ERROR_CODE
         assert not (kroot / "wiki" / "brand-new-dish.md").exists()
 
 
 class TestRoutedCreate:
-    def test_type_mapped_to_shared_surface_cannot_link_wiki_page(self, kroot) -> None:
+    def test_type_mapped_to_shared_surface_cannot_link_wiki_page(
+        self, kroot, content_reader
+    ) -> None:
         from athenaeum.models import WikiEntity
 
         cfg = _config(1)
@@ -397,18 +530,33 @@ class TestRoutedCreate:
             uid="dddd4444", type="recipe", name="Stew", created="2026-11-15", updated="2026-11-15",
             body=f"# Stew\n\nCooked for [[{PRIVATE_UID}]].\n",
         )
-        raw = RawFile(path=kroot / "r.md", source="claude-session", timestamp="20260807T090000Z", uuid8="aabb0011", _content="c")
+        raw = RawFile(
+            path=kroot / "r.md",
+            source="claude-session",
+            timestamp="20260807T090000Z",
+            uuid8="aabb0011",
+            _content="c",
+            reader=content_reader,
+        )
         result = ProcessingResult(raw_file=raw)
         _apply_tier3_results(
-            result, new_entities=[entity], pending_updates=[], updated_uids=[], escalations=[],
-            wiki_root=kroot / "wiki", index=_index(kroot, cfg), config=cfg,
+            result,
+            new_entities=[entity],
+            pending_updates=[],
+            updated_uids=[],
+            escalations=[],
+            wiki_root=kroot / "wiki",
+            index=_index(kroot, cfg, content_reader=content_reader),
+            config=cfg,
         )
         assert result.created == [] and result.store_link_rejected == 1
         assert result.retain_raw is True
         assert not (kroot / "recipes" / entity.filename).exists()
         assert not (kroot / "wiki" / entity.filename).exists()
 
-    def test_same_type_without_the_link_is_written_to_the_surface(self, kroot) -> None:
+    def test_same_type_without_the_link_is_written_to_the_surface(
+        self, kroot, content_reader
+    ) -> None:
         from athenaeum.models import WikiEntity
 
         cfg = _config(1)
@@ -421,11 +569,24 @@ class TestRoutedCreate:
             uid="dddd4444", type="recipe", name="Stew", created="2026-11-15", updated="2026-11-15",
             body=f"# Stew\n\nWith [[{SHARED2_UID}]].\n",
         )
-        raw = RawFile(path=kroot / "r.md", source="claude-session", timestamp="20260807T090000Z", uuid8="aabb0011", _content="c")
+        raw = RawFile(
+            path=kroot / "r.md",
+            source="claude-session",
+            timestamp="20260807T090000Z",
+            uuid8="aabb0011",
+            _content="c",
+            reader=content_reader,
+        )
         result = ProcessingResult(raw_file=raw)
         _apply_tier3_results(
-            result, new_entities=[entity], pending_updates=[], updated_uids=[], escalations=[],
-            wiki_root=kroot / "wiki", index=_index(kroot, cfg), config=cfg,
+            result,
+            new_entities=[entity],
+            pending_updates=[],
+            updated_uids=[],
+            escalations=[],
+            wiki_root=kroot / "wiki",
+            index=_index(kroot, cfg, content_reader=content_reader),
+            config=cfg,
         )
         assert [e.uid for e in result.created] == ["dddd4444"]
         assert (kroot / "recipes" / entity.filename).is_file()

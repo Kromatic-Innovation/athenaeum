@@ -9979,9 +9979,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # files' results, which the named files must not drag in.
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
-        ctx.raw_files = discover_raw_files(
-            ctx.raw_root, ctx.config, reader=ctx.content_reader()
-        )
+        _raw_reader = ctx.content_reader()
+        ctx.raw_files = discover_raw_files(ctx.raw_root, ctx.config, reader=_raw_reader)
         _discovered_raw = list(ctx.raw_files)
         # Issue athenaeum#1143: a leased raw file is NOT claimable (see below).
         _apply_pending_batch_leases(ctx)
@@ -10183,8 +10182,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 )
 
             valid_types, valid_tags, valid_access = _resolve_schema_lists(
-        ctx.wiki_root, ctx.content_reader()
-    )
+                ctx.wiki_root, ctx.content_reader()
+            )
 
             # athenaeum#2617: the index also covers the indexed surfaces outside
             # wiki/, so a uid/name that lives there resolves (and a structured
@@ -13178,9 +13177,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
 
             _advisory = build_advisory(
                 backlog=len(
-                    discover_raw_files(
-                        ctx.raw_root, ctx.config, reader=ctx.content_reader()
-                    )
+                    discover_raw_files(ctx.raw_root, ctx.config, reader=ctx.content_reader())
                 ),
                 ledger_records=spend.read_ledger(
                     spend.resolve_ledger_path(ctx.config, wiki_root=ctx.wiki_root)

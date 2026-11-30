@@ -627,8 +627,7 @@ def build_subject_population_report(
     reader = content_reader_for(wiki_root.parent, config)
     index = load_entity_index(wiki_root, reader=reader)
     eligible_paths = {
-        c.path
-        for c in discover_wiki_dedupe_candidates(wiki_root, config=config, reader=reader)
+        c.path for c in discover_wiki_dedupe_candidates(wiki_root, config=config, reader=reader)
     }
 
     report = SubjectPopulationReport()

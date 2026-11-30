@@ -769,7 +769,7 @@ class TestClusterShimSelfReferenceLint:
     self-reference lint as the discovery path (issue athenaeum#181)."""
 
     def test_refines_self_dropped_on_shim(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         from athenaeum.merge import merge_cluster_row
 
@@ -784,7 +784,9 @@ class TestClusterShimSelfReferenceLint:
             "centroid_score": 1.0,
         }
         with caplog.at_level("WARNING"):
-            entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+            entry = merge_cluster_row(
+                row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            )
         assert entry is not None
         assert len(entry.resolved_members) == 1
         assert entry.resolved_members[0].refines == ["Other"]
@@ -796,7 +798,7 @@ class TestClusterShimSelfReferenceLint:
         )
 
     def test_supersedes_self_dropped_on_shim(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         from athenaeum.merge import merge_cluster_row
 
@@ -815,7 +817,9 @@ class TestClusterShimSelfReferenceLint:
             "centroid_score": 1.0,
         }
         with caplog.at_level("WARNING"):
-            entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+            entry = merge_cluster_row(
+                row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            )
         assert entry is not None
         assert [s["name"] for s in entry.resolved_members[0].supersedes] == ["Other"]
         assert any(

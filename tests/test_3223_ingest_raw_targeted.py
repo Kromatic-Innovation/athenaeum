@@ -190,9 +190,15 @@ class TestOnlyNamedFilesCompile:
         assert rc == 0
         assert not (a.exists() or b.exists() or c.exists())
 
-    def test_targeted_filter_drops_every_unnamed_file(self, tmp_path: Path) -> None:
+    def test_targeted_filter_drops_every_unnamed_file(self, tmp_path: Path, content_reader) -> None:
         raws = [
-            RawFile(path=tmp_path / f"{i}.md", source="s", timestamp="t", uuid8="u")
+            RawFile(
+                path=tmp_path / f"{i}.md",
+                source="s",
+                timestamp="t",
+                uuid8="u",
+                reader=content_reader,
+            )
             for i in range(4)
         ]
         kept, n = lib._prioritize_caller_scoped_raw(
@@ -411,10 +417,16 @@ class TestPerFileOutcomes:
         assert (a.exists() + b.exists()) == 1  # the deferred one stays, unstamped
         assert len(_stamp(tmp_path)) == 1
 
-    def test_a_stuck_named_file_is_reported_held(self, tmp_path: Path) -> None:
+    def test_a_stuck_named_file_is_reported_held(self, tmp_path: Path, content_reader) -> None:
         root = _seed(tmp_path)
         a = _tier0(root, "p-0001", "Alice Zhang", "20240410T120000Z")
-        raw = RawFile(path=a, source="sessions", timestamp="20240410T120000Z", uuid8="aabbccdd")
+        raw = RawFile(
+            path=a,
+            source="sessions",
+            timestamp="20240410T120000Z",
+            uuid8="aabbccdd",
+            reader=content_reader,
+        )
         lib._write_stuck_ledger(
             root / "wiki",
             {

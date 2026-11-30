@@ -121,8 +121,11 @@ def _run_intake(
     *,
     witness_enabled: bool = True,
     receipts_enabled: bool = True,
+    content_reader,
 ) -> object:
-    files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+    files = discover_auto_memory_files(
+        knowledge_root, projects_root=projects_root, reader=content_reader
+    )
     assert len(files) == 1
     config = {
         "librarian": {
@@ -148,7 +151,7 @@ def _run_intake(
 
 class TestIntakeSeam:
     def test_witnessed_hit_persists_all_four_fields(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -158,7 +161,7 @@ class TestIntakeSeam:
         projects_root = tmp_path / "projects"
         _write_transcript(projects_root)
 
-        stats = _run_intake(knowledge_root, projects_root)
+        stats = _run_intake(knowledge_root, projects_root, content_reader=content_reader)
         assert stats.witnessed == 1  # type: ignore[attr-defined]
         receipts = iter_receipts(knowledge_root / "wiki")
         assert [r.channel for r in receipts] == ["witnessed"]
@@ -174,7 +177,7 @@ class TestIntakeSeam:
         assert text.rstrip("\n").endswith(CLAIM)
 
     def test_turn_ref_follows_origin_turn_not_the_ledger_counter(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC 6, end to end, on a fixture where all three numbers differ."""
         witness_dir = tmp_path / "witness"
@@ -184,7 +187,7 @@ class TestIntakeSeam:
         member = _write_member(knowledge_root)
         _write_transcript(tmp_path / "projects")
 
-        _run_intake(knowledge_root, tmp_path / "projects")
+        _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         text = member.read_text(encoding="utf-8")
 
         assert line.turn == LEDGER_TURN != MEMORY_ORIGIN_TURN
@@ -197,7 +200,7 @@ class TestIntakeSeam:
         assert f"witness_ref: '{line.ledger_id}:{line.seq}'" in text
 
     def test_absent_origin_turn_writes_the_bare_session_ref(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -206,13 +209,13 @@ class TestIntakeSeam:
         member = _write_member(knowledge_root, turn=None)
         _write_transcript(tmp_path / "projects")
 
-        _run_intake(knowledge_root, tmp_path / "projects")
+        _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         text = member.read_text(encoding="utf-8")
         assert "source: 'witnessed:sess1'" in text
         assert "#turn" not in text
 
     def test_user_source_is_upgraded_at_the_same_rank(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -221,7 +224,7 @@ class TestIntakeSeam:
         member = _write_member(knowledge_root, source="user:sess1#turn3")
         _write_transcript(tmp_path / "projects")
 
-        _run_intake(knowledge_root, tmp_path / "projects")
+        _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         text = member.read_text(encoding="utf-8")
         assert "source: 'witnessed:sess1#turn3'" in text
         assert "source: user:" not in text
@@ -234,6 +237,7 @@ class TestIntakeSeam:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         declared: str | None,
+        content_reader,
     ) -> None:
         """AC 4's negative half — including an ABSENT ``source`` key, which is
         also not a claim this pass gets to attribute.
@@ -247,7 +251,7 @@ class TestIntakeSeam:
         before_bytes = member.read_bytes()
         before_mtime = member.stat().st_mtime_ns
 
-        stats = _run_intake(knowledge_root, tmp_path / "projects")
+        stats = _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         # The receipt still upgrades — the ledger line really does attest.
         # Only the FILE rewrite is withheld.
         assert stats.witnessed == 1  # type: ignore[attr-defined]
@@ -255,7 +259,7 @@ class TestIntakeSeam:
         assert member.stat().st_mtime_ns == before_mtime
 
     def test_flag_off_leaves_the_member_byte_and_mtime_identical(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -267,7 +271,10 @@ class TestIntakeSeam:
         before_mtime = member.stat().st_mtime_ns
 
         stats = _run_intake(
-            knowledge_root, tmp_path / "projects", witness_enabled=False
+            knowledge_root,
+            tmp_path / "projects",
+            witness_enabled=False,
+            content_reader=content_reader,
         )
         assert stats.witnessed == 0  # type: ignore[attr-defined]
         assert [r.channel for r in iter_receipts(knowledge_root / "wiki")] == [
@@ -277,7 +284,7 @@ class TestIntakeSeam:
         assert member.stat().st_mtime_ns == before_mtime
 
     def test_witness_miss_leaves_the_member_untouched(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -288,13 +295,13 @@ class TestIntakeSeam:
         before_bytes = member.read_bytes()
         before_mtime = member.stat().st_mtime_ns
 
-        stats = _run_intake(knowledge_root, tmp_path / "projects")
+        stats = _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         assert stats.witnessed == 0  # type: ignore[attr-defined]
         assert member.read_bytes() == before_bytes
         assert member.stat().st_mtime_ns == before_mtime
 
     def test_second_run_is_byte_and_mtime_identical(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
@@ -303,11 +310,11 @@ class TestIntakeSeam:
         member = _write_member(knowledge_root)
         _write_transcript(tmp_path / "projects")
 
-        _run_intake(knowledge_root, tmp_path / "projects")
+        _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         after_first_bytes = member.read_bytes()
         after_first_mtime = member.stat().st_mtime_ns
 
-        _run_intake(knowledge_root, tmp_path / "projects")
+        _run_intake(knowledge_root, tmp_path / "projects", content_reader=content_reader)
         assert member.read_bytes() == after_first_bytes
         assert member.stat().st_mtime_ns == after_first_mtime
 

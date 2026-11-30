@@ -124,7 +124,9 @@ def _ordered_detector_client(cases: list[ParityCase]) -> MagicMock:
     return client
 
 
-def _case_scoped_comparator_client(cases: list[ParityCase], workdir: Path) -> MagicMock:
+def _case_scoped_comparator_client(
+    cases: list[ParityCase], workdir: Path, content_reader
+) -> MagicMock:
     """One shared client for the whole run, dispatching by EXACT match of
     the outgoing Gate-2 user message against a precomputed per-case message.
 
@@ -160,7 +162,7 @@ def _case_scoped_comparator_client(cases: list[ParityCase], workdir: Path) -> Ma
     lookup: dict[str, str] = {}
     for case in cases:
         dest_dir = _case_scope_dir(workdir / "precompute", case)
-        members = materialise_members(case, dest_dir)
+        members = materialise_members(case, dest_dir, reader=content_reader)
         for member_a, member_b in candidate_pairs(members):
             page_a = page_from_auto_memory_file(member_a)
             page_b = page_from_auto_memory_file(member_b)
@@ -187,7 +189,7 @@ def _case_scoped_comparator_client(cases: list[ParityCase], workdir: Path) -> Ma
 
 class TestShadowParityRecast:
     def test_all_19_cases_recast_end_to_end_via_run_shadow_parity(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """n=18 -> 19: athenaeum#2231 added one resolver case
         (``precedence_user_over_unsourced_deadline``) for RESOLVER_FLOOR
@@ -202,7 +204,9 @@ class TestShadowParityRecast:
         assert len(resolver_suite_cases) == 9
 
         detector_client = _ordered_detector_client(cases)
-        comparator_client = _case_scoped_comparator_client(cases, tmp_path)
+        comparator_client = _case_scoped_comparator_client(
+            cases, tmp_path, content_reader=content_reader
+        )
 
         report = run_shadow_parity(
             cases,

@@ -101,7 +101,7 @@ from athenaeum.intake import (
     RAW_FILE_RE,
     auto_memory_type_from_frontmatter,
 )
-from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.models import ContentReader, RawFile, parse_frontmatter
 from athenaeum.storage import load_config
 
 log = logging.getLogger(__name__)

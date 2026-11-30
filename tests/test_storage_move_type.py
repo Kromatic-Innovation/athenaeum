@@ -279,9 +279,11 @@ class TestAfterTheMove:
         meta, _ = parse_frontmatter((_recipes(moved) / "soup.md").read_text(encoding="utf-8"))
         assert meta["uid"] == "recipe-soup"
 
-    def test_links_from_private_pages_still_resolve(self, moved: Path) -> None:
+    def test_links_from_private_pages_still_resolve(self, moved: Path, content_reader) -> None:
         cfg = _cfg(moved)
-        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        index = load_entity_index(
+            moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
+        )
         assert index.get_by_uid("recipe-soup") == (_recipes(moved) / "soup.md").resolve()
         hit = index.lookup("Pistachio Loaf")
         assert hit is not None and Path(hit.path) == (_recipes(moved) / "loaf.md").resolve()
@@ -293,7 +295,7 @@ class TestAfterTheMove:
         assert out.get("ok") is not False, out
         assert out["frontmatter"]["name"] == "Pistachio Loaf"
 
-    def test_structured_upsert_works(self, moved: Path) -> None:
+    def test_structured_upsert_works(self, moved: Path, content_reader) -> None:
         raw_path = moved / "raw" / "r.md"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text(
@@ -302,8 +304,10 @@ class TestAfterTheMove:
             encoding="utf-8",
         )
         cfg = _cfg(moved)
-        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
+        index = load_entity_index(
+            moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
+        )
         out = tier0_structured_upsert(raw, index, moved / "wiki", ["recipe", "note"], config=cfg)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter((_recipes(moved) / "loaf.md").read_text(encoding="utf-8"))

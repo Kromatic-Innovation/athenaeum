@@ -481,14 +481,14 @@ class TestUnresolvedTargetIsADefinedNoop:
             },
         }
 
-    def _apply(self, tmp_path: Path, record: dict) -> tuple:
+    def _apply(self, tmp_path: Path, record: dict, content_reader) -> tuple:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True, exist_ok=True)
         (wiki / "alex.md").write_text(
             f"---\nuid: {_WIKI_UID}\ntype: person\nname: Alex\n---\n\nBody.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         envelope = {
             "record": "batch",
             "schema_version": 1,
@@ -525,22 +525,23 @@ class TestUnresolvedTargetIsADefinedNoop:
         }
 
     def test_unmatched_target_raises_tier_without_raising_an_exception(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        result, _wiki = self._apply(tmp_path, self._record("no-such-uid"))
+        result, _wiki = self._apply(
+            tmp_path, self._record("no-such-uid"), content_reader=content_reader
+        )
         assert result.disposition == "raised-tier"
         assert result.reason == "target resolves to zero or several entities"
 
-    def test_unmatched_target_writes_nothing_anywhere(self, tmp_path: Path) -> None:
+    def test_unmatched_target_writes_nothing_anywhere(self, tmp_path: Path, content_reader) -> None:
         before = {
             path: path.read_text(encoding="utf-8")
             for path in sorted((tmp_path / "wiki").rglob("*.md"))
         }
-        _result, wiki = self._apply(tmp_path, self._record("no-such-uid"))
-        after = {
-            path: path.read_text(encoding="utf-8")
-            for path in sorted(wiki.rglob("*.md"))
-        }
+        _result, wiki = self._apply(
+            tmp_path, self._record("no-such-uid"), content_reader=content_reader
+        )
+        after = {path: path.read_text(encoding="utf-8") for path in sorted(wiki.rglob("*.md"))}
         # No page minted, no page edited: a `{uid}` target that resolves to
         # zero entities never creates (field-corrections.md §3.3).
         assert {p.name for p in after} == {"alex.md"}
@@ -549,10 +550,10 @@ class TestUnresolvedTargetIsADefinedNoop:
         ]
         assert not (tmp_path / "excluded").exists()
 
-    def test_the_resolvable_target_does_apply(self, tmp_path: Path) -> None:
+    def test_the_resolvable_target_does_apply(self, tmp_path: Path, content_reader) -> None:
         # The positive control: without it, the two tests above would pass
         # just as happily against a correction that could never apply at all.
-        result, wiki = self._apply(tmp_path, self._record(_WIKI_UID))
+        result, wiki = self._apply(tmp_path, self._record(_WIKI_UID), content_reader=content_reader)
         assert result.disposition == "routed-elsewhere"
         surface = tmp_path / "excluded" / f"{_WIKI_UID}.md"
         assert surface.is_file()

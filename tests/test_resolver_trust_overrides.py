@@ -79,6 +79,7 @@ def _write_member(
     field_sources: dict[str, str] | None = None,
     claim_kind: str = "",
     origin_scope: str = "scope-x",
+    content_reader,
 ) -> AutoMemoryFile:
     """Write a raw member file + matching :class:`AutoMemoryFile` record.
 
@@ -106,6 +107,7 @@ def _write_member(
         name="probe",
         claim_kind=claim_kind,
         source_type="user-stated",
+        reader=content_reader,
     )
 
 
@@ -122,10 +124,20 @@ def _detected(members: list[AutoMemoryFile]) -> ContradictionResult:
 class TestByteIdentityAC1:
     """AC1: no edges, or the flag off, is byte-identical to today."""
 
-    def test_no_trust_config_matches_no_edges_configured(self, tmp_path: Path) -> None:
+    def test_no_trust_config_matches_no_edges_configured(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         scope = tmp_path / "s"
-        a = _write_member(scope, "a.md", "Payout is $150,000.", source="user:conv-1")
-        b = _write_member(scope, "b.md", "Payout is $210,000.", source="api:govdb")
+        a = _write_member(
+            scope,
+            "a.md",
+            "Payout is $150,000.",
+            source="user:conv-1",
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            scope, "b.md", "Payout is $210,000.", source="api:govdb", content_reader=content_reader
+        )
         detector = _detected([a, b])
 
         baseline = _build_user_message(detector, [a, b], None)
@@ -136,13 +148,21 @@ class TestByteIdentityAC1:
         assert "DOMAIN TRUST OVERRIDES" not in baseline
 
     def test_configured_but_non_matching_domain_is_also_byte_identical(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A real edge, flag on, but scoped to a domain this pair never
         touches -- must render nothing (not just "flag off" is safe)."""
         scope = tmp_path / "s"
-        a = _write_member(scope, "a.md", "Payout is $150,000.", source="user:conv-1")
-        b = _write_member(scope, "b.md", "Payout is $210,000.", source="api:govdb")
+        a = _write_member(
+            scope,
+            "a.md",
+            "Payout is $150,000.",
+            source="user:conv-1",
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            scope, "b.md", "Payout is $210,000.", source="api:govdb", content_reader=content_reader
+        )
         detector = _detected([a, b])
 
         baseline = _build_user_message(detector, [a, b], None)
@@ -155,7 +175,7 @@ class TestByteIdentityAC1:
 class TestMatchingEdgeRendering:
     """The block appears, with the right edge, only on an actual domain match."""
 
-    def test_matching_domain_renders_the_edge_as_data(self, tmp_path: Path) -> None:
+    def test_matching_domain_renders_the_edge_as_data(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "s"
         a = _write_member(
             scope,
@@ -164,6 +184,7 @@ class TestMatchingEdgeRendering:
             source="user:conv-1",
             entity_type="person",
             field_sources={"payout_amount": "user:conv-1"},
+            content_reader=content_reader,
         )
         b = _write_member(
             scope,
@@ -172,6 +193,7 @@ class TestMatchingEdgeRendering:
             source="api:govdb",
             entity_type="person",
             field_sources={"payout_amount": "api:govdb"},
+            content_reader=content_reader,
         )
         detector = _detected([a, b])
 
@@ -181,7 +203,9 @@ class TestMatchingEdgeRendering:
         assert "'api:govdb' over 'user'" in msg
         assert "a documentary government ledger beats self-report" in msg
 
-    def test_field_sources_on_only_one_side_still_matches(self, tmp_path: Path) -> None:
+    def test_field_sources_on_only_one_side_still_matches(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The pair's domain is the UNION of both members' field_sources
         keys -- a match via either side's keys is sufficient."""
         scope = tmp_path / "s"
@@ -192,6 +216,7 @@ class TestMatchingEdgeRendering:
             source="user:conv-1",
             entity_type="person",
             field_sources={"payout_amount": "user:conv-1"},
+            content_reader=content_reader,
         )
         b = _write_member(
             scope,
@@ -200,6 +225,7 @@ class TestMatchingEdgeRendering:
             source="api:govdb",
             entity_type="person",
             # No field_sources on this side at all.
+            content_reader=content_reader,
         )
         detector = _detected([a, b])
 
@@ -211,7 +237,9 @@ class TestMatchingEdgeRendering:
 class TestOpinionSuppressionF8:
     """AC2 / F8: an opinion-vs-opinion pair never shows the block."""
 
-    def test_both_opinion_suppresses_even_with_a_matching_edge(self, tmp_path: Path) -> None:
+    def test_both_opinion_suppresses_even_with_a_matching_edge(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         scope = tmp_path / "s"
         a = _write_member(
             scope,
@@ -221,6 +249,7 @@ class TestOpinionSuppressionF8:
             entity_type="person",
             field_sources={"payout_amount": "user:conv-1"},
             claim_kind="opinion",
+            content_reader=content_reader,
         )
         b = _write_member(
             scope,
@@ -230,6 +259,7 @@ class TestOpinionSuppressionF8:
             entity_type="person",
             field_sources={"payout_amount": "api:govdb"},
             claim_kind="opinion",
+            content_reader=content_reader,
         )
         detector = _detected([a, b])
 
@@ -237,7 +267,7 @@ class TestOpinionSuppressionF8:
 
         assert "DOMAIN TRUST OVERRIDES" not in msg
 
-    def test_one_sided_opinion_does_not_suppress(self, tmp_path: Path) -> None:
+    def test_one_sided_opinion_does_not_suppress(self, tmp_path: Path, content_reader) -> None:
         """Only a BOTH-opinion pair is suppressed (F8's exact condition) --
         one opinion + one non-opinion side still renders a matching edge."""
         scope = tmp_path / "s"
@@ -249,6 +279,7 @@ class TestOpinionSuppressionF8:
             entity_type="person",
             field_sources={"payout_amount": "user:conv-1"},
             claim_kind="fact",
+            content_reader=content_reader,
         )
         b = _write_member(
             scope,
@@ -258,6 +289,7 @@ class TestOpinionSuppressionF8:
             entity_type="person",
             field_sources={"payout_amount": "api:govdb"},
             claim_kind="opinion",
+            content_reader=content_reader,
         )
         detector = _detected([a, b])
 

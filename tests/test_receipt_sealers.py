@@ -845,7 +845,9 @@ class TestReceiptsVerifyCli:
 # ---------------------------------------------------------------------------
 
 
-def _member(tmp_path: Path, name: str, claim: str, session_id: str) -> AutoMemoryFile:
+def _member(
+    tmp_path: Path, name: str, claim: str, session_id: str, content_reader
+) -> AutoMemoryFile:
     member = tmp_path / "mem" / f"{name}.md"
     member.parent.mkdir(parents=True, exist_ok=True)
     member.write_text(f"---\nname: {name}\n---\n{claim}\n", encoding="utf-8")
@@ -856,6 +858,7 @@ def _member(tmp_path: Path, name: str, claim: str, session_id: str) -> AutoMemor
         name=name,
         origin_session_id=session_id,
         origin_turn=1,
+        reader=content_reader,
     )
 
 
@@ -870,7 +873,11 @@ def _transcript(projects_root: Path, session_id: str, text: str) -> None:
 
 class TestNightlyHasNoKey:
     def test_signing_configured_without_a_token_appends_and_warns_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
 
@@ -881,7 +888,9 @@ class TestNightlyHasNoKey:
         files = []
         for n in range(3):
             claim = f"the operator said thing {n}"
-            files.append(_member(tmp_path, f"feedback_{n}", claim, f"sess{n}"))
+            files.append(
+                _member(tmp_path, f"feedback_{n}", claim, f"sess{n}", content_reader=content_reader)
+            )
             _transcript(projects_root, f"sess{n}", claim)
 
         config: dict[str, Any] = {

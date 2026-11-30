@@ -36,20 +36,21 @@ from athenaeum.tiers import (
 )
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
-def _index_with_names(tmp_path: Path, names: list[str]) -> EntityIndex:
+def _index_with_names(tmp_path: Path, names: list[str], content_reader) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    idx = load_entity_index(wiki)
+    idx = load_entity_index(wiki, reader=content_reader)
     for i, name in enumerate(names):
         idx._by_name[name.lower()] = (f"uid-{i}", wiki / f"page-{i}.md")
     return idx
@@ -60,79 +61,91 @@ def _index_with_names(tmp_path: Path, names: list[str]) -> EntityIndex:
 # ---------------------------------------------------------------------------
 
 
-def test_short_single_token_key_dropped_on_single_mention(tmp_path: Path) -> None:
+def test_short_single_token_key_dropped_on_single_mention(tmp_path: Path, content_reader) -> None:
     """The core gate: a short (< 8 char), single-token key mentioned ONCE
     does not survive to become a tier-3 call."""
-    index = _index_with_names(tmp_path, ["orca"])
-    raw = _make_raw("The deal closed under Subscription (Orca).")
+    index = _index_with_names(tmp_path, ["orca"], content_reader=content_reader)
+    raw = _make_raw("The deal closed under Subscription (Orca).", content_reader=content_reader)
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "orca" not in names
 
 
-def test_short_single_token_key_survives_on_two_mentions(tmp_path: Path) -> None:
+def test_short_single_token_key_survives_on_two_mentions(tmp_path: Path, content_reader) -> None:
     """Density clause: two word-boundary occurrences clear the gate even
     though the key is short and single-token."""
-    index = _index_with_names(tmp_path, ["orca"])
-    raw = _make_raw("Orca shipped the feature. Orca is the codename.")
+    index = _index_with_names(tmp_path, ["orca"], content_reader=content_reader)
+    raw = _make_raw(
+        "Orca shipped the feature. Orca is the codename.", content_reader=content_reader
+    )
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "orca" in names
 
 
-def test_multi_token_key_survives_on_single_mention(tmp_path: Path) -> None:
+def test_multi_token_key_survives_on_single_mention(tmp_path: Path, content_reader) -> None:
     """Specificity clause: a multi-token key (e.g. a full personal name)
     qualifies on a single mention -- the common "named once, something
     important said" case is NOT affected by this gate."""
-    index = _index_with_names(tmp_path, ["jane doe"])
-    raw = _make_raw("Jane Doe signed the contract today.")
+    index = _index_with_names(tmp_path, ["jane doe"], content_reader=content_reader)
+    raw = _make_raw("Jane Doe signed the contract today.", content_reader=content_reader)
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "jane doe" in names
 
 
-def test_long_single_token_key_survives_on_single_mention(tmp_path: Path) -> None:
+def test_long_single_token_key_survives_on_single_mention(tmp_path: Path, content_reader) -> None:
     """Specificity clause: a single-token key >= 8 chars qualifies on a
     single mention (e.g. a distinctive company name)."""
-    index = _index_with_names(tmp_path, ["athenaeum"])  # 9 chars, single token
-    raw = _make_raw("We evaluated Athenaeum for the memory layer.")
+    index = _index_with_names(
+        tmp_path, ["athenaeum"], content_reader=content_reader
+    )  # 9 chars, single token
+    raw = _make_raw("We evaluated Athenaeum for the memory layer.", content_reader=content_reader)
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "athenaeum" in names
 
 
-def test_short_single_token_key_at_specificity_boundary(tmp_path: Path) -> None:
+def test_short_single_token_key_at_specificity_boundary(tmp_path: Path, content_reader) -> None:
     """Exactly 8 chars (the default specificity threshold) is exempt; 7 is not."""
-    idx = _index_with_names(tmp_path, ["eightchr"])  # exactly 8 chars
-    raw = _make_raw("Eightchr announced the merger.")
+    idx = _index_with_names(
+        tmp_path, ["eightchr"], content_reader=content_reader
+    )  # exactly 8 chars
+    raw = _make_raw("Eightchr announced the merger.", content_reader=content_reader)
     names = {n for n, _, _ in tier1_programmatic_match(raw, idx)}
     assert "eightchr" in names
 
-    idx7 = _index_with_names(tmp_path, ["sevench"])  # exactly 7 chars
-    raw7 = _make_raw("Sevench announced the merger.")
+    idx7 = _index_with_names(
+        tmp_path, ["sevench"], content_reader=content_reader
+    )  # exactly 7 chars
+    raw7 = _make_raw("Sevench announced the merger.", content_reader=content_reader)
     names7 = {n for n, _, _ in tier1_programmatic_match(raw7, idx7)}
     assert "sevench" not in names7
 
 
-def test_junk_filter_and_density_gate_compose(tmp_path: Path) -> None:
+def test_junk_filter_and_density_gate_compose(tmp_path: Path, content_reader) -> None:
     """The density gate runs AFTER the athenaeum#662 junk filter -- a junk
     name stays dropped regardless of density, and a legit multi-token name
     is unaffected by either."""
-    index = _index_with_names(tmp_path, ["here", "acme corp"])
-    raw = _make_raw("Here is a note. Here we go again. Acme Corp shipped.")
+    index = _index_with_names(tmp_path, ["here", "acme corp"], content_reader=content_reader)
+    raw = _make_raw(
+        "Here is a note. Here we go again. Acme Corp shipped.", content_reader=content_reader
+    )
     names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "here" not in names  # junk filter, independent of 2 occurrences
     assert "acme corp" in names
 
 
-def test_no_key_stops_firing_entirely(tmp_path: Path) -> None:
+def test_no_key_stops_firing_entirely(tmp_path: Path, content_reader) -> None:
     """AC: the gate suppresses MATCHES, not KEYS -- the same short key still
     matches when density (or a later multi-token alias) qualifies it."""
-    index = _index_with_names(tmp_path, ["orca"])
-    single = _make_raw("Orca shipped the feature.")
-    double = _make_raw("Orca shipped the feature. Orca is the codename.")
+    index = _index_with_names(tmp_path, ["orca"], content_reader=content_reader)
+    single = _make_raw("Orca shipped the feature.", content_reader=content_reader)
+    double = _make_raw(
+        "Orca shipped the feature. Orca is the codename.", content_reader=content_reader
+    )
     assert "orca" not in {n for n, _, _ in tier1_programmatic_match(single, index)}
     assert "orca" in {n for n, _, _ in tier1_programmatic_match(double, index)}
 
 
 def test_dropped_match_is_logged_at_info_with_auditable_fields(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     """A gate drop must be auditable from production logs alone, since the
     raw file that would have carried it is unlinked after processing
@@ -144,8 +157,8 @@ def test_dropped_match_is_logged_at_info_with_auditable_fields(
     count, and both union-gate thresholds so a false-negative rate can be
     reconstructed later without re-running a one-off sample by hand.
     """
-    index = _index_with_names(tmp_path, ["orca"])
-    raw = _make_raw("Orca shipped the feature.")
+    index = _index_with_names(tmp_path, ["orca"], content_reader=content_reader)
+    raw = _make_raw("Orca shipped the feature.", content_reader=content_reader)
     with caplog.at_level(logging.INFO, logger="athenaeum.tiers"):
         names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "orca" not in names
@@ -164,11 +177,11 @@ def test_dropped_match_is_logged_at_info_with_auditable_fields(
 
 
 def test_surviving_match_is_not_logged_as_dropped(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     """No false alarm: a match that clears the gate emits no drop log line."""
-    index = _index_with_names(tmp_path, ["jane doe"])
-    raw = _make_raw("Jane Doe signed the contract today.")
+    index = _index_with_names(tmp_path, ["jane doe"], content_reader=content_reader)
+    raw = _make_raw("Jane Doe signed the contract today.", content_reader=content_reader)
     with caplog.at_level(logging.INFO, logger="athenaeum.tiers"):
         names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
     assert "jane doe" in names
@@ -248,22 +261,22 @@ class TestResolveMentionDensitySpecificityChars:
 # ---------------------------------------------------------------------------
 
 
-def test_operator_can_disable_density_gate(tmp_path: Path) -> None:
+def test_operator_can_disable_density_gate(tmp_path: Path, content_reader) -> None:
     """Setting min_occurrences=1 makes the density clause a no-op (any
     match, having occurred >= 1 time by construction, always clears it) --
     an operator escape hatch back to pre-athenaeum#1168 behavior."""
-    index = _index_with_names(tmp_path, ["orca"])
-    raw = _make_raw("Orca shipped the feature.")
+    index = _index_with_names(tmp_path, ["orca"], content_reader=content_reader)
+    raw = _make_raw("Orca shipped the feature.", content_reader=content_reader)
     cfg = {"librarian": {"mention_density_min_occurrences": 1}}
     names = {n for n, _, _ in tier1_programmatic_match(raw, index, config=cfg)}
     assert "orca" in names
 
 
-def test_operator_can_tighten_specificity_threshold(tmp_path: Path) -> None:
+def test_operator_can_tighten_specificity_threshold(tmp_path: Path, content_reader) -> None:
     """Raising the specificity threshold makes a previously-exempt
     single-token key subject to the density requirement again."""
-    index = _index_with_names(tmp_path, ["athenaeum"])  # 9 chars
-    raw = _make_raw("We evaluated Athenaeum for the memory layer.")
+    index = _index_with_names(tmp_path, ["athenaeum"], content_reader=content_reader)  # 9 chars
+    raw = _make_raw("We evaluated Athenaeum for the memory layer.", content_reader=content_reader)
     cfg = {"librarian": {"mention_density_specificity_chars": 10}}
     names = {n for n, _, _ in tier1_programmatic_match(raw, index, config=cfg)}
     assert "athenaeum" not in names  # no longer exempt, and only 1 occurrence

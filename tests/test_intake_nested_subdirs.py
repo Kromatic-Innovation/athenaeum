@@ -39,23 +39,23 @@ def _write(path: Path, content: str = "---\nuid: x\n---\nbody\n") -> Path:
 
 
 class TestNestedSourceSubdirDiscovery:
-    def test_file_in_nested_subdir_is_discovered(self, tmp_path: Path) -> None:
+    def test_file_in_nested_subdir_is_discovered(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         nested = _write(
             raw_root / "hestia" / "hestia-lanes-974" / "20260821T000000Z-aaaaaaaa.md"
         )
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert [f.path for f in files] == [nested]
 
-    def test_nested_file_keeps_top_level_source_name(self, tmp_path: Path) -> None:
+    def test_nested_file_keeps_top_level_source_name(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "hestia" / "lane-a" / "20260821T000000Z-aaaaaaaa.md")
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert len(files) == 1
         assert files[0].source == "hestia"
         assert files[0].ref == "hestia/20260821T000000Z-aaaaaaaa.md"
 
-    def test_recursion_bounded_to_one_level(self, tmp_path: Path) -> None:
+    def test_recursion_bounded_to_one_level(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         _write(
             raw_root
@@ -64,47 +64,51 @@ class TestNestedSourceSubdirDiscovery:
             / "too-deep"
             / "20260821T000000Z-aaaaaaaa.md"
         )
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert files == []
 
-    def test_top_level_and_nested_files_both_discovered(self, tmp_path: Path) -> None:
+    def test_top_level_and_nested_files_both_discovered(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         raw_root = tmp_path / "raw"
         top = _write(raw_root / "hestia" / "20260821T000000Z-aaaaaaaa.md")
         nested = _write(
             raw_root / "hestia" / "lane-a" / "20260821T000100Z-bbbbbbbb.md"
         )
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert {f.path for f in files} == {top, nested}
 
-    def test_existing_flat_source_unchanged(self, tmp_path: Path) -> None:
+    def test_existing_flat_source_unchanged(self, tmp_path: Path, content_reader) -> None:
         """Backward compat: a source with no subdirectories at all discovers
         exactly the same set it always did."""
         raw_root = tmp_path / "raw"
         a = _write(raw_root / "delivery-monitor" / "20260821T000000Z-aaaaaaaa.md")
         b = _write(raw_root / "delivery-monitor" / "20260821T000100Z-bbbbbbbb.md")
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert {f.path for f in files} == {a, b}
 
     def test_non_intake_sources_still_excludes_nested_files(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "noisy-tool" / "sub" / "20260821T000000Z-aaaaaaaa.md")
         config = {"librarian": {"non_intake_sources": ["noisy-tool"]}}
-        assert discover_raw_files(raw_root, config) == []
+        assert discover_raw_files(raw_root, config, reader=content_reader) == []
 
-    def test_answers_source_still_excluded_when_nested(self, tmp_path: Path) -> None:
+    def test_answers_source_still_excluded_when_nested(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "answers" / "sub" / "20260821T000000Z-aaaaaaaa.md")
-        assert discover_raw_files(raw_root) == []
+        assert discover_raw_files(raw_root, reader=content_reader) == []
 
-    def test_gitkeep_still_skipped_in_nested_subdir(self, tmp_path: Path) -> None:
+    def test_gitkeep_still_skipped_in_nested_subdir(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         _write(raw_root / "hestia" / "lane-a" / ".gitkeep", content="")
-        assert discover_raw_files(raw_root) == []
+        assert discover_raw_files(raw_root, reader=content_reader) == []
 
     def test_auto_memory_extra_intake_root_not_double_discovered(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The dedicated `raw/auto-memory/<scope>/` tree (discovered by
         ``discover_auto_memory_files``, a completely separate function with
@@ -118,10 +122,10 @@ class TestNestedSourceSubdirDiscovery:
             content="---\nname: project_x0\ntype: auto-memory\n---\nbody\n",
         )
         config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
-        assert discover_raw_files(raw_root, config) == []
+        assert discover_raw_files(raw_root, config, reader=content_reader) == []
 
     def test_claimed_correction_batch_still_skipped_when_nested(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         import json
 
@@ -139,4 +143,4 @@ class TestNestedSourceSubdirDiscovery:
             raw_root / "hestia" / "lane-a" / "20260821T000000Z-aaaaaaaa.jsonl",
             content=envelope + "\n",
         )
-        assert discover_raw_files(raw_root) == []
+        assert discover_raw_files(raw_root, reader=content_reader) == []

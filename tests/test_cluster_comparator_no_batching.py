@@ -40,7 +40,7 @@ from athenaeum.runlock import RunLock
 _AUTO_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}
 
 
-def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
+def _write_am(scope_dir: Path, filename: str, body: str, content_reader) -> AutoMemoryFile:
     """Build a real-on-disk :class:`AutoMemoryFile` (mirrors
     ``tests/test_cluster_comparator.py``'s own ``_write_am`` helper -- kept
     local rather than imported so this file has no dependency on that
@@ -56,6 +56,7 @@ def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
         origin_scope="scope-x",
         memory_type="feedback",
         name=filename,
+        reader=content_reader,
     )
 
 
@@ -81,6 +82,7 @@ def _fake_client() -> MagicMock:
 
 def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_cluster(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """A 3-member cluster forms C(3, 2) = 3 candidate pairs. If the driver
     batched the whole cluster into a single Gate-2 call (the shape C4's
@@ -90,9 +92,9 @@ def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_clust
     step to act on.
     """
     members = [
-        _write_am(tmp_path, "member-a.md", "claim A"),
-        _write_am(tmp_path, "member-b.md", "claim B"),
-        _write_am(tmp_path, "member-c.md", "claim C"),
+        _write_am(tmp_path, "member-a.md", "claim A", content_reader=content_reader),
+        _write_am(tmp_path, "member-b.md", "claim B", content_reader=content_reader),
+        _write_am(tmp_path, "member-c.md", "claim C", content_reader=content_reader),
     ]
     assert planned_pair_count(members) == 3
 
@@ -126,10 +128,11 @@ def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_clust
 
 def test_run_cluster_comparator_singleton_makes_no_calls_and_no_pairs(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """A single-member cluster forms zero pairs -- the driver must not
     invent a self-pair or batch the lone member into any call."""
-    members = [_write_am(tmp_path, "member-a.md", "claim A")]
+    members = [_write_am(tmp_path, "member-a.md", "claim A", content_reader=content_reader)]
     assert planned_pair_count(members) == 0
 
     client = _fake_client()

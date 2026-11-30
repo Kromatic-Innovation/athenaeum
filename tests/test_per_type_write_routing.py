@@ -57,7 +57,7 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _raw(tmp_path: Path) -> RawFile:
+def _raw(tmp_path: Path, content_reader) -> RawFile:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / "20260201T000000Z-aabbccdd.md"
@@ -68,6 +68,7 @@ def _raw(tmp_path: Path) -> RawFile:
         timestamp="20260201T000000Z",
         uuid8="aabbccdd",
         _content="source\n",
+        reader=content_reader,
     )
 
 
@@ -84,12 +85,14 @@ def _entity(etype: str, name: str = "Pistachio Loaf") -> WikiEntity:
     )
 
 
-def _compile(tmp_path: Path, entity: WikiEntity, config: dict[str, Any] | None) -> EntityIndex:
+def _compile(
+    tmp_path: Path, entity: WikiEntity, config: dict[str, Any] | None, content_reader
+) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki)
+    index = load_entity_index(wiki, reader=content_reader)
     _apply_tier3_results(
-        ProcessingResult(raw_file=_raw(tmp_path)),
+        ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader)),
         new_entities=[entity],
         pending_updates=[],
         updated_uids=[],
@@ -97,7 +100,7 @@ def _compile(tmp_path: Path, entity: WikiEntity, config: dict[str, Any] | None) 
         wiki_root=wiki,
         index=index,
         config=config,
-        raw=_raw(tmp_path),
+        raw=_raw(tmp_path, content_reader=content_reader),
     )
     return index
 
@@ -119,7 +122,9 @@ class TestPageWriteRoot:
 
 
 class TestEntityCreation:
-    def test_page_lands_on_surface_is_snapshotted_and_recalled(self, tmp_path: Path) -> None:
+    def test_page_lands_on_surface_is_snapshotted_and_recalled(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # The surface is its own git repo (S2): the snapshot commits it there.
         recipes = tmp_path / "recipes"
         recipes.mkdir()
@@ -129,7 +134,7 @@ class TestEntityCreation:
         _git(recipes, "commit", "-q", "--allow-empty", "-m", "seed")
 
         entity = _entity("concept")
-        index = _compile(tmp_path, entity, RECIPES_CFG)
+        index = _compile(tmp_path, entity, RECIPES_CFG, content_reader=content_reader)
 
         page = recipes / entity.filename
         assert page.is_file()
@@ -164,19 +169,26 @@ class TestEntityCreation:
         assert "zephyrmarker" in rendered
         assert f"recipes/{entity.filename}" in rendered
 
-    def test_non_indexed_surface_is_refused_and_nothing_is_written(self, tmp_path: Path) -> None:
+    def test_non_indexed_surface_is_refused_and_nothing_is_written(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         entity = _entity("reference", "Vault Thing")
         with pytest.raises(SurfaceNotIndexedError):
-            _compile(tmp_path, entity, RECIPES_CFG)
+            _compile(tmp_path, entity, RECIPES_CFG, content_reader=content_reader)
         assert not list(tmp_path.rglob(entity.filename))
 
-    def test_no_mapping_writes_identical_bytes_to_the_same_path(self, tmp_path: Path) -> None:
+    def test_no_mapping_writes_identical_bytes_to_the_same_path(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         plain, mapped = tmp_path / "plain", tmp_path / "mapped"
         plain.mkdir()
         mapped.mkdir()
         entity = _entity("company")
-        _compile(plain, entity, None)
-        _compile(mapped, entity, RECIPES_CFG)  # a mapping for OTHER types only
+        _compile(plain, entity, None, content_reader=content_reader)
+        _compile(
+            mapped, entity, RECIPES_CFG, content_reader=content_reader
+        )  # a mapping for OTHER types only
+
         def stable(root: Path) -> bytes:
             # ``recorded_at`` is stamped from the wall clock on every write.
             lines = (root / "wiki" / entity.filename).read_text(encoding="utf-8").splitlines()
@@ -191,7 +203,7 @@ class TestEntityCreation:
 
 
 class TestStructuredUpsertStaysWhereLocated:
-    def test_upsert_rewrites_the_page_on_its_surface(self, tmp_path: Path) -> None:
+    def test_upsert_rewrites_the_page_on_its_surface(self, tmp_path: Path, content_reader) -> None:
         cfg: dict[str, Any] = {
             **RECIPES_CFG,
             "librarian": {
@@ -220,11 +232,18 @@ class TestStructuredUpsertStaysWhereLocated:
         )
         raw_path.write_text(content, encoding="utf-8")
         raw = RawFile(
-            path=raw_path, source="sessions", timestamp="20260201T000000Z",
-            uuid8="aabbccdd", _content=content,
+            path=raw_path,
+            source="sessions",
+            timestamp="20260201T000000Z",
+            uuid8="aabbccdd",
+            _content=content,
+            reader=content_reader,
         )
-        index = load_entity_index(tmp_path / "wiki", [s for s in resolve_indexed_surfaces(
-            tmp_path, cfg, extra_roots=[])])
+        index = load_entity_index(
+            tmp_path / "wiki",
+            [s for s in resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])],
+            reader=content_reader,
+        )
         outcome = tier0_structured_upsert(raw, index, tmp_path / "wiki", {"recipe"}, config=cfg)
         assert outcome is not None
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))

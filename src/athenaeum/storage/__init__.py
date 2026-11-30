@@ -176,7 +176,6 @@ _LOADING_NAMES = frozenset(
     {
         "PageLocator",
         "all_sources_authorized",
-        "content_reader_for",
         "is_page_authorized_at",
         "load_config",
         "load_entity_index",
@@ -228,6 +227,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "acting_as": ("athenaeum.request_context", "acting_as"),
     "NoCallerError": ("athenaeum.storage.facade", "NoCallerError"),
     "StorageFacade": ("athenaeum.storage.facade", "StorageFacade"),
+    "content_reader_for": ("athenaeum.storage.facade", "content_reader_for"),
     "open_facade": ("athenaeum.storage.facade", "open_store"),
     "place_file": ("athenaeum.storage.facade", "place_file"),
     "GIT_MISSING_MESSAGE": ("athenaeum.storage.backends.git", "GIT_MISSING_MESSAGE"),

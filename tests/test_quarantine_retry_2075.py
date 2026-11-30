@@ -59,12 +59,18 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _raw(tmp_path: Path, body: str = "hello") -> RawFile:
+def _raw(tmp_path: Path, body: str = "hello", *, content_reader) -> RawFile:
     d = tmp_path / "raw" / "retros"
     d.mkdir(parents=True, exist_ok=True)
     path = d / "20240407T120000Z-aabb0011.md"
     path.write_text(body, encoding="utf-8")
-    return RawFile(path=path, source="retros", timestamp="20240407T120000Z", uuid8="aabb0011")
+    return RawFile(
+        path=path,
+        source="retros",
+        timestamp="20240407T120000Z",
+        uuid8="aabb0011",
+        reader=content_reader,
+    )
 
 
 # --------------------------------------------------------------------- AC1
@@ -140,8 +146,8 @@ class TestRecordBoundViolationSchedule:
             limit=limit,
         )
 
-    def test_three_attempts_over_a_week(self, tmp_path: Path) -> None:
-        raw, ledger = _raw(tmp_path), {}
+    def test_three_attempts_over_a_week(self, tmp_path: Path, content_reader) -> None:
+        raw, ledger = _raw(tmp_path, content_reader=content_reader), {}
         t0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
         assert self._violate(ledger, raw, now=t0) is None
         e = ledger[raw.ref]
@@ -156,8 +162,10 @@ class TestRecordBoundViolationSchedule:
             "parked",
         ]
 
-    def test_first_wall_clock_is_transient_repeat_counts(self, tmp_path: Path) -> None:
-        raw, ledger = _raw(tmp_path), {}
+    def test_first_wall_clock_is_transient_repeat_counts(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        raw, ledger = _raw(tmp_path, content_reader=content_reader), {}
         assert self._violate(ledger, raw, bound="wall_clock") is None
         e = ledger[raw.ref]
         assert e["violations"] == 0 and "retry_after" not in e
@@ -166,13 +174,15 @@ class TestRecordBoundViolationSchedule:
         assert ledger[raw.ref]["violations"] == 1
         assert "retry_after" in ledger[raw.ref]
 
-    def test_wall_clock_trip_after_llm_calls_cancels_pending_retry(self, tmp_path: Path) -> None:
+    def test_wall_clock_trip_after_llm_calls_cancels_pending_retry(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Pins current behaviour (athenaeum#2096): the first wall-clock trip is
         transient and pops an existing ``retry_after``, so an llm_calls attempt
         followed by a transient wall-clock trip cancels the scheduled wait
         without consuming an attempt. The next librarian run may retry at once.
         """
-        raw, ledger = _raw(tmp_path), {}
+        raw, ledger = _raw(tmp_path, content_reader=content_reader), {}
         t0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
         assert self._violate(ledger, raw, bound="llm_calls", now=t0) is None
         assert ledger[raw.ref]["retry_after"] == "2026-10-04T00:00:00Z"
@@ -184,16 +194,22 @@ class TestRecordBoundViolationSchedule:
         assert e["wall_clock_seen"] is True
         assert [h["outcome"] for h in e["history"]] == ["retry_scheduled", "transient"]
 
-    def test_content_change_resets_attempts(self, tmp_path: Path) -> None:
-        raw, ledger = _raw(tmp_path), {}
+    def test_content_change_resets_attempts(self, tmp_path: Path, content_reader) -> None:
+        raw, ledger = _raw(tmp_path, content_reader=content_reader), {}
         self._violate(ledger, raw)
         raw.path.write_text("different content", encoding="utf-8")
-        raw = RawFile(path=raw.path, source=raw.source, timestamp=raw.timestamp, uuid8=raw.uuid8)
+        raw = RawFile(
+            path=raw.path,
+            source=raw.source,
+            timestamp=raw.timestamp,
+            uuid8=raw.uuid8,
+            reader=content_reader,
+        )
         self._violate(ledger, raw)
         assert ledger[raw.ref]["violations"] == 1
 
-    def test_bytes_bound_keeps_plain_threshold(self, tmp_path: Path) -> None:
-        raw, ledger = _raw(tmp_path), {}
+    def test_bytes_bound_keeps_plain_threshold(self, tmp_path: Path, content_reader) -> None:
+        raw, ledger = _raw(tmp_path, content_reader=content_reader), {}
         kw = dict(bound="bytes", detail="d", threshold=2, max_attempts=3, retry_delays_days=[3, 4])
         assert _record_bound_violation(ledger, raw, **kw) is None
         assert "retry_after" not in ledger[raw.ref]
@@ -280,14 +296,16 @@ def test_retries_over_days_relax_bound_then_park_with_history(
 # --------------------------------------------------------------------- AC5
 
 
-def _legacy_park(tmp_path: Path, name: str, bound: str, attempts=None) -> dict:
+def _legacy_park(tmp_path: Path, name: str, bound: str, attempts=None, *, content_reader) -> dict:
     wiki, rawroot = tmp_path / "wiki", tmp_path / "raw"
     wiki.mkdir(exist_ok=True)
     d = rawroot / "retros"
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
     p.write_text("x", encoding="utf-8")
-    raw = RawFile(path=p, source="retros", timestamp=name[:16], uuid8=name[17:25])
+    raw = RawFile(
+        path=p, source="retros", timestamp=name[:16], uuid8=name[17:25], reader=content_reader
+    )
     return quarantine_file(
         raw,
         wiki_root=wiki,
@@ -300,10 +318,16 @@ def _legacy_park(tmp_path: Path, name: str, bound: str, attempts=None) -> dict:
 
 
 class TestRequeue:
-    def test_only_legacy_schedule_bounds_requeue_once(self, tmp_path: Path) -> None:
-        a = _legacy_park(tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls")
-        b = _legacy_park(tmp_path, "20240407T120000Z-bbbbbbbb.md", "wall_clock")
-        c = _legacy_park(tmp_path, "20240407T120000Z-cccccccc.md", "bytes")
+    def test_only_legacy_schedule_bounds_requeue_once(self, tmp_path: Path, content_reader) -> None:
+        a = _legacy_park(
+            tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls", content_reader=content_reader
+        )
+        b = _legacy_park(
+            tmp_path, "20240407T120000Z-bbbbbbbb.md", "wall_clock", content_reader=content_reader
+        )
+        c = _legacy_park(
+            tmp_path, "20240407T120000Z-cccccccc.md", "bytes", content_reader=content_reader
+        )
         d = _legacy_park(
             tmp_path,
             "20240407T120000Z-dddddddd.md",
@@ -318,6 +342,7 @@ class TestRequeue:
                     "outcome": "parked",
                 }
             ],
+            content_reader=content_reader,
         )
         wiki, rawroot = tmp_path / "wiki", tmp_path / "raw"
         dry = requeue_legacy_quarantine(wiki, rawroot, apply=False)
@@ -335,9 +360,11 @@ class TestRequeue:
         assert not [r for r in again if r["status"] == "requeued"]
 
     def test_cli_dry_run_by_default(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], content_reader
     ) -> None:
-        a = _legacy_park(tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls")
+        a = _legacy_park(
+            tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls", content_reader=content_reader
+        )
         assert main(["quarantine", "requeue", "--path", str(tmp_path)]) == 0
         assert "DRY RUN" in capsys.readouterr().out
         assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [a["id"]]
@@ -351,8 +378,11 @@ class TestRequeue:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
-        a = _legacy_park(tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls")
+        a = _legacy_park(
+            tmp_path, "20240407T120000Z-aaaaaaaa.md", "llm_calls", content_reader=content_reader
+        )
 
         def _boom(*args: object, **kwargs: object) -> None:
             raise RuntimeError("disk on fire")

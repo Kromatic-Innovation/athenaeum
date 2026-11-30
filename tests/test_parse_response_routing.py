@@ -381,7 +381,7 @@ MERGE_CASE = ResolvedCase(
 # ---------------------------------------------------------------------------
 
 
-def _write_case_files(case: ResolvedCase, tmp_path: Path) -> list[AutoMemoryFile]:
+def _write_case_files(case: ResolvedCase, tmp_path: Path, content_reader) -> list[AutoMemoryFile]:
     scope = tmp_path / "scope"
     scope.mkdir(parents=True, exist_ok=True)
     ams: list[AutoMemoryFile] = []
@@ -398,6 +398,7 @@ def _write_case_files(case: ResolvedCase, tmp_path: Path) -> list[AutoMemoryFile
                 origin_scope="scope",
                 memory_type="feedback",
                 name=filename.removesuffix(".md"),
+                reader=content_reader,
             )
         )
     return ams
@@ -467,6 +468,7 @@ def _propose_merge_payload(
 def test_resolved_case_returns_not_a_conflict(
     case: ResolvedCase,
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """``_parse_response`` routes stubbed not_a_conflict JSON to ResolutionProposal.
 
@@ -478,7 +480,7 @@ def test_resolved_case_returns_not_a_conflict(
     ``test_prompt_goldens.py::test_prompt_matches_golden`` and the opt-in
     live regression in ``tests/regression/``.
     """
-    ams = _write_case_files(case, tmp_path)
+    ams = _write_case_files(case, tmp_path, content_reader=content_reader)
     detector = _detector_result(case, ams)
     client = _fake_client(_not_a_conflict_payload(case, confidence=0.92))
 
@@ -564,7 +566,7 @@ def _simple_action_payload(action: str, winner: str, confidence: float = 0.93) -
     ids=[_CORRECT_CASE.label, _FORGET_CASE.label],
 )
 def test_correct_forget_routes_to_resolution_proposal(
-    case: ResolvedCase, winner: str, tmp_path: Path
+    case: ResolvedCase, winner: str, tmp_path: Path, content_reader
 ) -> None:
     """correct_*/forget_* JSON routes to ResolutionProposal with the action.
 
@@ -573,7 +575,7 @@ def test_correct_forget_routes_to_resolution_proposal(
     would emit. correct/forget are mutating verdicts, so they must arrive
     as a :class:`ResolutionProposal` (NOT a MergeProposal).
     """
-    ams = _write_case_files(case, tmp_path)
+    ams = _write_case_files(case, tmp_path, content_reader=content_reader)
     detector = _detector_result(case, ams)
     client = _fake_client(_simple_action_payload(case.expected_action, winner))
 
@@ -586,7 +588,7 @@ def test_correct_forget_routes_to_resolution_proposal(
     assert proposal.disambiguation_options == []
 
 
-def test_disambiguation_options_round_trip(tmp_path: Path) -> None:
+def test_disambiguation_options_round_trip(tmp_path: Path, content_reader) -> None:
     """A retain_both_with_context verdict can carry disambiguation_options.
 
     The canonical example: morning "I am German", evening "I am English".
@@ -603,7 +605,7 @@ def test_disambiguation_options_round_trip(tmp_path: Path) -> None:
         rationale="unresolvable identity FACT conflict; enumerate candidates",
         expected_action="retain_both_with_context",
     )
-    ams = _write_case_files(case, tmp_path)
+    ams = _write_case_files(case, tmp_path, content_reader=content_reader)
     detector = _detector_result(case, ams)
     import json
 
@@ -626,10 +628,10 @@ def test_disambiguation_options_round_trip(tmp_path: Path) -> None:
     assert proposal.disambiguation_options == ["German", "English"]
 
 
-def test_disambiguation_options_absent_defaults_empty(tmp_path: Path) -> None:
+def test_disambiguation_options_absent_defaults_empty(tmp_path: Path, content_reader) -> None:
     """Existing payloads with no disambiguation_options key stay backward-compatible."""
     case = NOT_A_CONFLICT_CASES[0]
-    ams = _write_case_files(case, tmp_path)
+    ams = _write_case_files(case, tmp_path, content_reader=content_reader)
     detector = _detector_result(case, ams)
     client = _fake_client(_not_a_conflict_payload(case))
 
@@ -639,7 +641,7 @@ def test_disambiguation_options_absent_defaults_empty(tmp_path: Path) -> None:
     assert proposal.disambiguation_options == []
 
 
-def test_sublime_numbers_yields_propose_merge(tmp_path: Path) -> None:
+def test_sublime_numbers_yields_propose_merge(tmp_path: Path, content_reader) -> None:
     """``_parse_response`` routes stubbed propose_merge JSON to MergeProposal.
 
     Pins the parser side of the propose_merge action — given the literal
@@ -647,7 +649,7 @@ def test_sublime_numbers_yields_propose_merge(tmp_path: Path) -> None:
     preference pair, the proposal class, slug, and draft body round-trip
     correctly. Does NOT exercise the prompt's classification of the input.
     """
-    ams = _write_case_files(MERGE_CASE, tmp_path)
+    ams = _write_case_files(MERGE_CASE, tmp_path, content_reader=content_reader)
     detector = _detector_result(MERGE_CASE, ams)
     draft_body = (
         "# Open files for human review\n\n"

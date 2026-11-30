@@ -95,13 +95,14 @@ def _write_company(root: Path, *, uid: str, name: str) -> Path:
     return path
 
 
-def _make_raw(content: str, path: Path | None = None) -> RawFile:
+def _make_raw(content: str, path: Path | None = None, *, content_reader) -> RawFile:
     return RawFile(
         path=path or Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -142,45 +143,45 @@ class _FakeClient:
 
 
 class TestAC1EntityIndexPersonMatchingRestored:
-    def test_tier1_can_match_a_person_name_again(self, tmp_path: Path) -> None:
+    def test_tier1_can_match_a_person_name_again(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
-        raw = _make_raw("Had coffee with Alice Zhang yesterday.")
+        raw = _make_raw("Had coffee with Alice Zhang yesterday.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
         assert "alice zhang" in {n for n, _, _ in matched}
 
     def test_items_includes_person_alongside_a_sibling_type(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
         _write_company(wiki, uid="company1", name="Widget Traders")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         keys = dict(index.items())
         assert "alice zhang" in keys
         assert keys["alice zhang"].type == "person"
         assert "widget traders" in keys
 
-    def test_lookup_still_finds_a_person_by_name(self, tmp_path: Path) -> None:
+    def test_lookup_still_finds_a_person_by_name(self, tmp_path: Path, content_reader) -> None:
         """Backward compat: a structured, name-ADDRESSED lookup (as opposed
         to raw-text MATCHING) is unaffected — this is what
         athenaeum.corrections.resolve_target and tier3's create-name
         collision check rely on."""
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         hit = index.lookup("Alice Zhang")
         assert hit is not None
         assert hit.type == "person"
 
-    def test_get_by_uid_still_finds_a_person_page(self, tmp_path: Path) -> None:
+    def test_get_by_uid_still_finds_a_person_page(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         assert index.get_by_uid("person1a") == page
 
 
@@ -191,7 +192,7 @@ class TestAC1EntityIndexPersonMatchingRestored:
 
 class TestAC2RegistryConsult:
     def test_resolve_person_mention_finds_a_relocated_person_via_registry(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Simulates the post-athenaeum#1247 shape: the person page lives
         OUTSIDE wiki_root (entity_index has no entry for it at all), while
@@ -202,7 +203,7 @@ class TestAC2RegistryConsult:
         registry_root = tmp_path / "registry"
         _write_person(registry_root, uid="person1a", name="Alice Zhang")
 
-        index = load_entity_index(wiki)  # empty — person page not here
+        index = load_entity_index(wiki, reader=content_reader)  # empty — person page not here
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
@@ -212,7 +213,7 @@ class TestAC2RegistryConsult:
         assert entry.uid == "person1a"
 
     def test_resolve_person_mention_engages_on_an_unmigrated_corpus(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """On an UNMIGRATED corpus the person page still lives under
         wiki_root, so entity_index.lookup ALSO finds it (AC1's backward
@@ -222,7 +223,7 @@ class TestAC2RegistryConsult:
         never engage on today's corpus at all."""
         wiki = tmp_path / "wiki"
         _write_person(wiki, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(wiki)
 
         entry = resolve_person_mention(
@@ -232,7 +233,7 @@ class TestAC2RegistryConsult:
         assert entry.uid == "person1a"
 
     def test_resolve_person_mention_defers_to_a_same_named_non_person_entity(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A genuine collision -- a differently-typed page sharing the same
         name -- is authoritative; the person registry must not silently
@@ -241,7 +242,7 @@ class TestAC2RegistryConsult:
         _write_company(wiki, uid="company1", name="Alice Zhang")
         registry_root = tmp_path / "registry"
         _write_person(registry_root, uid="person1a", name="Alice Zhang")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
@@ -249,10 +250,12 @@ class TestAC2RegistryConsult:
         )
         assert entry is None
 
-    def test_resolve_person_mention_none_when_nobody_matches(self, tmp_path: Path) -> None:
+    def test_resolve_person_mention_none_when_nobody_matches(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(tmp_path / "registry")
         entry = resolve_person_mention(
             "Nobody At All", wiki_root=wiki, entity_index=index, registry=registry
@@ -267,17 +270,18 @@ class TestAC2RegistryConsult:
 
 class TestAC3TierZeroNoLLM:
     def test_tier0_passthrough_creates_new_person_in_the_registry(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(registry_root)
 
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n---\n\n"
-            "# Alice Zhang\n\nProduct lead.\n"
+            "# Alice Zhang\n\nProduct lead.\n",
+            content_reader=content_reader,
         )
 
         entity = tier0_passthrough(raw, index, wiki, ["person"], person_registry=registry)
@@ -294,7 +298,7 @@ class TestAC3TierZeroNoLLM:
         assert index.lookup("Alice Zhang") is None
 
     def test_tier0_passthrough_new_person_alias_resolvable_same_run(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Regression for a Sentry review finding on this PR: a NEW person
         created with aliases must be alias-resolvable in the SAME run's
@@ -304,12 +308,13 @@ class TestAC3TierZeroNoLLM:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(registry_root)
 
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n"
-            "aliases:\n  - AZ\n  - Ali\n---\n\n# Alice Zhang\n\nProduct lead.\n"
+            "aliases:\n  - AZ\n  - Ali\n---\n\n# Alice Zhang\n\nProduct lead.\n",
+            content_reader=content_reader,
         )
         entity = tier0_passthrough(raw, index, wiki, ["person"], person_registry=registry)
         assert entity is not None
@@ -321,16 +326,17 @@ class TestAC3TierZeroNoLLM:
         assert registry.lookup("Ali") is not None
 
     def test_tier0_passthrough_default_unwired_is_byte_identical(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """person_registry=None (every pre-athenaeum#1183 caller) keeps a
         `type: person` raw on the ORIGINAL wiki_root/index path."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n---\n\n"
-            "# Alice Zhang\n\nProduct lead.\n"
+            "# Alice Zhang\n\nProduct lead.\n",
+            content_reader=content_reader,
         )
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -338,7 +344,7 @@ class TestAC3TierZeroNoLLM:
         assert index.get_by_uid("person1a") is not None
 
     def test_tier0_handle_upsert_applies_field_update_to_registry_record(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         registry_root = tmp_path / "registry"
@@ -346,11 +352,12 @@ class TestAC3TierZeroNoLLM:
             registry_root, uid="person1a", name="Alice Zhang", extra_fm="linkedin_url: ''\n"
         )
         registry = PersonRegistry(registry_root)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         raw = _make_raw(
             "---\nuid: person1a\ntype: person\nname: Alice Zhang\n"
-            "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# Alice Zhang\n\nseed\n"
+            "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# Alice Zhang\n\nseed\n",
+            content_reader=content_reader,
         )
 
         out = tier0_handle_upsert(raw, index, wiki, ["person"], person_registry=registry)
@@ -363,7 +370,7 @@ class TestAC3TierZeroNoLLM:
         assert "Body." in text  # body untouched, not flattened into prose
 
     def test_tier0_handle_upsert_uidless_resolves_via_registry_not_index(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The name/alias fallback (no uid declared in the seed) resolves
         against the registry when one is supplied — index alone (scoped to
@@ -372,11 +379,14 @@ class TestAC3TierZeroNoLLM:
         registry_root = tmp_path / "registry"
         page = _write_person(registry_root, uid="person1a", name="Alice Zhang")
         registry = PersonRegistry(registry_root)
-        index = load_entity_index(wiki)  # empty — proves resolution came via registry
+        index = load_entity_index(
+            wiki, reader=content_reader
+        )  # empty — proves resolution came via registry
 
         raw = _make_raw(
             "---\ntype: person\nname: Alice Zhang\n"
-            "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# seed\n"
+            "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# seed\n",
+            content_reader=content_reader,
         )
         out = tier0_handle_upsert(raw, index, wiki, ["person"], person_registry=registry)
         assert out is not None
@@ -386,7 +396,7 @@ class TestAC3TierZeroNoLLM:
         assert "linkedin.com/in/alicezhang" in page.read_text(encoding="utf-8")
 
     def test_process_one_creates_new_person_via_registry_zero_provider_calls(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """End-to-end through process_one (the real dispatch cascade): a
         brand-new `type: person` raw is created via the registry-routed
@@ -395,7 +405,7 @@ class TestAC3TierZeroNoLLM:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         registry_root = tmp_path / "registry"
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(registry_root)
 
         raw_dir = tmp_path / "raw" / "contact-wiki"
@@ -406,7 +416,9 @@ class TestAC3TierZeroNoLLM:
             "# Alice Zhang\n\nProduct lead.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
         client = _FakeClient()
         process_one(
@@ -418,7 +430,7 @@ class TestAC3TierZeroNoLLM:
         assert index.get_by_uid("person1a") is None
 
     def test_process_one_updates_existing_person_via_registry_zero_provider_calls(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Same end-to-end proof for the UPDATE (tier0_handle_upsert)
         branch: a structured field-update seed for an EXISTING person
@@ -429,7 +441,7 @@ class TestAC3TierZeroNoLLM:
             registry_root, uid="person1a", name="Alice Zhang", extra_fm="linkedin_url: ''\n"
         )
         registry = PersonRegistry(registry_root)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         raw_dir = tmp_path / "raw" / "contact-wiki"
         raw_dir.mkdir(parents=True)
@@ -439,7 +451,9 @@ class TestAC3TierZeroNoLLM:
             "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# Alice Zhang\n\nseed\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="contact-wiki", timestamp="", uuid8="")
+        raw = RawFile(
+            path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
         client = _FakeClient()
         process_one(

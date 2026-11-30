@@ -438,7 +438,9 @@ def _write_page(wiki_root: Path, filename: str, *, page_type: str, body: str) ->
 
 
 class TestMergeGateIntegration:
-    def test_excluded_class_dropped_from_merge_candidates(self, tmp_path: Path) -> None:
+    def test_excluded_class_dropped_from_merge_candidates(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -447,10 +449,15 @@ class TestMergeGateIntegration:
 
         # Route the `reference` class to the excluded surface (no merge).
         config = {"storage": {"mapping": {"reference": "excluded"}}}
-        names = {c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, config=config)}
+        names = {
+            c.path.name
+            for c in discover_wiki_dedupe_candidates(
+                wiki_root, config=config, reader=content_reader
+            )
+        }
         assert names == {"a.md"}  # b.md dropped by policy
 
-    def test_no_config_is_byte_identical(self, tmp_path: Path) -> None:
+    def test_no_config_is_byte_identical(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -458,10 +465,12 @@ class TestMergeGateIntegration:
         _write_page(wiki_root, "b.md", page_type="reference", body="b")
 
         # config=None => no policy consult => both remain candidates.
-        names = {c.path.name for c in discover_wiki_dedupe_candidates(wiki_root)}
+        names = {
+            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        }
         assert names == {"a.md", "b.md"}
 
-    def test_wiki_mapped_class_unaffected(self, tmp_path: Path) -> None:
+    def test_wiki_mapped_class_unaffected(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -470,7 +479,12 @@ class TestMergeGateIntegration:
 
         # A mapping that only touches an unrelated class leaves both candidates.
         config = {"storage": {"mapping": {"pii": "excluded"}}}
-        names = {c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, config=config)}
+        names = {
+            c.path.name
+            for c in discover_wiki_dedupe_candidates(
+                wiki_root, config=config, reader=content_reader
+            )
+        }
         assert names == {"a.md", "b.md"}
 
 

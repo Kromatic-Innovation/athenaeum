@@ -2711,9 +2711,17 @@ def list_unanswered(
     an empty page. Ordering is the file's block order, which is stable for a
     static backing file — consecutive pages neither duplicate nor skip items.
     """
+    from typing import cast
+
+    from athenaeum.models import ContentReader
     from athenaeum.storage import content_reader_for, is_page_authorized_at
 
-    reader = content_reader_for(knowledge_root)
+    # The owner is authorized without a read, so no store is opened for one.
+    reader = (
+        content_reader_for(knowledge_root if knowledge_root is not None else pending_path.parent)
+        if caller_audience is not None
+        else cast(ContentReader, None)
+    )
     items = [
         {
             "id": pq.id,

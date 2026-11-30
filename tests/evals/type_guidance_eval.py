@@ -145,6 +145,7 @@ _CLAUSE_LOCK = threading.Lock()
 
 def make_wiki(root: Path, guidance: str | None) -> Path:
     """Build a minimal wiki tree whose ``_schema/`` carries *guidance*."""
+    root = root / "wiki"  # the store classifies pages and schema under ``wiki/`` (athenaeum#3486)
     schema = root / "_schema"
     schema.mkdir(parents=True, exist_ok=True)
     (schema / "types.md").write_text(_TYPES_MD, encoding="utf-8")

@@ -130,7 +130,7 @@ def build_case_wiki(root: Path) -> Path:
     return wiki
 
 
-def build_raw(root: Path, case: dict[str, Any]) -> RawFile:
+def build_raw(root: Path, case: dict[str, Any], content_reader) -> RawFile:
     raw_dir = root / "raw" / "sessions"
     raw_dir.mkdir(parents=True, exist_ok=True)
     content = (_RAW_SRC / str(case["raw"])).read_text(encoding="utf-8")
@@ -142,6 +142,7 @@ def build_raw(root: Path, case: dict[str, Any]) -> RawFile:
         timestamp="20260701T120000Z",
         uuid8="a77ac401",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -225,6 +226,7 @@ def test_person_hint_case(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     """Run one person-hint case; record its outcome for the aggregate score.
 
@@ -232,7 +234,7 @@ def test_person_hint_case(
     (:func:`test_person_hint_aggregate_floor`) does.
     """
     wiki = build_case_wiki(tmp_path)
-    raw = build_raw(tmp_path, case)
+    raw = build_raw(tmp_path, case, content_reader=content_reader)
 
     before = snapshot_wiki(wiki)
     before_bodies = read_page_bodies(wiki)
@@ -262,7 +264,7 @@ def test_person_hint_case(
     usage = TokenUsage()
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,

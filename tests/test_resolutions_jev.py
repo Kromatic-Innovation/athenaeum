@@ -40,7 +40,7 @@ class _FakeJev:
 
 
 def _write_am(
-    scope_dir: Path, filename: str, body: str, *, source: str | None = None
+    scope_dir: Path, filename: str, body: str, *, source: str | None = None, content_reader
 ) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
@@ -49,7 +49,13 @@ def _write_am(
         fm_lines.append(f"source: {source}")
     fm_lines.append("---")
     path.write_text("\n".join(fm_lines) + "\n" + body + "\n", encoding="utf-8")
-    return AutoMemoryFile(path=path, origin_scope="scope-x", memory_type="feedback", name="probe")
+    return AutoMemoryFile(
+        path=path,
+        origin_scope="scope-x",
+        memory_type="feedback",
+        name="probe",
+        reader=content_reader,
+    )
 
 
 def _detected(members: list[AutoMemoryFile]) -> ContradictionResult:
@@ -66,9 +72,13 @@ def test_jev_criteria_never_includes_propose_merge() -> None:
     assert PROPOSE_MERGE_ACTION not in _jev_criteria()
 
 
-def test_jev_routed_choice_becomes_resolution_proposal(tmp_path: Path) -> None:
-    a = _write_am(tmp_path / "a", "a.md", "Alice is in Berlin.", source="user")
-    b = _write_am(tmp_path / "b", "b.md", "Alice is in Munich.", source="user")
+def test_jev_routed_choice_becomes_resolution_proposal(tmp_path: Path, content_reader) -> None:
+    a = _write_am(
+        tmp_path / "a", "a.md", "Alice is in Berlin.", source="user", content_reader=content_reader
+    )
+    b = _write_am(
+        tmp_path / "b", "b.md", "Alice is in Munich.", source="user", content_reader=content_reader
+    )
     members = [a, b]
     fake = _FakeJev(
         DecisionResult(choice="keep_a", probability=0.91, probabilities={"keep_a": 0.91})
@@ -85,9 +95,13 @@ def test_jev_routed_choice_becomes_resolution_proposal(tmp_path: Path) -> None:
     assert PROPOSE_MERGE_ACTION not in fake.last_criteria
 
 
-def test_jev_choice_out_of_set_falls_back(tmp_path: Path) -> None:
-    a = _write_am(tmp_path / "a", "a.md", "Alice is in Berlin.", source="user")
-    b = _write_am(tmp_path / "b", "b.md", "Alice is in Munich.", source="user")
+def test_jev_choice_out_of_set_falls_back(tmp_path: Path, content_reader) -> None:
+    a = _write_am(
+        tmp_path / "a", "a.md", "Alice is in Berlin.", source="user", content_reader=content_reader
+    )
+    b = _write_am(
+        tmp_path / "b", "b.md", "Alice is in Munich.", source="user", content_reader=content_reader
+    )
     members = [a, b]
     fake = _FakeJev(DecisionResult(choice=PROPOSE_MERGE_ACTION, probability=1.0))
     # Jev returning something outside its own offered criteria must fall
@@ -114,9 +128,15 @@ def test_jev_choice_out_of_set_falls_back(tmp_path: Path) -> None:
         ("attribute_both", "neither"),
     ],
 )
-def test_jev_action_winner_mapping(tmp_path: Path, action: str, expected_winner: str) -> None:
-    a = _write_am(tmp_path / "a", "a.md", "Alice is in Berlin.", source="user")
-    b = _write_am(tmp_path / "b", "b.md", "Alice is in Munich.", source="user")
+def test_jev_action_winner_mapping(
+    tmp_path: Path, action: str, expected_winner: str, content_reader
+) -> None:
+    a = _write_am(
+        tmp_path / "a", "a.md", "Alice is in Berlin.", source="user", content_reader=content_reader
+    )
+    b = _write_am(
+        tmp_path / "b", "b.md", "Alice is in Munich.", source="user", content_reader=content_reader
+    )
     members = [a, b]
     fake = _FakeJev(DecisionResult(choice=action, probability=0.8))
     proposal = propose_resolution(_detected(members), members, client=None, decision_backend=fake)
@@ -145,23 +165,35 @@ class _RecordingJev:
 _EMAIL = "alice.private@example.com"
 
 
-def _pii_members(tmp_path: Path) -> list[AutoMemoryFile]:
-    a = _write_am(tmp_path / "a", "a.md", f"Reach Alice at {_EMAIL}.", source="user")
-    b = _write_am(tmp_path / "b", "b.md", "Alice prefers phone calls.", source="user")
+def _pii_members(tmp_path: Path, content_reader) -> list[AutoMemoryFile]:
+    a = _write_am(
+        tmp_path / "a",
+        "a.md",
+        f"Reach Alice at {_EMAIL}.",
+        source="user",
+        content_reader=content_reader,
+    )
+    b = _write_am(
+        tmp_path / "b",
+        "b.md",
+        "Alice prefers phone calls.",
+        source="user",
+        content_reader=content_reader,
+    )
     return [a, b]
 
 
-def test_propose_resolution_redacts_outbound_by_default(tmp_path: Path) -> None:
+def test_propose_resolution_redacts_outbound_by_default(tmp_path: Path, content_reader) -> None:
     # No ``decision_redact_outbound`` argument at all: the default must redact.
-    members = _pii_members(tmp_path)
+    members = _pii_members(tmp_path, content_reader=content_reader)
     fake = _RecordingJev()
     propose_resolution(_detected(members), members, client=None, decision_backend=fake)
     assert fake.sent, "the Jev backend was never called"
     assert all(_EMAIL not in text for text in fake.sent)
 
 
-def test_propose_resolution_explicit_opt_out_sends_raw_text(tmp_path: Path) -> None:
-    members = _pii_members(tmp_path)
+def test_propose_resolution_explicit_opt_out_sends_raw_text(tmp_path: Path, content_reader) -> None:
+    members = _pii_members(tmp_path, content_reader=content_reader)
     fake = _RecordingJev()
     propose_resolution(
         _detected(members),

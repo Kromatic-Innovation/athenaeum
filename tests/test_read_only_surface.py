@@ -193,14 +193,18 @@ class TestEveryWritePathRefuses:
     """One test per path: the refusal is shown and the page is byte-identical."""
 
     def test_compile_update(
-        self, kb: Path, ro_page: Path, caplog: pytest.LogCaptureFixture
+        self, kb: Path, ro_page: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         cfg = _config()
         before = ro_page.read_bytes()
         result = ProcessingResult(
-            raw_file=RawFile(path=kb / "raw" / "r.md", source="r", timestamp="", uuid8="")
+            raw_file=RawFile(
+                path=kb / "raw" / "r.md", source="r", timestamp="", uuid8="", reader=content_reader
+            )
         )
-        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg))
+        index = load_entity_index(
+            kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
+        )
         with caplog.at_level("WARNING"):
             librarian._apply_tier3_results(
                 result,
@@ -222,7 +226,7 @@ class TestEveryWritePathRefuses:
         assert result.read_only_refused == 1
         assert result.skipped == ["read-only-surface"]
 
-    def test_compile_create_keeps_the_raw(self, kb: Path) -> None:
+    def test_compile_create_keeps_the_raw(self, kb: Path, content_reader) -> None:
         from athenaeum.models import WikiEntity
 
         cfg = _config(root="wiki")  # the whole wiki/ is declared read-only
@@ -230,7 +234,9 @@ class TestEveryWritePathRefuses:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("a fact worth keeping\n", encoding="utf-8")
         result = ProcessingResult(
-            raw_file=RawFile(path=raw_path, source="r", timestamp="", uuid8="")
+            raw_file=RawFile(
+                path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader
+            )
         )
         entity = WikiEntity(
             uid="concept-new", type="concept", name="New Loaf", aliases=[], access="open",
@@ -243,7 +249,7 @@ class TestEveryWritePathRefuses:
             updated_uids=[],
             escalations=[],
             wiki_root=kb / "wiki",
-            index=load_entity_index(kb / "wiki"),
+            index=load_entity_index(kb / "wiki", reader=content_reader),
             config=cfg,
         )
         assert not (kb / "wiki" / entity.filename).exists()
@@ -251,7 +257,7 @@ class TestEveryWritePathRefuses:
         assert result.read_only_refused == 1
         assert raw_path.exists()
 
-    def test_tier0_upsert_keeps_the_raw(self, kb: Path) -> None:
+    def test_tier0_upsert_keeps_the_raw(self, kb: Path, content_reader) -> None:
         cfg = _config()
         cfg.pop("librarian")  # the structured-upsert step would claim the raw first
         page = _page(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
@@ -263,10 +269,12 @@ class TestEveryWritePathRefuses:
             "domains:\n  - loaf.example\nhandles_verified: '2026-07-27'\n---\n\n# Loaf\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="seed", timestamp="", uuid8="")
+        raw = RawFile(path=raw_path, source="seed", timestamp="", uuid8="", reader=content_reader)
         result = librarian.process_one(
             raw,
-            load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg)),
+            load_entity_index(
+                kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
+            ),
             kb / "wiki",
             MagicMock(),
             valid_types=["recipe"],
@@ -307,7 +315,7 @@ class TestEveryWritePathRefuses:
         assert raw_path.exists(), "a read-only refusal must never consume the raw"
         assert page.read_bytes() == before
 
-    def test_structured_upsert(self, kb: Path, ro_page: Path) -> None:
+    def test_structured_upsert(self, kb: Path, ro_page: Path, content_reader) -> None:
         cfg = _config()
         before = ro_page.read_bytes()
         raw_path = kb / "raw" / "r.md"
@@ -317,8 +325,10 @@ class TestEveryWritePathRefuses:
             "## Notes\n\nTry less sugar.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, cfg))
+        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
+        index = load_entity_index(
+            kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
+        )
         out = librarian.tier0_structured_upsert(
             raw, index, kb / "wiki", ["recipe", "concept"], config=cfg
         )
@@ -603,14 +613,18 @@ class TestRoutedCreateRefusesAReadOnlySurface:
         assert page_write_root_for_class("concept", _config(), kb) == kb / "wiki"
         assert page_write_root_for_class("recipe", _config(read_only=False), kb) == kb / "recipes"
 
-    def test_librarian_create_is_refused_and_the_raw_is_kept(self, kb: Path) -> None:
+    def test_librarian_create_is_refused_and_the_raw_is_kept(
+        self, kb: Path, content_reader
+    ) -> None:
         from athenaeum.models import WikiEntity
 
         raw_path = kb / "raw" / "r.md"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("a fact worth keeping\n", encoding="utf-8")
         result = ProcessingResult(
-            raw_file=RawFile(path=raw_path, source="r", timestamp="", uuid8="")
+            raw_file=RawFile(
+                path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader
+            )
         )
         mapped = WikiEntity(
             uid="recipe-new", type="recipe", name="New Loaf", access="open",
@@ -627,7 +641,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             updated_uids=[],
             escalations=[],
             wiki_root=kb / "wiki",
-            index=load_entity_index(kb / "wiki"),
+            index=load_entity_index(kb / "wiki", reader=content_reader),
             config=_config(),
         )
         assert not (kb / "recipes").exists()

@@ -44,6 +44,7 @@ def _load_cases() -> list[dict[str, Any]]:
 def _materialise_members(
     scope_dir: Path,
     case: dict[str, Any],
+    content_reader,
 ) -> list[AutoMemoryFile]:
     """Write each case's member spec to disk and return the AutoMemoryFile list.
 
@@ -76,6 +77,7 @@ def _materialise_members(
                 source_ref=str(fm.get("source_ref", "")),
                 valid_from=str(fm.get("valid_from", "")),
                 valid_until=str(fm.get("valid_until", "")),
+                reader=content_reader,
             )
         )
     return members
@@ -95,6 +97,7 @@ def test_detector_case(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     """Run one detector case; record its outcome for the aggregate score.
 
@@ -104,7 +107,7 @@ def test_detector_case(
     the JSON summary + workflow log.
     """
     scope_dir = tmp_path / f"scope-{case['id']}"
-    members = _materialise_members(scope_dir, case)
+    members = _materialise_members(scope_dir, case, content_reader=content_reader)
 
     inner = build_live_client()
     client = RecordingClient(inner, record=eval_record, layer=LAYER_DETECTOR)

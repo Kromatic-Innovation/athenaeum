@@ -76,7 +76,7 @@ from athenaeum.tiers import (
 # ---------------------------------------------------------------------------
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     """Build a RawFile with pre-loaded content (no filesystem access needed)."""
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
@@ -84,6 +84,7 @@ def _make_raw(content: str) -> RawFile:
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -263,39 +264,43 @@ class TestTier2PlaceholderLabelFilter:
 
 
 class TestTier1:
-    def test_matches_known_entity(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("Met with the team at Acme Corp about their product.")
+    def test_matches_known_entity(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw(
+            "Met with the team at Acme Corp about their product.", content_reader=content_reader
+        )
         matched = tier1_programmatic_match(raw, index)
         names = [name for name, _, _ in matched]
         assert any("acme" in n for n in names)
 
-    def test_matches_alias(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("Got an email from Acme Corporation today.")
+    def test_matches_alias(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw("Got an email from Acme Corporation today.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
         assert len(matched) > 0
 
-    def test_no_match(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
-        raw = _make_raw("Nothing relevant here about any known entities.")
+    def test_no_match(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
+        raw = _make_raw(
+            "Nothing relevant here about any known entities.", content_reader=content_reader
+        )
         matched = tier1_programmatic_match(raw, index)
         assert len(matched) == 0
 
-    def test_word_boundary(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_word_boundary(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         # "acme" appears as substring in "pharmacme" -- should NOT match
-        raw = _make_raw("The pharmacme product line is interesting.")
+        raw = _make_raw("The pharmacme product line is interesting.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
         acme_matches = [n for n, _, _ in matched if "acme" in n]
         assert len(acme_matches) == 0
 
-    def test_short_names_skipped(self, wiki_dir: Path) -> None:
+    def test_short_names_skipped(self, wiki_dir: Path, content_reader) -> None:
         """Names shorter than 3 chars should be skipped to avoid false positives."""
-        index = load_entity_index(wiki_dir)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         # Register a short-name entity
         index._by_name["ai"] = ("short-uid", wiki_dir / "short.md")
-        raw = _make_raw("AI is transforming the industry.")
+        raw = _make_raw("AI is transforming the industry.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
         ai_matches = [n for n, _, _ in matched if n == "ai"]
         assert len(ai_matches) == 0
@@ -329,20 +334,22 @@ _TYPE_GATE_CONTENT = (
 
 
 class TestTier1TypeGate:
-    def test_default_no_configuration_matches_everything(self, tmp_path: Path) -> None:
+    def test_default_no_configuration_matches_everything(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """No allowed_types/excluded_keys and no config: byte-identical to
         pre-athenaeum#1169 behavior -- every key that would have matched still
         matches, typed or untyped."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
         assert names == {"widget traders", "rocket launcher", "silent harbor"}
 
-    def test_allowed_types_suppresses_other_types(self, tmp_path: Path) -> None:
+    def test_allowed_types_suppresses_other_types(self, tmp_path: Path, content_reader) -> None:
         """Explicit allowed_types={'company'} drops the project match but
         keeps the company match."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
             for n, _, _ in tier1_programmatic_match(raw, index, allowed_types={"company"})
@@ -350,11 +357,11 @@ class TestTier1TypeGate:
         assert "widget traders" in names
         assert "rocket launcher" not in names
 
-    def test_allowed_types_admits_configured_type(self, tmp_path: Path) -> None:
+    def test_allowed_types_admits_configured_type(self, tmp_path: Path, content_reader) -> None:
         """The flip side of the suppression test: a key whose type IS in the
         allow-list is not dropped."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
             for n, _, _ in tier1_programmatic_match(raw, index, allowed_types={"project"})
@@ -362,25 +369,25 @@ class TestTier1TypeGate:
         assert "rocket launcher" in names
 
     def test_untyped_page_kept_even_with_allowed_types_configured(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Binding decision (issue athenaeum#1169): an untyped page is always
         matchable, even when an allow-list is configured and the page's type
         (there isn't one) is not in it."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
             for n, _, _ in tier1_programmatic_match(raw, index, allowed_types={"company"})
         }
         assert "silent harbor" in names
 
-    def test_excluded_keys_suppresses_specific_key(self, tmp_path: Path) -> None:
+    def test_excluded_keys_suppresses_specific_key(self, tmp_path: Path, content_reader) -> None:
         """excluded_keys drops one specific key regardless of type -- the
         mechanism the issue's CORRECTION needs to express "exclude this
         particular inert key" rather than a whole type."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
             for n, _, _ in tier1_programmatic_match(
@@ -392,11 +399,11 @@ class TestTier1TypeGate:
         assert "rocket launcher" in names
         assert "silent harbor" in names
 
-    def test_excluded_keys_wins_over_allowed_types(self, tmp_path: Path) -> None:
+    def test_excluded_keys_wins_over_allowed_types(self, tmp_path: Path, content_reader) -> None:
         """A key can be excluded even when its own type IS in the allow-list --
         excluded_keys is a strictly stronger veto."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
             for n, _, _ in tier1_programmatic_match(
@@ -408,12 +415,14 @@ class TestTier1TypeGate:
         }
         assert "widget traders" not in names
 
-    def test_suppressed_counts_report_what_each_gate_removed(self, tmp_path: Path) -> None:
+    def test_suppressed_counts_report_what_each_gate_removed(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The optional `suppressed` accumulator lets a caller (e.g. a
         host-side measurement run against the live corpus, issue athenaeum#1169 AC4)
         see how many candidate matches each half of the gate removed."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         suppressed: dict[str, int] = {}
         tier1_programmatic_match(
             raw,
@@ -428,12 +437,14 @@ class TestTier1TypeGate:
         # and therefore always kept.
         assert suppressed == {"excluded_key": 1}
 
-    def test_config_wires_allowed_types_and_excluded_keys(self, tmp_path: Path) -> None:
+    def test_config_wires_allowed_types_and_excluded_keys(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """librarian.type_gate_allowed_types / type_gate_excluded_keys in
         config, mirroring the librarian.junk_match_* / mention_density_*
         knob idiom, take effect with no explicit kwargs passed."""
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         cfg = {
             "librarian": {
                 "type_gate_allowed_types": ["project"],
@@ -443,9 +454,11 @@ class TestTier1TypeGate:
         names = {n for n, _, _ in tier1_programmatic_match(raw, index, config=cfg)}
         assert names == {"rocket launcher"}
 
-    def test_explicit_kwarg_takes_precedence_over_config(self, tmp_path: Path) -> None:
-        index = load_entity_index(_type_gate_wiki(tmp_path))
-        raw = _make_raw(_TYPE_GATE_CONTENT)
+    def test_explicit_kwarg_takes_precedence_over_config(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         cfg = {"librarian": {"type_gate_allowed_types": ["project"]}}
         names = {
             n
@@ -486,11 +499,11 @@ class TestTier1TypeGate:
 class TestTier2:
     """Mock-based tests for classification tier."""
 
-    def test_classify_prompt_wraps_content_in_xml(self) -> None:
+    def test_classify_prompt_wraps_content_in_xml(self, content_reader) -> None:
         """Issue #5: raw content must be wrapped in <user_document> tags."""
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some raw content with potential injection.")
+        raw = _make_raw("Some raw content with potential injection.", content_reader=content_reader)
         client = _mock_client("[]")
 
         tier2_classify(raw, [], ["person"], [], ["internal"], client)
@@ -513,6 +526,7 @@ class TestTier2:
     def test_classify_includes_observation_filter(
         self,
         wiki_dir: Path,
+        content_reader,
     ) -> None:
         """Issue athenaeum#17: observation-filter.md should be injected into classify prompt."""
         from athenaeum.tiers import tier2_classify
@@ -523,7 +537,7 @@ class TestTier2:
             "# Observation Filter\n\n## Always Capture\n- People\n"
         )
 
-        raw = _make_raw("Some content about people.")
+        raw = _make_raw("Some content about people.", content_reader=content_reader)
         client = _mock_client("[]")
 
         tier2_classify(
@@ -540,12 +554,12 @@ class TestTier2:
         assert "Observation filter" in user_msg
         assert "Always Capture" in user_msg
 
-    def test_classify_records_token_usage(self) -> None:
+    def test_classify_records_token_usage(self, content_reader) -> None:
         """Issue #9: token usage should be recorded from API responses."""
         from athenaeum.models import TokenUsage
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         client = MagicMock()
         mock_response = MagicMock()
         mock_response.content = [MagicMock(text="[]")]
@@ -573,12 +587,12 @@ class TestTier2:
         assert usage.cache_creation_input_tokens == 0
         assert usage.cache_read_input_tokens == 0
 
-    def test_classify_records_cache_usage(self) -> None:
+    def test_classify_records_cache_usage(self, content_reader) -> None:
         """Issue athenaeum#230: cache creation/read tokens recorded when present."""
         from athenaeum.models import TokenUsage
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         client = MagicMock()
         mock_response = MagicMock()
         mock_response.content = [MagicMock(text="[]")]
@@ -606,10 +620,12 @@ class TestTier2:
         assert usage.cache_read_input_tokens == 4600
         assert usage.api_calls == 1
 
-    def test_extracts_new_entity(self) -> None:
+    def test_extracts_new_entity(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Had coffee with Alice Zhang, she runs product at Acme.")
+        raw = _make_raw(
+            "Had coffee with Alice Zhang, she runs product at Acme.", content_reader=content_reader
+        )
         response_json = json.dumps(
             [
                 {
@@ -636,10 +652,10 @@ class TestTier2:
         assert result[0].entity_type == "person"
         assert result[0].is_new is True
 
-    def test_returns_empty_for_empty_content(self) -> None:
+    def test_returns_empty_for_empty_content(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("   ")
+        raw = _make_raw("   ", content_reader=content_reader)
         client = _mock_client("[]")
 
         result = tier2_classify(raw, [], ["person"], [], ["internal"], client)
@@ -647,10 +663,10 @@ class TestTier2:
         # Should short-circuit before calling the API
         client.messages.create.assert_not_called()
 
-    def test_invalid_type_falls_back_to_reference(self) -> None:
+    def test_invalid_type_falls_back_to_reference(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content about a widget.")
+        raw = _make_raw("Some content about a widget.", content_reader=content_reader)
         response_json = json.dumps(
             [
                 {
@@ -675,10 +691,10 @@ class TestTier2:
         assert len(result) == 1
         assert result[0].entity_type == "reference"
 
-    def test_invalid_access_falls_back_to_internal(self) -> None:
+    def test_invalid_access_falls_back_to_internal(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         response_json = json.dumps(
             [
                 {
@@ -702,10 +718,10 @@ class TestTier2:
         assert len(result) == 1
         assert result[0].access == "internal"
 
-    def test_filters_invalid_tags(self) -> None:
+    def test_filters_invalid_tags(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         response_json = json.dumps(
             [
                 {
@@ -728,10 +744,10 @@ class TestTier2:
         )
         assert result[0].tags == ["active", "client"]
 
-    def test_handles_json_wrapped_in_code_fence(self) -> None:
+    def test_handles_json_wrapped_in_code_fence(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Met Bob at the conference.")
+        raw = _make_raw("Met Bob at the conference.", content_reader=content_reader)
         fenced = (
             "```json\n"
             '[{"name": "Bob", "entity_type": "person", "tags": [], "access": "internal"}]\n'
@@ -743,28 +759,28 @@ class TestTier2:
         assert len(result) == 1
         assert result[0].name == "Bob"
 
-    def test_handles_invalid_json(self) -> None:
+    def test_handles_invalid_json(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         client = _mock_client("[{invalid json}]")
 
         result = tier2_classify(raw, [], ["person"], [], ["internal"], client)
         assert result == []
 
-    def test_handles_no_json_in_response(self) -> None:
+    def test_handles_no_json_in_response(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         client = _mock_client("I don't see any entities here.")
 
         result = tier2_classify(raw, [], ["person"], [], ["internal"], client)
         assert result == []
 
-    def test_skips_items_without_name(self) -> None:
+    def test_skips_items_without_name(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         response_json = json.dumps(
             [
                 {"entity_type": "person", "tags": [], "access": "internal"},  # no name
@@ -782,14 +798,14 @@ class TestTier2:
         assert len(result) == 1
         assert result[0].name == "Valid"
 
-    def test_api_error_propagates(self) -> None:
+    def test_api_error_propagates(self, content_reader) -> None:
         """API errors must NOT be swallowed -- they must propagate so the caller
         can mark the file as failed and preserve it for retry."""
         import anthropic as anthropic_mod
 
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Some content.")
+        raw = _make_raw("Some content.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = anthropic_mod.APIError(
             message="Server error",
@@ -800,10 +816,10 @@ class TestTier2:
         with pytest.raises(anthropic_mod.APIError):
             tier2_classify(raw, [], ["person"], [], ["internal"], client)
 
-    def test_prompt_includes_matched_names(self) -> None:
+    def test_prompt_includes_matched_names(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("Talked to Alice about Acme's roadmap.")
+        raw = _make_raw("Talked to Alice about Acme's roadmap.", content_reader=content_reader)
         client = _mock_client("[]")
 
         tier2_classify(
@@ -818,10 +834,10 @@ class TestTier2:
         user_msg = call_args.kwargs["messages"][0]["content"]
         assert "acme, alice" in user_msg
 
-    def test_caps_content_at_4000_chars(self) -> None:
+    def test_caps_content_at_4000_chars(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
-        raw = _make_raw("x" * 10000)
+        raw = _make_raw("x" * 10000, content_reader=content_reader)
         client = _mock_client("[]")
 
         tier2_classify(raw, [], ["person"], [], ["internal"], client)
@@ -1226,10 +1242,12 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
     """
 
     def test_preamble_only_action_skipped_sibling_still_lands(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
-        raw = _make_raw("WidgetPreambleOnly and WidgetGood both mentioned.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw(
+            "WidgetPreambleOnly and WidgetGood both mentioned.", content_reader=content_reader
+        )
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -3299,18 +3317,18 @@ class TestPersonHintClassifyPrompt:
         assert _render_person_candidates_section(None) == ""
         assert _render_person_candidates_section([]) == ""
 
-    def test_hintless_request_is_byte_identical_to_no_slot_at_all(self) -> None:
+    def test_hintless_request_is_byte_identical_to_no_slot_at_all(self, content_reader) -> None:
         """AC3: a file with no hint candidates renders the SAME bytes as if
         the ``{person_candidates_section}`` slot did not exist."""
         params_no_kw = tier2_request_params(
-            _make_raw("Ordinary raw text, no person mentioned."),
+            _make_raw("Ordinary raw text, no person mentioned.", content_reader=content_reader),
             [],
             ["person"],
             ["active"],
             ["internal"],
         )
         params_explicit_none = tier2_request_params(
-            _make_raw("Ordinary raw text, no person mentioned."),
+            _make_raw("Ordinary raw text, no person mentioned.", content_reader=content_reader),
             [],
             ["person"],
             ["active"],
@@ -3338,9 +3356,10 @@ class TestPersonHintClassifyPrompt:
 
     def test_request_with_candidates_lists_them_and_stays_a_single_json_array(
         self,
+        content_reader,
     ) -> None:
         params = tier2_request_params(
-            _make_raw("Caught up with Alice Zhang today."),
+            _make_raw("Caught up with Alice Zhang today.", content_reader=content_reader),
             [],
             ["person"],
             ["active"],
@@ -4680,9 +4699,9 @@ class TestTier3Write:
     (``librarian._apply_tier3_results``, the flush path the librarian
     actually uses) with mocked LLM calls."""
 
-    def test_create_and_update_actions(self, wiki_dir: Path) -> None:
-        raw = _make_raw("New info about Alice and Acme.")
-        index = load_entity_index(wiki_dir)
+    def test_create_and_update_actions(self, wiki_dir: Path, content_reader) -> None:
+        raw = _make_raw("New info about Alice and Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4758,12 +4777,14 @@ class TestTier3Write:
         acme_content = (wiki_dir / "a1b2c3d4-acme-corp.md").read_text()
         assert "New partnership announced" in acme_content
 
-    def test_create_api_error_propagates_through_write(self, wiki_dir: Path) -> None:
+    def test_create_api_error_propagates_through_write(
+        self, wiki_dir: Path, content_reader
+    ) -> None:
         """APIError in tier3_create must bubble out of tier3_derive_actions."""
         import anthropic as anthropic_mod
 
-        raw = _make_raw("Info about a new person.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Info about a new person.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4786,15 +4807,15 @@ class TestTier3Write:
         with pytest.raises(anthropic_mod.APIError):
             tier3_derive_actions(raw, actions, index, wiki_dir, client)
 
-    def test_no_disk_write_on_partial_failure(self, wiki_dir: Path) -> None:
+    def test_no_disk_write_on_partial_failure(self, wiki_dir: Path, content_reader) -> None:
         """If the second action fails, the first action's update must not be
         written -- ``tier3_derive_actions`` writes nothing itself, and a raise
         here means its caller never even receives a ``pending_updates`` to
         flush."""
         import anthropic as anthropic_mod
 
-        raw = _make_raw("Info about Acme and a new person.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Info about Acme and a new person.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4836,10 +4857,10 @@ class TestTier3Write:
             acme_after == acme_before
         ), "update was written despite subsequent failure"
 
-    def test_uid_lookup_instead_of_glob(self, wiki_dir: Path) -> None:
+    def test_uid_lookup_instead_of_glob(self, wiki_dir: Path, content_reader) -> None:
         """tier3_derive_actions uses EntityIndex UID lookup, not filesystem glob."""
-        raw = _make_raw("Update info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Update info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4888,15 +4909,15 @@ class TestTier3Write:
 
 class TestTier3DeriveActionsBudget:
     def test_llm_calls_bound_lands_completed_actions_and_discards_the_rest(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
         """Three create actions, a 1-call-over-budget bound: the action that
         pushes the running count over the bound (the 2nd) still lands, along
         with the 1st that completed before it; the 3rd is never attempted —
         proved by the mock's side_effect queue holding only two responses,
         so a third call would raise StopIteration and fail this test."""
-        raw = _make_raw("Three new people mentioned.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Three new people mentioned.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4939,15 +4960,15 @@ class TestTier3DeriveActionsBudget:
         assert exc.escalations == []
 
     def test_wall_clock_bound_lands_completed_actions_and_discards_the_rest(
-        self, wiki_dir: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_dir: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Same shape as the llm_calls test above but for the wall-clock
         bound: the clock advances 20s per LLM call against a 10s bound, so
         the 1st action's completion already trips it — landing that one
         action and discarding the 2nd, unattempted (StopIteration-guarded
         by a single-response queue)."""
-        raw = _make_raw("Two new people mentioned.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Two new people mentioned.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4999,15 +5020,15 @@ class TestTier3DeriveActionsBudget:
         assert [e.name for e in exc.new_entities] == ["Person 0"]
 
     def test_partial_progress_carries_pending_updates_from_a_completed_action(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
         """A mixed update-then-create action list: the update completes
         first (landing in ``pending_updates``/``updated_uids``) and the
         create that immediately follows is what actually trips the bound —
         both ride along on the raised exception, proving the partial
         payload isn't limited to ``new_entities``."""
-        raw = _make_raw("Acme update plus a new person.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("Acme update plus a new person.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="update",
@@ -5076,14 +5097,14 @@ class TestTier3DeriveActionsBudget:
         assert "New partnership announced" not in acme_content
 
     def test_no_bound_configured_behaves_exactly_as_before(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
         """The default (``max_api_calls_for_file=None``) is unbounded —
         every other caller of tier3_derive_actions (the librarian's own
         flush, and every pre-athenaeum#994 test) must see byte-identical
         behaviour."""
-        raw = _make_raw("New info about Alice.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Alice.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -5190,13 +5211,13 @@ def _make_audit_hook(
 
 
 class TestTier3DeriveActionsAuditOnTouch:
-    def test_audits_target_page_before_the_merge_call(self, wiki_dir: Path) -> None:
+    def test_audits_target_page_before_the_merge_call(self, wiki_dir: Path, content_reader) -> None:
         from athenaeum.audit_on_touch import AuditOnTouchCounters
         from tests.conftest import FakeLLMClient
 
         _seed_acme_page(wiki_dir)
-        raw = _make_raw("New info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         client = FakeLLMClient(responder=_audit_or_merge_responder)
         counters = AuditOnTouchCounters()
 
@@ -5234,7 +5255,7 @@ class TestTier3DeriveActionsAuditOnTouch:
         # The merge itself still happened normally.
         assert "Expanded ops" in body
 
-    def test_fresh_last_audited_skips_the_audit_call(self, wiki_dir: Path) -> None:
+    def test_fresh_last_audited_skips_the_audit_call(self, wiki_dir: Path, content_reader) -> None:
         from datetime import datetime, timedelta, timezone
 
         from athenaeum.audit_on_touch import AuditOnTouchCounters
@@ -5243,8 +5264,8 @@ class TestTier3DeriveActionsAuditOnTouch:
         now = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc)
         recent = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         _seed_acme_page(wiki_dir, last_audited=recent)
-        raw = _make_raw("New info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         client = FakeLLMClient(responder=_audit_or_merge_responder)
         counters = AuditOnTouchCounters()
 
@@ -5264,12 +5285,14 @@ class TestTier3DeriveActionsAuditOnTouch:
         # The merge still happened — the audit skip never blocks the touch.
         assert updated_uids == ["a1b2c3d4"]
 
-    def test_no_audit_client_still_completes_the_merge(self, wiki_dir: Path) -> None:
+    def test_no_audit_client_still_completes_the_merge(
+        self, wiki_dir: Path, content_reader
+    ) -> None:
         from athenaeum.audit_on_touch import AuditOnTouchCounters
 
         _seed_acme_page(wiki_dir)
-        raw = _make_raw("New info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         write_client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
         counters = AuditOnTouchCounters()
 
@@ -5288,12 +5311,14 @@ class TestTier3DeriveActionsAuditOnTouch:
         assert updated_uids == ["a1b2c3d4"]
         assert len(pending_updates) == 1
 
-    def test_audit_counters_none_disables_the_hook_entirely(self, wiki_dir: Path) -> None:
+    def test_audit_counters_none_disables_the_hook_entirely(
+        self, wiki_dir: Path, content_reader
+    ) -> None:
         """Every pre-athenaeum#1627 caller passes no audit_* kwargs at
         all — must be byte-identical to before this issue."""
         _seed_acme_page(wiki_dir)
-        raw = _make_raw("New info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
@@ -5349,6 +5374,7 @@ class TestTier3Provenance:
     def test_merge_sets_field_sources_for_overwritten_fields(
         self,
         wiki_dir: Path,
+        content_reader,
     ) -> None:
         """tier3_derive_actions + the librarian's flush attribute
         overwritten fields to the merge source and preserve prior
@@ -5379,8 +5405,8 @@ class TestTier3Provenance:
         """
             )
         )
-        raw = _make_raw("New info about Acme.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw("New info about Acme.", content_reader=content_reader)
+        index = load_entity_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -5638,13 +5664,15 @@ class TestTier2ClassifyRetry:
             ]
         )
 
-    def test_retry_recovers_and_clears_degrade(self) -> None:
+    def test_retry_recovers_and_clears_degrade(self, content_reader) -> None:
         # First response is unrepairable (truncated); the retry returns valid
         # JSON. tier2_classify must make a SECOND call and return the entities.
         client = _sequenced_client(
             ['[{"name": "X", "entity_type": "reference"', self._valid_payload()]
         )
-        raw = _make_raw("Some rich source text with entities to classify.")
+        raw = _make_raw(
+            "Some rich source text with entities to classify.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5653,7 +5681,7 @@ class TestTier2ClassifyRetry:
         assert [r.name for r in results] == ["Recovered"]
         assert stats.degraded == 0
 
-    def test_retry_still_degraded_counts_once(self) -> None:
+    def test_retry_still_degraded_counts_once(self, content_reader) -> None:
         # Both attempts unparseable → one degrade recorded, empty result, and
         # exactly one retry (not an unbounded loop).
         client = _sequenced_client(
@@ -5662,7 +5690,9 @@ class TestTier2ClassifyRetry:
                 "still not valid json at all",
             ]
         )
-        raw = _make_raw("Some rich source text with entities to classify.")
+        raw = _make_raw(
+            "Some rich source text with entities to classify.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5671,9 +5701,11 @@ class TestTier2ClassifyRetry:
         assert results == []
         assert stats.degraded == 1
 
-    def test_clean_response_does_not_retry(self) -> None:
+    def test_clean_response_does_not_retry(self, content_reader) -> None:
         client = _sequenced_client([self._valid_payload()])
-        raw = _make_raw("Some rich source text with entities to classify.")
+        raw = _make_raw(
+            "Some rich source text with entities to classify.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5706,8 +5738,8 @@ _TRUNCATED_PAYLOAD = (
 class TestTier2RequestBudget:
     """Issue athenaeum#476 fix 1: the classify output budget was raised off 1024."""
 
-    def test_classify_max_tokens_raised_above_1024(self) -> None:
-        raw = _make_raw("Some rich source text with entities.")
+    def test_classify_max_tokens_raised_above_1024(self, content_reader) -> None:
+        raw = _make_raw("Some rich source text with entities.", content_reader=content_reader)
         params = tier2_request_params(
             raw, [], ["person", "reference"], [], ["internal"]
         )
@@ -5829,13 +5861,15 @@ class TestTier2ClassifyTruncationRetry:
             ]
         )
 
-    def test_truncation_retry_uses_larger_budget_and_recovers(self) -> None:
+    def test_truncation_retry_uses_larger_budget_and_recovers(self, content_reader) -> None:
         # First response truncated (stop_reason=max_tokens), retry succeeds.
         client = _sequenced_client(
             [_TRUNCATED_PAYLOAD, self._valid_payload()],
             stop_reasons=["max_tokens", "end_turn"],
         )
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5854,14 +5888,16 @@ class TestTier2ClassifyTruncationRetry:
         retry_messages = client.messages.create.call_args_list[1].kwargs["messages"]
         assert len(retry_messages) == 1
 
-    def test_truncation_retry_still_truncated_counts_once(self) -> None:
+    def test_truncation_retry_still_truncated_counts_once(self, content_reader) -> None:
         # Both attempts truncate → exactly one retry, one truncation recorded,
         # NOT counted as degraded, file preserved for the next run.
         client = _sequenced_client(
             [_TRUNCATED_PAYLOAD, _TRUNCATED_PAYLOAD],
             stop_reasons=["max_tokens", "max_tokens"],
         )
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5871,7 +5907,7 @@ class TestTier2ClassifyTruncationRetry:
         assert stats.truncated == 1
         assert stats.degraded == 0
 
-    def test_non_truncation_parse_failure_still_takes_escaping_retry(self) -> None:
+    def test_non_truncation_parse_failure_still_takes_escaping_retry(self, content_reader) -> None:
         # A NON-truncation parse failure (stop_reason end_turn, unrepairable)
         # must still take the athenaeum#472 escaping retry (append instruction turns),
         # not the bigger-budget path.
@@ -5879,7 +5915,9 @@ class TestTier2ClassifyTruncationRetry:
             ['[{"name": "X", "entity_type": "reference"', self._valid_payload()],
             stop_reasons=["end_turn", "end_turn"],
         )
-        raw = _make_raw("Some rich source text with entities to classify.")
+        raw = _make_raw(
+            "Some rich source text with entities to classify.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         results = tier2_classify(
             raw, [], self._TYPES, [], ["internal"], client, stats=stats
@@ -5917,9 +5955,11 @@ class TestTier2ReclassifyLargerBudget:
             ]
         )
 
-    def test_uses_retry_budget_and_returns_stats(self) -> None:
+    def test_uses_retry_budget_and_returns_stats(self, content_reader) -> None:
         client = _sequenced_client([self._valid_payload()], stop_reasons=["end_turn"])
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         entities, retry_stats = tier2_reclassify_larger_budget(
             raw, [], self._TYPES, [], ["internal"], client
         )
@@ -5930,9 +5970,11 @@ class TestTier2ReclassifyLargerBudget:
         assert client.messages.create.call_count == 1
         assert client.messages.create.call_args.kwargs["max_tokens"] > 1024
 
-    def test_retry_that_still_truncates_reports_it(self) -> None:
+    def test_retry_that_still_truncates_reports_it(self, content_reader) -> None:
         client = _sequenced_client([_TRUNCATED_PAYLOAD], stop_reasons=["max_tokens"])
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         entities, retry_stats = tier2_reclassify_larger_budget(
             raw, [], self._TYPES, [], ["internal"], client
         )
@@ -5940,7 +5982,7 @@ class TestTier2ReclassifyLargerBudget:
         assert retry_stats.truncated == 1
         assert retry_stats.degraded == 0
 
-    def test_tags_tier2_truncation_retry_surface(self) -> None:
+    def test_tags_tier2_truncation_retry_surface(self, content_reader) -> None:
         """Issue athenaeum#1289: this function IS the declared athenaeum#476
         truncation-retry surface -- always tag it, regardless of caller
         (the sync tier2_classify retry and the batch finalize fallback both
@@ -5958,7 +6000,9 @@ class TestTier2ReclassifyLargerBudget:
             cache_read_input_tokens=0,
         )
         client.messages.create.return_value = response
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         usage = TokenUsage()
         tier2_reclassify_larger_budget(
             raw, [], self._TYPES, [], ["internal"], client, usage=usage
@@ -5979,11 +6023,13 @@ class TestClaudeCliParamDropGating:
     _CLI_CONFIG = {"llm": {"provider": "claude-cli"}}
 
     def test_truncation_retry_short_circuits_on_cli(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         client = _sequenced_client([_TRUNCATED_PAYLOAD], stop_reasons=["max_tokens"])
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         with caplog.at_level("WARNING"):
             entities, retry_stats = tier2_reclassify_larger_budget(
                 raw,
@@ -6006,7 +6052,7 @@ class TestClaudeCliParamDropGating:
         ), [r.getMessage() for r in caplog.records]
 
     def test_truncation_retry_runs_on_api(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         payload = json.dumps(
@@ -6021,7 +6067,9 @@ class TestClaudeCliParamDropGating:
             ]
         )
         client = _sequenced_client([payload], stop_reasons=["end_turn"])
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         entities, retry_stats = tier2_reclassify_larger_budget(
             raw,
             [],
@@ -6040,7 +6088,7 @@ class TestClaudeCliParamDropGating:
         assert [e.name for e in entities] == ["Bigger"]
 
     def test_cli_truncated_first_response_never_takes_max_tokens_retry(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_LLM_PROVIDER", raising=False)
         # A first response truncated at the model cap (envelope stop_reason
@@ -6051,7 +6099,9 @@ class TestClaudeCliParamDropGating:
             [_TRUNCATED_PAYLOAD, _TRUNCATED_PAYLOAD],
             stop_reasons=["max_tokens", "max_tokens"],
         )
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         tier2_classify(
             raw,
@@ -6074,7 +6124,7 @@ class TestClaudeCliParamDropGating:
         assert stats.degraded >= 1
 
     def test_api_truncated_first_response_does_take_max_tokens_retry(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # Control: on api, the same truncated first response DOES route to the
         # bigger-budget retry (stop_reason is trusted). Proves the gating is
@@ -6095,7 +6145,9 @@ class TestClaudeCliParamDropGating:
             [_TRUNCATED_PAYLOAD, recovered],
             stop_reasons=["max_tokens", "end_turn"],
         )
-        raw = _make_raw("Entity-dense source text worth classifying.")
+        raw = _make_raw(
+            "Entity-dense source text worth classifying.", content_reader=content_reader
+        )
         stats = Tier2ParseStats()
         tier2_classify(
             raw,
@@ -6122,29 +6174,33 @@ class TestPerStageMaxTokensThroughSeam:
 
     _TYPES = ["person", "reference"]
 
-    def _raw(self):
-        return _make_raw("Some rich source text with entities.")
+    def _raw(self, content_reader):
+        return _make_raw("Some rich source text with entities.", content_reader=content_reader)
 
     def test_classify_default_is_unchanged(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("ATHENAEUM_CLASSIFY_MAX_TOKENS", raising=False)
-        params = tier2_request_params(self._raw(), [], self._TYPES, [], ["internal"])
-        assert params["max_tokens"] == _TIER2_CLASSIFY_MAX_TOKENS
-
-    def test_env_override_flows_through_builder(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("ATHENAEUM_CLASSIFY_MAX_TOKENS", "1234")
-        params = tier2_request_params(self._raw(), [], self._TYPES, [], ["internal"])
-        assert params["max_tokens"] == 1234
-
-    def test_yaml_override_flows_through_builder(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_CLASSIFY_MAX_TOKENS", raising=False)
         params = tier2_request_params(
-            self._raw(),
+            self._raw(content_reader=content_reader), [], self._TYPES, [], ["internal"]
+        )
+        assert params["max_tokens"] == _TIER2_CLASSIFY_MAX_TOKENS
+
+    def test_env_override_flows_through_builder(
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        monkeypatch.setenv("ATHENAEUM_CLASSIFY_MAX_TOKENS", "1234")
+        params = tier2_request_params(
+            self._raw(content_reader=content_reader), [], self._TYPES, [], ["internal"]
+        )
+        assert params["max_tokens"] == 1234
+
+    def test_yaml_override_flows_through_builder(
+        self, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        monkeypatch.delenv("ATHENAEUM_CLASSIFY_MAX_TOKENS", raising=False)
+        params = tier2_request_params(
+            self._raw(content_reader=content_reader),
             [],
             self._TYPES,
             [],
@@ -6188,10 +6244,12 @@ class TestEntityLLMCallTiming:
         ]
 
     def test_tier2_classify_logs_call_wall_clock(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         caplog.set_level(logging.INFO, logger="athenaeum")
-        raw = _make_raw("Had coffee with Alice Zhang, she runs product at Acme.")
+        raw = _make_raw(
+            "Had coffee with Alice Zhang, she runs product at Acme.", content_reader=content_reader
+        )
         client = _mock_client("[]")
 
         tier2_classify(raw, [], ["person"], [], ["internal"], client)
@@ -6224,7 +6282,7 @@ class TestEntityLLMCallTiming:
         assert "elapsed=" in lines[0]
 
     def test_two_classify_calls_produce_two_distinct_timing_lines(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """Two files → two per-call lines — the per-call granularity the
         aggregate ``entity secs``/``calls`` figure cannot provide."""
@@ -6232,10 +6290,20 @@ class TestEntityLLMCallTiming:
         client = _mock_client("[]")
 
         tier2_classify(
-            _make_raw("First file."), [], ["person"], [], ["internal"], client
+            _make_raw("First file.", content_reader=content_reader),
+            [],
+            ["person"],
+            [],
+            ["internal"],
+            client,
         )
         tier2_classify(
-            _make_raw("Second file."), [], ["person"], [], ["internal"], client
+            _make_raw("Second file.", content_reader=content_reader),
+            [],
+            ["person"],
+            [],
+            ["internal"],
+            client,
         )
 
         lines = self._call_timing_lines(caplog)
@@ -6302,12 +6370,15 @@ class TestTimedLLMCallRecordsAttempts:
 
     def test_tier2_classify_records_an_attempt_via_the_real_call_site(
         self,
+        content_reader,
     ) -> None:
         """End-to-end through the REAL call site (not calling
         ``_timed_llm_call`` directly) -- proves the wiring at
         ``tier2_classify``'s call site actually threads ``usage`` through."""
         usage = TokenUsage()
-        raw = _make_raw("Had coffee with Alice Zhang, she runs product at Acme.")
+        raw = _make_raw(
+            "Had coffee with Alice Zhang, she runs product at Acme.", content_reader=content_reader
+        )
         client = _mock_client("[]")
 
         tier2_classify(raw, [], ["person"], [], ["internal"], client, usage=usage)

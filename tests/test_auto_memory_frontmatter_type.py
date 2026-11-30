@@ -89,33 +89,33 @@ class TestAutoMemoryTypeFromFrontmatter:
 
 
 class TestFrontmatterTypeFallback:
-    def test_kebab_slug_file_is_discovered(self, tmp_path: Path) -> None:
+    def test_kebab_slug_file_is_discovered(self, tmp_path: Path, content_reader) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/absence-is-not-success.md", MEMORY_DOC)
-        found = discover_auto_memory_files(tmp_path, None)
+        found = discover_auto_memory_files(tmp_path, None, reader=content_reader)
         assert [f.path.name for f in found] == ["absence-is-not-success.md"]
         assert found[0].memory_type == "feedback"
 
-    def test_conforming_filename_still_wins(self, tmp_path: Path) -> None:
+    def test_conforming_filename_still_wins(self, tmp_path: Path, content_reader) -> None:
         # The filename prefix remains authoritative when present, even if the
         # frontmatter disagrees -- this fix widens WHERE the type may be
         # declared, it does not change precedence.
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/project_thing.md", _doc("feedback"))
-        found = discover_auto_memory_files(tmp_path, None)
+        found = discover_auto_memory_files(tmp_path, None, reader=content_reader)
         assert [f.memory_type for f in found] == ["project"]
 
-    def test_untyped_file_still_skipped(self, tmp_path: Path) -> None:
+    def test_untyped_file_still_skipped(self, tmp_path: Path, content_reader) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/no-frontmatter.md", "just prose\n")
-        assert discover_auto_memory_files(tmp_path, None) == []
+        assert discover_auto_memory_files(tmp_path, None, reader=content_reader) == []
 
-    def test_entity_schema_file_still_falls_through(self, tmp_path: Path) -> None:
+    def test_entity_schema_file_still_falls_through(self, tmp_path: Path, content_reader) -> None:
         # <timestamp>-<uuid8>.md in a scope dir belongs to the entity tier.
         # It must not be claimed as auto-memory even if it declares a type.
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/20260810T120000Z-abcdef01.md", _doc("project"))
-        assert discover_auto_memory_files(tmp_path, None) == []
+        assert discover_auto_memory_files(tmp_path, None, reader=content_reader) == []
 
     def test_audit_no_longer_flags_a_now_claimed_file(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw"

@@ -385,20 +385,24 @@ def _fake_anthropic_client(payload_text: str) -> MagicMock:
     return client
 
 
-def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
+def _write_am(scope_dir: Path, filename: str, body: str, content_reader) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
     path.write_text(
         "---\nname: probe\ntype: feedback\n---\n" + body + "\n", encoding="utf-8"
     )
     return AutoMemoryFile(
-        path=path, origin_scope=scope_dir.name, memory_type="feedback", name="probe"
+        path=path,
+        origin_scope=scope_dir.name,
+        memory_type="feedback",
+        name="probe",
+        reader=content_reader,
     )
 
 
 class TestModelPlumbing:
     def test_tier2_classify_uses_yaml_classify_model(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_CLASSIFY_MODEL", raising=False)
         client = _fake_anthropic_client("[]")
@@ -408,6 +412,7 @@ class TestModelPlumbing:
             timestamp="20240410T120000Z",
             uuid8="aabbccdd",
             _content="Met with Alice Zhang about product strategy.",
+            reader=content_reader,
         )
         tiers_mod.tier2_classify(
             raw,
@@ -421,12 +426,12 @@ class TestModelPlumbing:
         assert client.messages.create.call_args.kwargs["model"] == "yaml-classify-model"
 
     def test_detect_contradictions_uses_yaml_classify_model(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_CLASSIFY_MODEL", raising=False)
         client = _fake_anthropic_client('{"detected": false}')
-        m1 = _write_am(tmp_path / "scope", "a.md", "Claim A.")
-        m2 = _write_am(tmp_path / "scope", "b.md", "Claim B.")
+        m1 = _write_am(tmp_path / "scope", "a.md", "Claim A.", content_reader=content_reader)
+        m2 = _write_am(tmp_path / "scope", "b.md", "Claim B.", content_reader=content_reader)
         contradictions_mod.detect_contradictions(
             [m1, m2], client, config={"models": {"classify": "yaml-detect-model"}}
         )

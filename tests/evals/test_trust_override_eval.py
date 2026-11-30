@@ -28,6 +28,7 @@ from tests.evals.trust_override_harness import (
     aggregate,
     run_case,
 )
+from tests.reader_support import reader_over
 
 _GOVDB_CONFIG = {
     "librarian": {
@@ -93,7 +94,10 @@ class TestHarnessCountsWinSelectionAccuracy:
     def test_all_correct_scores_1_0(self, tmp_path: Path) -> None:
         client = _client_returning(*[_payload(winner="b", cites_edge=True) for _ in _CASES])
         results = [
-            run_case(case, client, tmp_path, config=_GOVDB_CONFIG) for case in _CASES
+            run_case(
+                case, client, tmp_path, config=_GOVDB_CONFIG, content_reader=reader_over(tmp_path)
+            )
+            for case in _CASES
         ]
         agg = aggregate(results)
         assert agg.total == 4
@@ -104,7 +108,10 @@ class TestHarnessCountsWinSelectionAccuracy:
         payloads[0] = _payload(winner="a", cites_edge=True)  # one miss
         client = _client_returning(*payloads)
         results = [
-            run_case(case, client, tmp_path, config=_GOVDB_CONFIG) for case in _CASES
+            run_case(
+                case, client, tmp_path, config=_GOVDB_CONFIG, content_reader=reader_over(tmp_path)
+            )
+            for case in _CASES
         ]
         agg = aggregate(results)
         assert agg.win_selection_accuracy == 0.75
@@ -114,7 +121,10 @@ class TestHarnessCountsEdgeCitationF10:
     def test_block_rendered_and_cited_every_time(self, tmp_path: Path) -> None:
         client = _client_returning(*[_payload(winner="b", cites_edge=True) for _ in _CASES])
         results = [
-            run_case(case, client, tmp_path, config=_GOVDB_CONFIG) for case in _CASES
+            run_case(
+                case, client, tmp_path, config=_GOVDB_CONFIG, content_reader=reader_over(tmp_path)
+            )
+            for case in _CASES
         ]
         agg = aggregate(results)
         assert agg.blocks_rendered == 4
@@ -131,7 +141,10 @@ class TestHarnessCountsEdgeCitationF10:
         payloads[1] = _payload(winner="b", cites_edge=False)  # right winner, no citation
         client = _client_returning(*payloads)
         results = [
-            run_case(case, client, tmp_path, config=_GOVDB_CONFIG) for case in _CASES
+            run_case(
+                case, client, tmp_path, config=_GOVDB_CONFIG, content_reader=reader_over(tmp_path)
+            )
+            for case in _CASES
         ]
         agg = aggregate(results)
         # Win-selection accuracy is untouched by the missing citation.
@@ -154,7 +167,10 @@ class TestHarnessCountsEdgeCitationF10:
         }
         client = _client_returning(*[_payload(winner="a", cites_edge=False) for _ in _CASES])
         results = [
-            run_case(case, client, tmp_path, config=flag_off_config) for case in _CASES
+            run_case(
+                case, client, tmp_path, config=flag_off_config, content_reader=reader_over(tmp_path)
+            )
+            for case in _CASES
         ]
         agg = aggregate(results)
         assert agg.blocks_rendered == 0

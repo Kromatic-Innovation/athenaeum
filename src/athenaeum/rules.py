@@ -2175,7 +2175,9 @@ def run_shape_rule_phase(
     # Issue athenaeum#1133: `unclaimed_candidates` is appended last, same
     # convention, and each is paired with `is_unclaimed=True` so the
     # per-candidate loop below can enforce `MatchSpec`'s hard partition.
-    reader = content_reader_for(knowledge_root, config)
+    # Raw files live in the default location, which classifies them without the
+    # storage config, so a config error in an unrelated adapter does not stop the phase.
+    reader = content_reader_for(knowledge_root, {})
     candidates: list[tuple[RawFile, bool]] = [
         (r, False)
         for r in (

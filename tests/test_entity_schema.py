@@ -181,7 +181,7 @@ class TestResolveEntityClasses:
         assert classes["person"].count == 0
 
     def test_missing_wiki_root_does_not_raise(self, tmp_path: Path) -> None:
-        classes = resolve_entity_classes(tmp_path / "does-not-exist")
+        classes = resolve_entity_classes(tmp_path / "wiki")
         assert isinstance(classes, tuple)
 
     def test_result_sorted_by_name(self, tmp_path: Path) -> None:

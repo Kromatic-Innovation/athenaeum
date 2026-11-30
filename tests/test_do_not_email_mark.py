@@ -42,11 +42,11 @@ from athenaeum.pii import detect_do_not_email_fact
 from athenaeum.storage import load_entity_index
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _existing_page(
@@ -173,7 +173,7 @@ class TestDetectDoNotEmailFact:
 class TestTier0DoNotEmailMarkEligibility:
     """Every required signal must be present, else ``None`` — falls through."""
 
-    def test_stamps_field_onto_existing_page(self, tmp_path: Path) -> None:
+    def test_stamps_field_onto_existing_page(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -185,23 +185,30 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com. Operator-directed opt-out.\n",
+            content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
         assert entity.uid == "aaaa1111"
 
-    def test_no_matching_email_declines(self, tmp_path: Path) -> None:
+    def test_no_matching_email_declines(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw(
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\nAcme raised a Series B.\n",
+            content_reader=content_reader,
         )
-        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
+        assert (
+            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            is None
+        )
 
-    def test_unmatched_address_declines_and_falls_through(self, tmp_path: Path) -> None:
+    def test_unmatched_address_declines_and_falls_through(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # No existing page for this address — this deterministic path only
         # upserts onto an EXISTING page; a brand-new address is left to the
         # LLM tiers (it does not create pages).
@@ -209,12 +216,15 @@ class TestTier0DoNotEmailMarkEligibility:
         wiki.mkdir(parents=True)
         raw = _raw(
             tmp_path / "raw" / "producer",
-            "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
-            "Do not email nobody@example.com.\n",
+            "---\nobserved_at: 2026-08-25\nsource: test\n---\n\nDo not email nobody@example.com.\n",
+            content_reader=content_reader,
         )
-        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
+        assert (
+            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            is None
+        )
 
-    def test_bounce_report_falls_through_untouched(self, tmp_path: Path) -> None:
+    def test_bounce_report_falls_through_untouched(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -227,11 +237,15 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "someone@example.com hard-bounced. Diagnostic: 550 5.1.1 user unknown.\n",
+            content_reader=content_reader,
         )
-        assert tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki) is None
+        assert (
+            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            is None
+        )
         assert page.read_text(encoding="utf-8") == before
 
-    def test_reseed_already_marked_is_noop(self, tmp_path: Path) -> None:
+    def test_reseed_already_marked_is_noop(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -248,15 +262,16 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com. New re-report.\n",
+            content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert out is not None
         _, changed = out
         assert changed is False
         # Byte-for-byte stable — first-write provenance is never clobbered.
         assert page.read_text(encoding="utf-8") == before
 
-    def test_dry_run_does_not_write(self, tmp_path: Path) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -269,13 +284,16 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com.\n",
+            content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki, dry_run=True)
+        out = tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), wiki, dry_run=True
+        )
         assert out is not None
         assert out[1] is True
         assert page.read_text(encoding="utf-8") == before
 
-    def test_never_writes_to_a_non_wiki_path(self, tmp_path: Path) -> None:
+    def test_never_writes_to_a_non_wiki_path(self, tmp_path: Path, content_reader) -> None:
         # Hard constraint: the wiki page is the sole authoring surface. This
         # function takes no contacts-root/excluded-surface argument at all,
         # so there is no path by which it could write there.
@@ -290,8 +308,9 @@ class TestTier0DoNotEmailMarkEligibility:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com.\n",
+            content_reader=content_reader,
         )
-        tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+        tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         # No sibling contacts/excluded directory was created by this call.
         assert not (wiki.parent / "excluded").exists()
@@ -304,7 +323,7 @@ class TestUidPinning:
     """
 
     def test_pinned_uid_targets_the_pinned_page_not_the_address_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         # The entity the address actually resolves to (a named-person page).
@@ -324,8 +343,9 @@ class TestUidPinning:
             tmp_path / "raw" / "producer",
             "---\nuid: bbbb2222\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email fixture@example.com; Fixture Person asked to stop receiving email.\n",
+            content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -337,7 +357,7 @@ class TestUidPinning:
         assert "do_not_email" not in addr_meta
 
     def test_pinned_uid_that_does_not_resolve_declines_loudly(
-        self, tmp_path: Path, caplog
+        self, tmp_path: Path, caplog, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -357,11 +377,12 @@ class TestUidPinning:
             tmp_path / "raw" / "producer",
             "---\nuid: does-not-exist\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email fixture@example.com.\n",
+            content_reader=content_reader,
         )
         import logging
 
         with caplog.at_level(logging.WARNING):
-            out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+            out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert out is None
         assert addr_page.read_text(encoding="utf-8") == before
         assert any("does-not-exist" in record.message for record in caplog.records)
@@ -384,7 +405,7 @@ class TestUpdatePathFixture:
     """
 
     def test_fresh_migration_shaped_statement_stamps_existing_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         # An existing page with NO do_not_email key — the exact shape of the
@@ -414,9 +435,10 @@ class TestUpdatePathFixture:
             "opt-out survives deletion of that file. The list is currently the "
             "ONLY record of this person's opt-out.\n",
             filename="20260825T010715Z-fixture0001.md",
+            content_reader=content_reader,
         )
 
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki), wiki)
+        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -436,7 +458,7 @@ class TestUpdatePathFixture:
 class TestProcessOneShortCircuits:
     """``process_one`` applies the mark and returns before the LLM tiers run."""
 
-    def test_llm_client_never_called(self, tmp_path: Path) -> None:
+    def test_llm_client_never_called(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -448,6 +470,7 @@ class TestProcessOneShortCircuits:
             tmp_path / "raw" / "producer",
             "---\nobserved_at: 2026-08-25\nsource: test\n---\n\n"
             "Do not email someone@example.com.\n",
+            content_reader=content_reader,
         )
 
         client = MagicMock()
@@ -457,7 +480,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],

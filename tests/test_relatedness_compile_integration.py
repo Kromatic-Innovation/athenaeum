@@ -55,7 +55,9 @@ def _page(root: Path, uid: str, name: str, body: str) -> None:
     )
 
 
-def _compile_one(tmp_path: Path, entity: WikiEntity, config: dict | None = None) -> str:
+def _compile_one(
+    tmp_path: Path, entity: WikiEntity, config: dict | None = None, *, content_reader
+) -> str:
     """Run the real write boundary and return the page's bytes on disk."""
     reset_run_index()
     wiki = tmp_path / "wiki"
@@ -69,6 +71,7 @@ def _compile_one(tmp_path: Path, entity: WikiEntity, config: dict | None = None)
         timestamp="20260201T000000Z",
         uuid8="aabbccdd",
         _content="source\n",
+        reader=content_reader,
     )
     result = ProcessingResult(raw_file=raw)
     _apply_tier3_results(
@@ -78,7 +81,7 @@ def _compile_one(tmp_path: Path, entity: WikiEntity, config: dict | None = None)
         updated_uids=[],
         escalations=[],
         wiki_root=wiki,
-        index=load_entity_index(wiki),
+        index=load_entity_index(wiki, reader=content_reader),
         config=config,
         raw=raw,
     )
@@ -99,10 +102,10 @@ def _entity(uid: str = "newpage1") -> WikiEntity:
     )
 
 
-def test_compilation_writes_a_related_edge(tmp_path):
+def test_compilation_writes_a_related_edge(tmp_path, content_reader):
     """The AC1 claim, end to end: a compiled page lands with edges on disk."""
     _seed_wiki(tmp_path / "wiki", related_pages=2, filler_pages=DEFAULT_MIN_INDEX_PAGES)
-    text = _compile_one(tmp_path, _entity())
+    text = _compile_one(tmp_path, _entity(), content_reader=content_reader)
 
     meta, _body = parse_frontmatter(text)
     related = meta.get("related") or []
@@ -111,19 +114,24 @@ def test_compilation_writes_a_related_edge(tmp_path):
     assert all(row["uid"].startswith("rel") for row in related), related
 
 
-def test_removed_knob_no_longer_suppresses_compilation(tmp_path):
+def test_removed_knob_no_longer_suppresses_compilation(tmp_path, content_reader):
     """athenaeum#2461: ``librarian.relatedness_writer`` is removed; a stale
     config still setting it to ``false`` must have no effect — the writer
     still fires."""
     _seed_wiki(tmp_path / "wiki", related_pages=2, filler_pages=DEFAULT_MIN_INDEX_PAGES)
-    text = _compile_one(tmp_path, _entity(), config={"librarian": {"relatedness_writer": False}})
+    text = _compile_one(
+        tmp_path,
+        _entity(),
+        config={"librarian": {"relatedness_writer": False}},
+        content_reader=content_reader,
+    )
 
     meta, _body = parse_frontmatter(text)
     related = meta.get("related") or []
     assert related, f"compilation wrote no related: block\n{text}"
 
 
-def test_compilation_writes_nothing_on_a_wiki_below_the_index_floor(tmp_path):
+def test_compilation_writes_nothing_on_a_wiki_below_the_index_floor(tmp_path, content_reader):
     """A small wiki compiles exactly as it did before athenaeum#1576.
 
     The corpus weighting is relative, so on a handful of pages every cosine is
@@ -132,13 +140,13 @@ def test_compilation_writes_nothing_on_a_wiki_below_the_index_floor(tmp_path):
     the worst case for that failure.
     """
     _seed_wiki(tmp_path / "wiki", related_pages=3, filler_pages=0)
-    text = _compile_one(tmp_path, _entity())
+    text = _compile_one(tmp_path, _entity(), content_reader=content_reader)
 
     meta, _body = parse_frontmatter(text)
     assert not (meta.get("related") or [])
 
 
-def test_edges_land_inside_the_bytes_the_schema_gate_validates(tmp_path):
+def test_edges_land_inside_the_bytes_the_schema_gate_validates(tmp_path, content_reader):
     """The stamp must precede ``entity.render()``, not follow the write.
 
     Asserted through the on-disk page rather than the in-memory entity: if the
@@ -147,7 +155,7 @@ def test_edges_land_inside_the_bytes_the_schema_gate_validates(tmp_path):
     """
     _seed_wiki(tmp_path / "wiki", related_pages=2, filler_pages=DEFAULT_MIN_INDEX_PAGES)
     entity = _entity()
-    text = _compile_one(tmp_path, entity)
+    text = _compile_one(tmp_path, entity, content_reader=content_reader)
 
     assert ROLE_TERM_OVERLAP in text
     assert entity.related

@@ -54,7 +54,7 @@ def _write_am(
     body: str,
     *,
     source: str | None = None,
-    origin_scope: str = "scope-x",
+    origin_scope: str = "scope-x", content_reader,
 ) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
@@ -67,7 +67,7 @@ def _write_am(
         path=path,
         origin_scope=origin_scope,
         memory_type="feedback",
-        name="probe",
+        name="probe", reader=content_reader
     )
 
 
@@ -110,7 +110,7 @@ def _write_opinion_member(
     claim_kind: str = "opinion",
     asserter: dict | None = None,
     valid_from: str | None = None,
-    origin_scope: str = "scope-x",
+    origin_scope: str = "scope-x", content_reader,
 ) -> AutoMemoryFile:
     """Write a raw member file and return the matching AutoMemoryFile record.
 
@@ -139,7 +139,7 @@ def _write_opinion_member(
         name="probe",
         claim_kind=claim_kind,
         asserter=dict(asserter) if asserter else {},
-        valid_from=valid_from or "",
+        valid_from=valid_from or "", reader=content_reader
     )
 
 
@@ -149,10 +149,14 @@ class TestOpinionAttribution:
     _ALICE = {"iss": "https://accounts.google.com", "sub": "alice-1", "name": "Alice"}
     _BOB = {"iss": "https://accounts.google.com", "sub": "bob-2", "name": "Bob"}
 
-    def test_different_asserters_attribute_both(self, tmp_path: Path) -> None:
+    def test_different_asserters_attribute_both(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs win.", asserter=self._ALICE)
-        b = _write_opinion_member(scope, "b.md", "Spaces win.", asserter=self._BOB)
+        a = _write_opinion_member(
+            scope, "a.md", "Tabs win.", asserter=self._ALICE, content_reader=content_reader
+        )
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces win.", asserter=self._BOB, content_reader=content_reader
+        )
         # client=None proves this is deterministic — no LLM needed.
         prop = propose_resolution(
             _detected([a, b], conflict_type="stance"), [a, b], None
@@ -161,89 +165,126 @@ class TestOpinionAttribution:
         assert prop.recommended_winner == "neither"
         assert prop.confidence == 1.0
 
-    def test_unknown_asserter_keeps_both_fallback(self, tmp_path: Path) -> None:
+    def test_unknown_asserter_keeps_both_fallback(self, tmp_path: Path, content_reader) -> None:
         # The COMMON case: no OIDC identity on either side. MUST keep both —
         # never supersede/delete an opinion by precedence when identity missing.
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs win.")  # no asserter
-        b = _write_opinion_member(scope, "b.md", "Spaces win.")  # no asserter
+        # no asserter
+        a = _write_opinion_member(scope, "a.md", "Tabs win.", content_reader=content_reader)
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces win.", content_reader=content_reader
+        )  # no asserter
         prop = propose_resolution(
             _detected([a, b], conflict_type="stance"), [a, b], None
         )
         assert prop.action == "attribute_both"
         assert prop.recommended_winner == "neither"
 
-    def test_one_side_unknown_asserter_keeps_both(self, tmp_path: Path) -> None:
+    def test_one_side_unknown_asserter_keeps_both(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs win.", asserter=self._ALICE)
-        b = _write_opinion_member(scope, "b.md", "Spaces win.")  # unknown
+        a = _write_opinion_member(
+            scope, "a.md", "Tabs win.", asserter=self._ALICE, content_reader=content_reader
+        )
+        # unknown
+        b = _write_opinion_member(scope, "b.md", "Spaces win.", content_reader=content_reader)
         prop = propose_resolution(_detected([a, b]), [a, b], None)
         assert prop.action == "attribute_both"
 
-    def test_same_asserter_dated_supersedes_newer(self, tmp_path: Path) -> None:
+    def test_same_asserter_dated_supersedes_newer(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "s"
         a = _write_opinion_member(
-            scope, "a.md", "Tabs win.", asserter=self._ALICE, valid_from="2026-01-01"
+            scope,
+            "a.md",
+            "Tabs win.",
+            asserter=self._ALICE,
+            valid_from="2026-01-01",
+            content_reader=content_reader,
         )
         b = _write_opinion_member(
-            scope, "b.md", "Spaces win.", asserter=self._ALICE, valid_from="2026-06-01"
+            scope,
+            "b.md",
+            "Spaces win.",
+            asserter=self._ALICE,
+            valid_from="2026-06-01",
+            content_reader=content_reader,
         )
         prop = propose_resolution(_detected([a, b]), [a, b], None)
         # Same asserter changed their mind — keep the newer (b).
         assert prop.action == "keep_b"
         assert prop.recommended_winner == "b"
 
-    def test_same_asserter_undated_keeps_both(self, tmp_path: Path) -> None:
+    def test_same_asserter_undated_keeps_both(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs win.", asserter=self._ALICE)
-        b = _write_opinion_member(scope, "b.md", "Spaces win.", asserter=self._ALICE)
+        a = _write_opinion_member(
+            scope, "a.md", "Tabs win.", asserter=self._ALICE, content_reader=content_reader
+        )
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces win.", asserter=self._ALICE, content_reader=content_reader
+        )
         prop = propose_resolution(_detected([a, b]), [a, b], None)
         # No distinguishing date → cannot order → keep both rather than guess.
         assert prop.action == "attribute_both"
 
-    def test_explicit_non_opinion_kind_blocks_attribution(self, tmp_path: Path) -> None:
+    def test_explicit_non_opinion_kind_blocks_attribution(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # One side explicitly a FACT → not an opinion pair. Guard must NOT fire;
         # with client=None this falls through to the deterministic fallback.
         scope = tmp_path / "s"
         a = _write_opinion_member(
-            scope, "a.md", "The tip is abc.", claim_kind="fact", asserter=self._ALICE
+            scope,
+            "a.md",
+            "The tip is abc.",
+            claim_kind="fact",
+            asserter=self._ALICE,
+            content_reader=content_reader,
         )
-        b = _write_opinion_member(scope, "b.md", "Spaces win.", asserter=self._BOB)
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces win.", asserter=self._BOB, content_reader=content_reader
+        )
         prop = propose_resolution(
             _detected([a, b], conflict_type="stance"), [a, b], None
         )
         assert prop.action == "retain_both_with_context"
 
-    def test_unclassified_non_stance_does_not_fire(self, tmp_path: Path) -> None:
+    def test_unclassified_non_stance_does_not_fire(self, tmp_path: Path, content_reader) -> None:
         # Fail-open: no claim_kind AND a plain factual detector verdict → the
         # guard does not engage (pre-athenaeum#327 behavior), falling to the fallback.
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "x", claim_kind="")
-        b = _write_opinion_member(scope, "b.md", "y", claim_kind="")
+        a = _write_opinion_member(scope, "a.md", "x", claim_kind="", content_reader=content_reader)
+        b = _write_opinion_member(scope, "b.md", "y", claim_kind="", content_reader=content_reader)
         prop = propose_resolution(
             _detected([a, b], conflict_type="factual"), [a, b], None
         )
         assert prop.action == "retain_both_with_context"
 
     def test_both_opinion_fires_even_without_stance_routing(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # claim_kind opinion on both sides is sufficient even if the cheap
         # detector labeled it factual/prescriptive.
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs.", asserter=self._ALICE)
-        b = _write_opinion_member(scope, "b.md", "Spaces.", asserter=self._BOB)
+        a = _write_opinion_member(
+            scope, "a.md", "Tabs.", asserter=self._ALICE, content_reader=content_reader
+        )
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces.", asserter=self._BOB, content_reader=content_reader
+        )
         prop = propose_resolution(
             _detected([a, b], conflict_type="prescriptive"), [a, b], None
         )
         assert prop.action == "attribute_both"
 
-    def test_deterministic_idempotent_never_requeues(self, tmp_path: Path) -> None:
+    def test_deterministic_idempotent_never_requeues(self, tmp_path: Path, content_reader) -> None:
         # Re-running the resolver on the same pair yields the SAME verdict with
         # no LLM call — the "never re-queue" property at the resolver level.
         scope = tmp_path / "s"
-        a = _write_opinion_member(scope, "a.md", "Tabs.", asserter=self._ALICE)
-        b = _write_opinion_member(scope, "b.md", "Spaces.", asserter=self._BOB)
+        a = _write_opinion_member(
+            scope, "a.md", "Tabs.", asserter=self._ALICE, content_reader=content_reader
+        )
+        b = _write_opinion_member(
+            scope, "b.md", "Spaces.", asserter=self._BOB, content_reader=content_reader
+        )
         det = _detected([a, b], conflict_type="stance")
         first = propose_resolution(det, [a, b], None)
         second = propose_resolution(det, [a, b], None)
@@ -256,15 +297,17 @@ class TestOpinionAttribution:
 
 
 class TestWorkedExample:
-    def test_tristan_is_german_keep_b(self, tmp_path: Path) -> None:
+    def test_tristan_is_german_keep_b(self, tmp_path: Path, content_reader) -> None:
         """Reproduce the issue body's worked example end-to-end."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "tristan_german.md", "Tristan is German.")
+        a = _write_am(
+            scope, "tristan_german.md", "Tristan is German.", content_reader=content_reader
+        )
         b = _write_am(
             scope,
             "tristan_not_german.md",
             "Tristan is NOT German.",
-            source="user:session-2026-04-10",
+            source="user:session-2026-04-10", content_reader=content_reader
         )
         detector = _detected(
             [a, b],
@@ -288,7 +331,7 @@ class TestWorkedExample:
         assert "user:session-2026-04-10" in proposal.source_precedence_used[0]
 
     def test_resolver_call_carries_cache_control_breakpoint(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#230: the resolver system prompt is sent as a cacheable block.
 
@@ -300,8 +343,8 @@ class TestWorkedExample:
         import athenaeum.resolutions as resolutions_mod
 
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _fake_client(
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.9, "rationale": "r", "source_precedence_used": []}'
@@ -323,11 +366,11 @@ class TestWorkedExample:
 
 
 class TestPassThrough:
-    def test_no_detection_returns_fallback(self, tmp_path: Path) -> None:
+    def test_no_detection_returns_fallback(self, tmp_path: Path, content_reader) -> None:
         """A not-detected result must NOT trigger the resolver."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         result = ContradictionResult(detected=False, rationale="singleton")
         client = MagicMock()
         proposal = propose_resolution(result, [a, b], client)
@@ -337,11 +380,11 @@ class TestPassThrough:
 
     def test_no_client_returns_resolver_unavailable_fallback(
         self,
-        tmp_path: Path,
+        tmp_path: Path, content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         proposal = propose_resolution(_detected([a, b]), [a, b], None)
         assert proposal.action == "retain_both_with_context"
         assert proposal.confidence == 0.0
@@ -350,7 +393,7 @@ class TestPassThrough:
         assert proposal.incomplete is False
 
     def test_transient_giveup_flags_incomplete(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # Issue athenaeum#569 (H6): the resolver giving up after transient-error retries
         # returns the resolver-unavailable fallback flagged ``incomplete`` so
@@ -358,8 +401,8 @@ class TestPassThrough:
         from athenaeum._retry import TransientAPIError
 
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = MagicMock()
 
         def _giveup(_call, **_kw):
@@ -370,10 +413,10 @@ class TestPassThrough:
         assert proposal.rationale == "resolver-unavailable"
         assert proposal.incomplete is True
 
-    def test_nontransient_failure_not_incomplete(self, tmp_path: Path) -> None:
+    def test_nontransient_failure_not_incomplete(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = RuntimeError("api down")
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
@@ -387,16 +430,16 @@ class TestPassThrough:
 
 
 class TestJsonHardening:
-    def test_malformed_json_returns_fallback(self, tmp_path: Path) -> None:
+    def test_malformed_json_returns_fallback(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _fake_client("not even close to JSON")
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert proposal.action == "retain_both_with_context"
         assert proposal.confidence == 0.0
 
-    def test_fenced_json_parses(self, tmp_path: Path) -> None:
+    def test_fenced_json_parses(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#219: fence-wrapped resolver output must not fall back.
 
         Same nightly-run shape as the detector: ```json fences plus
@@ -404,8 +447,8 @@ class TestJsonHardening:
         object" / Extra data under the old greedy-regex parse).
         """
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             "```json\n"
             '{"recommended_winner": "b", "action": "keep_b", '
@@ -421,12 +464,12 @@ class TestJsonHardening:
 
     def test_prose_wrapped_json_with_nested_braces_parses(
         self,
-        tmp_path: Path,
+        tmp_path: Path, content_reader,
     ) -> None:
         """Issue athenaeum#219: prose around object + braces inside a string value."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             "Here is my verdict:\n"
             '{"recommended_winner": "neither", "action": "not_a_conflict", '
@@ -438,10 +481,10 @@ class TestJsonHardening:
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert proposal.action == "not_a_conflict"
 
-    def test_invalid_action_returns_fallback(self, tmp_path: Path) -> None:
+    def test_invalid_action_returns_fallback(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "WAT", '
             '"confidence": 0.9, "rationale": "...", '
@@ -451,20 +494,20 @@ class TestJsonHardening:
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert proposal.action == "retain_both_with_context"
 
-    def test_api_error_returns_fallback(self, tmp_path: Path) -> None:
+    def test_api_error_returns_fallback(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = RuntimeError("api down")
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert proposal.action == "retain_both_with_context"
         assert proposal.confidence == 0.0
 
-    def test_confidence_clamped(self, tmp_path: Path) -> None:
+    def test_confidence_clamped(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 5.0, "rationale": "...", '
@@ -508,11 +551,11 @@ class TestJsonRepairRetry:
         '"source_precedence_used": ["a:unsourced > b:user:s"]}'
     )
 
-    def test_malformed_then_valid_picks_winner(self, tmp_path: Path) -> None:
+    def test_malformed_then_valid_picks_winner(self, tmp_path: Path, content_reader) -> None:
         """A prose-only first response is repaired on the second attempt."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _sequence_client(
             "I think b is the winner but here is no JSON at all.",
             self._VALID,
@@ -523,13 +566,13 @@ class TestJsonRepairRetry:
         assert proposal.recommended_winner == "b"
         assert proposal.confidence == pytest.approx(0.9)
 
-    def test_retry_appends_strict_json_reminder(self, tmp_path: Path) -> None:
+    def test_retry_appends_strict_json_reminder(self, tmp_path: Path, content_reader) -> None:
         """The retry turn carries the assistant reply + the repair nudge."""
         import athenaeum.resolutions as resolutions_mod
 
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _sequence_client("no json here", self._VALID)
         propose_resolution(_detected([a, b]), [a, b], client)
 
@@ -538,11 +581,11 @@ class TestJsonRepairRetry:
         assert roles == ["user", "assistant", "user"]
         assert retry_messages[-1]["content"] == resolutions_mod._JSON_REPAIR_NUDGE
 
-    def test_multiple_objects_first_then_valid(self, tmp_path: Path) -> None:
+    def test_multiple_objects_first_then_valid(self, tmp_path: Path, content_reader) -> None:
         """Two candidate objects (ambiguous → no-JSON) also trigger the retry."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _sequence_client(
             'Example: {"action": "keep_a"} and answer {"action": "keep_b"}',
             self._VALID,
@@ -551,11 +594,11 @@ class TestJsonRepairRetry:
         assert client.messages.create.call_count == 2
         assert proposal.action == "keep_b"
 
-    def test_no_json_both_attempts_falls_back(self, tmp_path: Path) -> None:
+    def test_no_json_both_attempts_falls_back(self, tmp_path: Path, content_reader) -> None:
         """When the repair also fails, the deterministic fallback is returned."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _sequence_client("still no json", "and still none")
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert client.messages.create.call_count == 2
@@ -563,11 +606,11 @@ class TestJsonRepairRetry:
         assert proposal.confidence == 0.0
         assert proposal.rationale == "resolver-returned-no-json"
 
-    def test_valid_first_response_does_not_retry(self, tmp_path: Path) -> None:
+    def test_valid_first_response_does_not_retry(self, tmp_path: Path, content_reader) -> None:
         """A well-formed first response must NOT cost a second call."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _sequence_client(self._VALID)
         proposal = propose_resolution(_detected([a, b]), [a, b], client)
         assert client.messages.create.call_count == 1
@@ -605,12 +648,12 @@ def test_precedence_tier_rationale(
     source_a: str | None,
     source_b: str | None,
     winner: str,
-    action: str,
+    action: str, content_reader,
 ) -> None:
     """Each of the 7 precedence tiers has at least one rationale-shape test."""
     scope = tmp_path / "scope"
-    a = _write_am(scope, f"a_{tier}.md", "claim a", source=source_a)
-    b = _write_am(scope, f"b_{tier}.md", "claim b", source=source_b)
+    a = _write_am(scope, f"a_{tier}.md", "claim a", source=source_a, content_reader=content_reader)
+    b = _write_am(scope, f"b_{tier}.md", "claim b", source=source_b, content_reader=content_reader)
     src_a = source_a or "unsourced"
     src_b = source_b or "unsourced"
     payload = (
@@ -656,7 +699,7 @@ class TestPerRunCap:
 
     def test_cap_honored_60_detections_50_cap(
         self,
-        tmp_path: Path,
+        tmp_path: Path, content_reader,
     ) -> None:
         """60 detections + cap=50 → exactly 50 propose calls, 10 skipped.
 
@@ -665,8 +708,8 @@ class TestPerRunCap:
         merge.py's wiring is exercised by the integration suite.
         """
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.7, "rationale": "...", '
@@ -696,11 +739,11 @@ class TestEnvVarHonored:
     def test_resolve_model_env_var_used_in_request(
         self,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        monkeypatch: pytest.MonkeyPatch, content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.7, "rationale": "r", '
@@ -714,11 +757,11 @@ class TestEnvVarHonored:
     def test_resolve_model_default(
         self,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        monkeypatch: pytest.MonkeyPatch, content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "x")
-        b = _write_am(scope, "b.md", "y")
+        a = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "y", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.7, "rationale": "r", '
@@ -806,12 +849,12 @@ class TestSuppressVerdict:
     detected cluster to be a non-conflict and return ``not_a_conflict``.
     """
 
-    def test_not_a_conflict_verdict_parses(self, tmp_path: Path) -> None:
+    def test_not_a_conflict_verdict_parses(self, tmp_path: Path, content_reader) -> None:
         """A resolver response with ``action=not_a_conflict`` round-trips
         through ``_parse_response`` instead of falling back."""
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "open review files with subl")
-        b = _write_am(scope, "b.md", "but CSVs go to Numbers")
+        a = _write_am(scope, "a.md", "open review files with subl", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "but CSVs go to Numbers", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "neither", "action": "not_a_conflict", '
             '"confidence": 0.9, '
@@ -839,10 +882,10 @@ class TestSuppressVerdict:
 
 
 class TestUsageThreading:
-    def test_resolver_records_token_and_cache_counts(self, tmp_path: Path) -> None:
+    def test_resolver_records_token_and_cache_counts(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "Claim A.")
-        b = _write_am(scope, "b.md", "Claim B.")
+        a = _write_am(scope, "a.md", "Claim A.", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "Claim B.", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.9, "rationale": "r", '
@@ -865,10 +908,10 @@ class TestUsageThreading:
         # bump api_calls.
         assert usage.api_calls == 0
 
-    def test_no_client_records_nothing(self, tmp_path: Path) -> None:
+    def test_no_client_records_nothing(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "Claim A.")
-        b = _write_am(scope, "b.md", "Claim B.")
+        a = _write_am(scope, "a.md", "Claim A.", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "Claim B.", content_reader=content_reader)
         usage = TokenUsage()
         proposal = propose_resolution(_detected([a, b]), [a, b], None, usage=usage)
         assert proposal.confidence == 0.0
@@ -876,7 +919,7 @@ class TestUsageThreading:
         assert usage.cache_creation_input_tokens == 0
         assert usage.api_calls == 0
 
-    def test_resolver_tags_c4_contradiction_surface(self, tmp_path: Path) -> None:
+    def test_resolver_tags_c4_contradiction_surface(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#1289: the C4 resolver is the other half of the "C4
         contradiction detector and resolver" declared surface (see
         test_contradictions.py's sibling detector test) -- this call site
@@ -885,8 +928,8 @@ class TestUsageThreading:
         from athenaeum.models import SURFACE_C4_CONTRADICTION
 
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "Claim A.")
-        b = _write_am(scope, "b.md", "Claim B.")
+        a = _write_am(scope, "a.md", "Claim A.", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "Claim B.", content_reader=content_reader)
         payload = (
             '{"recommended_winner": "a", "action": "keep_a", '
             '"confidence": 0.9, "rationale": "r", '

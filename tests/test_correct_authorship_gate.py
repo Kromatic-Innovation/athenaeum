@@ -518,7 +518,7 @@ class TestReresolveCorrectGateIntegration:
 
 
 class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
-    def test_run1_persists_run2_authorizes(self, tmp_path: Path) -> None:
+    def test_run1_persists_run2_authorizes(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
         from athenaeum.runlock import RunLock
 
@@ -587,7 +587,7 @@ class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
         # RunLock (issue athenaeum#2038).
         with RunLock(knowledge_root) as lock:
             discovered = discover_auto_memory_files(
-                knowledge_root, projects_root=pr, lock=lock
+                knowledge_root, projects_root=pr, lock=lock, reader=content_reader
             )
         recovered_names = {am.name: am.origin_session_id for am in discovered}
         assert recovered_names.get("winning") == "sess1"

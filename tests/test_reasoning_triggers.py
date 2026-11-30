@@ -36,15 +36,15 @@ from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
 
 
 class TestDiscoverRawBacklogBytes:
-    def test_empty_backlog_is_zero(self, tmp_path: Path) -> None:
+    def test_empty_backlog_is_zero(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
-        assert discover_raw_backlog_bytes(raw_root) == 0
+        assert discover_raw_backlog_bytes(raw_root, reader=content_reader) == 0
 
-    def test_missing_raw_root_is_zero(self, tmp_path: Path) -> None:
-        assert discover_raw_backlog_bytes(tmp_path / "does-not-exist") == 0
+    def test_missing_raw_root_is_zero(self, tmp_path: Path, content_reader) -> None:
+        assert discover_raw_backlog_bytes(tmp_path / "does-not-exist", reader=content_reader) == 0
 
-    def test_sums_discovered_file_sizes(self, tmp_path: Path) -> None:
+    def test_sums_discovered_file_sizes(self, tmp_path: Path, content_reader) -> None:
         raw_root = tmp_path / "raw"
         source_dir = raw_root / "sessions"
         source_dir.mkdir(parents=True)
@@ -53,10 +53,10 @@ class TestDiscoverRawBacklogBytes:
         one.write_text("a" * 100, encoding="utf-8")
         two.write_text("b" * 250, encoding="utf-8")
 
-        assert discover_raw_backlog_bytes(raw_root) == 350
+        assert discover_raw_backlog_bytes(raw_root, reader=content_reader) == 350
 
     def test_tolerant_of_vanished_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         raw_root = tmp_path / "raw"
         source_dir = raw_root / "sessions"
@@ -78,7 +78,7 @@ class TestDiscoverRawBacklogBytes:
         monkeypatch.setattr(Path, "stat", flaky_stat)
         # Only the file whose stat() succeeds counts; the flaky one is
         # skipped rather than raising.
-        assert discover_raw_backlog_bytes(raw_root) == 100
+        assert discover_raw_backlog_bytes(raw_root, reader=content_reader) == 100
 
 
 # ---------------------------------------------------------------------------
