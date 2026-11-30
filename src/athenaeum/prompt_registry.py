@@ -21,7 +21,7 @@ Two gaps this closes, without moving or changing any prompt text:
 the same test, so it cannot rot. Regenerate goldens + docs after any intentional
 prompt-text change::
 
-    python -m athenaeum.prompt_registry --write
+    python scripts/regen_prompt_goldens.py
 
 **Contract:** :data:`PROMPTS` maps a stable registry name to the LIVE prompt
 constant (re-imported from its home module, never copied) so a golden test
@@ -56,7 +56,6 @@ import hashlib
 import importlib
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -333,7 +332,7 @@ def prompt_manifest_hash(length: int = 8) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Golden-snapshot rendering (shared by the test and the --write regenerator).
+# Golden-snapshot rendering (shared by the test and scripts/regen_prompt_goldens.py).
 # --------------------------------------------------------------------------- #
 
 _SENTINEL = "# ===8<=== prompt bytes below this line are asserted verbatim ===8<==="
@@ -352,7 +351,7 @@ def render_golden(name: str) -> str:
         "# Editing this file changes what the test EXPECTS, not what the model "
         "receives.\n"
         f"# To change this prompt, edit `{meta.module}.{meta.constant}`, then run: "
-        "python -m athenaeum.prompt_registry --write\n"
+        "python scripts/regen_prompt_goldens.py\n"
         f"{_SENTINEL}\n"
     )
     return header + PROMPTS[name]
@@ -365,7 +364,7 @@ def parse_golden(content: str) -> str:
     if idx == -1:
         raise ValueError(
             "golden file missing the sentinel line; regenerate with "
-            "`python -m athenaeum.prompt_registry --write`"
+            "`python scripts/regen_prompt_goldens.py`"
         )
     return content[idx + len(marker):]
 
@@ -400,7 +399,7 @@ def render_docs() -> str:
     manifest = prompt_manifest()
     lines: list[str] = [
         "<!-- GENERATED FILE — do not edit by hand.",
-        "     Regenerate with: python -m athenaeum.prompt_registry --write",
+        "     Regenerate with: python scripts/regen_prompt_goldens.py",
         "     Source of truth: src/athenaeum/prompt_registry.py plus each prompt's",
         "     home-module constant. This file is verified byte-current by",
         "     tests/test_prompt_goldens.py, so a stale copy fails CI. -->",
@@ -435,46 +434,18 @@ def render_docs() -> str:
 
 
 # --------------------------------------------------------------------------- #
-# --write regenerator.
+# Manifest. The writer is ``scripts/regen_prompt_goldens.py`` (athenaeum#3520).
 # --------------------------------------------------------------------------- #
-
-
-def _repo_root() -> Path:
-    for base in (Path(__file__).resolve(), Path.cwd().resolve()):
-        for parent in (base, *base.parents):
-            if (parent / "pyproject.toml").is_file() and (parent / "src" / "athenaeum").is_dir():
-                return parent
-    raise RuntimeError("could not locate repo root (pyproject.toml + src/athenaeum)")
-
-
-def write_goldens_and_docs(root: Path | None = None) -> None:
-    """Regenerate every golden under tests/data/prompts/ and docs/design/prompts.md."""
-    root = root or _repo_root()
-    golden_dir = root / "tests" / "data" / "prompts"
-    golden_dir.mkdir(parents=True, exist_ok=True)
-    valid = {f"{name}.txt" for name in PROMPTS}
-    for existing in golden_dir.glob("*.txt"):
-        if existing.name not in valid:  # drop orphan goldens for renamed/removed prompts
-            existing.unlink()
-    for name in PROMPTS:
-        (golden_dir / f"{name}.txt").write_text(render_golden(name), encoding="utf-8")
-    (root / "docs" / "design" / "prompts.md").write_text(render_docs(), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Regenerate prompt goldens + docs/design/prompts.md, or print the manifest."
+        description="Print the prompt manifest (digest and name). Regenerate the goldens "
+        "and docs/design/prompts.md with scripts/regen_prompt_goldens.py."
     )
-    parser.add_argument(
-        "--write", action="store_true", help="write goldens + docs/design/prompts.md to disk"
-    )
-    args = parser.parse_args(argv)
-    if args.write:
-        write_goldens_and_docs()
-        print(f"wrote {len(PROMPTS)} goldens + docs/design/prompts.md")
-    else:
-        for name, digest in prompt_manifest().items():
-            print(f"{digest}  {name}")
+    parser.parse_args(argv)
+    for name, digest in prompt_manifest().items():
+        print(f"{digest}  {name}")
     return 0
 
 

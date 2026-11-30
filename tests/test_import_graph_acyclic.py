@@ -111,6 +111,9 @@ class ImportScan:
     #: ``from athenaeum import X`` where X is neither a submodule nor
     #: ``__version__``: (importer, name, path, line, kind).
     root_names: list[tuple[str, str, str, int, str]] = field(default_factory=list)
+    #: Names ``athenaeum.storage`` serves lazily, each mapped to the module that
+    #: defines it (:func:`lazy_storage_names`, athenaeum#3520).
+    lazy_storage: dict[str, str] = field(default_factory=dict)
 
 
 #: Third-party or standard-library imports the tier test assigns to a tier
@@ -144,6 +147,99 @@ def discover_modules(src: Path = SRC) -> dict[str, Path]:
         module_name(f, src): f
         for f in sorted(src.rglob("*.py"))
         if "__pycache__" not in f.parts
+    }
+
+
+#: Tables of ``storage/__init__.py`` that name the module serving each lazy name, and the
+#: module that ``__getattr__`` takes a name of a plain name set from.
+_LAZY_SET_TABLES: dict[str, str] = {"_LOADING_NAMES": "athenaeum.storage.loading"}
+
+
+def _table_value(node: ast.expr, consts: dict[str, str]) -> str | None:
+    """The module a table entry names: a string, a name bound to one, or a ``(module, attr)``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return consts.get(node.id)
+    if isinstance(node, ast.Tuple) and node.elts:
+        return _table_value(node.elts[0], consts)
+    return None
+
+
+def _table_entries(
+    node: ast.expr, consts: dict[str, str], tables: dict[str, dict[str, str]]
+) -> dict[str, str]:
+    """Name -> module of a dict literal, its ``**`` spreads and ``dict.fromkeys`` calls."""
+    entries: dict[str, str] = {}
+    if isinstance(node, ast.Name):
+        return dict(tables.get(node.id, {}))
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fromkeys"
+        and len(node.args) == 2
+        and isinstance(node.args[0], (ast.Tuple, ast.List))
+    ):
+        module = _table_value(node.args[1], consts)
+        for key in node.args[0].elts:
+            if module is not None and isinstance(key, ast.Constant) and isinstance(key.value, str):
+                entries[key.value] = module
+        return entries
+    if isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values, strict=True):
+            if key is None:
+                entries.update(_table_entries(value, consts, tables))
+            elif isinstance(key, ast.Constant) and isinstance(key.value, str):
+                module = _table_value(value, consts)
+                if module is not None:
+                    entries[key.value] = module
+    return entries
+
+
+def lazy_storage_names(src: Path = SRC) -> dict[str, str]:
+    """Names ``athenaeum.storage`` serves lazily, mapped to the module that defines each.
+
+    Read from the tables in ``storage/__init__.py`` (athenaeum#3520), as module names
+    in the graph's own form (``storage.wiki_dir``, ``request_context``). A name the
+    tables do not list is served by ``storage.routing`` and is not returned: an import
+    of it stays an edge to the package.
+    """
+    init = src / "storage" / "__init__.py"
+    if not init.is_file():
+        return {}
+    consts: dict[str, str] = {}
+    tables: dict[str, dict[str, str]] = {}
+    served: dict[str, str] = {}
+    for node in ast.parse(init.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            target, value = node.target.id, node.value
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            target, value = node.targets[0].id, node.value
+        else:
+            continue
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            consts[target] = value.value
+        elif target in _LAZY_SET_TABLES and isinstance(value, ast.Call) and value.args:
+            members = value.args[0]
+            if isinstance(members, (ast.Set, ast.Tuple, ast.List)):
+                entries = {
+                    e.value: _LAZY_SET_TABLES[target]
+                    for e in members.elts
+                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                }
+                tables[target] = entries
+                served.update(entries)
+        elif target.endswith("_NAMES") or target == "_BACKEND_MODULES":
+            tables[target] = _table_entries(value, consts, tables)
+            served.update(tables[target])
+    return {
+        name: module.removeprefix("athenaeum.")
+        for name, module in served.items()
+        if module.startswith("athenaeum.")
     }
 
 
@@ -255,6 +351,13 @@ class _Scanner(ast.NodeVisitor):
         if node.module.startswith("athenaeum."):
             base = node.module[len("athenaeum.") :]
             for alias in node.names:
+                # A name the storage package serves lazily is an import of the module
+                # that defines it, not of the package (athenaeum#3520).
+                if base == "storage" and f"storage.{alias.name}" not in self.scan.modules:
+                    defining = self.scan.lazy_storage.get(alias.name)
+                    if defining is not None:
+                        self._edge(defining, node.lineno, kind)
+                        continue
                 # ``from athenaeum.pkg import sub`` names the submodule when
                 # there is one, otherwise the package itself.
                 self._edge(f"{base}.{alias.name}", node.lineno, kind)
@@ -286,7 +389,7 @@ def scan_imports(src: Path = SRC) -> ImportScan:
     ``import_module`` call with a computed name is recorded separately in
     :attr:`ImportScan.computed`; it names no edge.
     """
-    scan = ImportScan(modules=discover_modules(src))
+    scan = ImportScan(modules=discover_modules(src), lazy_storage=lazy_storage_names(src))
     root = src.parent.parent
     for name, path in scan.modules.items():
         try:
@@ -381,16 +484,7 @@ def test_no_import_scc_outside_allowed_baseline() -> None:
     contradictions/drain/reasoning_tiers/resolutions; athenaeum#545 shrank it to
     three residuals and athenaeum#640 removed those.
     """
-    graph = build_import_graph()
-    sccs = _multi_node_sccs(graph)
-
-    violations: list[str] = []
-    for scc in sccs:
-        covering = [allowed for allowed in ALLOWED_SCCS if scc <= allowed]
-        if not covering:
-            violations.append(
-                f"SCC {sorted(scc)} is not a subset of any allowed baseline entry"
-            )
+    violations = _scc_violations(build_import_graph())
 
     allowed_repr = "; ".join(str(sorted(a)) for a in ALLOWED_SCCS)
     assert not violations, (
@@ -505,3 +599,65 @@ def test_intake_leaf_imports_no_scc_member() -> None:
     assert not leaked, (
         f"athenaeum.intake must not import SCC members, but imports: {sorted(leaked)}"
     )
+
+
+def _scc_violations(graph: dict[str, set[str]]) -> list[str]:
+    return [
+        f"SCC {sorted(scc)} is not a subset of any allowed baseline entry"
+        for scc in _multi_node_sccs(graph)
+        if not any(scc <= allowed for allowed in ALLOWED_SCCS)
+    ]
+
+
+def _probe_tree(tmp_path: Path, probe: str) -> Path:
+    """A copy of ``src/athenaeum`` whose ``entity_index_cache`` also runs *probe*."""
+    import shutil
+
+    src = tmp_path / "src" / "athenaeum"
+    shutil.copytree(SRC, src, ignore=shutil.ignore_patterns("__pycache__"))
+    module = src / "entity_index_cache.py"
+    module.write_text(module.read_text(encoding="utf-8") + "\n" + probe + "\n", encoding="utf-8")
+    return src
+
+
+def test_lazy_storage_names_resolve_to_their_defining_module(tmp_path: Path) -> None:
+    """athenaeum#3520: ``from athenaeum.storage import dir_view`` is an edge to the module
+    that defines ``dir_view``, not to the package, so ``entity_index_cache`` can take
+    tier-0 storage names without growing the ``pii`` cycle."""
+    src = _probe_tree(tmp_path, "from athenaeum.storage import dir_view  # noqa: F401")
+    scan = scan_imports(src)
+    targets = {
+        (e.target, e.kind)
+        for e in scan.edges
+        if e.importer == "entity_index_cache" and e.target.startswith("storage")
+    }
+    assert ("storage.wiki_dir", "top") in targets
+    assert ("storage", "top") not in targets
+    assert _scc_violations(build_import_graph(src)) == []
+
+
+def test_unserved_storage_name_still_depends_on_the_package(tmp_path: Path) -> None:
+    """A name no lazy table lists falls through to ``storage.routing``: still the package edge."""
+    src = _probe_tree(tmp_path, "from athenaeum.storage import not_a_served_name  # noqa: F401")
+    targets = {e.target for e in scan_imports(src).edges if e.importer == "entity_index_cache"}
+    assert "storage" in targets
+
+
+def test_lazy_name_table_matches_the_package_lookup() -> None:
+    """Each table name is defined, at runtime, in the module the scanner reads for it."""
+    import importlib
+
+    storage = importlib.import_module("athenaeum.storage")
+    served = lazy_storage_names(SRC)
+    assert served["dir_view"] == "storage.wiki_dir"
+    assert served["Caller"] == "request_context"
+    assert served["load_config"] == "storage.loading"
+    mismatched: list[str] = []
+    for name, module in sorted(served.items()):
+        value = getattr(storage, name)
+        # Constants (``LEASE_HELD``) and aliases (``open_facade``) carry no ``__module__``
+        # of their own; ``open_facade`` is ``facade.open_store``, so it names its module.
+        defined = getattr(value, "__module__", None)
+        if defined is not None and defined != f"athenaeum.{module}":
+            mismatched.append(f"{name}: table says athenaeum.{module}, defined in {defined}")
+    assert not mismatched, mismatched
