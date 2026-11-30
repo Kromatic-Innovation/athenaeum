@@ -21,7 +21,6 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from athenaeum.models import load_schema_list
 from athenaeum.schema_text import _load_schema_text
 
 log = logging.getLogger(__name__)
@@ -100,7 +99,11 @@ def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> Ty
             entity_type,
         )
         return _NO_TYPE_GUIDANCE
-    if entity_type not in load_schema_list(schema_dir, "types.md"):
+    from athenaeum.storage import content_reader_for, load_schema_list
+
+    if entity_type not in load_schema_list(
+        content_reader_for(Path(wiki_root).parent), schema_dir, "types.md"
+    ):
         log.warning(
             "type-guidance: ignoring type %r: not declared in types.md (issue athenaeum#2590)",
             entity_type,
@@ -125,7 +128,10 @@ def type_guidance_state(wiki_root: Path) -> dict[str, str]:
     if not _has_any_type_fragment(schema_dir):
         return {}
     state: dict[str, str] = {}
-    for entity_type in sorted(set(load_schema_list(schema_dir, "types.md"))):
+    from athenaeum.storage import content_reader_for, load_schema_list
+
+    reader = content_reader_for(Path(wiki_root).parent)
+    for entity_type in sorted(set(load_schema_list(reader, schema_dir, "types.md"))):
         if not _TYPE_KEY_RE.match(entity_type):
             continue
         parts: list[bytes] = []

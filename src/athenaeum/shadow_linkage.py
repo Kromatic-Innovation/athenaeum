@@ -67,7 +67,7 @@ from athenaeum.clusters import (
 )
 from athenaeum.measurement_docs import append_measurement_section
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import load_config
+from athenaeum.storage import content_reader_for, load_config
 from athenaeum.wiki_dedupe import _resolve_wiki_embeddings, discover_wiki_dedupe_candidates
 
 #: The section this artifact writes into ``docs/measurements/memory-model-measurements.md``.
@@ -217,7 +217,11 @@ def run_shadow_linkage(
     resolved_config = config if config is not None else load_config(knowledge_root)
     threshold = resolve_cluster_threshold(knowledge_root, resolved_config)
 
-    files = discover_wiki_dedupe_candidates(wiki_root, config=resolved_config)
+    files = discover_wiki_dedupe_candidates(
+        wiki_root,
+        config=resolved_config,
+        reader=content_reader_for(knowledge_root, resolved_config),
+    )
     embeddings, embedder_sources = _resolve_wiki_embeddings(
         files, embedding_provider=embedding_provider
     )

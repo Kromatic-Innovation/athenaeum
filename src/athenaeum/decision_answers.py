@@ -2324,11 +2324,11 @@ def _page_recompile_live_hash(wiki_root: Path, uid: str) -> tuple[str, str]:
     """
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_recompile_plan import page_content_hash
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     if not uid:
         return "", "the queued page-recompile item names no page uid"
-    path = load_entity_index(wiki_root).get_by_uid(uid)
+    path = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent)).get_by_uid(uid)
     if path is None:
         return "", f"no page with uid {uid}"
     try:

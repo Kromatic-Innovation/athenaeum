@@ -1183,6 +1183,7 @@ class GitBackend(FilesBackend):
             read_stream=base.read_stream,
             append=base.append,
             move=base.move,
+            size=base.size,
             history=True,
             sync=self.sync.remote() is not None,
         )

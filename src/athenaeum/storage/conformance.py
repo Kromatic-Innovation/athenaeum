@@ -170,6 +170,7 @@ class BackendConformanceTests:
             "lease",
             "fenced_writes",
             "changes",
+            "size",
         ):
             assert isinstance(getattr(caps, name), bool), name
 
@@ -204,6 +205,16 @@ class BackendConformanceTests:
             self.backend.read(key, max_bytes=-1)
         with _raises(NotFoundError):
             self.backend.read(self.key("missing"), max_bytes=10)
+
+    def test_object_size_matches_stat_and_is_none_for_a_missing_key(self) -> None:
+        key = self.key("sized.bin")
+        self.backend.put(key, b"x" * 321)
+        meta = self.backend.stat(key)
+        assert meta is not None
+        assert b.object_size(self.backend, key) == meta.size == 321
+        assert b.object_size(self.backend, self.key("missing")) is None
+        self.backend.put(self.key("empty.bin"), b"")
+        assert b.object_size(self.backend, self.key("empty.bin")) == 0
 
     def test_put_returns_the_version_stat_reports(self) -> None:
         key = self.key("a.md")

@@ -966,11 +966,20 @@ class Export:
         _write_atomic(self._path, payload, private=False)
 
     def size(self) -> int:
-        """The file's size in bytes, from ``stat``; the file is not read."""
+        """The file's size in bytes, from ``stat``; the file is not read.
+
+        Refused for a path inside a store location: store content is read through
+        the store, which checks and audits the read (athenaeum#3486).
+        """
+        _refuse_in_store("export source", self._path)
         return self._path.stat().st_size
 
     def read(self, max_bytes: int | None = None) -> bytes:
-        """The file's bytes; with *max_bytes*, at most that many (a bounded read)."""
+        """The file's bytes; with *max_bytes*, at most that many (a bounded read).
+
+        Refused for a path inside a store location, as :meth:`size` is.
+        """
+        _refuse_in_store("export source", self._path)
         if max_bytes is None:
             return self._path.read_bytes()
         with self._path.open("rb") as fh:

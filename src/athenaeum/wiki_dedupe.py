@@ -188,6 +188,7 @@ from athenaeum.config import (
 from athenaeum.merge_type_gate import cross_class_precheck
 from athenaeum.models import (
     AutoMemoryFile,
+    ContentReader,
     TokenUsage,
     is_tombstone,
     parse_frontmatter,
@@ -199,7 +200,7 @@ from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.runlock import RunLock
 from athenaeum.search import embed_texts
-from athenaeum.storage import is_merge_eligible, load_config
+from athenaeum.storage import content_reader_for, is_merge_eligible, load_config
 from athenaeum.store_boundary import locator_for, same_surface
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME, queue_coordinate_batch
@@ -425,6 +426,7 @@ def discover_wiki_dedupe_candidates(
     wiki_root: Path,
     *,
     config: dict[str, Any] | None = None,
+    reader: ContentReader,
 ) -> list[AutoMemoryFile]:
     """Load ``wiki/*.md`` pages eligible for the dedup pass.
 
@@ -537,6 +539,7 @@ def discover_wiki_dedupe_candidates(
                 valid_until=validity_bound_str(meta, "valid_until"),
                 merge_rejected_with=rejected_with,
                 _content=body,
+                reader=reader,
             )
         )
     return candidates
@@ -736,7 +739,9 @@ def find_wiki_page_clusters(
     the storage-adapter merge-eligibility policy (athenaeum#429) is honored; ``None``
     keeps behavior byte-identical.
     """
-    files = discover_wiki_dedupe_candidates(wiki_root, config=config)
+    files = discover_wiki_dedupe_candidates(
+        wiki_root, config=config, reader=content_reader_for(wiki_root.parent, config)
+    )
     if len(files) < 2:
         return []
 
@@ -1089,7 +1094,11 @@ def propose_wiki_page_merges(
         else resolve_cluster_threshold(knowledge_root, resolved_config)
     )
 
-    files = discover_wiki_dedupe_candidates(wiki_root, config=resolved_config)
+    files = discover_wiki_dedupe_candidates(
+        wiki_root,
+        config=resolved_config,
+        reader=content_reader_for(knowledge_root, resolved_config),
+    )
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
         try:

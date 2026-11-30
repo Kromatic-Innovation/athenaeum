@@ -103,6 +103,7 @@ __all__ = [
     "REQUIRE_CALLER",
     "SourceStamper",
     "StorageFacade",
+    "UnclassifiedPathError",
     "acting_as",
     "open_store",
 ]
@@ -123,6 +124,15 @@ _unattributed_logged = False
 
 class NoCallerError(PermissionError):
     """A facade call was made with no ambient caller while a caller is required."""
+
+
+class UnclassifiedPathError(PermissionError):
+    """A content read named a path no open store location classifies (athenaeum#3486).
+
+    The path is outside every location root, or inside one but in no namespace of
+    it. It is refused, never read from the local filesystem. A ``PermissionError``,
+    so a caller that skips an unreadable file does not skip a refusal.
+    """
 
 
 class CapabilityError(RuntimeError):
@@ -753,6 +763,28 @@ class StorageFacade:
         if max_bytes is None:
             return backend.read(key)
         return backend.read(key, max_bytes=max_bytes)
+
+    def size(self, ref: Ref, field: str | None = None) -> int | None:
+        """The byte size of *ref*, or ``None`` when it does not exist (athenaeum#3486).
+
+        Checked and audited as a read. A backend that declares ``size`` answers
+        without reading the content; ``stat`` may read the whole object to version it.
+        """
+        plan = self._plan("read", ref, field)
+        if plan is None:
+            return None
+        location, key = plan[1][0]
+        return _backend.object_size(self._locations[location].backend, key)
+
+    def content_reader(self) -> _ContentReader:
+        """A reader of store content for callers that hold only a path (athenaeum#3486).
+
+        Every read is classified by the path's text (:meth:`ref_for_path`), then
+        checked, audited and routed like :meth:`read`. A path no location of this
+        store classifies raises :class:`UnclassifiedPathError`; it is never read
+        from the local filesystem.
+        """
+        return _ContentReader(self)
 
     def read_many(self, refs: Sequence[Ref]) -> dict[Ref, bytes]:
         """Read every ref that exists; a missing (or discarded) one is left out.
@@ -1707,6 +1739,31 @@ class StorageFacade:
 def corpus_policy_for_class_of(adapter: StorageAdapter) -> Any:
     """The corpus policy of one location (an adapter), not of a page class."""
     return adapter.corpus_policy
+
+
+class _ContentReader:
+    """What ``athenaeum.models.ContentReader`` asks of a store: size, and a bounded read."""
+
+    def __init__(self, facade: StorageFacade) -> None:
+        self._facade = facade
+
+    def _ref(self, path: str | os.PathLike[str]) -> Ref:
+        # ``absolute()`` keeps a literal ``~`` literal and makes a relative path
+        # absolute against the working directory, as the models read always did.
+        absolute = Path(path).absolute()
+        try:
+            return self._facade.ref_for_path(absolute)
+        except ValueError as exc:
+            raise UnclassifiedPathError(f"refused: {exc}") from exc
+
+    def size(self, path: str | os.PathLike[str]) -> int:
+        size = self._facade.size(self._ref(path))
+        if size is None:
+            raise FileNotFoundError(f"{path} does not exist")
+        return size
+
+    def read(self, path: str | os.PathLike[str], max_bytes: int | None = None) -> bytes:
+        return self._facade.read(self._ref(path), max_bytes=max_bytes)
 
 
 class _HistoryAccess:

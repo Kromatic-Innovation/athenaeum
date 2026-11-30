@@ -1802,7 +1802,7 @@ def _apply_field_correction(
     further validation: nothing is written either way.
     """
     from athenaeum import corrections
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
@@ -1833,7 +1833,7 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = load_entity_index(wiki_root)
+    index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
     registry_entities = corrections.load_registry(knowledge_root)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
@@ -2711,8 +2711,9 @@ def list_unanswered(
     an empty page. Ordering is the file's block order, which is stable for a
     static backing file — consecutive pages neither duplicate nor skip items.
     """
-    from athenaeum.models import is_page_authorized_at
+    from athenaeum.storage import content_reader_for, is_page_authorized_at
 
+    reader = content_reader_for(knowledge_root)
     items = [
         {
             "id": pq.id,
@@ -2730,7 +2731,7 @@ def list_unanswered(
         }
         for pq in parse_pending_questions(pending_path)
         if not pq.answered
-        and is_page_authorized_at(pq.source, caller_audience, base=knowledge_root)
+        and is_page_authorized_at(reader, pq.source, caller_audience, base=knowledge_root)
     ]
 
     return paginate(items, offset=offset, limit=limit)["items"]

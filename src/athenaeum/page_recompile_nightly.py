@@ -339,7 +339,7 @@ def run_nightly_page_recompile(
     from athenaeum.models import resolve_page_type
     from athenaeum.page_recompile_apply import find_never_merge_rulings, write_apply
     from athenaeum.page_recompile_plan import plan_page
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     mode = resolve_page_recompile_mode(config)
     auto_apply_class = resolve_page_recompile_auto_apply_class(config)
@@ -401,7 +401,7 @@ def run_nightly_page_recompile(
     # second `mode == "auto"` branch above this one for no real saving.
     max_auto_applies = resolve_page_recompile_max_auto_applies_per_run(config)
     never_auto_types = resolve_page_recompile_never_auto_types(config)
-    index = load_entity_index(wiki_root)
+    index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
     calls_at_start = _api_calls(usage)
 
     for position, candidate in enumerate(scan.candidates):

@@ -158,7 +158,7 @@ from athenaeum.entity_resolution import (
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter, render_frontmatter
 from athenaeum.search import embed_texts
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import content_reader_for, load_entity_index
 from athenaeum.verdicts import page_id_for_path
 from athenaeum.wiki_dedupe import DEDUPE_CANDIDATE_TYPES, discover_wiki_dedupe_candidates
 
@@ -624,8 +624,12 @@ def build_subject_population_report(
 
     prior_by_uid: dict[str, PageDecision] = {d.uid: d for d in (prior_decisions or ())}
 
-    index = load_entity_index(wiki_root)
-    eligible_paths = {c.path for c in discover_wiki_dedupe_candidates(wiki_root, config=config)}
+    reader = content_reader_for(wiki_root.parent, config)
+    index = load_entity_index(wiki_root, reader=reader)
+    eligible_paths = {
+        c.path
+        for c in discover_wiki_dedupe_candidates(wiki_root, config=config, reader=reader)
+    }
 
     report = SubjectPopulationReport()
     entity_types = sorted(types) if types is not None else sorted(DEDUPE_CANDIDATE_TYPES)
@@ -999,6 +1003,7 @@ def discover_raw_member_candidates(
     seen: dict[str, tuple[str, str, str, Path]] = {}
     if not clusters_path.is_file():
         return []
+    reader = content_reader_for(knowledge_root)
     for line in clusters_path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped:
@@ -1015,6 +1020,7 @@ def discover_raw_member_candidates(
                 path=resolved,
                 origin_scope=resolved.parent.name,
                 memory_type=_infer_raw_memory_type(resolved),
+                reader=reader,
             )
             root = auto_memory_root(am)
             uid = page_id_for_path(am.path, root=root)

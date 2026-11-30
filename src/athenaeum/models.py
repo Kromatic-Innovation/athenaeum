@@ -42,22 +42,48 @@ if TYPE_CHECKING:
 
 import yaml
 
-from athenaeum.storage import local as _local
-
 log = logging.getLogger(__name__)
 
 
-def _read_text(path: Path) -> str:
-    """Read *path* as UTF-8 text through ``storage.local``.
+class ContentReader(Protocol):
+    """How this module reads store content: through a reader its caller supplies.
 
-    Same result and errors as ``Path.read_text(encoding="utf-8")``: ``OSError``
-    for an unreadable file, ``UnicodeDecodeError`` for bad bytes, and universal
-    newlines (``\r\n`` and ``\r`` become ``\n``).
+    This module touches no file. The concrete reader is
+    ``athenaeum.storage.facade.StorageFacade.content_reader()``, which checks,
+    audits and routes every read; it lives in the storage package, which this
+    module must not import (athenaeum#3486). There is no default reader: a record
+    or a function that reads takes one, and a missing one is a ``TypeError``.
+
+    ``size`` raises ``FileNotFoundError`` for a missing path. ``read`` returns at
+    most *max_bytes* leading bytes (all of them when ``None``). A refusal is a
+    ``PermissionError``.
     """
-    # ``absolute()`` keeps a literal ``~`` path literal: ``export`` expands ``~``,
-    # ``Path.read_text`` never did.
-    data = _local.export(path.absolute()).read().decode("utf-8")
-    return data.replace("\r\n", "\n").replace("\r", "\n")
+
+    def size(self, path: Path) -> int: ...
+
+    def read(self, path: Path, max_bytes: int | None = None) -> bytes: ...
+
+
+class PageReadRefusedError(PermissionError):
+    """The store refused to let the entity index read a page (athenaeum#3486).
+
+    Raised by :meth:`EntityIndex.read_page_record` instead of skipping the page: a
+    page silently missing from the index would let intake create a duplicate of it.
+    ``path`` is the page and ``reason`` the store's own refusal.
+    """
+
+    def __init__(self, path: Path, reason: BaseException) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(f"the store refused to let the index read {path}: {reason}")
+
+
+def decode_text(data: bytes) -> str:
+    """Decode store bytes as UTF-8 text with universal newlines.
+
+    ``UnicodeDecodeError`` for bad bytes; ``\r\n`` and ``\r`` become ``\n``.
+    """
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 # --- UID generation ---
@@ -1395,67 +1421,6 @@ def is_page_authorized(
     return bool(caller_audience & roles)
 
 
-def is_page_authorized_at(
-    source: str | Path,
-    caller_audience: set[str] | None,
-    *,
-    base: str | Path | None = None,
-) -> bool:
-    """Fail-closed authorize a caller against a page identified by PATH (athenaeum#538).
-
-    The path-resolving counterpart to :func:`is_page_authorized`, used by the
-    MCP pending-decision list tools (``list_pending_merges`` /
-    ``list_pending_decisions`` / ``list_pending_questions``) to apply the exact
-    same read predicate ``recall`` applies — so no tool returns page content a
-    restricted caller could not get from ``recall``.
-
-    ``caller_audience=None`` is the owner: authorized for everything, and the
-    file is never even read. A non-None (restricted) caller is authorized iff
-    the page at ``source`` is readable AND :func:`is_page_authorized` passes on
-    its frontmatter. Fail-closed on every failure mode a restricted caller must
-    not be able to route around: a missing/unreadable/mis-encoded file, or one
-    with no parseable frontmatter, is WITHHELD (returns ``False``) — an attacker
-    cannot widen scope by pointing at a path we cannot authorize.
-
-    ``base`` (optional) is joined to a relative ``source`` before reading; an
-    absolute ``source`` is used as-is (matching ``decisions.source_info``).
-    """
-    if caller_audience is None:
-        return True
-    path = Path(source).expanduser()
-    if base is not None and not path.is_absolute():
-        path = Path(base).expanduser() / path
-    try:
-        text = _read_text(path)
-    except (OSError, UnicodeDecodeError):
-        return False  # fail closed — unreadable page is never authorized
-    meta, _ = parse_frontmatter(text)
-    return is_page_authorized(meta if isinstance(meta, dict) else None, caller_audience)
-
-
-def all_sources_authorized(
-    sources: "Iterable[str | Path]",
-    caller_audience: set[str] | None,
-    *,
-    base: str | Path | None = None,
-) -> bool:
-    """True iff a restricted caller may read EVERY page in ``sources`` (athenaeum#538).
-
-    The fail-closed predicate the MCP pending-decision list tools apply to
-    withhold any pending item whose underlying source pages a restricted caller
-    could not read via ``recall``. Owner (``caller_audience=None``) is always
-    authorized. For a restricted caller an EMPTY ``sources`` returns ``False``
-    — there is nothing to authorize against, so the item is withheld rather
-    than shown on a vacuous ``all([])``.
-    """
-    if caller_audience is None:
-        return True
-    sources = list(sources)
-    if not sources:
-        return False
-    return all(is_page_authorized_at(s, caller_audience, base=base) for s in sources)
-
-
 def delimited_index_string(values: Iterable[str]) -> str:
     """Serialize a set/list of tokens as a ``|``-delimited, anchored string.
 
@@ -1666,6 +1631,9 @@ class RawFile:
     timestamp: str
     uuid8: str
     _content: str | None = field(default=None, repr=False)
+    #: Where this file's bytes are read from (athenaeum#3486). Required, with no
+    #: default: a ``RawFile`` built without one is a ``TypeError``.
+    reader: ContentReader = field(kw_only=True, repr=False, compare=False)
     # Issue athenaeum#898: per-file byte bound, enforced by `content` below.
     # `None` (the default) preserves pre-athenaeum#898 behaviour verbatim —
     # unbounded reads — for every caller that constructs a `RawFile` directly
@@ -1679,20 +1647,19 @@ class RawFile:
     def content(self) -> str:
         if self._content is None:
             limit = self.max_content_bytes
-            path = self.path.absolute()  # keep ``~`` literal (export expands it)
             if limit is not None:
-                # Refuse on ``stat`` before any read (athenaeum#898, athenaeum#3482); an
+                # Refuse on the size before any read (athenaeum#898, athenaeum#3482); an
                 # unreadable or vanished file raises its own OSError here.
-                size = _local.export(path).size()
+                size = self.reader.size(self.path)
                 if size > limit:
                     raise RawFileTooLargeError(self.ref, size, limit)
-                # A file that grew since the stat is still never read whole.
-                data = _local.export(path).read(limit + 1)
+                # A file that grew since the size check is still never read whole.
+                data = self.reader.read(self.path, limit + 1)
                 if len(data) > limit:
                     raise RawFileTooLargeError(self.ref, len(data), limit)
             else:
-                data = _local.export(path).read()
-            self._content = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                data = self.reader.read(self.path)
+            self._content = decode_text(data)
         return self._content
 
     @property
@@ -1790,11 +1757,14 @@ class AutoMemoryFile:
     # read).
     bucket: str = ""
     _content: str | None = field(default=None, repr=False)
+    #: Where this file's bytes are read from (athenaeum#3486). Required, with no
+    #: default: an ``AutoMemoryFile`` built without one is a ``TypeError``.
+    reader: ContentReader = field(kw_only=True, repr=False, compare=False)
 
     @property
     def content(self) -> str:
         if self._content is None:
-            self._content = _read_text(self.path)
+            self._content = decode_text(self.reader.read(self.path))
         return self._content
 
     @property
@@ -3533,17 +3503,13 @@ class ProcessingResult:
 # --- Schema loading ---
 
 
-def load_schema_list(schema_path: Path, filename: str) -> list[str]:
-    """Load a list of valid values from a schema markdown table.
+def parse_schema_list(text: str) -> list[str]:
+    """Parse the values of a schema markdown table.
 
     Parses standard markdown tables, extracting the first cell from each
-    data row. Header and separator rows are skipped.
+    data row. Header and separator rows are skipped. The file is read by
+    :func:`athenaeum.storage.load_schema_list`.
     """
-    fpath = schema_path / filename
-    try:
-        text = _read_text(fpath)
-    except (FileNotFoundError, NotADirectoryError):
-        return []
     lines = text.splitlines()
     values: list[str] = []
     # Collect separator row indices so we can skip headers
@@ -3723,7 +3689,7 @@ class EntityIndex:
             raise TypeError(
                 "EntityIndex(wiki_root, locator) takes a page locator, not "
                 f"{type(locator).__name__}; to index a wiki directory call "
-                "athenaeum.storage.load_entity_index(wiki_root, surfaces)"
+                "athenaeum.storage.load_entity_index(wiki_root, surfaces, reader=...)"
             )
         self.wiki_root = wiki_root
         self.locator = locator
@@ -3752,7 +3718,7 @@ class EntityIndex:
 
     @staticmethod
     def read_page_record(
-        fpath: Path, *, keys: "frozenset[str] | None" = None
+        fpath: Path, *, reader: ContentReader, keys: "frozenset[str] | None" = None
     ) -> "tuple[PageIndexRecord, dict] | None":
         """Read one wiki page into the facts this index keeps about it.
 
@@ -3764,6 +3730,12 @@ class EntityIndex:
         (:mod:`athenaeum.contact_record_repair`, :mod:`athenaeum.decay_sweep`,
         :mod:`athenaeum.identity_resolution`) all call it, so a page is
         indexed identically whichever path built the index.
+
+        *reader* (athenaeum#3486) is required and has no default: it is where the
+        page's bytes come from. A page it cannot find, or whose bytes are not UTF-8,
+        contributes nothing; a store *refusal* (a ``PermissionError``) raises
+        :class:`PageReadRefusedError` naming the page, so the build stops rather
+        than indexing a partial wiki.
 
         *keys* (issue athenaeum#2178) is opt-in PER CALLER, never a default
         this method chooses for you: ``None`` (the default) parses the FULL
@@ -3778,7 +3750,11 @@ class EntityIndex:
         caller that got this wrong first).
         """
         try:
-            text = _read_text(fpath)
+            text = decode_text(reader.read(fpath))
+        except PermissionError as exc:
+            # A refusal is a fault, never an unreadable page: skipping it would
+            # leave the page out of the index and let intake duplicate it.
+            raise PageReadRefusedError(fpath, exc) from exc
         except (OSError, UnicodeDecodeError):
             return None
         if keys is None:

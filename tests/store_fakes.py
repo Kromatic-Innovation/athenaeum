@@ -89,6 +89,7 @@ class DualCapabilities(StoreCapabilities):
     lease: bool = False
     fenced_writes: bool = False
     changes: bool = False
+    size: bool = False
 
 
 class InMemoryStore:

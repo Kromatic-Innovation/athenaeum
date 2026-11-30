@@ -74,6 +74,7 @@ class MemoryBackend:
             lease=True,
             fenced_writes=True,
             changes=True,
+            size=True,
         )
 
     # -- internals ------------------------------------------------------
@@ -102,6 +103,11 @@ class MemoryBackend:
             if obj is None:
                 raise NotFoundError(f"{key} does not exist")
             return obj.data if limit is None else obj.data[:limit]
+
+    def size(self, key: Key) -> int | None:
+        with self._lock:
+            obj = self._objects.get((key.namespace, key.name))
+            return None if obj is None else len(obj.data)
 
     def stat(self, key: Key) -> Meta | None:
         with self._lock:

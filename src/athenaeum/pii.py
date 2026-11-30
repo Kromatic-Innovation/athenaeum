@@ -196,6 +196,7 @@ from athenaeum.models import (
 from athenaeum.storage import (
     apply_to_targets,
     configured_routes,
+    content_reader_for,
     inside_git_repository,
     load_entity_index,
     route_for,
@@ -6195,7 +6196,9 @@ def record_placement(
     from athenaeum.entity_index_cache import entity_index_for_uid
 
     try:
-        index = entity_index_for_uid(knowledge_root / "wiki", subject)
+        index = entity_index_for_uid(
+            knowledge_root / "wiki", subject, reader=content_reader_for(knowledge_root, config)
+        )
         page_path = index.get_by_uid(subject)
         if page_path is None:
             # A page of a type routed whole to a vault is in no index
@@ -6372,7 +6375,9 @@ def _entity_page_type(knowledge_root: Path, config: dict[str, Any] | None, uid: 
     """The ``type:`` of *uid*'s page, or ``None`` when no page of that uid exists."""
     from athenaeum.entity_index_cache import entity_index_for_uid
 
-    page = entity_index_for_uid(knowledge_root / "wiki", uid).get_by_uid(uid)
+    page = entity_index_for_uid(
+        knowledge_root / "wiki", uid, reader=content_reader_for(knowledge_root, config)
+    ).get_by_uid(uid)
     if page is None:
         page = vault_page_path(knowledge_root, config, uid)
     if page is None:
@@ -6577,7 +6582,9 @@ def entity_read_by_uid(
     if not subject:
         return None
     try:
-        index = entity_index_for_uid(knowledge_root / "wiki", subject)
+        index = entity_index_for_uid(
+            knowledge_root / "wiki", subject, reader=content_reader_for(knowledge_root, config)
+        )
         page_path = index.get_by_uid(subject) or vault_page_path(knowledge_root, config, subject)
         if page_path is None:
             return None
@@ -6735,7 +6742,10 @@ def read_entity(
         from athenaeum.entity_index_cache import entity_index_for_uid
 
         entity_index = entity_index_for_uid(
-            knowledge_root / "wiki", uid, cache_dir=cache_dir
+            knowledge_root / "wiki",
+            uid,
+            cache_dir=cache_dir,
+            reader=content_reader_for(knowledge_root, config),
         )
     read = _entity_read_from_indexes(
         uid,
@@ -6973,6 +6983,7 @@ class _UidPageLocator:
     def __init__(self, wiki_root: Path, cache_dir: Path | None) -> None:
         self._wiki_root = wiki_root
         self._cache_dir = cache_dir
+        self._reader = content_reader_for(wiki_root.parent)
         self._entity_index: EntityIndex | None = None
 
     def locate(self, uid: str) -> Path | None:
@@ -6982,12 +6993,14 @@ class _UidPageLocator:
         from athenaeum.entity_index_cache import page_by_uid_filename
 
         if self._cache_dir is not None:
-            fast = page_by_uid_filename(self._wiki_root, uid)
+            fast = page_by_uid_filename(self._wiki_root, uid, reader=self._reader)
             if fast is not None:
                 return fast
-            self._entity_index = load_cached_entity_index(self._wiki_root, self._cache_dir)
+            self._entity_index = load_cached_entity_index(
+                self._wiki_root, self._cache_dir, reader=self._reader
+            )
         else:
-            self._entity_index = load_entity_index(self._wiki_root)
+            self._entity_index = load_entity_index(self._wiki_root, reader=self._reader)
         return self._entity_index.get_by_uid(uid)
 
 
@@ -7095,7 +7108,9 @@ def read_identifier_facts(
             # above, and the same index `read_entities` builds once per
             # batch — never rebuilt per identifier).
             if entity_index is None:
-                entity_index = load_entity_index(wiki_root)
+                entity_index = load_entity_index(
+                    wiki_root, reader=content_reader_for(knowledge_root, config)
+                )
             locate = entity_index.get_by_uid
         else:
             # Opted in: per-uid filename fast path first, falling back to at
@@ -7239,7 +7254,9 @@ def read_entities(
             # candidate list came back empty (a quiet week for the weekly
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
-            entity_index = load_entity_index(knowledge_root / "wiki")
+            entity_index = load_entity_index(
+                knowledge_root / "wiki", reader=content_reader_for(knowledge_root, config)
+            )
             contact_records = build_contact_record_uid_index(
                 excluded_surface_root(surface_class, knowledge_root, config)
             )

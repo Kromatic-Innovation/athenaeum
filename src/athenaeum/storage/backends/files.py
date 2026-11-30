@@ -443,7 +443,9 @@ class FilesBackend:
         self._redirects = {d: os.fspath(target) for d, target in (redirects or {}).items()}
         self._sensitive = sensitive
         del hand_edited  # versions hash every namespace's content
-        self.capabilities = Capabilities(read_many=True, read_stream=True, append=True, move=True)
+        self.capabilities = Capabilities(
+            read_many=True, read_stream=True, append=True, move=True, size=True
+        )
 
     # -- addressing -------------------------------------------------------
 
@@ -665,6 +667,11 @@ class FilesBackend:
                 return fh.read() if limit is None else fh.read(limit)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             raise NotFoundError(f"{key} does not exist") from None
+
+    def size(self, key: Key) -> int | None:
+        """The size of a regular file from ``stat`` alone: the content is not read."""
+        st = self._stat_regular(self._path(key))
+        return None if st is None else st.st_size
 
     def stat(self, key: Key) -> Meta | None:
         state = self._read_state(self._path(key))

@@ -1475,9 +1475,10 @@ def collect_unframed_decisions(
     :func:`list_pending_decisions` for the per-type sources and the
     audience rules; this performs the same legacy-queue store sync.
     """
-    from athenaeum.models import all_sources_authorized, is_page_authorized_at
+    from athenaeum.storage import all_sources_authorized, content_reader_for, is_page_authorized_at
 
     knowledge_root = wiki_root.parent
+    reader = content_reader_for(knowledge_root)
     resolver = SubjectResolver(wiki_root)
 
     # Issue athenaeum#1992: sync the unified store to the CURRENT legacy-file
@@ -1509,7 +1510,7 @@ def collect_unframed_decisions(
         rtype = rec.get("type")
         if rtype == "merge":
             if not all_sources_authorized(
-                rec.get("sources", []), caller_audience, base=knowledge_root
+                reader, rec.get("sources", []), caller_audience, base=knowledge_root
             ):
                 continue
         elif rtype == "audit":
@@ -1536,7 +1537,7 @@ def collect_unframed_decisions(
             # ``else`` must stay the question-like catch-all, never a
             # silent default for an unrelated type.
             if not is_page_authorized_at(
-                rec.get("source", ""), caller_audience, base=knowledge_root
+                reader, rec.get("source", ""), caller_audience, base=knowledge_root
             ):
                 continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})

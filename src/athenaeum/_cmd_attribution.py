@@ -330,11 +330,11 @@ def _merge_proposer(wiki_root: Path, suspect_id: str, owner_name: str, target_na
     tombstone — and leaves the body alone.
     """
     from athenaeum.pending_merges import resolve_target_page, write_pending_merge
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
         owner_page = index.get_by_uid(owner_uid)
         sources = [
             str(path)
@@ -377,7 +377,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
     from athenaeum import pii, pii_attribution
     from athenaeum.clock import now_iso
     from athenaeum.pii import ExcludedSurfaceUnavailable
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     knowledge_root, config, contacts_root = _resolve_roots(args)
     wiki_root = knowledge_root / "wiki"
@@ -406,7 +406,11 @@ def _cmd_place(args: argparse.Namespace) -> int:
         )
         return 1
 
-    index = load_entity_index(wiki_root) if wiki_root.is_dir() else None
+    index = (
+        load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
+        if wiki_root.is_dir()
+        else None
+    )
     owner_name: str | None = None
     if owner_uid is not None:
         owner_page = index.get_by_uid(owner_uid) if index is not None else None

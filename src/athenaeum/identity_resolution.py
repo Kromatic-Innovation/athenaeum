@@ -565,8 +565,15 @@ def _locate_page(
     and :mod:`athenaeum.mcp_server` share ONE implementation rather than three).
     """
     from athenaeum.entity_index_cache import locate_entity_page
+    from athenaeum.storage import content_reader_for
 
-    return locate_entity_page(wiki_root, uid, entity_index=entity_index, cache_dir=cache_dir)
+    return locate_entity_page(
+        wiki_root,
+        uid,
+        entity_index=entity_index,
+        cache_dir=cache_dir,
+        reader=content_reader_for(wiki_root.parent),
+    )
 
 
 def _finish(

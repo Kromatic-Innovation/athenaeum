@@ -37,7 +37,12 @@ from typing import Any
 from athenaeum.models import parse_frontmatter
 from athenaeum.provenance import parse_source
 from athenaeum.raise_projection import is_raise_id
-from athenaeum.storage import load_config, load_entity_index, resolve_locator_surfaces
+from athenaeum.storage import (
+    content_reader_for,
+    load_config,
+    load_entity_index,
+    resolve_locator_surfaces,
+)
 from athenaeum.store_access import is_store_id
 
 #: The only block version this build knows (§5.1). Any other value is malformed.
@@ -281,7 +286,11 @@ def scan_raised_from(
     if config is None:
         config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    index = load_entity_index(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    index = load_entity_index(
+        wiki_root,
+        resolve_locator_surfaces(knowledge_root, config),
+        reader=content_reader_for(knowledge_root, config),
+    )
     scanned = 0
     found: list[RaisedFromFinding] = []
     for _key, path in index.locator.iter_pages():

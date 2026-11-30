@@ -132,6 +132,7 @@ from athenaeum.provenance import parse_source
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    content_reader_for,
     load_config,
     open_store,
     resolve_store_for_class,
@@ -2174,11 +2175,12 @@ def run_shape_rule_phase(
     # Issue athenaeum#1133: `unclaimed_candidates` is appended last, same
     # convention, and each is paired with `is_unclaimed=True` so the
     # per-candidate loop below can enforce `MatchSpec`'s hard partition.
+    reader = content_reader_for(knowledge_root, config)
     candidates: list[tuple[RawFile, bool]] = [
         (r, False)
         for r in (
-            discover_raw_files(raw_root, config)
-            + discover_shape_rule_extra_intake_files(raw_root, config)
+            discover_raw_files(raw_root, config, reader=reader)
+            + discover_shape_rule_extra_intake_files(raw_root, config, reader=reader)
         )
     ]
     if unclaimed_candidates:

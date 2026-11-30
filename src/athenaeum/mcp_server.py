@@ -1171,6 +1171,7 @@ def entity_read(
             uid,
             cache_dir=cache_dir,
             surfaces=resolve_locator_surfaces(knowledge_root, config),
+            reader=content_reader_for(knowledge_root, config),
         )
     except AmbiguousPageUidError as exc:
         return json.dumps({"ok": False, "error": str(exc)}, indent=2)

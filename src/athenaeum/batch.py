@@ -94,6 +94,7 @@ from athenaeum.intake_destination import destination_for_new_entity, vault_page_
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
     SURFACE_SAME_PAGE_MULTI_MERGE,
+    ContentReader,
     EntityAction,
     EntityIndex,
     EscalationItem,
@@ -127,7 +128,12 @@ from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.sensitivity_routing import screen_raw_for_compile
-from athenaeum.storage import discarded_page_types, note_vault_page, refuse_read_only_write
+from athenaeum.storage import (
+    content_reader_for,
+    discarded_page_types,
+    note_vault_page,
+    refuse_read_only_write,
+)
 from athenaeum.store import ReadOnlySurfaceError
 from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import (
@@ -2648,7 +2654,11 @@ def process_batch_run(
                     _create_roots.append(_dest.root)
                     # athenaeum#3174: a name already held in the vault is an
                     # update there, not a second page; keep the raw.
-                    if vault_page_exists(_dest, _e.name):
+                    if vault_page_exists(
+                        _dest,
+                        _e.name,
+                        reader=content_reader_for(wiki_root.parent, resolved_config),
+                    ):
                         log.warning("  Refused (page already in vault %s)", _dest.vault)
                         _link_refused = True
                         _create_roots[-1] = None
@@ -2865,7 +2875,7 @@ RECONCILE_REASONS = (
 
 
 def _raw_file_from_record(
-    record: batch_state.RefRecord,
+    record: batch_state.RefRecord, reader: ContentReader
 ) -> tuple[RawFile | None, str | None]:
     """Rebuild the :class:`RawFile` a ref record points at, or say why not.
 
@@ -2904,6 +2914,7 @@ def _raw_file_from_record(
             source=source,
             timestamp=m.group(1) if m else "",
             uuid8=m.group(2) if m else "",
+            reader=reader,
         ),
         None,
     )
@@ -2929,6 +2940,7 @@ def _states_for_classify_handle(
     *,
     config: dict[str, object] | None,
     out: "BatchCollectResult",
+    reader: ContentReader,
     relevance_policy: RelevancePolicy | None = None,
     knowledge_root: Path | None = None,
 ) -> tuple[list[_FileState], list[str]]:
@@ -2950,7 +2962,7 @@ def _states_for_classify_handle(
     states: list[_FileState] = []
     dropped: list[str] = []
     for custom_id, record in sorted(handle.refs.items()):
-        raw, reason = _raw_file_from_record(record)
+        raw, reason = _raw_file_from_record(record, reader)
         if raw is None:
             _log_discard(reason or "raw-missing", record.ref, handle.batch_id)
             out._count(reason or "raw-missing")
@@ -2989,7 +3001,7 @@ def _states_for_classify_handle(
 
 
 def _states_for_write_handle(
-    handle: batch_state.PendingBatch, *, out: "BatchCollectResult"
+    handle: batch_state.PendingBatch, *, out: "BatchCollectResult", reader: ContentReader
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``write`` batch applies to.
 
@@ -3015,7 +3027,7 @@ def _states_for_write_handle(
         if not isinstance(entry, dict) or record is None:
             dropped.append(ref)
             continue
-        raw, reason = _raw_file_from_record(record)
+        raw, reason = _raw_file_from_record(record, reader)
         if raw is None:
             _log_discard(reason or "raw-missing", ref, handle.batch_id)
             out._count(reason or "raw-missing")
@@ -3238,12 +3250,14 @@ def collect_pending_batches(
     handles = batch_state.load(effective_cache_dir)
     if not handles:
         return out
+    # The raw files a handle points at are re-read through the store (athenaeum#3486).
+    reader = content_reader_for(wiki_root.parent, config)
 
     for batch_id, handle in sorted(
         handles.items(), key=lambda kv: (kv[1].submitted_at, kv[0])
     ):
         knob = handle.knob
-        reader = (
+        batch_api = (
             write_client if knob == "write" and write_client is not None else client
         )
 
@@ -3266,7 +3280,7 @@ def collect_pending_batches(
 
         try:
             batch = with_retry(
-                lambda: reader.messages.batches.retrieve(batch_id),
+                lambda: batch_api.messages.batches.retrieve(batch_id),
                 description=f"batch poll (collect {batch_id})",
             )
         except Exception as exc:  # noqa: BLE001 — narrowed by _is_not_found below
@@ -3331,11 +3345,12 @@ def collect_pending_batches(
                 index,
                 config=config,
                 out=out,
+                reader=reader,
                 relevance_policy=relevance_policy,
                 knowledge_root=wiki_root.parent,
             )
         elif knob == "write":
-            states, dropped = _states_for_write_handle(handle, out=out)
+            states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
         else:
             log.warning(
                 "collect: handle %s has an unknown knob %r", batch_id, knob
@@ -3367,7 +3382,7 @@ def collect_pending_batches(
         before = _usage_snapshot(usage)
         try:
             results = collect_batch_results(
-                reader,
+                batch_api,
                 batch_id,
                 model_by_cid,
                 description=f"collect {knob}",

@@ -82,6 +82,7 @@ from athenaeum.frontmatter_edit import (
 from athenaeum.models import (
     AI_ATTRIBUTED_SOURCE_TYPES,
     AutoMemoryFile,
+    ContentReader,
     EntityIndex,
     RawFile,
     WikiEntity,
@@ -588,8 +589,13 @@ def discover_auto_memory_files(
     projects_root: Path | None = None,
     lock: RunLock | None = None,
     staged_import: bool = False,
+    *,
+    reader: ContentReader,
 ) -> list[AutoMemoryFile]:
     """Find all auto-memory intake files under ``raw/auto-memory/<scope>/``.
+
+    Athenaeum#3486: every returned :class:`AutoMemoryFile` reads its bytes through
+    *reader* (a store's ``content_reader()``), which is required and has no default.
 
     Uses :func:`resolve_extra_intake_roots` to pick up the auto-memory
     root from config (``recall.extra_intake_roots``) — does NOT hard-code
@@ -957,6 +963,7 @@ def discover_auto_memory_files(
                         # invalid on-disk value is treated as unset, never
                         # crashes discovery (rejection happens at write time).
                         bucket=parse_bucket(meta_for_markers),
+                        reader=reader,
                     )
                 )
     if uncited:
@@ -1014,6 +1021,7 @@ def _discover_raw_files_in_dir(
     source: str,
     exempt_refs: Iterable[str] | None,
     raw_file_max_bytes: int | None,
+    reader: ContentReader,
 ) -> list[RawFile]:
     """Glob `*.md`/`*.jsonl` directly inside *scan_dir* and return the
     resulting :class:`RawFile` list, tagged with *source* (the OWNING
@@ -1054,6 +1062,7 @@ def _discover_raw_files_in_dir(
                     timestamp=m.group(1),
                     uuid8=m.group(2),
                     max_content_bytes=raw_file_max_bytes,
+                    reader=reader,
                 )
             )
         else:
@@ -1064,6 +1073,7 @@ def _discover_raw_files_in_dir(
                     timestamp="",
                     uuid8="",
                     max_content_bytes=raw_file_max_bytes,
+                    reader=reader,
                 )
             )
     return files
@@ -1105,9 +1115,12 @@ def discover_store_raw_dirs(raw_root: Path) -> tuple[dict[str, Path], list[str]]
 
 
 def discover_raw_files(
-    raw_root: Path, config: dict[str, Any] | None = None
+    raw_root: Path, config: dict[str, Any] | None = None, *, reader: ContentReader
 ) -> list[RawFile]:
     """Find all raw intake files, sorted by timestamp.
+
+    Athenaeum#3486: every returned :class:`RawFile` reads its bytes through
+    *reader* (a store's ``content_reader()``), which is required and has no default.
 
     Issue athenaeum#843: ``config`` threads the operator's
     ``librarian.non_intake_sources`` exclusion list (mirrors how
@@ -1229,6 +1242,7 @@ def discover_raw_files(
                 source=source,
                 exempt_refs=exempt_refs,
                 raw_file_max_bytes=raw_file_max_bytes,
+                reader=reader,
             )
         )
         # Issue athenaeum#974: a source directory that is itself a dedicated
@@ -1261,6 +1275,7 @@ def discover_raw_files(
                     source=source,
                     exempt_refs=exempt_refs,
                     raw_file_max_bytes=raw_file_max_bytes,
+                    reader=reader,
                 )
             )
     return files
@@ -1369,7 +1384,7 @@ def round_robin_by_source(
 
 
 def discover_shape_rule_extra_intake_files(
-    raw_root: Path, config: dict[str, Any] | None = None
+    raw_root: Path, config: dict[str, Any] | None = None, *, reader: ContentReader
 ) -> list[RawFile]:
     """Find raw files one level below each ``recall.extra_intake_roots``
     entry (default ``raw/auto-memory``), for the SHAPE-RULE PHASE only
@@ -1454,13 +1469,14 @@ def discover_shape_rule_extra_intake_files(
                     source=source,
                     exempt_refs=exempt_refs,
                     raw_file_max_bytes=raw_file_max_bytes,
+                    reader=reader,
                 )
             )
     return files
 
 
 def discover_raw_backlog_bytes(
-    raw_root: Path, config: dict[str, Any] | None = None
+    raw_root: Path, config: dict[str, Any] | None = None, *, reader: ContentReader
 ) -> int:
     """Sum on-disk byte size of the pending raw-intake backlog (issue athenaeum#909).
 
@@ -1481,7 +1497,7 @@ def discover_raw_backlog_bytes(
     here too, transitively -- no separate check needed.
     """
     total = 0
-    for raw in discover_raw_files(raw_root, config):
+    for raw in discover_raw_files(raw_root, config, reader=reader):
         try:
             total += raw.path.stat().st_size
         except OSError:

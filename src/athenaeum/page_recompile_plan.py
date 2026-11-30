@@ -98,7 +98,7 @@ from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.page_recompile import SegmentResult, Unit, check_conservation
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import content_reader_for, load_entity_index
 from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
@@ -1964,7 +1964,11 @@ def plan_page(
     from athenaeum.page_relations import is_inactive_relation_target
 
     usage = usage if usage is not None else TokenUsage()
-    page_index = index if index is not None else load_entity_index(wiki_root)
+    page_index = (
+        index
+        if index is not None
+        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
+    )
     path = page_index.get_by_uid(uid)
     if path is None:
         return PlanRunResult(plan=None, usage=usage, error=f"no page with uid {uid}")

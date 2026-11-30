@@ -107,6 +107,7 @@ from athenaeum.intake import RAW_FILE_RE, discover_auto_memory_files
 from athenaeum.models import (
     DEFAULT_SOURCE_TYPE,
     AutoMemoryFile,
+    ContentReader,
     ContradictionResult,
     coerce_source_type,
     parse_bucket,
@@ -121,7 +122,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.storage import load_config, require_writable_paths
+from athenaeum.storage import content_reader_for, load_config, require_writable_paths
 
 log = logging.getLogger(__name__)
 
@@ -842,6 +843,7 @@ def merge_cluster_row(
     operational_markers: list[str] | None = None,
     as_of: date | None = None,
     config: dict[str, Any] | None = None,
+    reader: ContentReader,
 ) -> MergedWikiEntry | None:
     """Build one :class:`MergedWikiEntry` from a cluster JSONL row.
 
@@ -972,6 +974,7 @@ def merge_cluster_row(
                 # Issue athenaeum#308: claim-level temporal validity bounds.
                 valid_from=validity_bound_str(meta if meta else None, "valid_from"),
                 valid_until=validity_bound_str(meta if meta else None, "valid_until"),
+                reader=reader,
                 # Issue athenaeum#904: optional decay bucket.
                 bucket=parse_bucket(meta if meta else None),
             )
@@ -1490,6 +1493,7 @@ def merge_clusters_to_wiki(
             return []
 
     extra_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
+    reader = content_reader_for(knowledge_root, resolved_config)
 
     if auto_memory_files is not None and projects_root is not None:
         # Issue athenaeum#1452: the caller supplied BOTH a pre-discovered member
@@ -1506,6 +1510,7 @@ def merge_clusters_to_wiki(
     if auto_memory_files is None:
         auto_memory_files = discover_auto_memory_files(
             knowledge_root,
+            reader=reader,
             config=resolved_config,
             # Issue athenaeum#1452: this is the discovery whose records feed
             # ``_am_as_implicit_source`` below, so the origin-session recovery
@@ -1537,6 +1542,7 @@ def merge_clusters_to_wiki(
             operational_markers=operational_markers,
             as_of=as_of,
             config=resolved_config,
+            reader=reader,
         )
         if entry is None:
             continue

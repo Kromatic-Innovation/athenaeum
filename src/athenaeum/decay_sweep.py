@@ -758,6 +758,9 @@ def apply_sweep(
         return report
 
     kr = knowledge_root.resolve()
+    from athenaeum.storage import content_reader_for
+
+    reader = content_reader_for(knowledge_root, config)
     pairs: list[tuple[SweepCandidate, str]] = []
     # Issue athenaeum#2217: a swept page's uid must be read from its OWN
     # frontmatter BEFORE it is removed — it is gone afterwards, and
@@ -774,7 +777,7 @@ def apply_sweep(
             )
             continue
         pairs.append((cand, rel))
-        parsed = EntityIndex.read_page_record(cand.path)
+        parsed = EntityIndex.read_page_record(cand.path, reader=reader)
         if parsed is not None:
             uid = str(parsed[0].uid or "").strip()
             if uid:

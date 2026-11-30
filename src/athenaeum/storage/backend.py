@@ -73,6 +73,7 @@ __all__ = [
     "emulate_renew_lease",
     "fenced_put",
     "list_all",
+    "object_size",
     "logical_name",
     "move",
     "name_sort_key",
@@ -241,6 +242,8 @@ class Capabilities:
     lease: bool = False
     fenced_writes: bool = False
     changes: bool = False
+    #: ``size(key)`` reports an object's byte size without reading its content.
+    size: bool = False
 
 
 @runtime_checkable
@@ -351,6 +354,18 @@ def read_many(backend: Backend, keys: Sequence[Key]) -> dict[Key, bytes]:
         except NotFoundError:
             continue
     return out
+
+
+def object_size(backend: Backend, key: Key) -> int | None:
+    """The byte size of the object at *key*, or ``None`` when there is none.
+
+    A backend that declares ``size`` answers without reading the content. One that
+    does not is asked for ``stat``, which may read the whole object to version it.
+    """
+    if _has(backend, "size"):
+        return backend.size(key)  # type: ignore[attr-defined]
+    meta = backend.stat(key)
+    return None if meta is None else meta.size
 
 
 def read_stream(backend: Backend, key: Key, chunk_size: int = 65536) -> Iterator[bytes]:

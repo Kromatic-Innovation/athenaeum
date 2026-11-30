@@ -76,8 +76,9 @@ declaring ``type`` or ``tags``, so a horizontal rule is never mistaken for
 one). Any other raw is a single item. Items are judged independently; a raw
 that mixes covered and uncovered items loses only the covered ones.
 
-Layering: L2. Imports :mod:`athenaeum.models` (``load_schema_list``) and
-:mod:`athenaeum.schemas` (``KNOWN_TYPES``, both L1); never imports
+Layering: L2. Imports :mod:`athenaeum.models` and
+:mod:`athenaeum.schemas` (``KNOWN_TYPES``, both L1), and reads the schema
+vocabulary through :func:`athenaeum.storage.load_schema_list`; never imports
 :mod:`athenaeum.mcp_server` or :mod:`athenaeum.librarian` — wiring is the
 caller's job. Relevance rules are not ``erasure.RetentionRule``s and never
 affect ranking.
@@ -102,7 +103,7 @@ from athenaeum.intake_decision import (
     always_rule,
     decide,
 )
-from athenaeum.models import load_schema_list, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.store_access import is_store_id
 
@@ -363,9 +364,12 @@ def policy_vocabulary(wiki_root: Path) -> tuple[set[str], set[str]]:
     (:mod:`athenaeum.relevance_policy_edit`) validates against exactly the
     vocabulary the loader will.
     """
+    from athenaeum.storage import content_reader_for, load_schema_list
+
     schema_dir = wiki_root / "_schema"
-    valid_types = set(load_schema_list(schema_dir, "types.md") or KNOWN_TYPES)
-    valid_tags = set(load_schema_list(schema_dir, "tags.md") or _FALLBACK_TAGS)
+    reader = content_reader_for(wiki_root.parent)
+    valid_types = set(load_schema_list(reader, schema_dir, "types.md") or KNOWN_TYPES)
+    valid_tags = set(load_schema_list(reader, schema_dir, "tags.md") or _FALLBACK_TAGS)
     return valid_types, valid_tags
 
 

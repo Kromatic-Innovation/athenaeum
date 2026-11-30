@@ -74,7 +74,7 @@ from typing import Any
 
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EntityIndex, parse_frontmatter
-from athenaeum.storage import load_config, load_entity_index
+from athenaeum.storage import content_reader_for, load_config, load_entity_index
 
 # Disposition labels — one is the removal outcome, the rest are retention
 # reasons (issue's "removed / retained / genuinely-new" report contract,
@@ -188,7 +188,8 @@ def plan_reconcile(
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_root)
-    index = load_entity_index(wiki_root)
+    reader = content_reader_for(knowledge_root, resolved_config)
+    index = load_entity_index(wiki_root, reader=reader)
     kr = knowledge_root.resolve()
     # Checked ONCE, upfront — never inferred from a git command's exit code.
     # A knowledge_root with no `.git` of its own could still sit inside a
@@ -201,7 +202,9 @@ def plan_reconcile(
     is_versioned = (knowledge_root / ".git").is_dir()
 
     candidates = [
-        raw for raw in discover_raw_files(raw_root, resolved_config) if raw.source == source
+        raw
+        for raw in discover_raw_files(raw_root, resolved_config, reader=reader)
+        if raw.source == source
     ]
     for raw in sorted(candidates, key=lambda r: r.path):
         try:

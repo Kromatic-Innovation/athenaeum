@@ -1393,8 +1393,9 @@ def list_pending_merges(
     always-present booleans/lengths), so normal-sized merges are unaffected.
     """
     from athenaeum.config import resolve_merge_body_preview_chars
-    from athenaeum.models import all_sources_authorized
+    from athenaeum.storage import all_sources_authorized, content_reader_for
 
+    reader = content_reader_for(knowledge_root)
     preview_chars = resolve_merge_body_preview_chars(config)
     out = []
     for pm in parse_pending_merges(merges_path):
@@ -1404,7 +1405,7 @@ def list_pending_merges(
         # EVERY source page — the same fail-closed predicate ``recall`` applies,
         # so ``draft_merged_body`` never leaks content ``recall`` would withhold.
         if not all_sources_authorized(
-            pm.sources, caller_audience, base=knowledge_root
+            reader, pm.sources, caller_audience, base=knowledge_root
         ):
             continue
         full = pm.draft_merged_body

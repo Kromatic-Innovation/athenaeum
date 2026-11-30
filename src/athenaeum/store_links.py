@@ -39,9 +39,10 @@ from typing import Any
 
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
-from athenaeum.models import EntityIndex, parse_frontmatter
+from athenaeum.models import ContentReader, EntityIndex, parse_frontmatter
 from athenaeum.storage import (
     PageLocator,
+    content_reader_for,
     load_config,
     load_entity_index,
     resolve_locator_surfaces,
@@ -278,6 +279,7 @@ def _vault_link_violations(
     meta: Mapping[str, Any],
     body: str,
     vault_roots: Mapping[str, Path],
+    reader: ContentReader,
 ) -> list[LinkViolation]:
     """Links from a page outside every vault to a page inside one (athenaeum#3174).
 
@@ -295,7 +297,7 @@ def _vault_link_violations(
     for name, root in vault_roots.items():
         if not refs or not root.is_dir():
             continue
-        index = load_entity_index(root)
+        index = load_entity_index(root, reader=reader)
         for kind, ref in refs:
             target = index.get_by_uid(ref)
             if target is None:
@@ -356,7 +358,11 @@ def admit_page_write(
     if vault_roots:
         _vmeta, _vbody = parse_frontmatter(content)
         vault_violations = _vault_link_violations(
-            page_path, _vmeta if isinstance(_vmeta, dict) else {}, _vbody, vault_roots
+            page_path,
+            _vmeta if isinstance(_vmeta, dict) else {},
+            _vbody,
+            vault_roots,
+            content_reader_for(knowledge_root, cfg),
         )
         if vault_violations:
             _refuse_write(wiki_root, page_path.name, content, vault_violations, source)
@@ -364,11 +370,12 @@ def admit_page_write(
     specs = resolve_locator_surfaces(knowledge_root, cfg)
     if not specs:
         return True
-    locator = PageLocator(wiki_root, specs)
+    reader = content_reader_for(knowledge_root, cfg)
+    locator = PageLocator(wiki_root, specs, reader=reader)
     if surface_visibility(surface_name_of(locator, page_path), cfg) <= 0:
         return True
     if surfaces is None:
-        index = load_entity_index(wiki_root, specs)
+        index = load_entity_index(wiki_root, specs, reader=reader)
     assert index is not None
     previous: str | None = None
     if page_path.is_file():
@@ -407,7 +414,11 @@ def _scan(
     involving: set[Path] | None = None,
 ) -> StoreLinkReport:
     wiki_root = knowledge_root / "wiki"
-    index = load_entity_index(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    index = load_entity_index(
+        wiki_root,
+        resolve_locator_surfaces(knowledge_root, config),
+        reader=content_reader_for(knowledge_root, config),
+    )
     resolver = _TargetResolver(index)
     override = {_resolved(p): s for p, s in (surface_override or {}).items()}
     scanned = 0

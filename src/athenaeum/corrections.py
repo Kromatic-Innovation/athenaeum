@@ -141,7 +141,6 @@ from athenaeum.models import (
     WikiEntity,
     coerce_bucket,
     generate_uid,
-    load_schema_list,
     parse_frontmatter,
     render_frontmatter,
     slugify,
@@ -157,10 +156,12 @@ from athenaeum.storage import (
     UndeclaredVaultDataError,
     apply_to_targets,
     available_adapters,
+    content_reader_for,
     discard_rule_for_field_any_type,
     is_excluded,
     load_config,
     load_entity_index,
+    load_schema_list,
     location_for_class,
     note_discard,
     open_store,
@@ -1953,7 +1954,9 @@ def process_correction_record(
         # conform is a fallthrough to a higher tier, never a rejection") is
         # the matching semantics, not a fourth variant.
         schema_path = index.wiki_root / "_schema"
-        valid_types = load_schema_list(schema_path, "types.md") or sorted(KNOWN_TYPES)
+        valid_types = load_schema_list(
+            content_reader_for(index.wiki_root.parent, config), schema_path, "types.md"
+        ) or sorted(KNOWN_TYPES)
         if resolution.entity_type not in valid_types:
             return _raised(
                 f"unrecognized entity type on create: {resolution.entity_type!r}"
@@ -2559,7 +2562,11 @@ def process_correction_record(
     merged_read["updated"] = date.today().isoformat()
     validate_wiki_meta(
         merged_read,
-        declared_types=load_schema_list(index.wiki_root / "_schema", "types.md")
+        declared_types=load_schema_list(
+            content_reader_for(index.wiki_root.parent, config),
+            index.wiki_root / "_schema",
+            "types.md",
+        )
         or sorted(KNOWN_TYPES),
         config=config,
     )
@@ -2831,7 +2838,7 @@ def _dry_pass(
     with another pass, so two hypothetical passes over the same on-disk
     batches (e.g. :func:`run_trust_dryrun`'s baseline vs. candidate) cannot
     see each other's in-memory-only creates."""
-    index = load_entity_index(wiki_root)
+    index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
     registry_entities = load_registry(knowledge_root)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []

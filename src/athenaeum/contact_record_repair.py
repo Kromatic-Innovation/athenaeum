@@ -57,6 +57,7 @@ from athenaeum.contact_record_fold import (
     uid_prefixed,
 )
 from athenaeum.models import (
+    ContentReader,
     EntityIndex,
     is_tombstone,
     parse_frontmatter,
@@ -66,7 +67,7 @@ from athenaeum.models import (
 )
 from athenaeum.pending_merges import resolve_target_page
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.storage import require_writable_paths
+from athenaeum.storage import content_reader_for, require_writable_paths
 
 #: How far :func:`_live_ends` follows a chain of absorbed uids. Folds are
 #: acyclic by construction; this only bounds a hand-edited loop.
@@ -81,6 +82,7 @@ class _WikiFacts:
     slug_to_uid: dict[str, str] = field(default_factory=dict)
     provenance_folds: list[tuple[str, str]] = field(default_factory=list)  # (stem, slug)
     wiki_root: Path | None = None
+    reader: ContentReader | None = None
     _slug_cache: dict[str, str | None] = field(default_factory=dict)
 
     def uid_for_slug(self, slug: str) -> str | None:
@@ -96,10 +98,10 @@ class _WikiFacts:
         if slug in self._slug_cache:
             return self._slug_cache[slug]
         uid: str | None = None
-        if self.wiki_root is not None and slug:
+        if self.wiki_root is not None and self.reader is not None and slug:
             page = resolve_target_page(slug, self.wiki_root)
             if page is not None:
-                parsed = EntityIndex.read_page_record(page)
+                parsed = EntityIndex.read_page_record(page, reader=self.reader)
                 if parsed is not None and str(parsed[0].uid or "").strip():
                     uid = str(parsed[0].uid).strip()
         if uid is None:
@@ -116,13 +118,14 @@ def _read_wiki_facts(wiki_root: Path) -> _WikiFacts:
     rule ``EntityIndex`` uses — never inferred from a filename. A tombstone
     (``status: folded``) is NOT live, though ``EntityIndex`` indexes it.
     """
-    facts = _WikiFacts(wiki_root=wiki_root)
+    reader = content_reader_for(wiki_root.parent)
+    facts = _WikiFacts(wiki_root=wiki_root, reader=reader)
     if not wiki_root.is_dir():
         return facts
     for path in sorted(wiki_root.glob("*.md")):
         if path.name.startswith("_"):
             continue
-        parsed = EntityIndex.read_page_record(path)
+        parsed = EntityIndex.read_page_record(path, reader=reader)
         if parsed is None:
             continue
         record, meta = parsed
