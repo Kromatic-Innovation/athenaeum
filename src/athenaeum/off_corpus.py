@@ -68,11 +68,11 @@ corollary, the same reasoning that relocated ``spend.jsonl`` et al. off the
 cache dir in S5/athenaeum#980).
 
 Layering: L3 domain module, a peer of :mod:`athenaeum.quarantine` and
-:mod:`athenaeum.verdicts`. Imports :mod:`athenaeum.store` (L0/L1) and
-:mod:`athenaeum.storage` (L2) upward, and :mod:`athenaeum.search` (L3)
-function-locally (mirroring how :mod:`athenaeum.librarian` already imports
-``search`` lazily, so importing this module costs nothing extra at process
-start). Deliberately has NO import of :mod:`athenaeum.verdicts` — the
+:mod:`athenaeum.verdicts`. Imports :mod:`athenaeum.storage` (L2, which
+serves the legacy :mod:`athenaeum.store` names until athenaeum#3225) upward, and
+:mod:`athenaeum.search` (L3) function-locally (mirroring how
+:mod:`athenaeum.librarian` already imports ``search`` lazily, so importing this module
+costs nothing extra at process start). Deliberately has NO import of :mod:`athenaeum.verdicts` — the
 verdict ledger shard's caller (:func:`athenaeum.verdicts.record_pair_decision`)
 imports THIS module, one direction only, and passes an already-serialized
 ``dict`` to :func:`append_verdict_off_corpus` rather than this module
@@ -92,8 +92,14 @@ from athenaeum.config import (
     resolve_off_corpus_adapter_name,
     resolve_off_corpus_enabled,
 )
-from athenaeum.storage import StorageAdapter, available_adapters
-from athenaeum.store import FilesystemStore, Store, StoreKey
+from athenaeum.storage import (
+    FilesystemStore,
+    StorageAdapter,
+    Store,
+    StoreKey,
+    available_adapters,
+    local,
+)
 
 log = logging.getLogger(__name__)
 
@@ -159,8 +165,8 @@ def off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path
     adapter = off_corpus_adapter(config)
     if adapter is None:
         return None
-    resolved_knowledge_root = Path(knowledge_root).resolve()
-    root = adapter.resolve_root(resolved_knowledge_root).resolve()
+    resolved_knowledge_root = local.probe(Path(knowledge_root)).resolved
+    root = local.probe(adapter.resolve_root(resolved_knowledge_root)).resolved
     if root == resolved_knowledge_root or resolved_knowledge_root in root.parents:
         raise OffCorpusConfigError(
             f"off_corpus adapter {adapter.name!r} surface_root {root} resolves "
@@ -226,8 +232,8 @@ def build_off_corpus_index(
 
     from athenaeum.search import build_fts5_index, build_vector_index
 
+    # The builds create the cache directory when they write their first file.
     oc_cache = off_corpus_cache_dir(cache_dir)
-    oc_cache.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {
         "fts5": build_fts5_index(root, oc_cache, incremental=incremental, config=None),
     }
