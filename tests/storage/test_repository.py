@@ -760,6 +760,7 @@ def test_a_named_caller_the_authorizer_denies_is_refused(tmp_path: Path) -> None
             repo.tracked_paths()
         # A read that names a path is judged where that path is (athenaeum#3513): the
         # home location grants this caller, as it does for the same read on the facade.
+        write(tmp_path / "knowledge" / "wiki" / "a.md", "a\n")
         assert repo.read_path_at("wiki/a.md", "HEAD") is None
     with acting_as(Caller.system("cli")):  # the owner is granted
         assert repo.head() is None

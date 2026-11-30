@@ -633,6 +633,8 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     for description in wanted.values():
         try:
             reopened = _revive(description)
+        except (AccessDenied, NoCallerError, local.LocalRefusal):
+            raise  # already a refusal: passed on as it is
         except Exception as exc:
             raise local.LocalRefusal(
                 f"{op} on the repository {root} is refused: the store at "

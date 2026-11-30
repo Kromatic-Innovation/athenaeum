@@ -5,6 +5,7 @@ or not their facades are still alive, and only the locations a path-scoped read 
 from __future__ import annotations
 
 import gc
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -202,7 +203,6 @@ def test_a_raw_read_is_not_refused_by_an_unrelated_location(tmp_path: Path) -> N
         assert repo.tracked_paths("raw") == ["raw/a.md"]
         assert repo.tracked_paths(root / "raw") == ["raw/a.md"]
         assert repo.read_path_at("raw/a.md", "HEAD") == b"raw\n"
-        assert repo.read_path_at("raw/never-there.md", "HEAD") is None
         assert {(op, where) for _, op, where in authorizer.asked} == {("history.read", HOME)}
         assert _refused_on(repo.head) == excluded  # the whole repository still is
     assert store.locations()
@@ -295,3 +295,95 @@ def test_every_other_call_still_asks_about_the_whole_repository(tmp_path: Path) 
             lambda: repo.is_ignored("raw/a.md"),
         ):
             assert _refused_on(call) == excluded
+
+
+# -- a path git reads where the working tree no longer is (review of athenaeum#3545) ------
+
+
+@pytest.mark.parametrize("leads_to", ["a granted location", "a directory in no location"])
+def test_a_symlink_inside_a_refused_location_does_not_move_the_question(
+    tmp_path: Path, leads_to: str
+) -> None:
+    """Git reads the tree path as spelled. A directory of the refused location that the
+    working tree now has as a symlink to somewhere granted is still that location's
+    history: the call asks about the whole repository and is refused."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    inner = Path(next(p for p in git(root, "ls-files").split() if p.endswith("x.md"))).parent
+    write(root / inner / "sub" / "secret.md", "kept out\n")
+    git(root, "add", "-f", "--", f"{inner}/sub/secret.md")
+    git(root, "commit", "-q", "-m", "secret")
+    shutil.rmtree(root / inner / "sub")
+    target = root / "raw" if leads_to == "a granted location" else tmp_path / "nowhere"
+    target.mkdir(exist_ok=True)
+    (root / inner / "sub").symlink_to(target, target_is_directory=True)
+    authorizer.deny = {("history.read", excluded)}
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        for where in (f"{inner}/sub", root / inner / "sub"):
+            for call in (
+                lambda: repo.read_path_at(Path(where) / "secret.md", "HEAD"),
+                lambda: repo.read_path_at(Path(where) / "never-there.md", "HEAD"),
+                lambda: repo.tracked_paths(where),
+            ):
+                assert _refused_on(call) == excluded
+
+
+def test_a_path_that_is_not_in_the_working_tree_asks_about_the_whole_repository(
+    tmp_path: Path,
+) -> None:
+    """Absent from the working tree, a path cannot be placed in a location by where it
+    is; and present-or-absent must not be readable off the kind of answer."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    inner = Path(next(p for p in git(root, "ls-files").split() if p.endswith("x.md"))).parent
+    (root / "raw" / "link.md").symlink_to(root / inner / "x.md")
+    authorizer.deny = {("history.read", excluded)}
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        for call in (
+            lambda: repo.read_path_at("raw/never-there.md", "HEAD"),
+            lambda: repo.read_path_at("raw/a.md/below", "HEAD"),
+            lambda: repo.read_path_at("raw/link.md", "HEAD"),
+            lambda: repo.read_path_at(f"{inner}/never-there.md", "HEAD"),
+            lambda: repo.tracked_paths("never-there"),
+            lambda: repo.tracked_paths(":(glob)**"),
+            lambda: repo.tracked_paths(":(top)"),
+            lambda: repo.read_path_at(f":(icase){inner}/x.md", "HEAD"),
+        ):
+            assert _refused_on(call) == excluded
+        authorizer.deny = set()
+        assert repo.read_path_at("raw/never-there.md", "HEAD") is None
+        assert repo.tracked_paths(":(glob)**") == []  # a name, never a pattern
+
+
+def test_a_case_alias_of_a_refused_location_is_refused(tmp_path: Path) -> None:
+    """Whether or not the volume folds case, another spelling never reaches the refused
+    location's paths: it is that location (and asked), or it is a name that is not there."""
+    authorizer = RecordingAuthorizer()
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    inner = Path(next(p for p in git(root, "ls-files").split() if p.endswith("x.md"))).parent
+    authorizer.deny = {("history.read", excluded)}
+    alias = str(inner).swapcase()
+    repo = _handle(root)
+    with acting_as(Caller.system("cli")):
+        assert _refused_on(lambda: repo.read_path_at(f"{alias}/x.md", "HEAD")) == excluded
+        assert _refused_on(lambda: repo.tracked_paths(alias)) == excluded
+
+
+def test_a_refusal_while_reopening_a_store_is_passed_on_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, excluded = _knowledge(tmp_path)
+    repo = _handle(root)
+    gc.collect()
+    for key in [k for k, f in facade_module._RETAINED.items() if f._knowledge_root == root]:
+        del facade_module._RETAINED[key]
+    gc.collect()
+
+    def refusing(description: Any) -> Any:
+        raise storage.AccessDenied("history.read", excluded, "no")
+
+    monkeypatch.setattr(facade_module, "_revive", refusing)
+    with acting_as(Caller.system("cli")):
+        assert _refused_on(lambda: repo.read_path_at("raw/a.md", "HEAD")) == excluded

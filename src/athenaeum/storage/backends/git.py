@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -1626,8 +1627,9 @@ class Repository:
     :meth:`rewritten_since` and :meth:`remote_url`, and ``sync.push`` for :meth:`push`,
     :meth:`integrate` and :meth:`fast_forward`. That is also what refuses a write on a
     read-only surface. :meth:`tracked_paths` with a prefix and :meth:`read_path_at` name
-    where they read, so they ask only about the locations that hold those paths (and,
-    for a prefix, the ones below it); every other call asks about the whole repository.
+    where they read, so for a path that is in the working tree and reached through no
+    symlink they ask only about the locations that hold it (and, for a prefix, the ones
+    below it); every other call asks about the whole repository.
     A repository no store was opened on in this process is the transitional equivalent
     of the direct git call it replaces (until athenaeum#3225). The caller rule is the
     facade's own: with no ambient caller the call is made as ``system:unattributed``
@@ -1688,18 +1690,33 @@ class Repository:
             _repository_gate(self.root, op)
 
     def _ask_at(self, op: str, path: str | os.PathLike[str]) -> str:
-        """Ask about *op* on *path* alone and return its repository-relative form.
+        """Ask about *op* on *path* and return its repository-relative form.
 
-        The locations asked are the ones that hold where *path* really is (a symlink
-        followed) and any below it, not every location in the repository. A path that
-        cannot be placed is refused as it always was: after the whole repository was
-        asked about, so a caller the repository refuses learns nothing from it.
+        Git reads the tree path as it is spelled, and a location is a directory of the
+        working tree. The two name the same thing only while every part of *path* below
+        the root is there and is not a symlink: then the locations asked are the ones
+        that hold that path and any below it. Otherwise (a part is a symlink, so the
+        spelled path and the place it leads to differ, or a part is absent, so it cannot
+        be placed and its absence must not show in the kind of answer) the whole
+        repository is asked about, as for a call that names no path. A path that cannot
+        be placed in the repository at all is refused as it always was, after the whole
+        repository was asked about, so a caller the repository refuses learns nothing.
         """
         try:
             rel = self._rel(path)
         except ValueError:
             self._ask(op)
             raise
+        probe = os.fspath(self.root)
+        for name in [] if rel == "." else rel.split("/"):
+            probe = os.path.join(probe, name)
+            try:
+                plain = not stat.S_ISLNK(os.lstat(probe).st_mode)
+            except OSError:
+                plain = False
+            if not plain:
+                self._ask(op)
+                return rel
         self._ask(op, [self.root / rel])
         return rel
 
@@ -1793,9 +1810,10 @@ class Repository:
     def tracked_paths(self, prefix: str = "") -> list[str]:
         """Sorted paths git tracks now, under *prefix* when given.
 
-        With a *prefix* the call is authorized on the locations that hold that directory
-        or lie below it; without one, on every location in the repository. A location
-        that refuses refuses the call: its paths are never silently left out.
+        With a *prefix* that is in the working tree and reached through no symlink, the
+        call is authorized on the locations that hold that directory or lie below it;
+        otherwise on every location in the repository. A location that refuses refuses
+        the call: its paths are never silently left out.
         """
         args = ["ls-files", "-z"]
         if prefix:
@@ -1853,7 +1871,10 @@ class Repository:
         with working-tree bytes. An unknown *rev* is ``None`` too, unless *missing_ok*
         is false: then it raises :class:`~.gitexec.HistoryError`.
 
-        Authorized on the locations that hold *path*, not on the whole repository.
+        Authorized on the locations that hold *path*, not on the whole repository, when
+        *path* is in the working tree and reached through no symlink. The location is
+        decided by the working tree as it is now, whatever *rev* is: a path a location
+        holds today is that location's at every revision.
         """
         rel = self._ask_at("history.read", path)
         if missing_ok:
