@@ -287,12 +287,31 @@ place it and its key:
   store's `ledgers` namespace (`wiki/_redaction_ledger.jsonl`), so it travels with backups,
   restores and other machines; a call that passes no store is refused, not redirected to the
   cache. `machine` keeps the cache file. Any other value is a `StorageConfigError`.
-- `erasure.key_source` is a mapping with `type` (only `local-file`, the default) and an optional
-  absolute `path` for the key file. The default is `_erasure_hmac_key` in the cache directory,
-  mode `0600`. Both consumers of the key, the ledger's content fingerprints and the contact
-  index cache, resolve it through the same `ErasureKeySource`, so purging it shreds both. A
-  `type` with no implementation (`keychain`, `1password`: not built yet) is refused and never
-  falls back to the local file.
+- `erasure.key_source` is a mapping with a `type`, which is `local-file` (the default),
+  `keychain` or `1password`. Any other `type` is refused as having no implementation, and none
+  ever falls back to the local file. Both consumers of the key, the ledger's content
+  fingerprints and the contact index cache, resolve it through the same `ErasureKeySource`,
+  so purging it shreds both.
+  - `local-file` takes an optional absolute `path` for the key file. The default is
+    `_erasure_hmac_key` in the cache directory, mode `0600`.
+  - `keychain` keeps the key in the macOS login keychain, as the item with service
+    `athenaeum` and account `erasure-hmac-key`, and takes no other setting. It needs the
+    extra (`pip install 'athenaeum[keychain]'`) and always uses the `keyring` package's macOS
+    backend, directly: `PYTHON_KEYRING_BACKEND`, a `keyringrc.cfg` file and installed backend
+    plugins are not consulted. Off macOS, without the extra, or when the keychain refuses
+    access (locked, denied), loading and purging raise an `ErasureKeyError` and the key is not
+    kept anywhere else. As `keyring` documents, any script run by the same Python executable
+    as the same user can read the item without a prompt.
+  - `1password` keeps the key in the item named by `ref`, written
+    `op://<vault>/<item>/<field>` (exactly three parts, required), and takes no other setting.
+    It uses the 1Password CLI (`op`), found on `PATH` once, run without a shell, with a
+    timeout, standard input closed and its output never logged. The item is created on the
+    first load, with the key sent on standard input rather than in an argument list; purge
+    deletes it rather than archiving it; 1Password may still hold a deleted item in Recently
+    Deleted until that is emptied or expires, so check that before relying on purge to shred. A missing `op`, a signed-out account, a
+    timeout, a non-zero exit, empty output, or several items matching the reference raise an
+    `ErasureKeyError`, and nothing is created or replaced. `op` must be signed in when
+    athenaeum runs unattended, for example through a service account token in its environment.
 
 A `local-file` key that resolves inside any store location is refused while the ledger is in
 the store: a key kept beside the fingerprints it protects ends up in that store's history, and
