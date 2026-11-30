@@ -595,12 +595,19 @@ class FilesBackend:
         return roots
 
     @contextmanager
-    def _target(self, key: Key, *, create: bool = False) -> Iterator[_Target]:
-        """Resolve *key* to ``(parent directory descriptor, on-disk leaf)`` through the primitive.
+    def _target(
+        self, key: Key, *, create: bool = False, stored_name: bool = False
+    ) -> Iterator[_Target]:
+        """Resolve *key* to ``(parent directory descriptor, leaf)`` through the primitive.
 
         With *create* the missing directories are made. ``parent_fd`` is ``None`` when a
         directory on the way is absent (and *create* is false), or a file stands where a
         directory is needed (a read of such a key finds nothing, as before).
+
+        The leaf is the key's own spelling: every spelling of an entry opens the same
+        object, so a read, stat, append or delete needs nothing more. *stored_name* asks
+        for the spelling the directory stores, which only a write that renames onto the
+        leaf needs (so replacing ``Ada.md`` through ``ada.md`` keeps the name ``Ada.md``).
         """
         layout, base, relative = self._place(key)
         with ExitStack() as stack:
@@ -617,6 +624,7 @@ class FilesBackend:
                     relative,
                     create_mode=self._dir_mode() if create else None,
                     on_create=_fsync_fd,
+                    stored_name=stored_name,
                 )
             except (FileNotFoundError, NotADirectoryError):
                 if create:
@@ -659,6 +667,23 @@ class FilesBackend:
         finally:
             if owned:
                 os.close(dfd)
+
+    @contextmanager
+    def _vetted(self, t: _Target) -> Iterator[tuple[int, str]]:
+        """:meth:`_followed` for a write: a link whose target directory is missing is refused.
+
+        Where such a link leads cannot be judged by identity (there is no directory to
+        open), so it is neither followed nor silently replaced: :class:`BackendKeyError`.
+        A dangling link into a directory that exists is judged like any other link.
+        """
+        with ExitStack() as stack:
+            try:
+                entered = stack.enter_context(self._followed(t))
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                raise BackendKeyError(
+                    f"{t.key} is a symlink into a directory that does not exist"
+                ) from exc
+            yield entered
 
     # -- version ------------------------------------------------------------------------
 
@@ -922,10 +947,10 @@ class FilesBackend:
     def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
         check_put_expect(expect)
         payload = check_data(data)
-        with self._target(key, create=True) as t:
+        with self._target(key, create=True, stored_name=True) as t:
             assert t.parent_fd is not None
             parent = t.parent_fd
-            with self._followed(t):  # a symlinked leaf must lead inside; it is then replaced
+            with self._vetted(t):  # a symlinked leaf must lead inside; it is then replaced
                 pass
             with self._locked(parent):
                 if expect is None and self._exists(t):
@@ -1069,6 +1094,10 @@ class FilesBackend:
                 fd = os.open(name, _READ_FLAGS, dir_fd=dfd)
         except (FileNotFoundError, NotADirectoryError):
             raise NotFoundError(f"{key} does not exist") from None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise BackendKeyError(f"{key} resolves outside the location") from exc
+            raise
         fh = os.fdopen(fd, "rb")
 
         def chunks() -> Iterator[bytes]:
@@ -1083,18 +1112,23 @@ class FilesBackend:
 
     def append(self, key: Key, data: bytes) -> None:
         payload = check_data(data)
-        with self._target(key, create=True) as t, self._followed(t) as (dfd, name):
+        with self._target(key, create=True) as t, self._vetted(t) as (dfd, name):
             try:
                 os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 existed = True
             except FileNotFoundError:
                 existed = False
-            fd = paths.open_at(
-                name,
-                os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | _CLOEXEC,
-                0o600 if self._sensitive else t.layout.mode,
-                dfd,
-            )
+            try:
+                fd = paths.open_at(
+                    name,
+                    os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | _CLOEXEC,
+                    0o600 if self._sensitive else t.layout.mode,
+                    dfd,
+                )
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:  # became a symlink after it was vetted
+                    raise BackendKeyError(f"{key} resolves outside the location") from exc
+                raise
             try:
                 view = memoryview(payload)
                 while view:

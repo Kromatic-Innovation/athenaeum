@@ -5,26 +5,21 @@ escapes, swapped components and descriptor hygiene, at the backend and the local
 from __future__ import annotations
 
 import os
+import sys
+import threading
+import time
 import unicodedata
 from pathlib import Path
 
 import pytest
 
 from athenaeum.storage import local
-from athenaeum.storage.backend import BackendKeyError, ConflictError, Key
+from athenaeum.storage.backend import BackendKeyError, ConflictError, Key, NotFoundError
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
+from tests.env_contract import require
 
 PAGE = Key("pages", "people/ada.md")
-
-
-def case_insensitive(tmp: Path) -> bool:
-    probe = tmp / "CaseProbe"
-    probe.mkdir()
-    try:
-        return (tmp / "caseprobe").exists()
-    finally:
-        probe.rmdir()
 
 
 @pytest.fixture(autouse=True)
@@ -49,8 +44,7 @@ def backend(root: Path) -> FilesBackend:
 
 def test_a_case_aliased_spelling_of_a_store_location_is_inside_the_store(tmp_path: Path) -> None:
     """Bug 1 (Quine): /x/KNOWLEDGE/k under the root /x/knowledge was judged outside."""
-    if not case_insensitive(tmp_path):
-        pytest.skip("case-sensitive filesystem")
+    require("case_folding_volume")
     store = tmp_path / "knowledge"
     store.mkdir()
     local.register_store_location(store)
@@ -61,8 +55,7 @@ def test_a_case_aliased_spelling_of_a_store_location_is_inside_the_store(tmp_pat
 
 
 def test_a_case_aliased_key_addresses_the_same_record(backend: FilesBackend, root: Path) -> None:
-    if not case_insensitive(root.parent):
-        pytest.skip("case-sensitive filesystem")
+    require("case_folding_volume")
     backend.put(Key("pages", "people/Ada.md"), b"one")
     backend.put(Key("pages", "people/ada.md"), b"two")
     assert [p.name for p in (root / "wiki" / "people").iterdir()] == ["Ada.md"]
@@ -73,11 +66,10 @@ def test_a_case_aliased_key_addresses_the_same_record(backend: FilesBackend, roo
 def test_a_normalisation_variant_addresses_the_same_record(
     backend: FilesBackend, root: Path
 ) -> None:
+    require("normalisation_folding_volume")
     nfc = unicodedata.normalize("NFC", "people/éa.md")
     nfd = unicodedata.normalize("NFD", "people/éa.md")
     backend.put(Key("pages", nfc), b"one")
-    if not (root / "wiki" / nfd).exists():
-        pytest.skip("filesystem distinguishes normalisation forms")
     backend.put(Key("pages", nfd), b"two")
     assert len(list((root / "wiki" / "people").iterdir())) == 1
 
@@ -269,3 +261,217 @@ def test_a_root_reached_through_a_symlink_is_fine(tmp_path: Path) -> None:
     be = FilesBackend(link, KNOWLEDGE_ROOT_LAYOUT)
     be.put(PAGE, b"x")
     assert (real / "wiki" / "people" / "ada.md").read_bytes() == b"x"
+
+
+# -- review of athenaeum#3505: races, cost, dangling links ---------------------------------
+
+
+def test_a_read_racing_a_delete_finds_the_record_or_nothing(backend: FilesBackend) -> None:
+    """Quine measured 66 of 6615 reads raising BackendKeyError while the key was being
+    deleted and rewritten; a record that is gone is NotFoundError and nothing else."""
+    for i in range(200):  # a directory big enough for a listing to lose the race
+        backend.put(Key("pages", f"people/f{i}.md"), b"x")
+    backend.put(PAGE, b"1")
+    stop = threading.Event()
+    writer_errors: list[BaseException] = []
+
+    def churn() -> None:
+        while not stop.is_set():
+            try:
+                backend.delete(PAGE)
+                backend.put(PAGE, b"1")
+            except BaseException as exc:  # noqa: BLE001 - reported below
+                writer_errors.append(exc)
+                return
+
+    thread = threading.Thread(target=churn)
+    thread.start()
+    outcomes: dict[str, int] = {}
+    deadline = time.monotonic() + 1.5
+    try:
+        while time.monotonic() < deadline:
+            for alias in (PAGE, Key("pages", "people/ADA.md")):
+                try:
+                    backend.read(alias)
+                    backend.stat(alias)
+                    outcome = "found"
+                except NotFoundError:
+                    outcome = "missing"
+                except Exception as exc:  # noqa: BLE001 - the assertion names it
+                    outcome = f"{type(exc).__name__}: {exc}"
+                outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    finally:
+        stop.set()
+        thread.join()
+    assert not writer_errors, writer_errors
+    assert set(outcomes) <= {"found", "missing"}, outcomes
+
+
+def test_a_put_racing_a_delete_of_an_aliased_name_still_lands(
+    backend: FilesBackend, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored-spelling lookup of a write tolerates the entry vanishing under it."""
+    require("case_folding_volume")
+    backend.put(Key("pages", "people/Ada.md"), b"one")
+    real_listdir = os.listdir
+
+    def vanish_then_list(where: object) -> list[str]:
+        (root / "wiki" / "people" / "Ada.md").unlink(missing_ok=True)
+        return real_listdir(where)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(files_mod.paths, "_kernel_spelling", lambda *a: None)
+    monkeypatch.setattr(os, "listdir", vanish_then_list)
+    backend.put(PAGE, b"two")
+    monkeypatch.undo()
+    assert backend.read(PAGE) == b"two"
+
+
+def test_reading_a_record_never_lists_its_directory(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a folding volume every read listed the whole parent directory (about 110 times
+    slower in a directory of 5000). A read, stat, stream, append or delete opens the name."""
+    backend.put(PAGE, b"one")
+    backend.put(Key("pages", "people/Bob.md"), b"b")
+
+    def no_listing(*_: object, **__: object) -> None:
+        raise AssertionError("a directory was listed to address one record")
+
+    monkeypatch.setattr(os, "listdir", no_listing)
+    monkeypatch.setattr(os, "scandir", no_listing)
+    for key in (PAGE, Key("pages", "people/ADA.md"), Key("pages", "people/bob.md")):
+        try:
+            backend.read(key)
+            assert backend.stat(key) is not None
+            b"".join(backend.read_stream(key))
+        except NotFoundError:
+            pass  # a case-sensitive volume: the alias is another, absent, record
+    backend.append(Key("raw", "log.jsonl"), b"x\n")
+    backend.delete(Key("pages", "people/Bob.md"))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the stored spelling comes from F_GETPATH")
+def test_replacing_a_record_through_an_alias_never_lists_its_directory(
+    backend: FilesBackend, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require("case_folding_volume")
+    backend.put(Key("pages", "people/Ada.md"), b"one")
+
+    def no_listing(*_: object, **__: object) -> None:
+        raise AssertionError("a directory was listed to address one record")
+
+    monkeypatch.setattr(os, "listdir", no_listing)
+    backend.put(PAGE, b"two")
+    monkeypatch.undo()
+    assert [p.name for p in (root / "wiki" / "people").iterdir()] == ["Ada.md"]
+
+
+def _per_read_seconds(backend: FilesBackend, directory: str, count: int) -> float:
+    keys = [Key("pages", f"{directory}/P{i}.md") for i in range(count)]
+    for key in keys:
+        backend.put(key, b"x")
+    probes = [Key("pages", f"{directory}/p{i}.md") for i in range(min(count, 20))]
+    best = float("inf")
+    for _ in range(5):
+        started = time.perf_counter()
+        for key in probes:
+            try:
+                backend.read(key)
+            except NotFoundError:
+                pass
+        best = min(best, (time.perf_counter() - started) / len(probes))
+    return best
+
+
+def test_the_cost_of_a_read_does_not_grow_with_the_directory(backend: FilesBackend) -> None:
+    """A generous bound: reads in a directory 100 times larger may not cost 8 times more.
+    Listing the parent made them about 40 times slower at this size."""
+    small = _per_read_seconds(backend, "small", 20)
+    large = _per_read_seconds(backend, "large", 2000)
+    assert large < 8 * small + 0.0005, f"{large * 1e6:.0f} us per read against {small * 1e6:.0f}"
+
+
+def test_a_put_over_a_link_into_a_missing_directory_is_refused(
+    backend: FilesBackend, root: Path
+) -> None:
+    """It raised a raw FileNotFoundError. Where the link leads cannot be judged (there is no
+    directory to open), so it is refused, and the link is neither followed nor replaced."""
+    people = root / "wiki" / "people"
+    people.mkdir(parents=True)
+    (people / "ada.md").symlink_to("missingdir/t.md")
+    with pytest.raises(BackendKeyError, match="does not exist"):
+        backend.put(PAGE, b"y")
+    with pytest.raises(BackendKeyError, match="does not exist"):
+        backend.append(PAGE, b"y")
+    assert (people / "ada.md").is_symlink() and not (people / "missingdir").exists()
+    assert backend.stat(PAGE) is None
+    with pytest.raises(NotFoundError):
+        backend.read(PAGE)
+
+
+def test_a_put_over_a_dangling_link_that_stays_inside_replaces_the_link(
+    backend: FilesBackend, root: Path
+) -> None:
+    people = root / "wiki" / "people"
+    people.mkdir(parents=True)
+    (people / "ada.md").symlink_to("gone.md")
+    backend.put(PAGE, b"y")
+    assert not (people / "ada.md").is_symlink() and not (people / "gone.md").exists()
+    assert backend.read(PAGE) == b"y"
+
+
+@pytest.fixture
+def swap_leaf_after_it_is_vetted(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """After the leaf's link check, replace the leaf with a symlink to a file outside."""
+    secret = tmp_path / "secret"
+    secret.write_text("keep")
+    real = files_mod.paths.follow_leaf
+
+    def follow_then_swap(parent_fd: int, leaf: str, roots: object) -> tuple[int, str, bool]:
+        result = real(parent_fd, leaf, roots)  # type: ignore[arg-type]
+        target = root / "wiki" / "people" / "ada.md"
+        target.unlink(missing_ok=True)
+        target.symlink_to(secret)
+        return result
+
+    monkeypatch.setattr(files_mod.paths, "follow_leaf", follow_then_swap)
+    return secret
+
+
+def test_a_leaf_swapped_for_a_link_after_the_check_is_never_read_through(
+    backend: FilesBackend, swap_leaf_after_it_is_vetted: Path
+) -> None:
+    """The open itself refuses a link (O_NOFOLLOW); read_stream let the raw ELOOP through."""
+    backend.put(Key("pages", "people/bob.md"), b"x")  # makes the directory
+    with pytest.raises(BackendKeyError):
+        backend.read(PAGE)
+    with pytest.raises(BackendKeyError):
+        backend.read_stream(PAGE)
+    with pytest.raises(BackendKeyError):
+        backend.stat(PAGE)
+
+
+def test_a_leaf_swapped_for_a_link_after_the_check_is_never_appended_through(
+    backend: FilesBackend, swap_leaf_after_it_is_vetted: Path
+) -> None:
+    with pytest.raises(BackendKeyError):
+        backend.append(PAGE, b"INJECTED")
+    assert swap_leaf_after_it_is_vetted.read_text() == "keep"
+
+
+def test_a_planted_temporary_name_is_never_written_through(
+    backend: FilesBackend, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The temporary file of a put is created exclusively and never through a link."""
+    secret = tmp_path / "secret"
+    secret.write_text("keep")
+    people = root / "wiki" / "people"
+    people.mkdir(parents=True)
+    monkeypatch.setattr(FilesBackend, "_temp_name", staticmethod(lambda basename: ".planted.tmp"))
+    (people / ".planted.tmp").symlink_to(secret)
+    with pytest.raises(FileExistsError):
+        backend.put(PAGE, b"INJECTED")
+    assert secret.read_text() == "keep"
+    assert (people / ".planted.tmp").is_symlink()

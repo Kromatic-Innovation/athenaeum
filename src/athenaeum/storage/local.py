@@ -51,6 +51,7 @@ Layering: tier 0 foundation. Standard library and :mod:`athenaeum.clock` only.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import importlib.resources
@@ -432,7 +433,9 @@ def _refuse_in_store(label: str, path: Path) -> None:
         try:
             inside = paths.is_within_path(path, store)
         except paths.PathRefused:
-            inside = True  # a path the kernel cannot resolve is not provably outside
+            # A path the kernel cannot resolve is not provably outside. This holds
+            # whether or not the store directory exists yet.
+            inside = True
         if inside:
             raise _store_refusal(label)
 
@@ -469,8 +472,9 @@ def _open_checked(path: Path, flags: int, mode: int, *, guard: str | None) -> in
 
     The parent is opened once; a symlinked leaf is chased to the directory that really
     holds the file, that directory is checked against the store locations by identity
-    (``guard`` names the kind, ``None`` skips the check), and the file is opened in it
-    with ``O_NOFOLLOW``. Nothing is resolved a second time.
+    (``guard`` names the kind; only the config kind, which lives in a store, passes
+    ``None``), and the file is opened in it with ``O_NOFOLLOW``. Nothing is resolved a
+    second time: a leaf swapped for a symlink after the chase is refused, not followed.
     """
     parent_fd = _open_parent(path)
     try:
@@ -481,7 +485,12 @@ def _open_checked(path: Path, flags: int, mode: int, *, guard: str | None) -> in
         try:
             if guard is not None:
                 _refuse_dir_in_store(guard, dir_fd)
-            return paths.open_at(name, flags | os.O_NOFOLLOW | _CLOEXEC, mode, dir_fd)
+            try:
+                return paths.open_at(name, flags | os.O_NOFOLLOW | _CLOEXEC, mode, dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise LocalRefusal(f"{path}: became a symlink while being opened") from exc
+                raise
         finally:
             if owned:
                 os.close(dir_fd)
@@ -588,9 +597,13 @@ def _guard(k: Kind, path: Path) -> None:
         _refuse_in_store(f"kind {k.name!r}", path)
 
 
-def _write_atomic(path: Path, data: bytes, *, private: bool, guard: str | None = None) -> None:
+def _write_atomic(path: Path, data: bytes, *, private: bool, guard: str | None) -> None:
     """Replace *path* atomically. A private file is ``0600``. A non-private file
-    keeps the mode it already has (as ``atomic_io`` does); a new one takes the umask."""
+    keeps the mode it already has (as ``atomic_io`` does); a new one takes the umask.
+
+    *guard* is required: it names the kind for the store-location check made on the
+    very directory the write then uses. Only the config kind, which lives in a
+    store, passes ``None``."""
     parent_fd = _open_parent(path)
     try:
         if guard is not None:
@@ -643,22 +656,24 @@ def _version(data: bytes) -> str:
 
 
 class _FileLock:
-    """An exclusive ``flock`` on a sidecar file, held for a compare-and-swap."""
+    """An exclusive ``flock`` on a sidecar file, held for a compare-and-swap.
 
-    def __init__(self, path: Path, private: bool, kind_name: str | None = None) -> None:
+    *guard* is required, as for :func:`_write_atomic`: the lock file is created in the
+    kind's directory, so it gets the same store-location check on the directory it is
+    opened in.
+    """
+
+    def __init__(self, path: Path, private: bool, *, guard: str | None) -> None:
         self._path = path
         self._private = private
-        self._kind_name = kind_name
+        self._guard = guard
         self._fd = -1
 
     def __enter__(self) -> _FileLock:
-        if self._kind_name is not None:
-            _refuse_in_store(f"kind {self._kind_name!r}", self._path)
+        if self._guard is not None:
+            _refuse_in_store(self._guard, self._path)
         self._fd = _open_checked(
-            self._path,
-            os.O_RDWR | os.O_CREAT,
-            _file_mode(self._private),
-            guard=None if self._kind_name is None else f"kind {self._kind_name!r}",
+            self._path, os.O_RDWR | os.O_CREAT, _file_mode(self._private), guard=self._guard
         )
         if self._private:
             os.fchmod(self._fd, _PRIVATE_FILE_MODE)
@@ -713,7 +728,11 @@ class State:
             )
         data = json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")
         _prepare_file(self._k, self._path, self._anchor)
-        with _FileLock(self._path.with_name(self._path.name + ".lock"), self._k.private):
+        with _FileLock(
+            self._path.with_name(self._path.name + ".lock"),
+            self._k.private,
+            guard=_guard_label(self._k),
+        ):
             if expect is not ANY:
                 try:
                     current: str | None = _version(self._path.read_bytes())
@@ -735,7 +754,11 @@ class State:
         _guard(self._k, self._path)
         if not self._path.parent.is_dir():
             return
-        with _FileLock(self._path.with_name(self._path.name + ".lock"), self._k.private):
+        with _FileLock(
+            self._path.with_name(self._path.name + ".lock"),
+            self._k.private,
+            guard=_guard_label(self._k),
+        ):
             try:
                 self._path.unlink()
             except FileNotFoundError:
@@ -957,7 +980,7 @@ def lock(
     k = _need(name, "lock", shape="file", what="lock")
     path = _locate(k, cache_dir, override=override)
     _prepare_file(k, path, _anchor(k, path, cache_dir))
-    return _FileLock(path, k.private, k.name)
+    return _FileLock(path, k.private, guard=_guard_label(k))
 
 
 # ---------------------------------------------------------------------------
@@ -1095,7 +1118,7 @@ def write_config(root: Path | str, text: str) -> None:
     """Write ``athenaeum.yaml`` at the store *root* atomically."""
     path = _locate(_config_kind(), root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_atomic(path, text.encode("utf-8"), private=False)
+    _write_atomic(path, text.encode("utf-8"), private=False, guard=None)
 
 
 #: Named system files :func:`system_file_target` may resolve. Callers name the
