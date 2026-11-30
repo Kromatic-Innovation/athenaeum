@@ -340,6 +340,7 @@ wa1-config,tests/test_ephemeral_classifier.py
 wb10-merge-dedupe,tests/test_ephemeral_intake.py
 wb09-retire-erasure,tests/test_erasure.py
 wb09-retire-erasure,tests/test_erasure_key_source.py
+wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py

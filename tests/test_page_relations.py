@@ -145,7 +145,7 @@ class TestAtomicity:
 
         import athenaeum.page_relations as pr_mod
 
-        real_atomic_write = pr_mod.atomic_write_text
+        real_atomic_write = pr_mod._write_text
         calls = {"n": 0}
 
         def _flaky(path, text, **kwargs):
@@ -154,7 +154,7 @@ class TestAtomicity:
                 raise RuntimeError("injected failure after first write")
             return real_atomic_write(path, text, **kwargs)
 
-        monkeypatch.setattr(pr_mod, "atomic_write_text", _flaky)
+        monkeypatch.setattr(pr_mod, "_write_text", _flaky)
 
         with pytest.raises(RuntimeError, match="injected failure"):
             set_relation(wiki, child_uid="child001", parent_uid="parent01", via="manual")
@@ -185,7 +185,7 @@ class TestAtomicity:
 
         import athenaeum.page_relations as pr_mod
 
-        real_atomic_write = pr_mod.atomic_write_text
+        real_atomic_write = pr_mod._write_text
         calls = {"n": 0}
 
         def _flaky(path, text, **kwargs):
@@ -194,7 +194,7 @@ class TestAtomicity:
                 raise RuntimeError("injected failure after first write")
             return real_atomic_write(path, text, **kwargs)
 
-        monkeypatch.setattr(pr_mod, "atomic_write_text", _flaky)
+        monkeypatch.setattr(pr_mod, "_write_text", _flaky)
 
         with pytest.raises(RuntimeError, match="injected failure"):
             remove_relation(wiki, child_uid="child001")

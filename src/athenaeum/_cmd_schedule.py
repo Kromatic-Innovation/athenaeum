@@ -132,9 +132,9 @@ def _cmd_schedule_dispatch(args: argparse.Namespace) -> int:
 
 def _cmd_install(args: argparse.Namespace) -> int:
     from athenaeum import schedule
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
     hour = args.hour if args.hour is not None else schedule.DEFAULT_HOUR
     minute = args.minute if args.minute is not None else schedule.DEFAULT_MINUTE

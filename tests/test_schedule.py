@@ -367,6 +367,15 @@ class TestInstallLaunchd:
         assert loader.calls == [(["launchctl", "load", "-w", str(plist_path)], None)]
         assert result.loader_returncode == 0
 
+    def test_the_plist_that_embeds_the_key_is_owner_only(
+        self, home: Path, knowledge_root: Path, api_key_env: None
+    ) -> None:
+        schedule.install(
+            knowledge_root, home=home, loader=FakeLoader(), platform_override="launchd"
+        )
+        plist_path = home / "Library" / "LaunchAgents" / f"{schedule.LAUNCHD_LABEL}.plist"
+        assert plist_path.stat().st_mode & 0o777 == 0o600
+
     def test_remove_unloads_and_deletes(
         self, home: Path, knowledge_root: Path, api_key_env: None
     ) -> None:
@@ -400,6 +409,19 @@ class TestInstallLaunchd:
 
 
 class TestInstallSystemd:
+    def test_the_service_that_embeds_the_key_is_owner_only_and_a_looser_timer_keeps_its_mode(
+        self, home: Path, knowledge_root: Path, api_key_env: None
+    ) -> None:
+        service_path, timer_path = _systemd_paths(home)
+        timer_path.parent.mkdir(parents=True)
+        timer_path.write_text("old", encoding="utf-8")
+        timer_path.chmod(0o640)
+        schedule.install(
+            knowledge_root, home=home, loader=FakeLoader(), platform_override="systemd"
+        )
+        assert service_path.stat().st_mode & 0o777 == 0o600
+        assert timer_path.stat().st_mode & 0o777 == 0o640
+
     def test_install_writes_units_and_enables(
         self, home: Path, knowledge_root: Path, api_key_env: None
     ) -> None:
