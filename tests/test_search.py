@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -2093,7 +2094,8 @@ class TestStatPreFilter:
             calls["n"] += 1
             return orig(data)
 
-        monkeypatch.setattr(search_module.hashlib, "sha256", spy)
+        # Only this module's own ``hashlib``: storage hashes what it writes too.
+        monkeypatch.setattr(search_module, "hashlib", types.SimpleNamespace(sha256=spy))
         return calls
 
     def test_seed_writes_v2_manifest_with_stats(
@@ -2269,16 +2271,17 @@ class TestStatPreFilter:
         # Guard: the body must NOT be read on this build (stat still matches).
         import athenaeum.search as sm
 
-        orig = sm.hashlib.sha256
+        orig = sm.hashlib
 
         def boom(_data: bytes = b"") -> object:  # pragma: no cover - guard
             raise AssertionError("stat-matched file must not be re-hashed")
 
         try:
-            sm.hashlib.sha256 = boom  # type: ignore[assignment]
+            # Only this module's own ``hashlib``: storage hashes what it writes too.
+            sm.hashlib = types.SimpleNamespace(sha256=boom)  # type: ignore[assignment]
             count = FTS5Backend().build_index(wiki, cache)
         finally:
-            sm.hashlib.sha256 = orig  # type: ignore[assignment]
+            sm.hashlib = orig  # type: ignore[assignment]
         assert count == 0  # expired page dropped from the index
 
 
@@ -2328,7 +2331,8 @@ def hash_spy(monkeypatch: pytest.MonkeyPatch) -> dict:
         calls["n"] += 1
         return orig(data)
 
-    monkeypatch.setattr(search_module.hashlib, "sha256", spy)
+    # Only this module's own ``hashlib``: storage hashes what it writes too.
+    monkeypatch.setattr(search_module, "hashlib", types.SimpleNamespace(sha256=spy))
     return calls
 
 
