@@ -90,9 +90,7 @@ def _write_member(
     )
 
 
-def _detected(
-    members: list[AutoMemoryFile], passages: list[str]
-) -> ContradictionResult:
+def _detected(members: list[AutoMemoryFile], passages: list[str]) -> ContradictionResult:
     return ContradictionResult(
         detected=True,
         conflict_type="factual",
