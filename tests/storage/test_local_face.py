@@ -1393,35 +1393,51 @@ def test_run_accepts_a_temp_area_as_cwd():
         assert os.path.realpath(done.stdout.strip()) == os.path.realpath(area.path)
 
 
-def _operator_command_modules(root: Path) -> set[str]:
-    """Modules under *root* (other than ``storage/local.py``) passing ``operator_command=True``."""
+def _operator_command_sites(root: Path) -> set[str]:
+    """Files under *root* (as paths relative to it, other than ``storage/local.py``) that pass
+    ``operator_command`` as anything but a literal ``False``: ``True``, ``1``, a variable, or a
+    ``**{...}`` that names it."""
     found: set[str] = set()
     for path in sorted(root.rglob("*.py")):
-        if path == root / "storage" / "local.py":
+        relative = path.relative_to(root).as_posix()
+        if relative == "storage/local.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and any(
-                kw.arg == "operator_command"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value is True
-                for kw in node.keywords
-            ):
-                found.add(path.stem)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            for kw in node.keywords:
+                literal_false = isinstance(kw.value, ast.Constant) and kw.value.value is False
+                if kw.arg == "operator_command" and not literal_false:
+                    found.add(relative)
+                elif kw.arg is None and isinstance(kw.value, ast.Dict):
+                    keys = {k.value for k in kw.value.keys if isinstance(k, ast.Constant)}
+                    if "operator_command" in keys:
+                        found.add(relative)
     return found
 
 
 def test_operator_command_call_sites_are_pinned(tmp_path):
     # Only decision_notify may pass it (it runs an argv the operator configured). It does
     # not pass it yet (its lane adds the call), so the set is a subset of the allowance.
-    assert _operator_command_modules(SRC) <= {"decision_notify"}
-    # The scan itself finds a stray caller, and ignores a docstring that mentions it.
+    assert _operator_command_sites(SRC) <= {"decision_notify.py"}
+    # The scan finds a stray caller in every shape, and ignores a docstring and a literal False.
     (tmp_path / "storage").mkdir()
-    (tmp_path / "good.py").write_text('"""run(x, operator_command=True)"""\nrun(x)\n')
-    assert _operator_command_modules(tmp_path) == set()
-    (tmp_path / "stray.py").write_text("run(argv, operator_command=True)\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "good.py").write_text(
+        '"""run(x, operator_command=True)"""\nrun(x, operator_command=False)\n'
+    )
+    assert _operator_command_sites(tmp_path) == set()
+    shapes = {
+        "true.py": "run(argv, operator_command=True)\n",
+        "one.py": "run(argv, operator_command=1)\n",
+        "var.py": "flag = f()\nrun(argv, operator_command=flag)\n",
+        "star.py": 'run(argv, **{"operator_command": True})\n',
+        "sub/decision_notify.py": "run(argv, operator_command=True)\n",  # same stem, other path
+    }
+    for name, source in shapes.items():
+        (tmp_path / name).write_text(source)
     (tmp_path / "decision_notify.py").write_text("run(argv, operator_command=True)\n")
-    assert _operator_command_modules(tmp_path) == {"stray", "decision_notify"}
+    assert _operator_command_sites(tmp_path) == {*shapes, "decision_notify.py"}
 
 
 def test_which_executable_ignores_a_non_executable_path_in_cwd(tmp_path, monkeypatch):
@@ -2117,7 +2133,7 @@ def test_area_create_only_present_append_nested_names_and_locate(cache):
     assert a.read("scope/inner.json") == b"{}"
     assert mode(cache / "live-session-markers" / "scope") == 0o700
     assert a.locate("scope/inner.json") == cache / "live-session-markers" / "scope" / "inner.json"
-    assert a.list() == ["log.txt", "m.json"]  # one level, files only
+    assert a.list() == ["log.txt", "m.json", "scope/inner.json"]  # nested objects too
     a.delete("scope/inner.json")
     assert a.present("scope/inner.json") is False
     for bad in ("a/b/c", "../x", "/abs", "a//b", ".hid/x", "x/.hid", "a/"):
@@ -2195,10 +2211,21 @@ def test_handoff_rebuild_swaps_on_success_and_cleans_up_on_error(cache):
     assert sorted(p.name for p in live.iterdir()) == ["first.bin"]
 
 
-def test_handoff_rebuild_refused_in_a_store_location(cache):
+def test_handoff_accessor_is_refused_in_a_store_location(cache):
     local.register_store_location(cache)
     with pytest.raises(local.LocalRefusal, match="store location"):
         local.handoff("wiki_vectors", cache_dir=cache)
+
+
+def test_rebuild_and_sweep_stale_refuse_a_store_registered_after_the_handoff_was_built(cache):
+    h = local.handoff("wiki_vectors", cache_dir=cache)  # built while no store covers the cache
+    local.register_store_location(cache)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        with h.rebuild():
+            pytest.fail("rebuild() entered inside a store location")
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        h.sweep_stale(0)
+    assert not cache.exists()  # nothing was created in the store
 
 
 def test_handoff_sweep_stale_removes_only_old_leftovers(cache):
@@ -2255,7 +2282,7 @@ _TABLE = {
     "hook_notice_shown": ("cache", "hook_notice_shown", "dir", False),
     "live_session_markers": ("cache", "live-session-markers", "dir", True),
     "storage_moves": ("cache", "storage_moves", "dir", True),
-    "drop_quarantine": ("cache", "drop-quarantine", "dir", False),
+    "drop_quarantine": ("cache", "drop-quarantine", "dir", True),
     "wiki_vectors_generation": ("cache", "wiki-vectors/.generation", "file", False),
     "quiesce_marker": ("root", ".athenaeum-quiesce", "file", False),
     "schedule_launchd_plist": (
@@ -2439,3 +2466,145 @@ def test_xdg_state_anchor_honours_its_variable_only_without_a_home(tmp_path, mon
         )
     finally:
         local._unregister_kind("t_xs")
+
+
+# --- review of athenaeum#3530 ---------------------------------------------------
+
+
+def _far_side(path: Path) -> tuple[dict[str, bytes], int]:
+    return {p.name: p.read_bytes() for p in path.iterdir()}, mode(path)
+
+
+@pytest.mark.parametrize("far", ["store", "outside"])
+@pytest.mark.parametrize(
+    "operation",
+    ["put", "put_create_only", "append", "read", "present", "delete", "locate"],
+)
+@pytest.mark.parametrize("kind_name", ["live_session_markers", "hook_notice_shown"])
+def test_area_refuses_a_symlink_at_the_subdirectory_level(
+    operation, far, kind_name, cache, tmp_path
+):
+    store = tmp_path / "kb"
+    (store / "wiki").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.chmod(outside, 0o755)
+    for directory in (store / "wiki", outside):
+        (directory / "page.md").write_text("keep")
+    local.register_store_location(store)
+    target = store / "wiki" if far == "store" else outside
+    area_dir = cache / local.kind(kind_name).relpath
+    area_dir.mkdir(parents=True)
+    (area_dir / "lnk").symlink_to(target, target_is_directory=True)
+    a = local.area(kind_name, cache_dir=cache)
+    before = _far_side(target)
+    calls = {
+        "put": lambda: a.put("lnk/page.md", b"x"),
+        "put_create_only": lambda: a.put("lnk/new.md", b"x", create_only=True),
+        "append": lambda: a.append("lnk/page.md", b"x"),
+        "read": lambda: a.read("lnk/page.md"),
+        "present": lambda: a.present("lnk/page.md"),
+        "delete": lambda: a.delete("lnk/page.md"),
+        "locate": lambda: a.locate("lnk/page.md"),
+    }
+    with pytest.raises(local.LocalRefusal, match="symlink"):
+        calls[operation]()
+    assert _far_side(target) == before
+    assert [p.name for p in target.iterdir()] == ["page.md"]
+
+
+def test_ensure_dir_never_chmods_through_a_link(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.chmod(outside, 0o755)
+    (root / "lnk").symlink_to(outside, target_is_directory=True)
+    local._ensure_dir(root / "lnk", private=True, root=root)
+    assert mode(outside) == 0o755
+
+
+def test_area_lists_nested_objects_for_the_restore_path(cache):
+    a = local.area("drop_quarantine", cache_dir=cache)
+    a.put("src/raw.md", b"verbatim")
+    a.put("top.md", b"x")
+    assert a.list() == ["src/raw.md", "top.md"]
+    assert a.read("src/raw.md") == b"verbatim"
+
+
+def test_drop_quarantine_is_private_and_existing_files_are_not_swept(cache):
+    assert local.kind("drop_quarantine").private is True
+    a = local.area("drop_quarantine", cache_dir=cache)
+    loose = cache / "drop-quarantine" / "old.md"
+    loose.parent.mkdir(parents=True)
+    loose.write_text("older")
+    os.chmod(loose, 0o644)
+    a.put("src/raw.md", b"verbatim")
+    assert mode(cache / "drop-quarantine") == 0o700
+    assert mode(cache / "drop-quarantine" / "src") == 0o700
+    assert mode(cache / "drop-quarantine" / "src" / "raw.md") == 0o600
+    assert mode(loose) == 0o644  # nothing sweeps an existing file; it is tightened when touched
+    a.put("old.md", b"newer")
+    assert mode(loose) == 0o600
+
+
+def test_claude_and_notify_kinds_are_read_only(tmp_path):
+    for name in ("claude_projects", "claude_settings"):
+        assert local.kind(name).apis == frozenset({"host_dir_read"})
+        hd = local.host_dir(name, root=tmp_path / "x")
+        for call in (hd.ensure, hd.remove_if_empty):
+            with pytest.raises(local.KindError, match="read-only"):
+                call()
+        with pytest.raises(local.KindError):
+            local.host_file(name, home=tmp_path)
+    assert local.kind("notify_config").apis == frozenset({"host_file_read"})
+
+
+@pytest.mark.parametrize(
+    ("relpath", "shape"),
+    [
+        ("a/{key}/x.jsonl", "file"),
+        ("{key}/x.jsonl", "file"),
+        ("a/{key}", "dir"),
+        ("x-{key}-{key}.jsonl", "file"),
+        ("x-{other}.jsonl", "file"),
+    ],
+)
+def test_a_key_placeholder_belongs_only_in_one_file_name(relpath, shape):
+    with pytest.raises(local.KindError, match="key"):
+        local.register_kind("t_badkey", private=False, relpath=relpath, shape=shape, apis=("text",))
+    assert "t_badkey" not in local.kinds()
+
+
+def test_listen_unix_boundary_is_103_allowed_and_104_refused():
+    with local.temp(max_path_bytes=100) as area:
+        base = len(os.fsencode(area.path)) + 1  # the path and its "/"
+        server = area.listen_unix("s" * (103 - base))
+        server.close()
+        with pytest.raises(local.LocalRefusal, match="104"):
+            area.listen_unix("s" * (104 - base))
+
+
+def test_sqlite_read_only_on_a_wal_database_never_writes_it_or_creates_a_missing_one(cache):
+    writer = local.sqlite("wiki_index", cache_dir=cache)
+    assert writer.execute("pragma journal_mode=wal").fetchone() == ("wal",)
+    writer.execute("create table t(x)")
+    writer.execute("insert into t values (1)")
+    writer.commit()
+    db = cache / "wiki-index.db"
+    reader = local.sqlite("wiki_index", cache_dir=cache, read_only=True)
+    try:
+        assert reader.execute("select x from t").fetchall() == [(1,)]
+        with pytest.raises(sqlite3.OperationalError):
+            reader.execute("insert into t values (2)")
+    finally:
+        reader.close()
+        writer.close()
+    # only SQLite's own WAL sidecars may appear beside the database
+    assert {p.name for p in cache.iterdir()} <= {db.name, db.name + "-wal", db.name + "-shm"}
+    db.unlink()
+    for sidecar in cache.iterdir():
+        sidecar.unlink()
+    with pytest.raises(FileNotFoundError):
+        local.sqlite("wiki_index", cache_dir=cache, read_only=True)
+    assert list(cache.iterdir()) == []

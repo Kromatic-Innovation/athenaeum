@@ -768,6 +768,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         owners=(
             "drops.py:DROP_QUARANTINE_DIRNAME",
         ),
+        private=True,
     ),
     ArtifactDeclaration(
         name="decay-sweep-records-ledger",

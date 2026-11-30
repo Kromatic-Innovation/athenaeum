@@ -56,9 +56,7 @@ def kinds() -> Iterator[None]:
 
 
 @pytest.fixture
-def swap_before_the_open(
-    store: Path, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[Path], None]:
+def swap_before_the_open(store: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], None]:
     """Arm a swap of *directory* for a symlink to the store, made after every path-level
     check has passed: at the moment the write opens the directory it will use."""
     armed: list[Path] = []
@@ -247,3 +245,43 @@ def test_a_kind_under_an_ancestor_that_can_only_be_searched_still_works(
         assert ledger.read() == [{"a": 1}]
     finally:
         locked.chmod(0o755)
+
+
+# --- the descriptor checks of remove, delete and fresh (athenaeum#3518 review) ------------
+
+
+def test_host_file_remove_checks_the_directory_it_unlinks_in(
+    tmp_path: Path, store: Path, swap_before_the_open: Callable[[Path], None]
+) -> None:
+    home = tmp_path / "home"
+    state = home / ".local" / "state" / "athenaeum"
+    state.mkdir(parents=True)
+    (store / "schedule-run.log").write_text("a store page")
+    victim = local.host_file("schedule_run_log", home=home)
+    swap_before_the_open(state)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        victim.remove()
+    assert (store / "schedule-run.log").read_text() == "a store page"
+
+
+def test_text_delete_checks_the_directory_it_unlinks_in(
+    cache: Path, store: Path, swap_before_the_open: Callable[[Path], None]
+) -> None:
+    cache.mkdir()
+    (store / "disabled").write_text("a store page")
+    target = local.text("kill_switch", cache_dir=cache)
+    swap_before_the_open(cache)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        target.delete()
+    assert (store / "disabled").read_text() == "a store page"
+
+
+def test_sqlite_fresh_checks_the_directory_it_removes_from(
+    cache: Path, store: Path, swap_before_the_open: Callable[[Path], None]
+) -> None:
+    cache.mkdir()
+    (store / "wiki-index.db").write_text("a store page")
+    swap_before_the_open(cache)
+    with pytest.raises(local.LocalRefusal, match="store location"):
+        local.sqlite("wiki_index", cache_dir=cache, fresh=True)
+    assert (store / "wiki-index.db").read_text() == "a store page"

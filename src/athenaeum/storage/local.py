@@ -546,8 +546,10 @@ del _name, _relpath, _private
 register_kind(
     "hook_notice_shown", private=False, relpath="hook_notice_shown", shape="dir", apis=("area",)
 )
+# Private (athenaeum#3518 review): it holds a dropped raw file's bytes verbatim, which can
+# carry private data. Fail closed: 0600 files, 0700 directories.
 register_kind(
-    "drop_quarantine", private=False, relpath="drop-quarantine", shape="dir", apis=("area",)
+    "drop_quarantine", private=True, relpath="drop-quarantine", shape="dir", apis=("area",)
 )
 register_kind(
     "live_session_markers",
@@ -906,7 +908,8 @@ def _ensure_dir(directory: Path, *, private: bool, root: Path) -> None:
     for level in reversed(levels):
         if not level.is_dir():
             level.mkdir(mode=mode, exist_ok=True)
-        if private:
+        if private and not level.is_symlink():
+            # Never tighten through a link: the far side is not this kind's directory.
             os.chmod(level, _PRIVATE_DIR_MODE)
 
 
@@ -940,45 +943,59 @@ def _write_atomic(
     try:
         if guard is not None:
             _refuse_dir_in_store(guard, parent_fd)
-        name = path.name
-        keep: int | None = None
-        if not private:
-            try:
-                keep = stat.S_IMODE(os.stat(name, dir_fd=parent_fd).st_mode)
-            except FileNotFoundError:
-                pass
-        tmp = f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
-        fd = paths.open_at(
-            tmp,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
-            _file_mode(private),
-            parent_fd,
+        _write_atomic_at(
+            parent_fd, path.name, data, private=private, exclusive=exclusive, shown=path
         )
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                if private:
-                    os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
-                elif keep is not None:
-                    os.fchmod(fh.fileno(), keep)
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            if exclusive:
-                try:
-                    os.link(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-                except FileExistsError:
-                    raise VersionConflict(f"{path} already exists") from None
-                os.unlink(tmp, dir_fd=parent_fd)
-            else:
-                os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        except BaseException:
-            try:
-                os.unlink(tmp, dir_fd=parent_fd)
-            except FileNotFoundError:
-                pass
-            raise
     finally:
         os.close(parent_fd)
+
+
+def _write_atomic_at(
+    parent_fd: int,
+    name: str,
+    data: bytes,
+    *,
+    private: bool,
+    exclusive: bool,
+    shown: Path,
+) -> None:
+    """Like :func:`_write_atomic`, into the directory open (and already checked) as *parent_fd*."""
+    keep: int | None = None
+    if not private:
+        try:
+            keep = stat.S_IMODE(os.stat(name, dir_fd=parent_fd).st_mode)
+        except FileNotFoundError:
+            pass
+    tmp = f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
+    fd = paths.open_at(
+        tmp,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC,
+        _file_mode(private),
+        parent_fd,
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if private:
+                os.fchmod(fh.fileno(), _PRIVATE_FILE_MODE)
+            elif keep is not None:
+                os.fchmod(fh.fileno(), keep)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if exclusive:
+            try:
+                os.link(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                raise VersionConflict(f"{shown} already exists") from None
+            os.unlink(tmp, dir_fd=parent_fd)
+        else:
+            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _check_name(name: str) -> str:
@@ -1408,8 +1425,10 @@ def sqlite(
 ) -> sqlite3.Connection:
     """A connection to the SQLite file kind *name*, created with the kind's mode.
 
-    ``read_only=True`` opens with ``mode=ro``: it creates neither the file nor its
-    directory and raises :class:`FileNotFoundError` when the database is absent.
+    ``read_only=True`` opens with ``mode=ro``: it never creates the database file or its
+    directory and raises :class:`FileNotFoundError` when the database is absent. (For a
+    database in WAL mode SQLite itself may create the ``-wal`` and ``-shm`` sidecar files
+    beside it; the database file is never written.)
     ``fresh=True`` removes an existing database (and its journal files) before opening.
     *busy_timeout_ms* sets ``PRAGMA busy_timeout``.
 
@@ -1515,7 +1534,10 @@ class Area:
 
     A private directory kind keeps its files ``0600`` and its directories ``0700``; a
     non-private one takes the umask. A name is one safe segment, or two joined by ``/``
-    (one level of subdirectory).
+    (one level of subdirectory). Every operation that touches an object works on the open
+    directory descriptor of the directory that holds it, checks that directory against the
+    store locations, and refuses a symlink at the subdirectory level (nothing is followed
+    out of the area through one, and nothing is changed on the far side).
     """
 
     def __init__(self, k: Kind, path: Path, anchor: Path) -> None:
@@ -1523,62 +1545,176 @@ class Area:
         self._path = path
         self._anchor = anchor
 
-    def _object(self, name: str) -> Path:
+    def _segments(self, name: str) -> list[str]:
         segments = name.split("/")
         if len(segments) > 2:
             raise KindError(f"object name {name!r} may have at most one level of subdirectory")
-        return self._path.joinpath(*(_check_name(segment) for segment in segments))
+        return [_check_name(segment) for segment in segments]
+
+    def _holder(self, name: str, *, create: bool) -> tuple[int, str]:
+        """``(owned fd of the directory holding the object, its leaf name)``.
+
+        Raises ``FileNotFoundError`` when the directory is absent and *create* is false.
+        """
+        segments = self._segments(name)
+        if create:
+            _guard(self._k, self._path)
+            _ensure_dir(self._path, private=self._k.private, root=self._anchor)
+        area_fd = _open_parent(self._path / segments[0])  # the area directory itself
+        try:
+            label = _guard_label(self._k)
+            if label is not None:
+                _refuse_dir_in_store(label, area_fd)
+            if len(segments) == 1:
+                return area_fd, segments[0]
+            sub = segments[0]
+            try:
+                st = os.stat(sub, dir_fd=area_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                paths.make_dir(sub, _PRIVATE_DIR_MODE if self._k.private else 0o777, area_fd)
+            else:
+                if stat.S_ISLNK(st.st_mode):
+                    raise LocalRefusal(
+                        f"kind {self._k.name!r}: {sub!r} is a symlink; an area never follows "
+                        "a link out of its directory"
+                    )
+                if not stat.S_ISDIR(st.st_mode):
+                    raise NotADirectoryError(errno.ENOTDIR, "not a directory", sub)
+            sub_fd = os.open(sub, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=area_fd)
+            try:
+                if self._k.private:
+                    os.fchmod(sub_fd, _PRIVATE_DIR_MODE)
+            except BaseException:
+                os.close(sub_fd)
+                raise
+            os.close(area_fd)
+            return sub_fd, segments[1]
+        except BaseException:
+            try:
+                os.close(area_fd)
+            except OSError:
+                pass  # already handed on
+            raise
 
     def put(self, name: str, data: bytes, *, create_only: bool = False) -> None:
         """Write *data* atomically. With *create_only*, raise :class:`VersionConflict` if
         the name already exists (the existing object is left untouched)."""
-        obj = self._object(name)
-        _guard(self._k, self._path)
-        _ensure_dir(obj.parent, private=self._k.private, root=self._anchor)
-        _write_atomic(
-            obj,
-            bytes(data),
-            private=self._k.private,
-            guard=_guard_label(self._k),
-            exclusive=create_only,
-        )
+        dir_fd, leaf = self._holder(name, create=True)
+        try:
+            _write_atomic_at(
+                dir_fd,
+                leaf,
+                bytes(data),
+                private=self._k.private,
+                exclusive=create_only,
+                shown=self._path / name,
+            )
+        finally:
+            os.close(dir_fd)
 
     def append(self, name: str, data: bytes) -> None:
         """Append *data* with one fsynced ``O_APPEND`` write, creating the object if absent."""
-        _append_bytes(self._k, self._object(name), self._anchor, bytes(data))
+        dir_fd, leaf = self._holder(name, create=True)
+        try:
+            fd = paths.open_at(
+                leaf,
+                os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | _CLOEXEC,
+                _file_mode(self._k.private),
+                dir_fd,
+            )
+            try:
+                if self._k.private:
+                    os.fchmod(fd, _PRIVATE_FILE_MODE)
+                view = memoryview(bytes(data))
+                while view:
+                    view = view[os.write(fd, view) :]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
 
     def read(self, name: str) -> bytes:
-        return self._object(name).read_bytes()
+        dir_fd, leaf = self._holder(name, create=False)
+        try:
+            try:
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise LocalRefusal(
+                        f"{self._path / name}: is a symlink; not reading it"
+                    ) from exc
+                raise
+            with os.fdopen(fd, "rb") as fh:
+                return fh.read()
+        finally:
+            os.close(dir_fd)
 
     def present(self, name: str) -> bool:
         """Whether a regular file by that name exists. Nothing is created or read."""
-        return self._object(name).is_file()
+        try:
+            dir_fd, leaf = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        try:
+            try:
+                return stat.S_ISREG(os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+            except FileNotFoundError:
+                return False
+        finally:
+            os.close(dir_fd)
 
     def locate(self, name: str) -> Path:
         """The path of *name*, as a token for a frozen ``Path`` return value.
 
         The lint still forbids I/O on it in lane code; this is only for a signature that
-        returns a path. The store-location check is made here too.
+        returns a path. The same checks as every other operation are made here too.
         """
-        obj = self._object(name)
-        _guard(self._k, obj)
-        return obj
+        try:
+            dir_fd, _ = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        else:
+            os.close(dir_fd)
+        _guard(self._k, self._path)
+        return self._path.joinpath(*self._segments(name))
 
     def list(self) -> list[str]:
+        """The objects: top-level files, and the files one level down as ``dir/name``."""
+        found: list[str] = []
         try:
-            return sorted(
-                p.name for p in self._path.iterdir() if p.is_file() and not p.name.startswith(".")
-            )
-        except FileNotFoundError:
+            with os.scandir(self._path) as top:
+                for entry in top:
+                    if entry.name.startswith("."):
+                        continue
+                    if entry.is_file():
+                        found.append(entry.name)
+                    elif entry.is_dir(follow_symlinks=False):
+                        with os.scandir(entry.path) as inner:
+                            found.extend(
+                                f"{entry.name}/{child.name}"
+                                for child in inner
+                                if not child.name.startswith(".")
+                                and child.is_file(follow_symlinks=False)
+                            )
+        except (FileNotFoundError, NotADirectoryError):
             return []
+        return sorted(found)
 
     def delete(self, name: str) -> None:
-        obj = self._object(name)
-        _guard(self._k, self._path)
         try:
-            obj.unlink()
-        except FileNotFoundError:
-            pass
+            dir_fd, leaf = self._holder(name, create=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        try:
+            try:
+                os.unlink(leaf, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(dir_fd)
 
 
 def area(name: str, *, cache_dir: Path | str | None = None) -> Area:
