@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-call MCP bridge for the ``claude -p`` tool-passthrough path (issue athenaeum#1951).
 
-**Layering: L2.** Module scope imports stdlib only (``socket``, ``threading``,
-``json``, ``sys``, ``argparse``, ``tempfile`` is not needed here) — the
+**Layering: L2.** Module scope imports stdlib and :mod:`athenaeum.storage.local`
+(tier zero; every file and socket path goes through it) only — the
 ``mcp`` SDK is imported lazily, inside :func:`main`, the CHILD process entry
 point only. This keeps the module importable (and its :class:`ToolBridgeHost`
 usable from :mod:`athenaeum.provider`, an L3 service that may import an L2
@@ -14,7 +14,8 @@ Two halves, run in two different processes:
 
 - **Host** (:class:`ToolBridgeHost`): a context manager used by
   ``ClaudeCliClient.run_tool_loop`` (``provider.py``) in the MAIN process.
-  Binds a private Unix socket, serves it on a daemon thread, and forwards
+  Takes a private Unix listener (bound by the caller through
+  ``local.temp(...).listen_unix``), serves it on a daemon thread, and forwards
   each request to the harness's own in-process ``tool_executor`` callable.
   Pure stdlib — no MCP protocol knowledge at all. The wire format is one
   JSON line in (``{"tool": <name>, "input": <dict>}``), one JSON line out
@@ -69,6 +70,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from athenaeum.storage import local
+
 #: Byte length read per recv() call on the bridge socket. Messages here are
 #: short (a tool name + small JSON input/output) so one short read plus a
 #: newline-delimited framing is sufficient; never a large file transfer.
@@ -93,8 +96,12 @@ def _read_line(conn: socket.socket) -> str:
 
 
 class ToolBridgeHost:
-    """Context manager: binds *socket_path*, serves on a daemon thread,
-    forwards each request to *tool_executor*.
+    """Context manager: serves the bound *listener* on a daemon thread,
+    forwards each request to *tool_executor*, and closes the listener on exit.
+
+    *listener* is the bound, listening ``AF_UNIX`` socket
+    :meth:`athenaeum.storage.local.TempArea.listen_unix` returns (``0600``: this
+    process and nothing else on the host may connect).
 
     ``tool_executor(name, input) -> str`` is called exactly once per
     incoming request and is never allowed to abort the bridge -- any
@@ -106,23 +113,17 @@ class ToolBridgeHost:
 
     def __init__(
         self,
-        socket_path: str,
+        listener: socket.socket,
         tool_executor: Callable[[str, dict[str, Any]], str],
     ) -> None:
-        self._socket_path = socket_path
+        self._listener = listener
         self._tool_executor = tool_executor
         self._server: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
     def __enter__(self) -> "ToolBridgeHost":
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(self._socket_path)
-        # 0600: this process and nothing else on the host may connect.
-        import os
-
-        os.chmod(self._socket_path, 0o600)
-        server.listen(8)
+        server = self._listener
         server.settimeout(0.5)
         self._server = server
         thread = threading.Thread(target=self._serve, daemon=True)
@@ -205,8 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server-name", required=True)
     args = parser.parse_args(argv)
 
-    with open(args.tools, encoding="utf-8") as f:
-        specs: list[dict[str, Any]] = json.load(f)
+    specs: list[dict[str, Any]] = json.loads(local.export(args.tools).read().decode("utf-8"))
     # Each entry carries BOTH the served (bare) name the child exposes to
     # claude -p and the original spec name the Host's tool_executor expects.
     # They differ exactly when the spec names DO carry an ``mcp__<server>__``
