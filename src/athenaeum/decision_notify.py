@@ -251,18 +251,23 @@ def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt: another repo's notifier may have written its own
         # key since our read, and that key must survive our write.
+        read_failed = False
         try:
             stored = state.get()
             data = stored.value if stored is not None else None
-        except (OSError, ValueError, local.LocalRefusal):
-            stored, data = None, None
+        except (OSError, ValueError):
+            # Unreadable or malformed state: overwrite it (below), or the notifier
+            # would conflict forever and re-send on every run.
+            stored, data, read_failed = None, None, True
         if not isinstance(data, dict):
             data = {}
         data[str(wiki_root)] = entry
         try:
             state.put(
                 data,
-                expect=stored.version if stored is not None else None,
+                expect=local.ANY
+                if read_failed
+                else (stored.version if stored is not None else None),
                 indent=2,
                 sort_keys=True,
             )

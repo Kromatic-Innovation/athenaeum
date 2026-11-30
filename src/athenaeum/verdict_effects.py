@@ -677,7 +677,8 @@ def _rewrite_frontmatter(path: Path, mutate: Callable[[dict[str, Any]], None]) -
     Reads the page's version, then its bytes, and puts with ``expect=version``.
     A page that changed in between is a ``ConflictError``: the edit is
     re-planned from a fresh read, never replayed over the newer bytes. A page
-    that is missing raises ``FileNotFoundError``, as the plain read did.
+    that is missing raises ``FileNotFoundError``, as the plain read did. After the
+    last attempt it raises ``ConflictError`` (a ``RuntimeError``, not an ``OSError``).
     """
     pages = storage.dir_view(path.parent).pages
     for _attempt in range(_FRONTMATTER_EDIT_ATTEMPTS):

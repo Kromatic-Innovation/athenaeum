@@ -749,10 +749,14 @@ def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
     keeps the latest verdict per pair live and moves superseded entries to a
     history partition." Rewrites only the partitions whose contents actually
     changed; a corpus already compacted is a no-op (no files touched).
+
+    Raises :class:`athenaeum.storage.ConflictError` (a ``RuntimeError``, not an
+    ``OSError``) when the ledger kept changing under every bounded re-plan; a later
+    run finishes the job and never appends a history line the history already holds.
     """
     _require_lock(lock)
     files = _files(wiki_root)
-    history_lines: set[str] = set()
+    appended = 0
     rewritten: set[str] = set()
     for _attempt in range(_EDIT_ATTEMPTS):
         # Every attempt plans from a fresh read of every partition, remembering
@@ -771,7 +775,7 @@ def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
                 all_entries.append((month, VerdictEntry.from_dict(record)))
         if not all_entries:
             return CompactionResult(
-                moved_to_history=len(history_lines),
+                moved_to_history=appended,
                 kept_live=0,
                 partitions_rewritten=sorted(rewritten),
             )
@@ -789,16 +793,23 @@ def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
             for _, loser in versions_sorted[:-1]:
                 superseded.append(loser)
 
-        # History first: a conflict below re-plans, and a line already appended
-        # by an earlier attempt is not appended again.
-        fresh_lines = [
-            line
-            for line in (json.dumps(e.to_dict(), separators=(",", ":")) + "\n" for e in superseded)
-            if line not in history_lines
-        ]
+        # History first, and only lines the history does not already hold: a
+        # conflict below re-plans, and an exhausted run is retried by the next
+        # one, so the same superseded entry must never be appended twice.
+        try:
+            held = files.read(_name(HISTORY_FILENAME))
+        except _READ_ERRORS:
+            held = None
+        in_history = set(held.decode("utf-8").splitlines()) if held else set()
+        fresh_lines = []
+        for e in superseded:
+            text_line = json.dumps(e.to_dict(), separators=(",", ":"))
+            if text_line not in in_history:
+                in_history.add(text_line)
+                fresh_lines.append(text_line + "\n")
         if fresh_lines:
             _append_jsonl_line(wiki_root, _name(HISTORY_FILENAME), "".join(fresh_lines))
-            history_lines.update(fresh_lines)
+            appended += len(fresh_lines)
 
         # Rewrite each partition to hold only its kept winners.
         by_month: dict[str, list[VerdictEntry]] = {}
@@ -820,7 +831,7 @@ def compact(wiki_root: Path, *, lock: RunLock) -> CompactionResult:
             rewritten.add(month)
         if not conflicted:
             return CompactionResult(
-                moved_to_history=len(history_lines),
+                moved_to_history=appended,
                 kept_live=len(keep),
                 partitions_rewritten=sorted(rewritten),
             )
@@ -971,7 +982,9 @@ def mark_pairs_stale(
     :func:`ledger_dir` and never wiki pages, provenance, or pending-merge
     state — the "operations already applied stand" half of the issue's AC
     (see :func:`can_authorize_auto_operation`'s docstring for the other half).
-    Returns the count of entries newly marked stale.
+    Returns the count of entries newly marked stale. Raises
+    :class:`athenaeum.storage.ConflictError` (a ``RuntimeError``, not an ``OSError``)
+    when a partition kept changing under every bounded re-plan.
     """
     _require_lock(lock)
     if not pair_reasons:
@@ -1164,7 +1177,8 @@ def _edit_epoch_registry(
 
     *edit* returns ``(result, changed)`` and may raise to refuse. A registry
     that changed between the read and the put is a ``ConflictError``: *edit* is
-    run again on a fresh read, never replayed over the newer registry.
+    run again on a fresh read, never replayed over the newer registry. After the
+    last attempt it raises ``ConflictError`` (a ``RuntimeError``, not an ``OSError``).
     """
     files = _files(wiki_root)
     name = _name(EPOCH_REGISTRY_FILENAME)

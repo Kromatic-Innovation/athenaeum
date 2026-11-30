@@ -1219,3 +1219,32 @@ class TestConflictInjection:
             registry = load_epoch_registry(wiki_root)
         assert calls["n"] >= 2
         assert set(registry) == {"main", "other"}
+
+
+def test_compact_gives_up_after_the_last_attempt_and_the_next_run_does_not_duplicate_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from athenaeum.storage import ConflictError, wiki_dir
+
+    wiki_root = tmp_path / "wiki"
+    lock = RunLock(tmp_path)
+    with lock:
+        old = append_verdict(wiki_root, _entry(at="2026-07-01"), lock=lock)
+        append_verdict(wiki_root, _entry(at="2026-08-01", verdict="contradiction"), lock=lock)
+        real_put = wiki_dir._Files.put
+
+        def always_racing(self, name, data, **kwargs):
+            with open(old, "a", encoding="utf-8") as fh:  # a writer lands before every put
+                fh.write(json.dumps(_entry("c1", "c2").to_dict(), separators=(",", ":")) + "\n")
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(wiki_dir._Files, "put", always_racing)
+        with pytest.raises(ConflictError):
+            compact(wiki_root, lock=lock)
+        monkeypatch.setattr(wiki_dir._Files, "put", real_put)
+        compact(wiki_root, lock=lock)
+    history = (wiki_root / "_verdicts" / "_verdicts_history.jsonl").read_text().splitlines()
+    assert len(history) == len(set(history))  # no line twice
+    assert sum('"pair":"alpha+beta"' in line for line in history) == 1

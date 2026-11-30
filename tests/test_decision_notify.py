@@ -395,3 +395,12 @@ def test_save_state_re_plans_when_another_writer_lands_first(
     assert calls["n"] == 2  # the conflicted put, then the re-planned put
     assert stored.value["/other/wiki"] == {"last_sent": "x"}
     assert stored.value[str(wiki)] == {"last_sent": "mine"}
+
+
+def test_save_state_overwrites_a_malformed_state_file(wiki: Path, env: Path) -> None:
+    """A corrupt state file is replaced, not conflicted with forever."""
+    state_file = env / "cache" / decision_notify.STATE_FILENAME
+    state_file.parent.mkdir(parents=True)
+    state_file.write_text("{not json", encoding="utf-8")
+    decision_notify._save_state(wiki, {"last_sent": "mine"})
+    assert decision_notify._load_state(wiki) == {"last_sent": "mine"}

@@ -2581,6 +2581,8 @@ def _mark_member_frontmatter(path: Path, key: str, value: Any) -> bool:
                 raise FileNotFoundError(str(path))
             text = raw.decode("utf-8")
         except (UnicodeDecodeError, *_MEMBER_IO_ERRORS) as exc:
+            if isinstance(exc, (storage.AccessDenied, storage.local.LocalRefusal)):
+                raise  # a refusal on the read half of a write is not "unreadable"
             log.warning(
                 "resolutions: cannot mark %s=%r on %s — unreadable (%s)",
                 key,

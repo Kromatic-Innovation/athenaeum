@@ -323,3 +323,19 @@ def test_save_presentations_re_plans_when_another_writer_lands_first(
     assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
     assert calls["n"] == 2
     assert load_presentations(wiki) == {"mine": mine, "theirs": theirs}
+
+
+def test_save_presentations_overwrites_an_unreadable_store(tmp_path: Path) -> None:
+    """A store whose read fails is replaced, not conflicted with forever."""
+    from athenaeum.decision_presentations import (
+        PRESENTATIONS_FILENAME,
+        load_presentations,
+        save_presentations,
+    )
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / PRESENTATIONS_FILENAME).write_bytes(b"\xff\xfe not utf-8")
+    mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
+    assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
+    assert load_presentations(wiki) == {"mine": mine}

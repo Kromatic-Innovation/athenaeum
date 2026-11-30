@@ -103,11 +103,15 @@ def save_presentations(
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt against a fresh read: a writer that landed
         # between our read and our put is merged with, never overwritten.
+        read_failed = False
         try:
             meta = files.meta(PRESENTATIONS_FILENAME)
             raw = files.read(PRESENTATIONS_FILENAME) if meta is not None else None
-        except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
-            meta, raw = None, None
+            if raw is not None:
+                raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
+            # Unreadable store: overwrite it (below) rather than conflict forever.
+            meta, raw, read_failed = None, None, True
         current = _parse(raw.decode("utf-8")) if raw is not None else dict(stored)
         merged = dict(current)
         merged.update(updates)
@@ -128,7 +132,11 @@ def save_presentations(
             files.put(
                 PRESENTATIONS_FILENAME,
                 text.encode("utf-8"),
-                expect=None if meta is None or raw is None else meta.version,
+                expect=(
+                    storage.ANY
+                    if read_failed
+                    else (None if meta is None or raw is None else meta.version)
+                ),
             )
         except storage.ConflictError:
             continue

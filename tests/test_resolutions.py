@@ -934,3 +934,21 @@ def test_mark_member_frontmatter_re_plans_when_the_member_changes_under_it(
     assert calls["n"] == 2
     assert meta["tag"] == "kept"
     assert meta["superseded_by"] == "winner"
+
+
+def test_mark_member_frontmatter_propagates_a_refusal_on_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal on the read half of the edit is not reported as 'unreadable'."""
+    from athenaeum.resolutions import _mark_member_frontmatter
+    from athenaeum.storage import local, wiki_dir
+
+    member = tmp_path / "member.md"
+    member.write_text("---\nname: m\n---\nbody\n", encoding="utf-8")
+
+    def refuse(self, name):
+        raise local.LocalRefusal("refused")
+
+    monkeypatch.setattr(wiki_dir._Pages, "meta", refuse)
+    with pytest.raises(local.LocalRefusal):
+        _mark_member_frontmatter(member, "k", "v")
