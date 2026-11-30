@@ -427,7 +427,7 @@ wb06-answers,tests/test_llm_schemas.py
 wb25-ops-host,tests/test_llm_surface.py
 wx-shared,tests/test_llm_surface_receipt.py
 wx-shared,tests/test_logconf.py
-wa2-models,tests/test_mcp_audience_scoping.py
+wb04-pending-merges,tests/test_mcp_audience_scoping.py
 wa2-models,tests/test_mcp_caller_authz_e2e.py
 wa1-config,tests/test_mcp_handshake_latency.py
 wa1-config,tests/test_mcp_oauth_resource_server.py
@@ -456,6 +456,7 @@ wb10-merge-dedupe,tests/test_merge_write_routing.py
 wb04-pending-merges,tests/test_merges_propose_fold_cli.py
 wa2-models,tests/test_model_rates.py
 wa2-models,tests/test_models.py
+wa2-models,tests/test_models_content_reader.py
 wb11-fold-repair,tests/test_name_collisions_1170.py
 wb11-fold-repair,tests/test_name_structure_rejoin_bound.py
 wb14-intake,tests/test_native_memory_source_recovery.py
