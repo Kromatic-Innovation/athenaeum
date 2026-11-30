@@ -971,6 +971,19 @@ class TestHandleDetectionIsConservative:
 
         monkeypatch.setattr(Path, "read_text", _explode)
 
+        # The page read goes through ``storage.read_file`` once the resolver is routed
+        # through storage (athenaeum#3256); fail that too, so the test holds either way.
+        from athenaeum.storage import wiki_dir
+
+        original_read_file = wiki_dir.read_file
+
+        def _explode_read_file(path: object, *args: object, **kwargs: object) -> bytes | None:
+            if Path(str(path)).name == "alex.md":
+                raise OSError("simulated unreadable page")
+            return original_read_file(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(wiki_dir, "read_file", _explode_read_file)
+
         payload = json.loads(
             recall_search(corpus / "wiki", "alex@example.org", config=EXCLUDED_CONFIG)
         )
