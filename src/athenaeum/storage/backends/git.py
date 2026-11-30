@@ -1624,7 +1624,10 @@ class Repository:
     :meth:`rewritten_since` and :meth:`remote_url`, and ``sync.push`` for :meth:`push`,
     :meth:`integrate` and :meth:`fast_forward`. That is also what refuses a write on a
     read-only surface. A repository no open facade owns is the transitional equivalent
-    of the direct git call it replaces (until athenaeum#3225).
+    of the direct git call it replaces (until athenaeum#3225). So is a call made with
+    no ambient caller at all: it passes and is written to the access audit, unless the
+    store was opened with ``require_caller``. A named caller the authorizer denies is
+    refused.
 
     Held raw files: :meth:`snapshot`, :meth:`commit_paths`, :meth:`restore` and
     :meth:`push` consult the raw hold registered for :attr:`root`, as the functions

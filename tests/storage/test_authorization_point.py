@@ -364,7 +364,7 @@ def _commit_one_step(store: Any) -> None:
 
 
 def _as_named(call: Any) -> Any:
-    """Run *call* as a named caller: a repository call with no caller passes until athenaeum#3225."""
+    """Run *call* as a named caller (one with no caller passes until athenaeum#3225)."""
     with acting_as(Caller.system("cli")):
         return call()
 

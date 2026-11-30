@@ -680,8 +680,10 @@ def test_a_call_with_no_caller_passes_and_is_audited(
     )
     excluded = next(name for name in store.locations() if name != storage.DEFAULT_ADAPTER_NAME)
     repo = storage.repository(tmp_path / "knowledge")
-    assert repo is not None and current_caller() is None
-    with caplog.at_level("WARNING"):
+    assert repo is not None
+    # ``acting_as(None)``: the test suite itself runs every test as a named caller.
+    with acting_as(None), caplog.at_level("WARNING"):
+        assert current_caller() is None
         assert repo.head() is None  # passes: the repository has no commit yet
         assert repo.is_clean() in (True, False)
     assert [r.message for r in caplog.records].count(
@@ -727,11 +729,13 @@ def test_a_store_that_requires_a_caller_refuses_a_call_with_none(tmp_path: Path)
     repo = storage.repository(tmp_path / "knowledge")
     assert repo is not None
     for refused in (repo.head, lambda: repo.snapshot("x"), repo.pull, repo.push):
-        with pytest.raises(storage.NoCallerError):
+        with acting_as(None), pytest.raises(storage.NoCallerError):
             refused()
     with acting_as(Caller.system("cli")):
         assert repo.head() is None
-    assert _audit_rows(tmp_path / "cache") == []
+    # Nothing ran without a caller, so nothing is recorded as unattributed.
+    rows = _audit_rows(tmp_path / "cache")
+    assert not [row for row in rows if row["principal"].endswith("unattributed")]
 
 
 def test_a_call_with_no_caller_passes_even_what_the_authorizer_would_deny(
@@ -750,7 +754,8 @@ def test_a_call_with_no_caller_passes_even_what_the_authorizer_would_deny(
     )
     repo = storage.repository(tmp_path / "knowledge")
     assert repo is not None
-    assert repo.head() is None and repo.snapshot("nothing to commit") is None
+    with acting_as(None):
+        assert repo.head() is None and repo.snapshot("nothing to commit") is None
     assert {op for _, op, _ in authorizer.asked} == {"history.read", "history.commit"}
     rows = _audit_rows(cache)
     assert {row["op"] for row in rows} == {"history.read", "history.commit"}
