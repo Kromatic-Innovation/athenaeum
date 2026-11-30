@@ -75,7 +75,7 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.killswitch import DisabledError
 from athenaeum.request_context import RequestContext, acting_as
-from athenaeum.store import register_known_commands
+from athenaeum.storage import register_known_commands
 
 # Subcommand name -> (owning module, its `add_*_subparser` loader function
 # name). Keys are every name `build_parser()` registers on the top-level
@@ -667,8 +667,7 @@ def main(argv: list[str] | None = None) -> int:
         # athenaeum#3170: a sensitive read on undeclared vault data raises a
         # typed error; print it as a refusal instead of a traceback. Imported
         # here so the version/help paths pay nothing for it.
-        from athenaeum.runlock import LockHeld
-        from athenaeum.storage import UndeclaredVaultDataError
+        from athenaeum.storage import LockHeld, UndeclaredVaultDataError
 
         # athenaeum#3362: a lock refusal that no handler caught still exits
         # 75 (retry later), never a traceback with exit 1.
