@@ -786,7 +786,7 @@ def test_hit_summary_adds_up() -> None:
     assert summary["modules"] == len(modules())
 
 
-def test_storage_api_names_are_not_lint_hits() -> None:
+def test_dir_view_api_names_are_not_lint_hits() -> None:
     """Lane code can call every public name of the directory view, the ``meta`` aliases
     and ``facade_for`` (athenaeum#3517): none of them is a name R2 lists."""
     source = """
