@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -168,7 +168,7 @@ def _resolved(path: Path) -> Path:
     return local.probe(path).resolved
 
 
-def _raw_view(raw_root: Path) -> Any:
+def _raw_view(raw_root: Path) -> storage.DirView:
     """A view of the raw tree. A scope directory under an intake root is ordinarily a
     symlink into the Claude Code projects directory: the view follows links that lead
     there, and only there."""
@@ -190,7 +190,7 @@ def _read_first_line(path: Path) -> str | None:
     return data.split(b"\n", 1)[0].decode("utf-8")
 
 
-def _stamp_in_place(path: Path, plan: Any) -> bool:
+def _stamp_in_place(path: Path, plan: Callable[[str], str | None]) -> bool:
     """Rewrite *path* with ``plan(text)`` under compare-and-swap; ``True`` iff written.
 
     *plan* maps the file's current text to its replacement, or ``None`` for "leave it".
