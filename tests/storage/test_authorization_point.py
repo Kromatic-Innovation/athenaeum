@@ -363,6 +363,12 @@ def _commit_one_step(store: Any) -> None:
     txn.commit()
 
 
+def _as_named(call: Any) -> Any:
+    """Run *call* as a named caller: a repository call with no caller passes until athenaeum#3225."""
+    with acting_as(Caller.system("cli")):
+        return call()
+
+
 def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     """Every public attribute is gated (a deny-all authorizer reaches no backend) or listed."""
     no_data = {
@@ -436,10 +442,10 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.pages.read_many(["s.md"], page_type="secret"),
         lambda: store.history("vault").head(),
         lambda: store.sync("vault").fetch(),
-        lambda: found.head(),
-        lambda: found.snapshot("x"),
-        lambda: found.pull(),
-        lambda: found.push(),
+        lambda: _as_named(found.head),
+        lambda: _as_named(lambda: found.snapshot("x")),
+        lambda: _as_named(found.pull),
+        lambda: _as_named(found.push),
         lambda: store.repository("no-such-location"),
         lambda: store.lease("run"),
         lambda: store.requeue_journal("x"),
