@@ -145,7 +145,9 @@ def _read_on_disk_holder(knowledge_root: Path) -> str | None:
 
 def cmd_quiesce(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum quiesce``'s three mutually exclusive modes."""
-    knowledge_root = local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
+    knowledge_root = (
+        local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
+    )
 
     # --status is read-only and takes no identity/scope arguments at all
     # (issue athenaeum#1965 adds --force to that list; --holder was already

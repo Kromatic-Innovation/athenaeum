@@ -69,8 +69,7 @@ baseline.
 from __future__ import annotations
 
 import logging
-import subprocess
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, cast
 
@@ -95,7 +94,15 @@ from athenaeum.page_recompile import (
     sort_candidates,
 )
 from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_streak
-from athenaeum.storage import load_config
+from athenaeum.storage import (
+    BackendKeyError,
+    HistoryError,
+    dir_view,
+    has_repository,
+    load_config,
+    local,
+    repository,
+)
 from athenaeum.stuck_ledger import (
     held_stuck_summary,
     latest_failure,
@@ -416,14 +423,13 @@ def scan_page_backlog(
     pages_flag: list[tuple[str, int]] = []
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
-    if not wiki_root.exists():
+    if not dir_view(wiki_root).present():
         return PageSizeWalk(pages_warn, pages_flag, CandidateScan((), ()))
-    for fpath in sorted(wiki_root.glob("*.md")):
-        if fpath.name.startswith("_"):
-            continue
+    for page_name in _top_level_page_names(wiki_root):
+        fpath = wiki_root / page_name
         try:
-            text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _top_level_page_text(wiki_root, page_name)
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             # The candidate scan REPORTS an unreadable page (athenaeum#2534
             # AC2) where the byte buckets silently skip it; preserve both
             # behaviours rather than quietly changing either.
@@ -606,14 +612,13 @@ def scan_unmarked_sentences(
     condition as cited nothing.
     """
     out: list[tuple[str, int, int]] = []
-    if not wiki_root.exists():
+    if not dir_view(wiki_root).present():
         return out
-    for fpath in sorted(wiki_root.glob("*.md")):
-        if fpath.name.startswith("_"):
-            continue
+    for page_name in _top_level_page_names(wiki_root):
+        fpath = wiki_root / page_name
         try:
-            text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _top_level_page_text(wiki_root, page_name)
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, body = parse_frontmatter(text)
         if not meta or not meta.get("name"):
@@ -623,6 +628,21 @@ def scan_unmarked_sentences(
             out.append((fpath.name, coverage.unmarked, coverage.total))
     out.sort(key=lambda item: (item[1] / item[2], item[1]), reverse=True)
     return out
+
+
+def _top_level_page_names(wiki_root: Path) -> list[str]:
+    """Sorted names of the pages directly inside *wiki_root* (no ``_`` files, no sub-directories)."""
+    listed = dir_view(wiki_root).pages.list()
+    return sorted(m.key.name for m in listed if "/" not in m.key.name)
+
+
+def _top_level_page_text(wiki_root: Path, name: str) -> str:
+    """The text of one top-level page; ``OSError`` when it is gone, ``UnicodeDecodeError`` when
+    it is not UTF-8 (what ``Path.read_text`` raised)."""
+    data = dir_view(wiki_root).pages.read(name)
+    if data is None:
+        raise FileNotFoundError(name)
+    return data.decode("utf-8")
 
 
 def _record_section_names() -> list[str]:
@@ -720,13 +740,11 @@ def status(knowledge_root: Path) -> StatusInfo:
     # Entity counts
     entities_by_type: dict[str, int] = {}
     entity_count = 0
-    if wiki_root.exists():
-        for fpath in sorted(wiki_root.glob("*.md")):
-            if fpath.name.startswith("_"):
-                continue
+    if dir_view(wiki_root).present():
+        for page_name in _top_level_page_names(wiki_root):
             try:
-                text = fpath.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                text = _top_level_page_text(wiki_root, page_name)
+            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
             meta, _ = parse_frontmatter(text)
             if not meta or not meta.get("name"):
@@ -746,24 +764,28 @@ def status(knowledge_root: Path) -> StatusInfo:
     # Last git commit
     last_commit_date = ""
     last_commit_message = ""
-    if (knowledge_root / ".git").exists():
-        result = subprocess.run(
-            ["git", "log", "-1", "--format=%ai|||%s"],
-            cwd=str(knowledge_root),
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            parts = result.stdout.strip().split("|||", 1)
-            last_commit_date = parts[0].strip()
-            last_commit_message = parts[1].strip() if len(parts) > 1 else ""
+    if has_repository(knowledge_root):
+        handle = repository(knowledge_root)
+        head = None
+        try:
+            head = None if handle is None else handle.head_info()
+        except HistoryError:
+            head = None
+        if head is not None:
+            committed, subject = head
+            try:
+                # `git log --format=%ai` shape: "2024-04-06 12:00:00 -0700".
+                stamp = datetime.fromisoformat(committed)
+                last_commit_date = stamp.strftime("%Y-%m-%d %H:%M:%S %z")
+            except ValueError:
+                last_commit_date = committed.strip()
+            last_commit_message = subject.strip()
 
     # Pending questions
     pending_questions = 0
-    pq_path = wiki_root / "_pending_questions.md"
-    if pq_path.exists():
-        text = pq_path.read_text(encoding="utf-8")
-        pending_questions = text.count("## [")
+    pq_raw = dir_view(wiki_root).files.read("_pending_questions.md")
+    if pq_raw is not None:
+        pending_questions = pq_raw.decode("utf-8").count("## [")
 
     # Issue athenaeum#1988: parked `email-handle-no-match` corrections.
     # Best-effort, same discipline as the other advisory sections here -- a
@@ -914,7 +936,7 @@ def status(knowledge_root: Path) -> StatusInfo:
         from athenaeum.merge import read_cluster_rows
 
         cluster_report_path = resolve_cluster_output_path(knowledge_root, config)
-        if cluster_report_path.is_file():
+        if local.probe(cluster_report_path).is_file:
             rows = read_cluster_rows(cluster_report_path)
             snapshot: dict[str, int] = {}
             for row in rows:
