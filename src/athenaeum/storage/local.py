@@ -123,6 +123,7 @@ __all__ = [
     "export",
     "handoff",
     "host_dir",
+    "is_within",
     "host_file",
     "keychain",
     "kind",
@@ -709,6 +710,24 @@ def _refuse_in_store(label: str, path: Path) -> None:
             inside = True
         if inside:
             raise _store_refusal(label)
+
+
+def is_within(path: Path | str, root: Path | str) -> bool:
+    """Whether *path* is *root* or something inside it, decided by file identity.
+
+    Symlinks and ``..`` are resolved the way a write to *path* would resolve them,
+    and a case alias on a case-insensitive volume is the same directory; no
+    spelling of either path is compared (:func:`athenaeum.storage.paths.is_within_path`).
+    *root* need not exist yet, and neither need the tail of *path*.
+
+    Raises :class:`LocalRefusal` for a path the kernel cannot resolve (a symlink
+    loop, ``..`` through a missing directory): it is not provably outside *root*,
+    so the caller picks the side to fail on rather than this predicate guessing.
+    """
+    try:
+        return paths.is_within_path(path, root)
+    except paths.PathRefused as exc:
+        raise LocalRefusal(f"cannot decide whether {path} is inside {root}: {exc}") from exc
 
 
 def _store_refusal(label: str) -> LocalRefusal:
