@@ -505,3 +505,28 @@ def test_a_key_that_names_a_directory_is_a_record_that_does_not_exist(
         assert backend.read_many([directory]) == {}
     assert len(os.listdir("/dev/fd")) == before
     assert not backend.delete(directory)
+
+
+def test_only_a_write_that_renames_onto_the_name_asks_for_its_stored_spelling(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lookup costs an open of the entry (or a listing), so it is made only where the
+    answer is used: ``put`` replaces the entry by rename and must keep the stored name."""
+    asked: list[bool] = []
+    real = files_mod.paths.resolve_beneath
+
+    def spy(*args: object, **kw: object) -> tuple[int, str]:
+        asked.append(bool(kw.get("stored_name", True)))
+        return real(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(files_mod.paths, "resolve_beneath", spy)
+    backend.put(PAGE, b"one")
+    assert asked == [True]
+    asked.clear()
+    backend.read(PAGE)
+    backend.stat(PAGE)
+    b"".join(backend.read_stream(PAGE))
+    backend.append(Key("raw", "log.jsonl"), b"x\n")
+    backend.move(PAGE, Key("pages", "people/bob.md"))
+    backend.delete(Key("pages", "people/bob.md"))
+    assert asked and not any(asked), asked

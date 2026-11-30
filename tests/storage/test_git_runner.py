@@ -787,10 +787,13 @@ def test_the_setting_of_a_root_applies_under_a_case_alias_of_it(tmp_path: Path) 
     assert gitexec.hooks_and_signing_enabled(tmp_path / "kb2") is False
 
 
-def test_the_nearest_registered_root_decides(tmp_path: Path) -> None:
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_the_nearest_registered_root_decides(tmp_path: Path, outer_first: bool) -> None:
     outer, inner = tmp_path / "outer", tmp_path / "outer" / "nested"
     (inner / "deep").mkdir(parents=True)
-    gitexec.set_repo_hooks_and_signing(inner, False)
-    gitexec.set_repo_hooks_and_signing(outer, True)
+    order = [(outer, True), (inner, False)]
+    for root, enabled in order if outer_first else reversed(order):
+        gitexec.set_repo_hooks_and_signing(root, enabled)
     assert gitexec.hooks_and_signing_enabled(inner / "deep") is False
+    assert gitexec.hooks_and_signing_enabled(inner) is False
     assert gitexec.hooks_and_signing_enabled(outer) is True
