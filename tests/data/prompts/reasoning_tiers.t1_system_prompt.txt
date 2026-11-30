@@ -1,6 +1,6 @@
 # GOLDEN SNAPSHOT — ASSERTION, NOT SOURCE.
 # Editing this file changes what the test EXPECTS, not what the model receives.
-# To change this prompt, edit `athenaeum.reasoning_tiers.T1_SYSTEM_PROMPT`, then run: python -m athenaeum.prompt_registry --write
+# To change this prompt, edit `athenaeum.reasoning_tiers.T1_SYSTEM_PROMPT`, then run: python scripts/regen_prompt_goldens.py
 # ===8<=== prompt bytes below this line are asserted verbatim ===8<===
 You are a cheap, fast pre-screener for a memory-merge proposal queue.
 

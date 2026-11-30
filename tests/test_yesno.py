@@ -8,6 +8,7 @@ Every fake worker here is a small stdlib script run with ``sys.executable``
 
 from __future__ import annotations
 
+import json
 import stat
 import sys
 import textwrap
@@ -19,6 +20,7 @@ from athenaeum.yesno import (
     SubprocessYesNoScorer,
     YesNoScorerUnavailable,
     preflight_yesno_scorer,
+    read_temperature,
 )
 
 
@@ -82,6 +84,48 @@ class TestSubprocessYesNoScorerHappyPath:
         for arg in captured["argv"]:
             assert "sentinel-value@example.invalid" not in str(arg)
             assert "secret-token-shaped" not in str(arg)
+
+
+def test_read_temperature_defaults_to_one_for_missing_or_malformed_config(tmp_path: Path) -> None:
+    assert read_temperature(tmp_path) == 1.0
+    config = tmp_path / "maya_config.json"
+    for text in (
+        "{not json",
+        "[]",
+        json.dumps({"temperature": 0}),
+        json.dumps({"temperature": -2}),
+        json.dumps({"temperature": "hot"}),
+        json.dumps({"temperature": True}),
+        "{}",
+    ):
+        config.write_text(text, encoding="utf-8")
+        assert read_temperature(tmp_path) == 1.0, text
+    config.write_bytes(b"\xff\xfe")
+    assert read_temperature(tmp_path) == 1.0
+    config.write_text(json.dumps({"temperature": 1.65}), encoding="utf-8")
+    assert read_temperature(tmp_path) == 1.65
+
+
+def test_worker_receives_temperature_as_an_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as subprocess_mod
+
+    (tmp_path / "maya_config.json").write_text(json.dumps({"temperature": 1.65}), encoding="utf-8")
+    captured: dict[str, object] = {}
+    real_run = subprocess_mod.run
+
+    def spy_run(argv, **kwargs):
+        captured["argv"] = argv
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess_mod, "run", spy_run)
+    worker = _write_fake_worker(tmp_path / "worker.py", _OK_WORKER)
+    SubprocessYesNoScorer(
+        interpreter=sys.executable, weights_path=tmp_path, worker_path=worker
+    ).score("q?", ["x"])
+    argv = captured["argv"]
+    assert argv[-3:] == [str(tmp_path), "--temperature", "1.65"]
 
 
 class TestSubprocessYesNoScorerFailClosed:

@@ -376,7 +376,7 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
   in a tool-result block. This is a §10.1 LOCK-DISCIPLINE change — the
   taxonomy in `resolutions.py` (`_RESOLVE_SYSTEM`), the golden
   `tests/data/prompts/resolutions.resolve_system.txt` snapshot (regenerated
-  via `python -m athenaeum.prompt_registry --write`, pinned by
+  via `python scripts/regen_prompt_goldens.py`, pinned by
   `tests/test_prompt_goldens.py::test_prompt_matches_golden`), and the
   Section 11 test class in `tests/test_conflict_resolution.py` are updated
   together.
