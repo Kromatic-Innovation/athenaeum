@@ -696,18 +696,36 @@ class FilesBackend:
         """``(stat, bytes)`` of a regular file, ``None`` when there is none."""
         try:
             with self._followed(t) as (dfd, name):
-                fd = os.open(name, _READ_FLAGS, dir_fd=dfd)
+                fd = self._open_regular(name, dfd)
         except (FileNotFoundError, NotADirectoryError):
             return None
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise BackendKeyError(f"{t.key} resolves outside the location") from exc
             raise
+        if fd is None:
+            return None
         with os.fdopen(fd, "rb") as fh:
-            st = os.fstat(fh.fileno())
-            if not stat_mod.S_ISREG(st.st_mode):
-                return None
-            return st, fh.read()
+            return os.fstat(fh.fileno()), fh.read()
+
+    @staticmethod
+    def _open_regular(name: str, dir_fd: int) -> int | None:
+        """A read descriptor on the regular file *name* in *dir_fd*, never through a link.
+
+        ``None`` when the name is something else: a key that names a directory is a
+        record that does not exist, not an ``IsADirectoryError``. The descriptor is
+        closed before returning ``None``.
+        """
+        fd = os.open(name, _READ_FLAGS, dir_fd=dir_fd)
+        try:
+            regular = stat_mod.S_ISREG(os.fstat(fd).st_mode)
+        except BaseException:
+            os.close(fd)
+            raise
+        if not regular:
+            os.close(fd)
+            return None
+        return fd
 
     @staticmethod
     def _stat_version(st: os.stat_result) -> str:
@@ -1091,13 +1109,15 @@ class FilesBackend:
     def read_stream(self, key: Key, chunk_size: int = _CHUNK) -> Iterator[bytes]:
         try:
             with self._target(key) as t, self._followed(t) as (dfd, name):
-                fd = os.open(name, _READ_FLAGS, dir_fd=dfd)
+                fd = self._open_regular(name, dfd)
         except (FileNotFoundError, NotADirectoryError):
             raise NotFoundError(f"{key} does not exist") from None
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise BackendKeyError(f"{key} resolves outside the location") from exc
             raise
+        if fd is None:
+            raise NotFoundError(f"{key} does not exist")
         fh = os.fdopen(fd, "rb")
 
         def chunks() -> Iterator[bytes]:

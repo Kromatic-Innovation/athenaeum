@@ -487,3 +487,21 @@ def test_a_planted_temporary_name_is_never_written_through(
         backend.put(PAGE, b"INJECTED")
     assert secret.read_text() == "keep"
     assert (people / ".planted.tmp").is_symlink()
+
+
+def test_a_key_that_names_a_directory_is_a_record_that_does_not_exist(
+    backend: FilesBackend,
+) -> None:
+    """It raised IsADirectoryError and left the descriptor open (found by the review bot)."""
+    backend.put(Key("raw", "notes/a.txt"), b"x")
+    directory = Key("raw", "notes")
+    before = len(os.listdir("/dev/fd"))
+    for _ in range(5):
+        with pytest.raises(NotFoundError):
+            backend.read(directory)
+        with pytest.raises(NotFoundError):
+            backend.read_stream(directory)
+        assert backend.stat(directory) is None
+        assert backend.read_many([directory]) == {}
+    assert len(os.listdir("/dev/fd")) == before
+    assert not backend.delete(directory)
