@@ -405,16 +405,18 @@ class TestParkedRecoveryRestore:
         assert counts["already_present"] == 1
         assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "newer text\n"
 
-    def test_refuses_to_restore_without_git_history(self, tmp_path: Path) -> None:
-        from athenaeum.parked_recovery import RecoveryError, restore_raw_files
+    def test_without_git_history_rows_count_as_not_in_git(self, tmp_path: Path) -> None:
+        from athenaeum.parked_recovery import restore_raw_files
 
         root = tmp_path / "plain"
         (root / "raw" / "drive").mkdir(parents=True)
 
-        with pytest.raises(RecoveryError, match="no git history"):
-            restore_raw_files(
-                root,
-                [self._row("abc123")],  # type: ignore[list-item]
-                tmp_path / "state.json",
-                apply=False,
-            )
+        counts = restore_raw_files(
+            root,
+            [self._row("abc123")],  # type: ignore[list-item]
+            tmp_path / "state.json",
+            apply=True,
+        )
+
+        assert counts["not_in_git"] == 1
+        assert counts["restored"] == 0

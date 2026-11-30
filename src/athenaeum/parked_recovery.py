@@ -125,6 +125,8 @@ def _git_show(repository: Any, commit: str, raw_path: str) -> bytes | None:
     """File bytes at *commit*, or just before it (a deleting commit), else None."""
     from athenaeum.storage import HistoryError
 
+    if repository is None:
+        return None
     for rev in (commit, f"{commit}^"):
         try:
             data = repository.read_path_at(raw_path, rev)
@@ -136,13 +138,10 @@ def _git_show(repository: Any, commit: str, raw_path: str) -> bytes | None:
 
 
 def _history(knowledge_root: Path) -> Any:
-    """The knowledge root's git history; recovery refuses to run without one."""
+    """The knowledge root's git history, or ``None`` when it has none."""
     from athenaeum.storage import repository
 
-    repo = repository(knowledge_root)
-    if repo is None:
-        raise RecoveryError(f"{knowledge_root} has no git history to restore from")
-    return repo
+    return repository(knowledge_root)
 
 
 def _load_state(path: Path) -> set[str]:
@@ -187,6 +186,7 @@ def restore_raw_files(
     }
     tracked = _load_state(state_path)
     repo: Any = None
+    looked_up = False
     for row in rows:
         target = _safe_raw_target(row.raw_path)
         if _raw_present(knowledge_root, target):
@@ -196,8 +196,8 @@ def restore_raw_files(
         if row.last_commit is None:
             counts["needs_refetch"] += 1
             continue
-        if repo is None:
-            repo = _history(knowledge_root)
+        if not looked_up:
+            repo, looked_up = _history(knowledge_root), True
         data = _git_show(repo, row.last_commit, row.raw_path)
         if data is None:
             counts["not_in_git"] += 1
