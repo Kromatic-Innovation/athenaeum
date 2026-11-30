@@ -1456,7 +1456,8 @@ class Keychain:
             raise LocalRefusal(f"the keychain needs 'keyring': {KEYCHAIN_INSTALL_HINT}") from exc
         try:
             return getattr(backend, method)(self._service, self._account, *args)
-        except (keyring_error, RuntimeError) as exc:
+        except (keyring_error, RuntimeError, NameError) as exc:
+            # NameError: the macOS backend's native ``api`` failed to import and it is unbound.
             # The message of a backend error can name the item; the class alone is enough.
             raise LocalRefusal(f"the keychain refused {method}: {type(exc).__name__}") from exc
 

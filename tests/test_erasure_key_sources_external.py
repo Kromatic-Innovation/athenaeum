@@ -250,12 +250,17 @@ elif args[:1] == ["read"]:
         sys.exit(1)
     if mode == "empty":
         sys.exit(0)
+    if mode == "wrongread":
+        sys.stdout.write("f" * 64)
+        sys.exit(0)
     for i in items:
         sys.stdout.write(i["fields"][0]["value"])
         break
     else:
         sys.exit(1)
 elif args[:2] == ["item", "create"]:
+    if "-" not in args:
+        sys.exit(1)
     template = json.loads(stdin)
     template["id"] = "id" + str(len(items) + 1)
     items.append(template)
@@ -417,3 +422,64 @@ def test_the_configured_purge_reaches_the_new_sources(
         CONFIG_1P, knowledge_root=tmp_path / "knowledge", cache_dir=tmp_path / "cache"
     )
     assert _items(op) == []
+
+
+def test_1password_create_passes_the_stdin_marker(op: Path, tmp_path: Path) -> None:
+    _source(CONFIG_1P, tmp_path).load_or_create()
+    create = next(c for c in _calls(op) if c["args"][:2] == ["item", "create"])
+    assert "-" in create["args"]
+
+
+def test_a_relative_path_hit_for_op_is_refused(
+    op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    monkeypatch.chdir(bin_dir)
+    monkeypatch.setenv("PATH", f":{os.environ['PATH']}")  # an empty entry means the cwd
+    with pytest.raises(erasure.ErasureKeyError, match="relative"):
+        _source(CONFIG_1P, tmp_path).load_or_create()
+    assert _calls(op) == []
+
+
+def test_a_timeout_carries_no_cause(op: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_OP_MODE", "timeout")
+    with pytest.raises(erasure.ErasureKeyError) as caught:
+        erasure.OnePasswordKeySource(REF, timeout=0.5).load_or_create()
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_a_read_back_that_differs_discards_the_new_item(
+    op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_OP_MODE", "wrongread")
+    with pytest.raises(erasure.ErasureKeyError, match="did not return the new key"):
+        _source(CONFIG_1P, tmp_path).load_or_create()
+    assert _items(op) == []
+    assert any(c["args"][:2] == ["item", "delete"] for c in _calls(op))
+
+
+def test_an_unreadable_read_back_discards_the_new_item(
+    op: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_OP_MODE", "readfails")
+    with pytest.raises(erasure.ErasureKeyError):
+        _source(CONFIG_1P, tmp_path).load_or_create()
+    assert _items(op) == []
+
+
+def test_a_dash_prefixed_1password_item_id_is_refused(op: Path, tmp_path: Path) -> None:
+    (op / "items.json").write_text(
+        json.dumps([{"id": "-x", "title": "athenaeum-erasure", "fields": [{"value": "0" * 64}]}]),
+        encoding="utf-8",
+    )
+    source = _source(CONFIG_1P, tmp_path)
+    for call in (source.load_or_create, source.purge):
+        with pytest.raises(erasure.ErasureKeyError, match="unusable item id"):
+            call()
+    assert not any(c["args"][:2] == ["item", "delete"] for c in _calls(op))
+
+
+def test_a_keychain_whose_api_failed_to_import_is_a_refusal() -> None:
+    source = erasure.KeychainKeySource(backend=FailingBackend(NameError("api")))
+    with pytest.raises(erasure.ErasureKeyError):
+        source.load_or_create()

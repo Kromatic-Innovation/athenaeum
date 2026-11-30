@@ -307,7 +307,8 @@ place it and its key:
     It uses the 1Password CLI (`op`), found on `PATH` once, run without a shell, with a
     timeout, standard input closed and its output never logged. The item is created on the
     first load, with the key sent on standard input rather than in an argument list; purge
-    deletes it permanently, not to the archive. A missing `op`, a signed-out account, a
+    deletes it rather than archiving it; 1Password may still hold a deleted item in Recently
+    Deleted until that is emptied or expires, so check that before relying on purge to shred. A missing `op`, a signed-out account, a
     timeout, a non-zero exit, empty output, or several items matching the reference raise an
     `ErasureKeyError`, and nothing is created or replaced. `op` must be signed in when
     athenaeum runs unattended, for example through a service account token in its environment.

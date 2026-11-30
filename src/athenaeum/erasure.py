@@ -313,7 +313,8 @@ class OnePasswordKeySource:
     is interpreted: an item that is absent is told from a signed-out account by listing
     the vault, which succeeds only when signed in.
 
-    Purge deletes the item permanently (not to the archive). ``op item list`` names the
+    Purge deletes the item rather than archiving it; the service may still keep it in
+    Recently Deleted until that is emptied or expires. ``op item list`` names the
     item; a title or id that matches more than one item is refused.
     """
 
@@ -331,7 +332,14 @@ class OnePasswordKeySource:
                     "the 1Password CLI ('op') was not found on PATH; install it and sign in "
                     "(the key is not falling back to a file)"
                 )
-            self._op = os.path.abspath(found)
+            if not os.path.isabs(found):
+                # A relative or empty PATH entry would resolve against the working
+                # directory, and the program found there would be sent the key.
+                raise ErasureKeyError(
+                    "the 1Password CLI ('op') resolves to a relative path (a relative or "
+                    "empty PATH entry); put an absolute directory first on PATH"
+                )
+            self._op = found
         return self._op
 
     def _run(self, *args: str, stdin: bytes = b"", expect_output: bool = True) -> str:
@@ -339,6 +347,7 @@ class OnePasswordKeySource:
 
         Empty output is a refusal unless the call has none to give (``item delete``).
         """
+        timed_out = False
         try:
             done = local.run(
                 [self._binary(), *args],
@@ -347,12 +356,16 @@ class OnePasswordKeySource:
                 timeout=self._timeout,
                 check=False,
             )
-        except local.TimeoutExpired as exc:
-            raise ErasureKeyError("the 1Password CLI ('op') timed out") from exc
+        except local.TimeoutExpired:
+            timed_out = True
         except (OSError, local.SubprocessError, local.LocalRefusal) as exc:
             raise ErasureKeyError(
                 f"the 1Password CLI ('op') could not be run: {type(exc).__name__}"
             ) from exc
+        if timed_out:
+            # Raised outside the handler so no exception, with its partial output (which
+            # may hold the key), is attached as the cause or the context.
+            raise ErasureKeyError("the 1Password CLI ('op') timed out")
         out = done.stdout.decode("utf-8", errors="replace") if done.stdout else ""
         if done.returncode != 0 or (expect_output and not out.strip()):
             raise ErasureKeyError(
@@ -403,6 +416,7 @@ class OnePasswordKeySource:
         self._run(
             "item",
             "create",
+            "-",  # read the item template from standard input
             f"--vault={self._vault}",
             "--format=json",
             stdin=json.dumps(template).encode("utf-8"),
