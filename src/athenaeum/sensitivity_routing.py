@@ -449,6 +449,15 @@ def screen_raw_for_compile(
 _MAX_ID_PROBES = 64
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write one vault record atomically through the storage seam (parents are created).
+
+    Kept under this name because tests of the multi-target write inject a failing
+    target by replacing it on this module.
+    """
+    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
+
+
 def _collision_free_record_id(record_id: str, *, value: str, vault: Path) -> str:
     """The first deterministic id from *record_id* whose record is absent or holds *value*."""
     candidate = record_id
@@ -524,7 +533,7 @@ def _route_one_field(
     )
 
     def _write(name: str) -> None:
-        dir_view(vaults[name]).pages.put(f"{record_id}.md", rendered.encode("utf-8"))
+        atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
 
     try:
         apply_to_targets(tuple(vaults), _write)
@@ -860,7 +869,7 @@ def _route_one(
     vaults = dict(_vault_targets_for_class(sensitivity_class, config, knowledge_root))
 
     def _write(name: str) -> None:
-        dir_view(vaults[name]).pages.put(f"{record_id}.md", rendered.encode("utf-8"))
+        atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
 
     try:
         apply_to_targets(tuple(vaults), _write)
