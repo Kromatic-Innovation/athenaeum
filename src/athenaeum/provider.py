@@ -104,10 +104,9 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
+import shutil  # noqa: F401 -- tests patch ``athenaeum.provider.shutil.which``
+import subprocess  # noqa: F401 -- tests patch ``athenaeum.provider.subprocess.run``
 import sys
-import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -117,6 +116,7 @@ from athenaeum.cli_tool_bridge import ToolBridgeHost
 from athenaeum.killswitch import Aspect, require_enabled
 from athenaeum.models import adaptive_thinking_supported
 from athenaeum.outbound_pii import redact_outbound_text
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
     # Type-only: mirrors ``build_llm_client``'s own lazy runtime ``import
@@ -275,7 +275,7 @@ def preflight_provider(provider: str) -> str | None:
     """
     if provider == "claude-cli":
         binary = os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude"
-        if shutil.which(binary) is None and not os.path.exists(binary):
+        if local.which(binary) is None:
             return (
                 f"claude-cli provider selected but the {binary!r} binary was not "
                 "found on PATH. Install Claude Code and log in (or set "
@@ -1292,7 +1292,7 @@ class ClaudeCliClient:
         # ``max_tokens`` has no CLI equivalent; the model/CLI applies its own
         # output cap. Intentionally dropped (documented).
 
-        if shutil.which(self.binary) is None and not os.path.exists(self.binary):
+        if local.which(self.binary) is None:
             raise RuntimeError(
                 f"claude CLI not found on PATH as {self.binary!r}; the "
                 "claude-cli provider requires an installed, logged-in Claude "
@@ -1301,7 +1301,7 @@ class ClaudeCliClient:
 
         argv = self._build_argv(model, system_text)
         try:
-            proc = subprocess.run(
+            proc = local.run(
                 argv,
                 # Issue athenaeum#543 (L4): user prompt on stdin, never in argv/`ps`.
                 input=user_text,
@@ -1346,7 +1346,7 @@ class ClaudeCliClient:
                     "CLAUDE_CODE_SAFE_MODE": "1",
                 },
             )
-        except subprocess.TimeoutExpired as exc:
+        except local.TimeoutExpired as exc:
             # A timeout is transient — surface it as TransientAPIError so it is
             # caught downstream as a give-up and the affected file is deferred to
             # the next run (run-lock + resume make that safe); the
@@ -1522,26 +1522,20 @@ class ClaudeCliClient:
         server_name, served_by_spec, model_visible_by_spec = _resolve_tool_naming(tool_names)
         spec_by_model_visible = {v: k for k, v in model_visible_by_spec.items()}
 
-        if shutil.which(self.binary) is None and not os.path.exists(self.binary):
+        if local.which(self.binary) is None:
             raise RuntimeError(
                 f"claude CLI not found on PATH as {self.binary!r}; the "
                 "claude-cli provider requires an installed, logged-in Claude "
                 "Code (set ATHENAEUM_CLAUDE_CLI_BIN to override the binary)"
             )
 
-        tmpdir = tempfile.mkdtemp(prefix="ath-tb-")
+        # macOS `sun_path` is 104 bytes including the NUL terminator; the area falls
+        # back to ``/tmp`` (shorter on every observed macOS host) once the socket
+        # path would leave no real margin (design section 3).
+        tmp = local.temp(prefix="ath-tb-", max_path_bytes=100)
         try:
-            socket_path = os.path.join(tmpdir, "bridge.sock")
-            # macOS `sun_path` is 104 bytes including the NUL terminator;
-            # fall back to ``/tmp`` (shorter on every observed macOS host)
-            # once the path would leave no real margin (design section 3).
-            if len(socket_path.encode("utf-8")) > 100:
-                shutil.rmtree(tmpdir, ignore_errors=True)
-                tmpdir = tempfile.mkdtemp(prefix="ath-tb-", dir="/tmp")
-                socket_path = os.path.join(tmpdir, "bridge.sock")
-            os.chmod(tmpdir, 0o700)
+            socket_path = str(tmp.path / "bridge.sock")
 
-            tools_path = os.path.join(tmpdir, "tools.json")
             tools_payload = [
                 {
                     "served_name": served_by_spec[str(t["name"])],
@@ -1551,10 +1545,8 @@ class ClaudeCliClient:
                 }
                 for t in tools
             ]
-            with open(tools_path, "w", encoding="utf-8") as f:
-                json.dump(tools_payload, f)
+            tools_path = tmp.put_json("tools.json", tools_payload)
 
-            mcp_config_path = os.path.join(tmpdir, "mcp.json")
             mcp_config = {
                 "mcpServers": {
                     server_name: {
@@ -1566,7 +1558,7 @@ class ClaudeCliClient:
                             "--socket",
                             socket_path,
                             "--tools",
-                            tools_path,
+                            str(tools_path),
                             "--server-name",
                             server_name,
                         ],
@@ -1574,8 +1566,7 @@ class ClaudeCliClient:
                     }
                 }
             }
-            with open(mcp_config_path, "w", encoding="utf-8") as f:
-                json.dump(mcp_config, f)
+            mcp_config_path = str(tmp.put_json("mcp.json", mcp_config))
 
             allowed_tools = [model_visible_by_spec[name] for name in tool_names]
             argv = self._build_tool_argv(
@@ -1595,19 +1586,19 @@ class ClaudeCliClient:
             env["CLAUDE_SUPPRESS_NOTIFY"] = "1"
             env["MAX_THINKING_TOKENS"] = "0"
 
-            with ToolBridgeHost(socket_path, tool_executor):
+            with ToolBridgeHost(tmp.listen_unix("bridge.sock"), tool_executor):
                 try:
-                    proc = subprocess.run(
+                    proc = local.run(
                         argv,
                         input=user_prompt,
                         capture_output=True,
                         text=True,
                         timeout=self.timeout,
-                        cwd=tmpdir,
+                        cwd=tmp.path,
                         env=env,
                         check=False,
                     )
-                except subprocess.TimeoutExpired as exc:
+                except local.TimeoutExpired as exc:
                     raise TransientAPIError(1, exc) from exc
                 except OSError as exc:
                     raise RuntimeError(f"failed to invoke claude CLI: {exc}") from exc
@@ -1710,7 +1701,7 @@ class ClaudeCliClient:
                 f"({(result_event or {}).get('subtype')}): {detail}"
             )
         finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+            tmp.close()
 
 
 if TYPE_CHECKING:

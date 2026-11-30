@@ -291,6 +291,36 @@ class TestHookStatus:
             assert ".." not in marker.name
             assert "/" not in marker.name
 
+    def test_maybe_session_notice_still_shows_when_it_loses_the_marker_race(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A concurrent caller claiming the SAME session's marker between the
+        existence check and the create-only write must not suppress the notice:
+        a rare duplicate beats a notice that never fires."""
+        from athenaeum import hook_status
+        from athenaeum.storage import local
+
+        hook_status.record_degradation(tmp_path, "session-start", "no_api_key", "x")
+
+        def lost_race(self, name, data, *, create_only=False):
+            raise local.VersionConflict(name)
+
+        monkeypatch.setattr(local.Area, "put", lost_race)
+        assert hook_status.maybe_session_notice(tmp_path, "session-a") is not None
+
+    def test_successive_degradation_records_each_append_their_own_line(
+        self, tmp_path: Path
+    ) -> None:
+        """Every record is one append: an earlier line is never rewritten or dropped."""
+        from athenaeum.hook_status import read_latest_degradation, record_degradation
+
+        record_degradation(tmp_path, "session-start", "no_api_key", "first")
+        record_degradation(tmp_path, "user-prompt", "step_timeout", "second")
+        lines = (tmp_path / "hook_degradation.jsonl").read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["detail"] for line in lines] == ["first", "second"]
+        latest = read_latest_degradation(tmp_path)
+        assert latest is not None and latest["detail"] == "second"
+
     @staticmethod
     def _write_event(cache_dir: Path, event: str, ts: object) -> None:
         line = {"hook": "session-start", "event": event, "detail": "x"}
