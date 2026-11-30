@@ -644,7 +644,7 @@ def test_unserved_storage_name_still_depends_on_the_package(tmp_path: Path) -> N
 
 
 def test_lazy_name_table_matches_the_package_lookup() -> None:
-    """Every name the scanner reads from the tables is defined, at runtime, in the module it names."""
+    """Each table name is defined, at runtime, in the module the scanner reads for it."""
     import importlib
 
     storage = importlib.import_module("athenaeum.storage")
