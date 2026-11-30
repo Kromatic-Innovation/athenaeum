@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import BackendKeyError, dir_view, local, read_file, write_file
 
 log = logging.getLogger(__name__)
 
@@ -293,13 +294,22 @@ class DescriptionReport:
 
 def discover_wiki_pages(wiki_root: Path) -> list[Path]:
     """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded."""
-    return sorted(p for p in wiki_root.rglob("*.md") if p.is_file() and not p.name.startswith("_"))
+    return sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).pages.list(hidden=True))
 
 
 def _read(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
+        data = read_file(path)
+        if data is None:
+            raise FileNotFoundError(f"no such page: {path}")
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (  # pragma: no cover - defensive
+        OSError,
+        UnicodeDecodeError,
+        local.LocalRefusal,
+        BackendKeyError,
+    ) as exc:
         log.warning("description backfill: unreadable page %s: %s", path, exc)
         return None
 
@@ -565,8 +575,6 @@ def apply_description_backfill(report: DescriptionReport) -> int:
     scan: a page that gained a description between scan and write must not
     be overwritten.
     """
-    from athenaeum.atomic_io import atomic_write_text
-
     changed = 0
     for outcome in report.assignments:
         text = _read(outcome.path)
@@ -579,7 +587,7 @@ def apply_description_backfill(report: DescriptionReport) -> int:
         updated = insert_description(text, outcome.description or "")
         if updated is None or updated == text:
             continue
-        atomic_write_text(outcome.path, updated)
+        write_file(outcome.path, updated.encode("utf-8"))
         changed += 1
     return changed
 

@@ -3,7 +3,8 @@
 
 The operator ruling of 2026-11-29: the redaction ledger's location is configurable and
 defaults to the store; the key's location goes through a pluggable source, of which only the
-local file exists (keychain and 1Password are athenaeum#3498), and a source with no
+local file, the macOS keychain and the 1Password command line exist (the last two are
+athenaeum#3498, tested in ``test_erasure_key_sources_external.py``), and a source with no
 implementation is refused, never replaced by the local file.
 """
 
@@ -195,15 +196,15 @@ def test_the_erasure_key_kind_is_overridable_and_still_private() -> None:
     assert kind.overridable and kind.private and kind.apis == frozenset({"secret"})
 
 
-@pytest.mark.parametrize("source_type", ["keychain", "1password", "bogus"])
+@pytest.mark.parametrize("source_type", ["bogus", "kms", "secret-service"])
 def test_unimplemented_key_source_is_refused_without_fallback(
     source_type: str, tmp_path: Path
 ) -> None:
     cache = tmp_path / "cache"
     config = {"erasure": {"key_source": {"type": source_type}}}
-    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+    with pytest.raises(StorageConfigError, match="no implementation"):
         resolve_erasure_key_source(config)
-    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+    with pytest.raises(StorageConfigError, match="no implementation"):
         erasure.key_source_from_config(
             config, knowledge_root=tmp_path / "knowledge", cache_dir=cache
         )
@@ -231,7 +232,11 @@ def test_a_relative_key_path_is_refused(tmp_path: Path) -> None:
 
 
 def test_every_implemented_key_source_type_has_a_class() -> None:
-    assert set(erasure.KEY_SOURCE_TYPES) == set(IMPLEMENTED_KEY_SOURCE_TYPES) == {"local-file"}
+    assert (
+        set(erasure.KEY_SOURCE_TYPES)
+        == set(IMPLEMENTED_KEY_SOURCE_TYPES)
+        == {"local-file", "keychain", "1password"}
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +417,7 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
 ) -> None:
     knowledge = tmp_path / "knowledge"
     cache = tmp_path / "cache"
-    config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "keychain"}}}
+    config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "bogus"}}}
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     refused = identity_resolution.resolve_handle_query(
@@ -431,12 +436,12 @@ def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
     tmp_path: Path,
 ) -> None:
     report = rt.RetireRunReport()
-    config = {"erasure": {"key_source": {"type": "keychain"}}}
+    config = {"erasure": {"key_source": {"type": "bogus"}}}
     rt._apply_contacts(
         tmp_path / "knowledge", [], "stale", tmp_path / "cache", config, False, report
     )
     assert report.committed is False
-    assert any("athenaeum#3498" in e and "nothing retired" in e for e in report.errors)
+    assert any("no implementation" in e and "nothing retired" in e for e in report.errors)
 
 
 def test_retiring_contact_records_passes_the_configured_key_source_to_the_invalidation(
@@ -488,8 +493,8 @@ def test_purge_configured_erasure_key_deletes_the_configured_file_not_the_cache_
 
 
 def test_purge_configured_erasure_key_refuses_a_refused_configuration(tmp_path: Path) -> None:
-    config = {"erasure": {"key_source": {"type": "keychain"}}}
-    with pytest.raises(StorageConfigError, match="athenaeum#3498"):
+    config = {"erasure": {"key_source": {"type": "bogus"}}}
+    with pytest.raises(StorageConfigError, match="no implementation"):
         erasure.purge_configured_erasure_key(config, knowledge_root=tmp_path / "knowledge")
 
 

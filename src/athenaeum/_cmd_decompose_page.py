@@ -145,11 +145,11 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
         load_resolutions,
         write_report,
     )
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -218,7 +218,14 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
         resolutions = (
             load_resolutions(args.resolutions) if args.resolutions is not None else {}
         )
-        rewrite_body = args.rewrite_body.read_text(encoding="utf-8")
+        # Text-mode read: universal newlines, as ``Path.read_text`` did.
+        rewrite_body = (
+            local.export(args.rewrite_body)
+            .read()
+            .decode("utf-8")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
     except DecomposeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
