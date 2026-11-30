@@ -209,17 +209,14 @@ def _build_location(
     history: str,
     create: bool,
     seed_message: str | None = None,
-    created_dirs: list[Path] | None = None,
+    created_dirs: list[_Created] | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
     if kind == "memory":
         return _Location(name, adapter, MemoryBackend(), None, None, declared)
     if create:
-        missing = _missing_chain(root)
-        root.mkdir(parents=True, exist_ok=True)
-        if created_dirs is not None:
-            created_dirs.extend(missing)
+        root = _make_root(root, name, created_dirs if created_dirs is not None else [])
     built: Backend
     if kind == "git":
         built = cast(
@@ -238,37 +235,81 @@ def _build_location(
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
-def _missing_chain(root: Path) -> list[Path]:
-    """*root* and each ancestor that does not exist yet, deepest first.
+_Created = tuple[Path, str]  # a directory this open made, and the location it belongs to
 
-    An existing path (a symlink to a directory, or a case alias on a
-    case-insensitive filesystem, included) is not missing, so it is never recorded.
+
+def _make_root(root: Path, location: str, created: list[_Created]) -> Path:
+    """Create *root* and its missing ancestors one level at a time, shallowest first.
+
+    Each level is made with ``mkdir`` (no ``exist_ok``) and recorded in *created*
+    right after its own ``mkdir`` succeeds, so a failure part-way still leaves every
+    level made so far on the list, and a level a peer made in the meantime
+    (``FileExistsError``) is never taken for ours. Paths are recorded as
+    ``normpath(absolute())``, never resolved: a relative root survives a later
+    ``chdir`` and ``a/../b`` names ``b``'s real parent chain. Returns that path, which
+    the location is then built on.
     """
     chain: list[Path] = []
+    root = Path(os.path.normpath(root.absolute()))
     probe = root
     while not probe.exists():
         chain.append(probe)
         if probe.parent == probe:
             break
         probe = probe.parent
-    return chain
+    for level in reversed(chain):
+        try:
+            os.mkdir(level)
+        except FileExistsError:
+            continue
+        created.append((level, location))
+    if not os.path.isdir(root):
+        raise FileExistsError(errno.EEXIST, "not a directory", os.fspath(root))
+    return root
 
 
-def _deepest_first(dirs: Sequence[Path]) -> list[Path]:
-    return sorted(dict.fromkeys(dirs), key=lambda d: len(d.parts), reverse=True)
+def _deepest_first(dirs: Sequence[_Created]) -> list[_Created]:
+    return sorted(dict.fromkeys(dirs), key=lambda d: len(d[0].parts), reverse=True)
 
 
-def _remove_created_dirs(dirs: Sequence[Path]) -> None:
+def _preflight_created_dirs(dirs: Sequence[Path]) -> None:
+    """Refuse, before anything is removed, when a recorded directory holds anything else.
+
+    A recorded directory may hold only other recorded directories (they go first).
+    A repository this open created and that still exists is named as such.
+    """
+    recorded = set(dirs)
+    for path in dirs:
+        try:
+            entries = os.listdir(path)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ConflictError(f"{path} is not a directory now; nothing is removed") from exc
+        extra = [e for e in entries if path / e not in recorded]
+        if ".git" in extra:
+            raise ConflictError(
+                f"{path} still holds the repository this open created; discard it first "
+                "(history(...).discard_created_repository()). Nothing is removed"
+            )
+        if extra:
+            raise ConflictError(f"{path} is not empty; nothing is removed")
+
+
+def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> None:
     """Remove *dirs* (deepest first) each only if empty; never recursive.
 
     Refused before anything is removed, with :class:`ConflictError`, when one is a
-    symlink (a path swapped in since: removing under it would follow it). Stops at
-    the first non-empty directory with :class:`ConflictError` naming it. A directory
-    already gone is fine.
+    symlink (a path swapped in since: removing under it would follow it) and, with
+    *preflight*, when one holds anything that is not itself being removed. Otherwise
+    stops at the first non-empty directory with :class:`ConflictError` naming it. A
+    directory already gone is fine; one that is a file now is a ``ConflictError``.
     """
     for path in dirs:
         if os.path.islink(path):
             raise ConflictError(f"{path} is a symlink now; the created directories are not removed")
+    if preflight:
+        _preflight_created_dirs(dirs)
     for path in dirs:
         try:
             os.rmdir(path)
@@ -277,6 +318,8 @@ def _remove_created_dirs(dirs: Sequence[Path]) -> None:
         except OSError as exc:
             if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 raise ConflictError(f"{path} is not empty; it is not removed") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ConflictError(f"{path} is not a directory now; it is not removed") from exc
             raise
 
 
@@ -365,7 +408,7 @@ def open_store(
             "unscreened raw files; open without it and call history(...).seed(message)"
         )
     locations: dict[str, _Location] = {}
-    created_dirs: list[Path] = []
+    created_dirs: list[_Created] = []
     try:
         for name, adapter in available_adapters(config).items():
             if name == DEFAULT_ADAPTER_NAME:
@@ -415,7 +458,9 @@ def open_store(
             if made is not None and made.created and built.root is not None:
                 shutil.rmtree(Path(built.root) / ".git", ignore_errors=True)
         try:
-            _remove_created_dirs(_deepest_first(created_dirs))
+            _remove_created_dirs(
+                [d for d, _ in _deepest_first(created_dirs)], preflight=False
+            )
         except (ConflictError, OSError):
             pass  # best effort: the original failure is the one to report
         raise
@@ -711,7 +756,7 @@ class StorageFacade:
         self.quarantine = Space(self, "quarantine")
         self.vault = VaultSpace(self)
         # Longest root first, so a surface inside the knowledge root wins.
-        self._created_root_dirs: tuple[Path, ...] = ()
+        self._created_root_dirs: tuple[_Created, ...] = ()
         self._tokens = sorted(
             ((loc.root, loc.name) for loc in self._locations.values() if loc.root is not None),
             key=lambda item: len(item[0]),
@@ -1553,7 +1598,7 @@ class StorageFacade:
         root made inside it. Empty when everything already existed, or after
         :meth:`discard_created_root`.
         """
-        return self._created_root_dirs
+        return tuple(path for path, _ in self._created_root_dirs)
 
     def discard_created_root(self) -> None:
         """Remove exactly the directories :meth:`created_root_dirs` lists, each only if empty.
@@ -1564,14 +1609,21 @@ class StorageFacade:
         :class:`~athenaeum.storage.backend.ConflictError` naming it, the rest stay.
         A directory already gone is fine; one that is now a symlink is refused before
         any removal. A directory this open did not create is never touched.
-        Authorized as a ``delete`` on the knowledge root's location.
+        Refused up front, nothing removed, while a recorded directory holds anything
+        else, such as the repository this open created. Authorized as a ``delete`` on
+        the knowledge root's location and on every location whose directories are
+        removed.
         """
-        self._gate(self._caller(), "delete", [DEFAULT_ADAPTER_NAME])
-        dirs = self._created_root_dirs
+        recorded = self._created_root_dirs
+        self._gate(
+            self._caller(),
+            "delete",
+            sorted({DEFAULT_ADAPTER_NAME, *(loc for _, loc in recorded)}),
+        )
         try:
-            _remove_created_dirs(dirs)
+            _remove_created_dirs([d for d, _ in recorded])
         finally:
-            self._created_root_dirs = tuple(d for d in dirs if os.path.lexists(d))
+            self._created_root_dirs = tuple(c for c in recorded if os.path.lexists(c[0]))
 
     def init_result(self, location: str) -> Any:
         """What opening *location* with ``create`` did: an ``InitResult``, else ``None``.
