@@ -258,10 +258,18 @@ def commit_repo(repo: Path, label: str) -> str | None:
 
 
 def commit_paths(
-    root: Path, paths: Sequence[Path], message: str, *, allow_empty: bool = False
+    root: Path,
+    paths: Sequence[Path],
+    message: str,
+    *,
+    allow_empty: bool = False,
+    literal: bool = False,
 ) -> str | None:
     """Commit exactly *paths* (and nothing else that is staged or modified) in
     the git repository containing *root*; return the new HEAD SHA.
+
+    With *literal* (athenaeum#3519) each path is passed as a ``:(literal)`` pathspec,
+    so a name that looks like a pattern or pathspec magic names only itself.
 
     ``None`` when *root* is not inside a git repository (nothing is committed).
     With *allow_empty* a commit is written even when *paths* are unchanged (a
@@ -272,7 +280,7 @@ def commit_paths(
     if top.returncode != 0 or not top.stdout.strip():
         return None
     repo = top.stdout.strip()
-    rels = [str(p) for p in paths]
+    rels = [_literal(str(p)) if literal else str(p) for p in paths]
     run_git(None, "-C", repo, "add", "--", *rels)
     try:
         run_git(
@@ -286,6 +294,11 @@ def commit_paths(
         run_git(None, "-C", repo, "reset", "-q", "--", *rels, check=False)
         raise
     return run_git(None, "-C", repo, "rev-parse", "HEAD", text=True).stdout.strip()
+
+
+def _literal(rel: str) -> str:
+    """*rel* as a pathspec that matches that one path and is never read as a pattern."""
+    return rel if rel == "." else f":(literal){rel}"
 
 
 def blob_id(path: Path) -> str:
@@ -1571,7 +1584,7 @@ def repository(
     if branch is not None:
         branch = _checked_branch(branch)
     top = repository_root(path)
-    return None if top is None else Repository(top, remote=remote, branch=branch)
+    return None if top is None else Repository._at_top_level(top, remote, branch)
 
 
 def _checked_pin_ref(ref: str) -> str:
@@ -1591,9 +1604,18 @@ def _checked_pin_ref(ref: str) -> str:
 class Repository:
     """History, sync and the sync lease of one git repository, named by its path.
 
-    Get one from :func:`repository`. Every path argument is absolute or relative to
-    :attr:`root`; a path outside the repository raises :class:`ValueError`. Paths are
-    always passed to git after ``--``; nothing here uses a shell or a force flag.
+    Get one from :func:`repository`. :attr:`root` is always the repository's top
+    level: built directly from a directory inside a repository, the handle is the
+    handle of the containing repository, because that is what git acts on (and so what
+    the authorization step must be asked about). A directory in no repository is a
+    :class:`ValueError`.
+
+    Every path argument is absolute or relative to :attr:`root`. Either form is
+    resolved the way the kernel would resolve it and must stay inside the repository:
+    a path outside it, or one that leaves it through a symlink, raises
+    :class:`ValueError` before git or the filesystem is touched. A path names one file:
+    it is passed to git after ``--`` as a literal pathspec, never as a pattern (only
+    :meth:`added_paths` takes a pattern). Nothing here uses a shell or a force flag.
 
     Authorization: when :attr:`root` is at, inside or above a location root of a live
     storage facade, each call first asks that facade's authorizer, with the ambient
@@ -1618,10 +1640,28 @@ class Repository:
     def __init__(
         self, root: str | os.PathLike[str], *, remote: str = "origin", branch: str | None = None
     ) -> None:
-        self.root = Path(root)
+        top = repository_root(root)
+        if top is None:
+            raise ValueError(f"{os.fspath(root)!r} is not inside a git repository")
+        self._bind(top, remote, branch)
+
+    @classmethod
+    def _at_top_level(cls, top: Path, remote: str, branch: str | None) -> Repository:
+        """The handle of the repository whose top level is *top* (already resolved by git)."""
+        handle = cls.__new__(cls)
+        handle._bind(top, remote, branch)
+        return handle
+
+    def _bind(self, top: Path, remote: str, branch: str | None) -> None:
+        self._root = top
         self._remote = _checked_remote(remote)
         self._branch = None if branch is None else _checked_branch(branch)
         self._fetched: str | None = None
+
+    @property
+    def root(self) -> Path:
+        """The repository's top level (read-only: it is what every call is authorized on)."""
+        return self._root
 
     def __repr__(self) -> str:
         return f"Repository({str(self.root)!r})"
@@ -1637,13 +1677,13 @@ class Repository:
         text = os.fspath(path)
         if not text or "\0" in text:
             raise ValueError(f"not a path: {text!r}")
-        if not os.path.isabs(text):
-            parts = [part for part in PurePosixPath(text).parts if part != "."]
-            if ".." in parts:
-                raise ValueError(f"{text!r} leaves the repository {self.root}")
-            return "/".join(parts) or "."
+        # A relative path is a path below the root, and is checked exactly as an
+        # absolute one is: resolved as the kernel would, then placed by identity
+        # (storage.paths). A symlinked directory that leads out of the repository is
+        # therefore refused in either spelling.
+        absolute = text if os.path.isabs(text) else os.path.join(self.root, text)
         try:
-            clean = paths.physical_normalize(text)
+            clean = paths.physical_normalize(absolute)
             inside = paths.is_within_path(clean, self.root)
         except paths.PathRefused as exc:
             raise ValueError(f"{text!r} cannot be placed in the repository {self.root}") from exc
@@ -1713,7 +1753,7 @@ class Repository:
         if not existing:
             return []
         try:
-            entries = _git_z(self.root, *_STATUS_ARGV, "--", *existing)
+            entries = _git_z(self.root, *_STATUS_ARGV, "--", *map(_literal, existing))
         except (subprocess.CalledProcessError, OSError):
             return existing
         dirty = {entry[3:] for entry in entries}
@@ -1724,7 +1764,7 @@ class Repository:
         self._ask("history.read")
         args = ["ls-files", "-z"]
         if prefix:
-            args += ["--", self._rel(prefix)]
+            args += ["--", _literal(self._rel(prefix))]
         raw = _git_out(self.root, *args)
         return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
 
@@ -1810,7 +1850,9 @@ class Repository:
         """The earliest commit that added *path*, or ``None`` when none did."""
         self._ask("history.read")
         out = run_git(
-            self.root, "log", "--diff-filter=A", "--format=%H", "--", self._rel(path), text=True
+            self.root,
+            "log", "--diff-filter=A", "--format=%H", "--", _literal(self._rel(path)),
+            text=True,
         ).stdout
         revs = out.split()
         return revs[-1] if revs else None
@@ -1825,7 +1867,7 @@ class Repository:
             _git_z(
                 self.root,
                 "log", *(["--follow"] if follow else []), "--format=@@%H", "--name-status",
-                "-z", "--", self._rel(path),
+                "-z", "--", _literal(self._rel(path)),
             )
         )
         found: list[tuple[str, str]] = []
@@ -1862,7 +1904,7 @@ class Repository:
     def deletion_messages(self, path: str | os.PathLike[str], rev_a: str, rev_b: str) -> list[str]:
         """Full messages of the commits in ``rev_a..rev_b`` that delete *path*."""
         self._ask("history.read")
-        return deletion_commit_messages(self.root, rev_a, rev_b, self._rel(path))
+        return deletion_commit_messages(self.root, rev_a, rev_b, _literal(self._rel(path)))
 
     # -- write ----------------------------------------------------------------------
 
@@ -1891,10 +1933,12 @@ class Repository:
         kept = [rel for rel in rels if rel not in held]
         if not kept:
             return None
-        if not allow_empty and not _git_z(self.root, *_STATUS_ARGV, "--", *kept):
+        if not allow_empty and not _git_z(self.root, *_STATUS_ARGV, "--", *map(_literal, kept)):
             return None
         targets = [Path(rel) for rel in kept]
-        return commit_paths(self.root, targets, message, allow_empty=allow_empty)
+        return commit_paths(
+            self.root, targets, message, allow_empty=allow_empty, literal=True
+        )
 
     def remove_paths(self, paths: Collection[str | os.PathLike[str]], message: str) -> str:
         """``git rm`` *paths* and commit the removal; return the new revision.
@@ -1912,13 +1956,14 @@ class Repository:
                 "refusing to remove held raw files (adopt them first): "
                 + ", ".join(sorted(held))
             )
-        run_git(self.root, "rm", "--quiet", "--", *rels)
+        specs = [_literal(rel) for rel in rels]
+        run_git(self.root, "rm", "--quiet", "--", *specs)
         try:
-            run_git(self.root, "commit", "-q", "-m", message, "--", *rels)
+            run_git(self.root, "commit", "-q", "-m", message, "--", *specs)
         except GitCommandError:
             # Put the files back: a removal that was not recorded must not stay staged.
-            run_git(self.root, "reset", "-q", "--", *rels, check=False)
-            run_git(self.root, "checkout", "--", *rels, check=False)
+            run_git(self.root, "reset", "-q", "--", *specs, check=False)
+            run_git(self.root, "checkout", "--", *specs, check=False)
             raise
         return run_git(self.root, "rev-parse", "HEAD", text=True).stdout.strip()
 
@@ -1934,16 +1979,59 @@ class Repository:
         overwritten. With *message* the move is committed (only these two paths);
         without one it is left staged for the caller's own commit. A held raw file is
         refused.
+
+        A refused or failed move leaves nothing behind: everything is checked before
+        anything is staged or created, and when git itself then refuses, the source
+        is unstaged again and the directories made for *dst* are removed.
         """
         self._ask("history.commit")
         src_rel, dst_rel = self._rel(src), self._rel(dst)
         if held_raw_paths_for_commit(self.root, [src_rel]):
             raise HistoryError(f"refusing to move a held raw file (adopt it first): {src_rel}")
-        run_git(self.root, "add", "--", src_rel)
-        (self.root / dst_rel).parent.mkdir(parents=True, exist_ok=True)
-        run_git(self.root, "mv", "--", src_rel, dst_rel)
-        if message is not None:
-            run_git(self.root, "commit", "-q", "-m", message, "--", src_rel, dst_rel)
+        if not os.path.lexists(self.root / src_rel):
+            raise HistoryError(f"cannot move {src_rel}: there is no such file")
+        if os.path.lexists(self.root / dst_rel):
+            raise HistoryError(f"refusing to move {src_rel} onto {dst_rel}: it exists")
+        tracked = bool(_git_z(self.root, "ls-files", "-z", "--", _literal(src_rel)))
+        made: list[Path] = []
+        moved = False
+        try:
+            if not tracked:
+                run_git(self.root, "add", "--", _literal(src_rel))
+            missing = []
+            parent = (self.root / dst_rel).parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir()
+                made.append(directory)
+            run_git(self.root, "mv", "--", src_rel, dst_rel)  # plain paths: mv takes no magic
+            moved = True
+            if message is not None:
+                # A source git never tracked has no deletion to record.
+                specs = [_literal(dst_rel), *([_literal(src_rel)] if tracked else [])]
+                run_git(self.root, "commit", "-q", "-m", message, "--", *specs)
+        except HistoryError:
+            self._undo_move(src_rel, dst_rel, moved=moved, unstage=not tracked, made=made)
+            raise
+
+    def _undo_move(
+        self, src_rel: str, dst_rel: str, *, moved: bool, unstage: bool, made: list[Path]
+    ) -> None:
+        """Best effort: put a move that git refused back the way it was."""
+        try:
+            if moved:
+                run_git(self.root, "mv", "--", dst_rel, src_rel, check=False)
+            if unstage:
+                run_git(self.root, "reset", "-q", "--", _literal(src_rel), check=False)
+        except (HistoryError, OSError):
+            pass  # the original failure is the one to report
+        for directory in reversed(made):
+            try:
+                directory.rmdir()
+            except OSError:
+                break  # not empty: something else is there now; leave it
 
     def restore(self, rev: str, *, exclude: Collection[str] = ()) -> None:
         """Return the tree and ``HEAD`` to *rev* (``reset --hard`` and ``clean -fd``).

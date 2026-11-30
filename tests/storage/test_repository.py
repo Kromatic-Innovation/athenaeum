@@ -767,7 +767,8 @@ def test_each_call_asks_about_its_own_operation(tmp_path: Path) -> None:
     assert repo is not None
     listed = {name for calls in _OPERATIONS.values() for name, _ in calls}
     public = {name for name in vars(Repository) if not name.startswith("_")}
-    assert public - listed == {"lease", "release_lease"}  # the lease is not a data call
+    # ``root`` is a read-only attribute and the lease is not a data call.
+    assert public - listed == {"root", "lease", "release_lease"}
 
     with acting_as(Caller.system("cli")):
         for op, calls in _OPERATIONS.items():
@@ -779,9 +780,9 @@ def test_each_call_asks_about_its_own_operation(tmp_path: Path) -> None:
                 with pytest.raises(storage.AccessDenied) as refusal:
                     getattr(repo, name)(*args)
                 assert refusal.value.op == op, name
-                assert [(asked_op, where) for _, asked_op, where in authorizer.asked] == [
-                    (op, loc)
-                ], name
+                # Every location in the repository is asked, and about this operation only.
+                asked = [(asked_op, where) for _, asked_op, where in authorizer.asked]
+                assert (op, loc) in asked and {asked_op for asked_op, _ in asked} == {op}, name
     assert repo.head() is None  # nothing was committed along the way
 
 
@@ -873,8 +874,16 @@ def test_a_refused_move_leaves_nothing_behind(
         assert not (root / "wiki" / "deep").exists()
         assert (root / "wiki" / "ada.md").read_text() == "ada\n" and repo.head() == head
 
-    with pytest.raises(storage.HistoryError):  # the destination exists: never overwritten
-        repo.move_path("wiki/new.md", "wiki/ada.md")
+    ran: list[str] = []
+    real = git_module.run_git
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            git_module, "run_git", lambda where, *a, **k: ran.extend(a) or real(where, *a, **k)
+        )
+        with pytest.raises(storage.HistoryError, match="exists"):  # never overwritten
+            repo.move_path("wiki/new.md", "wiki/ada.md")
+    # Refused by the check, before anything was staged or handed to ``git mv``.
+    assert "add" not in ran and "mv" not in ran
     nothing_changed()
     with pytest.raises(storage.HistoryError):  # no such source
         repo.move_path("wiki/absent.md", "wiki/deep/dir/y.md")
