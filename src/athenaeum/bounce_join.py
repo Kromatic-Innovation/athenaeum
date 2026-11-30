@@ -79,6 +79,7 @@ from athenaeum.pii import (
     read_bounce_record,
     resolve_contact_record,
 )
+from athenaeum.storage import BackendKeyError, local, read_file
 from athenaeum.storage_migrate import iter_entity_pages
 
 log = logging.getLogger(__name__)
@@ -117,8 +118,13 @@ def read_page_meta(path: Path) -> dict[str, Any]:
     so this keeps :func:`athenaeum.pii.read_bounce_record`'s tolerant posture.
     """
     try:
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        data = read_file(path)
+        if data is None:
+            return {}
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        meta, _ = parse_frontmatter(text)
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
         return {}
     return meta if isinstance(meta, dict) else {}
 
