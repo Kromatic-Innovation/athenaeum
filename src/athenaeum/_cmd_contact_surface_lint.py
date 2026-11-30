@@ -73,7 +73,7 @@ from athenaeum.contact_surface_lint import (
 from athenaeum.librarian import librarian_max_api_calls
 from athenaeum.models import TokenUsage
 from athenaeum.provider import build_llm_client
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, local
 
 #: Exit code when a finding is reported (the issue's own AC5: "1 means
 #: findings" — distinct from this repo's more common 0/2 "found something"
@@ -202,7 +202,7 @@ def _print_report(result: ContactSurfaceLintResult) -> None:
 
 def cmd_contact_surface_lint(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum contact-surface-lint``."""
-    knowledge_root = Path(args.path).expanduser().resolve()
+    knowledge_root = local.probe(Path(args.path).expanduser()).resolved
     config = load_config(knowledge_root)
 
     client = None
