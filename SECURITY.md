@@ -27,7 +27,7 @@ Reports are acknowledged as soon as practical.
 
 ## Continuity
 
-Athenaeum is maintained on a best-effort basis by a single maintainer. Security fixes go to the latest release only. There is no guaranteed response or fix time. Athenaeum is MIT-licensed, so if maintenance stops you are free to fork it and carry on.
+Athenaeum is maintained on a best-effort basis by a single maintainer. Security fixes go to the latest release only. There is no guaranteed response or fix time. Athenaeum is licensed under Apache-2.0, so if maintenance stops you are free to fork it and carry on.
 
 ## Scope
 
