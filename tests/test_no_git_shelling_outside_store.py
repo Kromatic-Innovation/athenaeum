@@ -225,18 +225,15 @@ def test_git_argv_sites_outside_store_do_not_exceed_the_pinned_baseline() -> Non
     )
 
 
-def test_a_baseline_module_with_fewer_sites_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A git call removed from a baseline module needs no baseline edit."""
-    real = _git_argv_lines
+def test_a_baseline_module_with_fewer_sites_passes() -> None:
+    """A git call removed from a baseline module needs no baseline edit.
 
-    def fewer(path: Path) -> list[int]:
-        lines = real(path)
-        return lines[:-1] if path.stem == "init" else lines
-
-    monkeypatch.setattr(sys.modules[__name__], "_git_argv_lines", fewer)
-    found = _git_argv_counts()
-    assert found["init"] == KNOWN_GIT_ARGV_MODULES["init"] - 1
-    assert _baseline_violations(found, KNOWN_GIT_ARGV_MODULES) == []
+    Stated on a synthetic baseline, not on a real module: the real modules'
+    counts fall to zero one storage-wave lane at a time, and a test that removes
+    "one site from module X" breaks the day X has none.
+    """
+    assert _baseline_violations({"mod": 1}, {"mod": 2}) == []
+    assert _baseline_violations({}, {"mod": 2}) == []
 
 
 def test_a_new_module_with_a_git_literal_fails(monkeypatch: pytest.MonkeyPatch) -> None:
