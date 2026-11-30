@@ -11,15 +11,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from tests.storage_wave.support import (
     Guard,
     assert_lane_clean,
     memory_config,
 )
-
-pytestmark = pytest.mark.storage_wave
 
 LANE = "wb09-retire-erasure"
 

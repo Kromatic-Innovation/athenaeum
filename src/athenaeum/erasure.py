@@ -127,7 +127,6 @@ from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     available_adapters,
     local,
-    paths,
     remove_file,
     repository,
 )
@@ -502,7 +501,7 @@ def _refuse_key_beside_the_ledger(
 
     A key kept beside the fingerprints it protects reaches that store's history, and purging
     it would no longer shred. Decides by file identity
-    (:func:`athenaeum.storage.paths.is_within_path`: case aliases, symlinks and ``..`` cannot
+    (:func:`athenaeum.storage.local.is_within`: case aliases, symlinks and ``..`` cannot
     slip past, and a path the kernel cannot resolve counts as inside) against every store
     location root of *config* under *knowledge_root*, for the cache default as well as a
     named ``path``. Does not rely on the local face's refusal, which
@@ -517,8 +516,8 @@ def _refuse_key_beside_the_ledger(
             roots.append(adapter.resolve_root(knowledge_root))
     for root in roots:
         try:
-            inside = paths.is_within_path(key_path, root)
-        except paths.PathRefused:
+            inside = local.is_within(key_path, root)
+        except local.LocalRefusal:
             # A path the kernel cannot resolve is not provably outside the store.
             inside = True
         if inside:
