@@ -20,7 +20,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _no_history_declared
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.runlock import RunLock
+from athenaeum.storage import RunLock
 
 
 def add_recover_parked_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -73,10 +73,10 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
         resolve_recovered,
         restore_raw_files,
     )
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
-    if not (knowledge_root / "wiki").is_dir():
+    knowledge_root = local.probe(args.path.expanduser()).resolved
+    if not local.probe(knowledge_root / "wiki").is_dir:
         print(f"Wiki root not found: {knowledge_root / 'wiki'}", file=sys.stderr)
         return 1
     if args.phase == "restore" and _no_history_declared(knowledge_root, "recover-parked restore"):
