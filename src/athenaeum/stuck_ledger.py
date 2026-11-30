@@ -162,6 +162,34 @@ def error_detail(exc: BaseException) -> str:
     return detail[:_ERROR_DETAIL_MAX_CHARS]
 
 
+def _read_manifest(wiki_root: Path, name: str) -> Any:
+    """The parsed JSON of manifest *name* beside *wiki_root*; ``None`` when missing/unreadable.
+
+    Every read failure (an absent file, a refused path, malformed JSON) degrades to
+    ``None``: the callers' documented stance is that a corrupt ledger never wedges them.
+    """
+    from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
+
+    try:
+        raw = dir_view(wiki_root).files.read(name)
+        return None if raw is None else json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError):
+        return None
+
+
+def _write_manifest(wiki_root: Path, name: str, ledger: dict[str, dict[str, Any]]) -> None:
+    """Persist *ledger* as manifest *name* beside *wiki_root*, or remove it when empty."""
+    from athenaeum.clock import now_iso
+    from athenaeum.storage import dir_view
+
+    files = dir_view(wiki_root).files
+    if not ledger:
+        files.delete(name)
+        return
+    payload = {"updated": now_iso(), "files": ledger}
+    files.put(name, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
 def load_stuck_ledger(wiki_root: Path) -> dict[str, dict[str, Any]]:
     """Load the persistent stuck-file ledger (athenaeum#663). Missing/corrupt → empty.
 
@@ -174,13 +202,7 @@ def load_stuck_ledger(wiki_root: Path) -> dict[str, dict[str, Any]]:
     constant's comment for why a load-time drop, not a one-off migration
     script, is the right mechanism.
     """
-    path = wiki_root / STUCK_MANIFEST_NAME
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    data = _read_manifest(wiki_root, STUCK_MANIFEST_NAME)
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
@@ -202,16 +224,7 @@ def write_stuck_ledger(wiki_root: Path, ledger: dict[str, dict[str, Any]]) -> No
     git snapshot (it is durable cross-run state, exactly like the deferred
     manifest). An empty ledger removes the file so a corpus that has recovered
     leaves no stale stuck record behind."""
-    from athenaeum.atomic_io import atomic_write_text
-    from athenaeum.clock import now_iso
-
-    path = wiki_root / STUCK_MANIFEST_NAME
-    if not ledger:
-        if path.exists():
-            path.unlink()
-        return
-    payload = {"updated": now_iso(), "files": ledger}
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _write_manifest(wiki_root, STUCK_MANIFEST_NAME, ledger)
 
 
 def reap_orphaned_entries(
@@ -245,6 +258,9 @@ def reap_orphaned_entries(
     Returns ``(reaped_ledger, n_dropped)`` — a new dict; the input is not
     mutated.
     """
+    from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
+
+    raw_files = dir_view(raw_root).files
     kept: dict[str, dict[str, Any]] = {}
     n_dropped = 0
     for ref, entry in ledger.items():
@@ -253,8 +269,8 @@ def reap_orphaned_entries(
             kept[ref] = entry
             continue
         try:
-            exists = (raw_root / parts[0] / parts[1]).exists()
-        except OSError:
+            exists = raw_files.meta(f"{parts[0]}/{parts[1]}") is not None
+        except (OSError, local.LocalRefusal, BackendKeyError, ConflictError):
             exists = True  # fail closed on ambiguity -- keep the entry
         if exists:
             kept[ref] = entry
@@ -383,13 +399,7 @@ def load_never_ingest_holdouts(wiki_root: Path) -> dict[str, dict[str, Any]]:
     re-classified (and re-recorded) on the very next run rather than
     wedging the caller -- never a crash, and never treated as stuck.
     """
-    path = wiki_root / NEVER_INGEST_HOLDOUT_MANIFEST_NAME
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    data = _read_manifest(wiki_root, NEVER_INGEST_HOLDOUT_MANIFEST_NAME)
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
@@ -408,16 +418,7 @@ def write_never_ingest_holdouts(wiki_root: Path, ledger: dict[str, dict[str, Any
     cross-run sidecar here, removed when empty so a corpus with no
     never-ingest matches left leaves no stale file behind.
     """
-    from athenaeum.atomic_io import atomic_write_text
-    from athenaeum.clock import now_iso
-
-    path = wiki_root / NEVER_INGEST_HOLDOUT_MANIFEST_NAME
-    if not ledger:
-        if path.exists():
-            path.unlink()
-        return
-    payload = {"updated": now_iso(), "files": ledger}
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _write_manifest(wiki_root, NEVER_INGEST_HOLDOUT_MANIFEST_NAME, ledger)
 
 
 def record_never_ingest_holdout(

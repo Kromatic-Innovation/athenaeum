@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 from athenaeum import _cmd_viewer
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
@@ -809,7 +811,7 @@ def _serve(tmp_path: Path, monkeypatch, nonce: str = "test-nonce"):
     wiki = tmp_path / "knowledge" / "wiki"
     _page(wiki, "aaaaaaaa", "p", name="P")
     recorder = _Recorder()
-    monkeypatch.setattr(_cmd_viewer.subprocess, "Popen", recorder)
+    monkeypatch.setattr(_cmd_viewer.local, "spawn", recorder)
     server = _cmd_viewer.make_server(
         session_id="s",
         path=tmp_path / "knowledge",
@@ -947,3 +949,11 @@ class TestUidWidths:
 
         assert not UID_RE.match("7B2E9A04C1D85F36")
         assert not UID_RE.match("../etc/passwd")
+
+
+def test_build_uid_index_does_not_swallow_a_refused_root() -> None:
+    """A root storage refuses stops the index; it is not read as an empty corpus."""
+    from athenaeum.storage import local
+
+    with pytest.raises(local.LocalRefusal):
+        build_uid_index(Path("/"))

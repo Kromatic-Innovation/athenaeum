@@ -2035,7 +2035,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="import_memory_state",
         anchor="cache",
         path="import_memory_state.json",
-        private=False,
+        private=True,
         owners=(
             "_cmd_import_memory.py:STATE_FILENAME",
         ),

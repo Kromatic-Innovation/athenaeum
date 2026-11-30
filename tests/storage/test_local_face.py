@@ -653,9 +653,24 @@ def test_new_private_kinds_resolve_to_todays_paths_and_modes(cache):
         assert mode(cache / ".vector-write.lock") == 0o600
 
 
+def test_audit_log_is_private_through_its_ledger_kind(tmp_path: Path) -> None:
+    from athenaeum import audit_log
+
+    assert local.kind("audit_log").private is True
+    fresh = tmp_path / "fresh.jsonl"
+    audit_log.append_audit_record(fresh, {"n": 1})
+    assert mode(fresh) == 0o600
+    loose = tmp_path / "loose.jsonl"
+    loose.write_text("", encoding="utf-8")
+    loose.chmod(0o644)
+    audit_log.append_audit_record(loose, {"n": 2})
+    assert mode(loose) == 0o600
+
+
 def test_private_flags_match_the_modes_the_writing_code_uses_today():
     private_writers = {
-        "audit_log": "audit_log",
+        # ``audit_log`` appends through ``local.ledger("audit_log")`` since athenaeum#3257, which
+        # makes the file 0600 itself; ``test_audit_log_is_private_through_its_ledger_kind`` pins it.
         # ``erasure_key`` is written through ``local.secret`` since athenaeum#3477, which
         # makes the file 0600 itself; tests/test_erasure_key_source.py pins the mode.
         "contact_index": "contact_index_cache",
@@ -1083,7 +1098,7 @@ CATALOG = {
     "push_failure_state": ("push_failure_state.json", False, "state"),
     "zero_yield_state": ("zero_yield_state.json", False, "state"),
     "recovery_yield_state": ("recovery_yield_state.json", False, "state"),
-    "import_memory_state": ("import_memory_state.json", False, "state"),
+    "import_memory_state": ("import_memory_state.json", True, "state"),
     "full_rebuild_marker": ("full-rebuild-required.json", False, "state"),
     "full_compile_stamp": ("full-compile-stamp.json", False, "state"),
     "ingest_manifest": ("ingest-manifest.json", False, "state"),
@@ -1168,6 +1183,21 @@ def test_catalog_paths_match_the_constants_the_writing_code_uses():
 def test_witness_hook_errors_is_written_private(cache):
     local.ledger("witness_hook_errors", cache_dir=cache).append({"e": "prompt fragment"})
     assert mode(cache / "witness_hook_errors.jsonl") == 0o600
+
+
+def test_import_memory_state_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
+    # Its pre-storage writer (atomic_write_text) created the file 0600 (athenaeum#3253).
+    name = "import_memory_state"
+    path = cache / "import_memory_state.json"
+    local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
+    assert mode(path) == 0o600
+    local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
+    assert mode(path) == 0o600
+    path.unlink()
+    path.write_text("{}")
+    os.chmod(path, 0o644)
+    local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
+    assert mode(path) == 0o600
 
 
 def test_non_private_catalog_kinds_are_not_narrowed_by_their_writing_code():
