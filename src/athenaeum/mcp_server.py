@@ -52,7 +52,6 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 from __future__ import annotations
 
 import functools
-import importlib.resources
 import inspect
 import json
 import logging
@@ -118,11 +117,15 @@ from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
+    BackendKeyError,
     IndexedRoot,
     PageLocator,
     as_indexed_surface,
+    dir_view,
+    facade_for,
     is_excluded,
     is_recallable,
+    local,
     resolve_locator_surfaces,
     storage_policy_configured,
     surface_read_permitted,
@@ -607,21 +610,38 @@ def transport_defaults(transport: str | None) -> TransportDefaults:
 _INFERRED_MODEL_TAIL_READ_BYTES = 256 * 1024
 
 
-def _tail_read_text(path: Path, max_bytes: int) -> str:
-    """Read at most the LAST ``max_bytes`` of *path*, decoded permissively.
+#: What a page read can fail with: the file system, undecodable bytes, or a storage
+#: refusal (a refusal reads as "could not read", exactly like a missing file).
+_PAGE_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
 
-    Used only by :func:`_newest_assistant_model` below -- a transcript line
-    split by the seek boundary is simply dropped by ``splitlines()``, which
-    is fine here: the goal is the newest COMPLETE record, not every byte.
-    Returns ``""`` on any read error (missing file, permission error) --
-    this is a best-effort lookup, never a hard dependency of ``remember()``.
+
+def _read_page_text(path: Path) -> str:
+    """The text of the file at *path*, as ``Path.read_text(encoding="utf-8")`` gave it.
+
+    Raises :class:`FileNotFoundError` for a missing file. The directory holding the file
+    is the view's root; a file or directory the corpus links to elsewhere (the auto-memory
+    bridge) is allowed through, as the plain read followed it.
+    """
+    files = dir_view(path.parent, external_roots=[local.probe(path).resolved.parent]).files
+    data = files.read(path.name)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    # Text-mode read: universal newlines.
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _tail_read_text(transcript: Any, max_bytes: int) -> str:
+    """Read at most the LAST ``max_bytes`` of the *transcript* file, decoded permissively.
+
+    *transcript* is a read-only host file (``local.HostDir.file``). Used only by
+    :func:`_newest_assistant_model` below -- a transcript line split by the seek
+    boundary is simply dropped by ``splitlines()``, which is fine here: the goal is
+    the newest COMPLETE record, not every byte. Returns ``""`` on any read error
+    (missing file, permission error) -- this is a best-effort lookup, never a hard
+    dependency of ``remember()``.
     """
     try:
-        size = path.stat().st_size
-        with path.open("rb") as handle:
-            if size > max_bytes:
-                handle.seek(size - max_bytes)
-            raw = handle.read()
+        raw, _mid_file = transcript.read_tail(max_bytes)
     except OSError:
         return ""
     return raw.decode("utf-8", errors="replace")
@@ -645,14 +665,16 @@ def _newest_assistant_model(session_id: str) -> str:
         return ""
     from athenaeum.transcript_verify import default_projects_root
 
-    root = default_projects_root()
+    projects = local.host_dir("claude_projects", root=default_projects_root())
     try:
-        candidates = sorted(root.glob(f"*/{session_id}.jsonl"))
-    except OSError:
+        candidates = projects.find(f"*/{session_id}.jsonl")
+    except (OSError, local.LocalRefusal):
+        # An id that is not a plain file-name part (the session id comes from the
+        # hook's payload) names no transcript.
         return ""
     if not candidates:
         return ""
-    text = _tail_read_text(candidates[0], _INFERRED_MODEL_TAIL_READ_BYTES)
+    text = _tail_read_text(projects.file(candidates[0]), _INFERRED_MODEL_TAIL_READ_BYTES)
     newest = ""
     for line in text.splitlines():
         line = line.strip()
@@ -1004,7 +1026,7 @@ def recall_search(
     """
     top_k = min(top_k, _MAX_TOP_K)
 
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return f"Wiki directory not found at {wiki_root}."
 
     # Issue athenaeum#907: a handle-shaped query (an address, or a registry
@@ -1213,8 +1235,8 @@ def entity_read(
     if caller_audience is not None:
         assert page_path is not None
         try:
-            text = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(page_path)
+        except _PAGE_READ_ERRORS:
             return json.dumps(_forbidden_result(), indent=2)
         meta, _ = parse_frontmatter(text)
         if not is_page_authorized(meta, caller_audience):
@@ -1355,7 +1377,7 @@ def _drop_vanished_hits(
         path, _ = _resolve_hit_path(
             hit[0], wiki_root, extra_roots, off_corpus_root=off_corpus_root
         )
-        if path is not None and not path.is_file():
+        if path is not None and not local.probe(path).is_file:
             continue
         kept.append(hit)
     return kept
@@ -1456,8 +1478,9 @@ class _LinkNameIndex:
         """
         if self._stems is None:
             try:
-                paths = sorted(self._wiki_root.glob("*.md"))
-            except OSError:
+                found = dir_view(self._wiki_root).files.list("", recursive=False, pattern="*.md")
+                paths = sorted(self._wiki_root / meta.key.name for meta in found)
+            except (OSError, local.LocalRefusal, BackendKeyError):
                 paths = []
             stems: dict[str, Path] = {}
             for path in paths:
@@ -1495,8 +1518,8 @@ class _LinkNameIndex:
         resolved: dict[str, object] | None = None
         for path in self._candidates(uid):
             try:
-                meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError):
+                meta, _ = parse_frontmatter(_read_page_text(path))
+            except _PAGE_READ_ERRORS:
                 continue
             # A ``<uid>-<slug>.md`` PREFIX match is only a candidate: uid
             # ``person-dara`` prefixes ``person-dara-holt.md`` too. The
@@ -1800,11 +1823,11 @@ def _reorder_hits_by_currency(
             filename, wiki_root, extra_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
-        if page_path is not None and page_path.is_file():
+        if page_path is not None and local.probe(page_path).is_file:
             try:
-                text = page_path.read_text(encoding="utf-8")
+                text = _read_page_text(page_path)
                 fm, _ = parse_frontmatter(text)
-            except (OSError, UnicodeDecodeError):
+            except _PAGE_READ_ERRORS:
                 fm = {}
         if _is_deprioritized_for_currency(fm):
             deprioritized.append(hit)
@@ -1879,11 +1902,11 @@ def _reorder_hits_by_supersession(
             filename, wiki_root, extra_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
-        if page_path is not None and page_path.is_file():
+        if page_path is not None and local.probe(page_path).is_file:
             try:
-                text = page_path.read_text(encoding="utf-8")
+                text = _read_page_text(page_path)
                 fm, _ = parse_frontmatter(text)
-            except (OSError, UnicodeDecodeError):
+            except _PAGE_READ_ERRORS:
                 fm = {}
         if _is_superseded(fm):
             superseded.append(hit)
@@ -2601,11 +2624,11 @@ def _recall_via_backend(
         page_path, _ = _resolve_hit_path(
             hit[0], wiki_root, extra_roots, off_corpus_root=off_corpus_root
         )
-        if page_path is None or not page_path.is_file():
+        if page_path is None or not local.probe(page_path).is_file:
             return None
         try:
-            text = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(page_path)
+        except _PAGE_READ_ERRORS:
             return None
         fm, _ = parse_frontmatter(text)
         return resolve_page_type(fm) or None
@@ -2670,14 +2693,14 @@ def _recall_via_backend(
         tags: object = "\u2014"
         fm: dict[str, object] = {}
         readable = False
-        if page_path is not None and page_path.is_file():
+        if page_path is not None and local.probe(page_path).is_file:
             try:
-                text = page_path.read_text(encoding="utf-8")
+                text = _read_page_text(page_path)
                 fm, body = parse_frontmatter(text)
                 display_name = fm.get("name", display_name)
                 tags = fm.get("tags", "\u2014")
                 readable = True
-            except (OSError, UnicodeDecodeError):
+            except _PAGE_READ_ERRORS:
                 pass
 
         # Layer C fail-closed: for a restricted caller, drop the hit unless the
@@ -3023,7 +3046,8 @@ def _recall_via_backend(
             attribution = push_metrics.SessionAttribution(push_metrics.resolve_session_id(), "")
         else:
             resolver = session_resolver or push_metrics.ToolUseSessionResolver()
-            attribution = resolver.resolve(tool_use_id)
+            resolve_session = resolver.resolve
+            attribution = resolve_session(tool_use_id)
         session_id = attribution.session_id
         if session_id:
             record = push_metrics.build_push_record(
@@ -3422,8 +3446,8 @@ def remember_write(
     if not safe_source:
         return "Error: source must contain at least one alphanumeric character."
 
-    target_dir = (raw_root / safe_source).resolve()
-    raw_root_resolved = raw_root.resolve()
+    target_dir = local.probe(raw_root / safe_source).resolved
+    raw_root_resolved = local.probe(raw_root).resolved
 
     # Guard: must stay inside raw_root, never touch wiki. Use Path.is_relative_to
     # rather than string-prefix compare — str.startswith("/a/raw") matches
@@ -3434,7 +3458,7 @@ def remember_write(
     ):
         return "Error: path traversal detected \u2014 writes are restricted to raw/."
     if wiki_root:
-        wiki_root_resolved = wiki_root.resolve()
+        wiki_root_resolved = local.probe(wiki_root).resolved
         if target_dir == wiki_root_resolved or target_dir.is_relative_to(
             wiki_root_resolved
         ):
@@ -3483,7 +3507,17 @@ def remember_write(
         override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
         if override_error:
             return override_error
+    # athenaeum#3247: hold the store's facade across the write, so the raw-intake
+    # writer finds the store that owns ``target_dir`` and a memory-configured store is
+    # written in memory instead of on disk. Opened on demand from the config and root
+    # the screening above already used; ``facade_for`` returns a live one when a caller
+    # holds it.
+    store = facade_for(
+        knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent),
+        config,
+    )
     filepath = write_raw_intake(target_dir, final_content)
+    del store
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
     # any frontmatter the server replaced rides on following ``Note:`` lines.
     return "\n".join([f"Saved to {filepath}", *(f"Note: {n}" for n in replaced_notes)])
@@ -3499,7 +3533,7 @@ def _corpus_relative_saved_reply(result: str, raw_root: Path) -> str:
     first, sep, rest = result.partition("\n")
     written = Path(first[len("Saved to ") :])
     try:
-        shown = written.relative_to(raw_root.resolve().parent)
+        shown = written.relative_to(local.probe(raw_root).resolved.parent)
     except ValueError:
         shown = Path(written.name)
     return f"Saved to {shown.as_posix()}{sep}{rest}"
@@ -3782,8 +3816,7 @@ def _load_packaged_prompt(name: str) -> str:
     line: a file's trailing newline would otherwise spend part of the first
     512 characters a host reads (issue athenaeum#2387).
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(name)
-    return resource.read_text(encoding="utf-8").strip()
+    return local.resource("athenaeum.prompts", name).decode("utf-8").strip()
 
 
 def remote_server_instructions() -> str:
