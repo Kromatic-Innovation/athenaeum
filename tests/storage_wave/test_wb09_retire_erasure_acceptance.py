@@ -32,7 +32,7 @@ def test_retire_runs_on_memory_without_touching_disk(tmp_path: Path) -> None:
     from tests.storage_wave.e2e.pipeline import PHASES
 
     token = tmp_path / "knowledge-root-token"
-    guard = Guard()
+    guard = Guard(lane=LANE)
     error = PHASES["retire"](token, memory_config(), guard)
     assert not token.exists(), f"{LANE}: {token.name} was created (raised: {error})"
     assert not guard.disk and not guard.processes, (

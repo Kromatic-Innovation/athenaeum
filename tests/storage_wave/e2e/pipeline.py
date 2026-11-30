@@ -3,12 +3,17 @@
 
 Each phase seeds its own state and calls the real entry point with every root
 under one *knowledge root token*, so one phase failing hides no other. Roots
-are passed as paths because that is what the entry points take today; the
-phases report what they touched through :class:`tests.storage_wave.support.Guard`.
+are passed as paths because that is what the entry points take today; before it
+enters the guard a phase opens ``open_facade(config, root)`` and holds it until
+the entry point returns, so a path under the token resolves to that store
+(athenaeum#3517). The phases report what they touched through
+:class:`tests.storage_wave.support.Guard`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -28,14 +33,24 @@ def _import_pipeline() -> None:
     import athenaeum.storage  # noqa: F401
 
 
+@contextmanager
+def _held(root: Path, config: dict[str, Any]) -> Iterator[Any]:
+    """Open the facade of *root* and keep it alive for the whole phase."""
+    from athenaeum.request_context import acting_as
+    from athenaeum.storage import open_facade
+
+    with acting_as(_caller()):
+        store = open_facade(config, root, create=True)
+    yield store
+
+
 def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """``remember`` plus a raw file dropped by something else, adopted through the facade."""
     _import_pipeline()
     from athenaeum.mcp_server import remember_write
     from athenaeum.request_context import acting_as
-    from athenaeum.storage import open_facade
 
-    def go() -> None:
+    def go(store: Any) -> None:
         with acting_as(_caller()):
             remember_write(
                 root / RAW,
@@ -45,14 +60,13 @@ def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 config=config,
                 knowledge_root=root,
             )
-            store = open_facade(config, root, create=True)
             store.raw.put(
                 "dropped/20261101T120000Z-aabbccdd.md", b"---\nsource: drop\n---\nDropped fact.\n"
             )
             store.raw.adopt()
 
-    with guard.active():
-        return run_entry(go)
+    with _held(root, config) as store, guard.active():
+        return run_entry(lambda: go(store))
 
 
 def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
@@ -74,7 +88,7 @@ def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 live_session_guard=False,
             )
 
-    with guard.active():
+    with _held(root, config), guard.active():
         return run_entry(go)
 
 
@@ -97,7 +111,7 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
             )
             resolve_merge(merges, "unused", "reject", wiki_root=root / WIKI)
 
-    with guard.active():
+    with _held(root, config), guard.active():
         return run_entry(go)
 
 
@@ -119,7 +133,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 escalate_one=lambda *_: False,
             )
 
-    with guard.active():
+    with _held(root, config), guard.active():
         return run_entry(go)
 
 
@@ -133,7 +147,7 @@ def retire(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
         with acting_as(_caller()):
             run_retire_pass([], root, config=config)
 
-    with guard.active():
+    with _held(root, config), guard.active():
         return run_entry(go)
 
 
@@ -147,7 +161,7 @@ def recall(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
         with acting_as(_caller()):
             recall_search(root / WIKI, "Riley", config=config, cache_dir=root.parent / "cache")
 
-    with guard.active():
+    with _held(root, config), guard.active():
         return run_entry(go)
 
 
