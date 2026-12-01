@@ -174,6 +174,9 @@ _LOG_NO_MATCH: dict = {"librarian": {"shape_rules": {"log_no_match": True}}}
 
 
 def _run(tmp_path: Path, config: dict | None = _LOG_NO_MATCH, **kwargs):
+    # A live emit/rollup/drop only counts once its raw file is retired, which needs history.
+    if not (tmp_path / ".git").exists():
+        _git_init(tmp_path)
     return run_shape_rule_phase(
         raw_root=tmp_path / "raw",
         wiki_root=tmp_path / "wiki",

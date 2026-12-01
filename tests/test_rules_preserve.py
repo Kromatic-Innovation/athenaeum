@@ -1192,3 +1192,47 @@ class TestPreserveRuleSchema:
                         disposition=disposition, correction=_bounce_correction()
                     )
                 )
+
+
+class TestRetireRefusals:
+    """`_retire_raw_file` returns False and keeps the file when git cannot retire it."""
+
+    def _repo_with_raw(self, tmp_path: Path) -> tuple[Path, Path]:
+        root = tmp_path / "kb"
+        root.mkdir()
+        _git_init(root)
+        raw = root / "raw" / "s" / "a.jsonl"
+        raw.parent.mkdir(parents=True)
+        raw.write_text('{"x": 1}\n', encoding="utf-8")
+        return root, raw
+
+    def test_a_raw_file_outside_the_repository_is_kept(self, tmp_path: Path) -> None:
+        from athenaeum.rules import retire_compiled_raw_file
+
+        root, _raw = self._repo_with_raw(tmp_path)
+        outside = tmp_path / "elsewhere" / "b.jsonl"
+        outside.parent.mkdir()
+        outside.write_text('{"x": 2}\n', encoding="utf-8")
+        head = _git(root, "rev-parse", "HEAD").stdout
+
+        assert retire_compiled_raw_file(root, outside, rule_tag="t@1") is False
+
+        assert outside.exists()
+        assert _git(root, "rev-parse", "HEAD").stdout == head
+
+    def test_a_held_raw_file_is_kept_and_nothing_is_committed(self, tmp_path: Path) -> None:
+        from athenaeum.rules import retire_compiled_raw_file
+        from athenaeum.storage import set_raw_hold
+
+        root, raw = self._repo_with_raw(tmp_path)
+        head = _git(root, "rev-parse", "HEAD").stdout
+        set_raw_hold(root, lambda _repo, changed: [p for p in changed if p.endswith(raw.name)])
+        try:
+            # An explicit store: opening one from config re-registers the run's own hold.
+            store = FilesystemStore(root, {})
+            assert retire_compiled_raw_file(root, raw, rule_tag="t@1", store=store) is False
+        finally:
+            set_raw_hold(root, None)
+
+        assert raw.exists()
+        assert _git(root, "rev-parse", "HEAD").stdout == head

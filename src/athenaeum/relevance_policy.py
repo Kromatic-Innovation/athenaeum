@@ -392,13 +392,15 @@ def load_relevance_policy(
 def policy_hash_token(wiki_root: Path) -> str | None:
     """Run-summary token: 8-hex rules hash, ``invalid``, or ``None`` when no file.
 
-    Never raises. ``None`` keeps a deployment with no policy file
+    Never raises, except for a storage refusal. ``None`` keeps a deployment with no policy file
     byte-identical in its run summary.
     """
     try:
         policy = load_relevance_policy(wiki_root)
     except RelevancePolicyError:
         return "invalid"
+    except _REFUSALS:
+        raise
     except OSError:
         return None
     return policy.canonical_hash()[:8] if policy.present else None

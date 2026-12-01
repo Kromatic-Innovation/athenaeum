@@ -969,7 +969,14 @@ def approve_rule_proposal(
         # this stem) -- never clobber; disambiguate by the proposal id,
         # which is unique by construction.
         rule_name = f"rules/{stem}-{proposal_id}.yaml"
-        files.put(rule_name, final_yaml.encode("utf-8"), expect=None)
+        try:
+            files.put(rule_name, final_yaml.encode("utf-8"), expect=None)
+        except storage.ConflictError:
+            # A retry after a crash between this write and the ledger append finds its
+            # own file: byte-identical means it is already written; anything else is a
+            # real conflict.
+            if files.read(rule_name) != final_yaml.encode("utf-8"):
+                raise
     target = knowledge_root / rule_name
 
     record = {

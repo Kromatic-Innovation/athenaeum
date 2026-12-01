@@ -1011,6 +1011,26 @@ def write_correction_batch(
     return out_path
 
 
+def _written_batch(raw_root: Path, source: str, corr_record: dict[str, Any]) -> Path | None:
+    """The batch under ``raw/<source>/`` that already carries *corr_record*'s
+    ``correction_id``, or ``None``: a retry after a refused retirement must not write the
+    same correction again."""
+    wanted = corr_record.get("correction_id")
+    if not wanted:
+        return None
+    files = dir_view(raw_root).files
+    for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl"):
+        try:
+            data = files.read(meta.key.name)
+        except _REFUSALS:
+            raise
+        except OSError:
+            continue
+        if data is not None and f'"correction_id": "{wanted}"'.encode() in data:
+            return raw_root / meta.key.name
+    return None
+
+
 def retire_compiled_raw_file(
     knowledge_root: Path,
     raw_path: Path,
@@ -1460,7 +1480,7 @@ def _retire_raw_file(
             [raw_path], f"shape-rules: raw-intake provenance snapshot {snapshot_reason} ({rel})"
         )
         repo.remove_paths([raw_path], f"shape-rules: {rel} {retire_reason}")
-    except HistoryError as exc:
+    except (HistoryError, ValueError) as exc:  # ValueError: a path outside the repository
         log.warning(
             "shape-rules: git rm failed for %s — refusing to retire (no "
             "unlink fallback): %s",
@@ -2359,7 +2379,11 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-drop", raw=raw, record=record)
                 continue
-            drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag)
+            if not drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+                _tally(
+                    rule_tag, matched_rule.mode, "drop-retire-refused", raw=raw, record=record
+                )
+                continue
             _tally(rule_tag, matched_rule.mode, "drop", raw=raw, record=record)
             log.info(
                 "shape-rules: %s dropped %s as information-free "
@@ -2376,7 +2400,20 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-retain", raw=raw, record=record)
                 continue
-            mark_exempt(knowledge_root, [raw.ref])
+            try:
+                mark_exempt(knowledge_root, [raw.ref])
+            except ConflictError as exc:
+                log.warning(
+                    "shape-rules: %s could not mark %s compiled-exempt (%s) -- "
+                    "retained again on the next run",
+                    rule_tag,
+                    raw.ref,
+                    exc,
+                )
+                _tally(
+                    rule_tag, matched_rule.mode, "retain-deferred", raw=raw, record=record
+                )
+                continue
             _tally(rule_tag, matched_rule.mode, "retain", raw=raw, record=record)
             log.info(
                 "shape-rules: %s retained %s as a preserved source document "
@@ -2651,13 +2688,17 @@ def run_shape_rule_phase(
             _tally(rule_tag, matched_rule.mode, "observed-emit", raw=raw, record=record)
             continue
 
-        batch_path = write_correction_batch(
+        # A batch an earlier run wrote for this correction (its raw file could not be
+        # retired) is not written again.
+        batch_path = _written_batch(raw_root, raw.source, corr_record) or write_correction_batch(
             raw_root=raw_root,
             source=raw.source,
             submitter=f"shape-rule:{rule_tag}",
             records=[corr_record],
         )
-        retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag)
+        if not retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+            _tally(rule_tag, matched_rule.mode, "emit-retire-refused", raw=raw, record=record)
+            continue
         _tally(rule_tag, matched_rule.mode, "emit", raw=raw, record=record)
         log.info(
             "shape-rules: %s compiled %s into correction batch %s",
@@ -2700,14 +2741,28 @@ def run_shape_rule_phase(
         corr_record["note"] = (
             f"rollup of {len(members)} record(s) by shape rule {rule_tag}"
         )
-        batch_path = write_correction_batch(
-            raw_root=raw_root,
-            source=first_raw.source,
-            submitter=f"shape-rule:{rule_tag}",
-            records=[corr_record],
+        batch_path = _written_batch(raw_root, first_raw.source, corr_record) or (
+            write_correction_batch(
+                raw_root=raw_root,
+                source=first_raw.source,
+                submitter=f"shape-rule:{rule_tag}",
+                records=[corr_record],
+            )
         )
+        refused = 0
         for _rule, _rec, member_raw in members:
-            retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag)
+            if not retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag):
+                refused += 1
+        if refused:
+            summary["rollup_retire_refused"] = summary.get("rollup_retire_refused", 0) + refused
+            log.warning(
+                "shape-rules: %s rollup batch %s written but %d member file(s) could not be "
+                "retired -- left in raw intake",
+                rule_tag,
+                batch_path,
+                refused,
+            )
+            continue
         summary["rollups_written"] += 1
         log.info(
             "shape-rules: %s rolled %d record(s) up into correction batch %s",
