@@ -338,7 +338,11 @@ def run_nightly_page_recompile(
     change a run's exit code.
     """
     from athenaeum.models import resolve_page_type
-    from athenaeum.page_recompile_apply import find_never_merge_rulings, write_apply
+    from athenaeum.page_recompile_apply import (
+        REASON_CONFLICT,
+        find_never_merge_rulings,
+        write_apply,
+    )
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.storage import load_entity_index
 
@@ -579,6 +583,16 @@ def run_nightly_page_recompile(
                         "sections_merged": len(plan.merges),
                     }
                 )
+            elif outcome.reason.startswith(REASON_CONFLICT):
+                # The page set kept changing while the apply ran. That is transient, not
+                # a dead end for these bytes, so it is NOT recorded as a refusal (which
+                # would suppress the page until its next edit): the next run re-plans.
+                log.warning(
+                    "page-recompile: auto-apply of plan %s skipped: %s",
+                    result.plan_id,
+                    outcome.reason,
+                )
+                summary.errors.append(f"{candidate.uid}: auto-apply skipped: {outcome.reason}")
             else:
                 # Issue athenaeum#2580: a write-time refusal from
                 # `compute_apply`'s deeper validation can be a
