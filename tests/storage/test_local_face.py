@@ -1104,7 +1104,7 @@ CATALOG = {
     "witness_hook_errors": ("witness_hook_errors.jsonl", True, "ledger"),
     "pending_batches": ("pending_batches.json", False, "state"),
     "decision_notify_state": ("decision-notify-state.json", False, "state"),
-    "push_failure_state": ("push_failure_state.json", False, "state"),
+    "push_failure_state": ("push_failure_state.json", True, "state"),
     "zero_yield_state": ("zero_yield_state.json", False, "state"),
     "recovery_yield_state": ("recovery_yield_state.json", False, "state"),
     "import_memory_state": ("import_memory_state.json", True, "state"),
@@ -1208,6 +1208,72 @@ def test_repair_debt_counters_is_0600_after_write_overwrite_and_from_a_loose_fil
     os.chmod(path, 0o644)
     local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
     assert mode(path) == 0o600
+
+
+def test_push_failure_state_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
+    # Its pre-storage writer (push_state via atomic_write_text/mkstemp) created the file
+    # 0600 (Kromatic-Innovation/athenaeum#3264).
+    name = "push_failure_state"
+    path = cache / "push_failure_state.json"
+    local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
+    assert mode(path) == 0o600
+    local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
+    assert mode(path) == 0o600
+    path.unlink()
+    path.write_text("{}")
+    os.chmod(path, 0o644)
+    local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
+    assert mode(path) == 0o600
+
+
+def test_spend_ledger_accepts_an_override_path(cache, tmp_path, monkeypatch):
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
+    target = tmp_path / "elsewhere" / "spend.jsonl"
+    local.ledger("spend_ledger", cache_dir=cache, override=target).append({"n": 1})
+    assert target.read_text().strip() == '{"n": 1}'
+    assert not (cache / "spend.jsonl").exists()
+
+
+@pytest.mark.parametrize("name", ["push_records", "push_references", "spend_ledger"])
+@pytest.mark.parametrize("umask", [0o002, 0o077, 0o022])
+def test_ledger_new_file_is_0644_whatever_the_umask(name, umask, cache, monkeypatch):
+    # The old appenders created these 0644; create_mode pins it independent of the umask.
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
+    path = local.ledger(name, cache_dir=cache)._path
+    old = os.umask(umask)
+    try:
+        local.ledger(name, cache_dir=cache).append({"n": 1})
+        assert mode(path) == 0o644
+        assert local.ledger(name, cache_dir=cache).ensure_writable()
+    finally:
+        os.umask(old)
+
+
+def test_ledger_create_mode_leaves_an_existing_file_alone(cache, monkeypatch):
+    path = cache / "_push_records.jsonl"
+    cache.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    os.chmod(path, 0o600)
+    local.ledger("push_records", cache_dir=cache).append({"n": 1})
+    assert mode(path) == 0o600
+
+
+def test_ledger_ensure_writable_creates_0644_under_a_loose_umask(cache):
+    old = os.umask(0o002)
+    try:
+        assert local.ledger("push_references", cache_dir=cache).ensure_writable()
+    finally:
+        os.umask(old)
+    assert mode(cache / "_push_references.jsonl") == 0o644
+
+
+def test_other_ledger_kinds_keep_the_default_creation_mode(cache):
+    old = os.umask(0o002)
+    try:
+        local.ledger("batch_reservations", cache_dir=cache).append({"n": 1})
+    finally:
+        os.umask(old)
+    assert mode(cache / "batch_reservations.jsonl") == 0o664
 
 
 def test_import_memory_state_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
