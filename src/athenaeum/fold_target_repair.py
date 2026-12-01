@@ -49,7 +49,6 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
     is_tombstone,
@@ -59,7 +58,25 @@ from athenaeum.models import (
 )
 from athenaeum.pending_merges import find_identity_pages
 from athenaeum.provenance import default_merge_provenance_path
-from athenaeum.storage import require_writable_paths
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    DirView,
+    NoCallerError,
+    dir_view,
+    local,
+    require_writable_paths,
+)
+
+#: Storage failures that mean "this file could not be read" (the old ``OSError`` branches).
+_READ_ERRORS = (OSError, local.LocalRefusal)
+
+#: A refusal on a write is never an error entry: it propagates.
+_REFUSALS = (AccessDenied, NoCallerError, local.LocalRefusal)
+
+#: Bounded retries for a read-modify-write that loses a compare-and-swap.
+_MAX_RETRIES = 5
 
 
 @dataclass
@@ -98,36 +115,53 @@ def _rewrite_ledger_canonical_slugs(
     """
     if not rewrites:
         return 0
-    ledger_path = default_merge_provenance_path(wiki_root)
-    if not ledger_path.is_file():
-        return 0
-    try:
-        raw_text = ledger_path.read_text(encoding="utf-8")
-    except OSError:
-        return 0
-    out_lines: list[str] = []
-    changed = 0
-    for line in raw_text.splitlines():
-        stripped = line.strip()
-        record: object = None
-        if stripped:
-            try:
-                record = json.loads(stripped)
-            except json.JSONDecodeError:
-                record = None
-        if isinstance(record, dict):
-            old = record.get("canonical_slug")
-            if isinstance(old, str) and old in rewrites:
-                changed += 1
-                if apply:
-                    record["canonical_slug"] = rewrites[old]
-                    out_lines.append(json.dumps(record))
-                    continue
-        out_lines.append(line)
-    if apply and changed:
+    files = dir_view(wiki_root).files
+    ledger_name = default_merge_provenance_path(wiki_root).name
+    for attempt in range(_MAX_RETRIES):
+        try:
+            found = files.meta(ledger_name)
+            raw = files.read(ledger_name)
+            if found is None or raw is None:
+                return 0
+            raw_text = raw.decode("utf-8")
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            return 0
+        out_lines: list[str] = []
+        changed = 0
+        for line in raw_text.splitlines():
+            stripped = line.strip()
+            record: object = None
+            if stripped:
+                try:
+                    record = json.loads(stripped)
+                except json.JSONDecodeError:
+                    record = None
+            if isinstance(record, dict):
+                old = record.get("canonical_slug")
+                if isinstance(old, str) and old in rewrites:
+                    changed += 1
+                    if apply:
+                        record["canonical_slug"] = rewrites[old]
+                        out_lines.append(json.dumps(record))
+                        continue
+            out_lines.append(line)
+        if not (apply and changed):
+            return changed
         trailing_newline = "\n" if raw_text.endswith("\n") else ""
-        atomic_write_text(ledger_path, "\n".join(out_lines) + trailing_newline)
-    return changed
+        try:
+            files.put(
+                ledger_name,
+                ("\n".join(out_lines) + trailing_newline).encode("utf-8"),
+                expect=found.version,
+            )
+        except ConflictError:
+            # A record was appended (or the ledger rewritten) since the read: plan again
+            # against the fresh ledger so that neither the new records nor the count lost.
+            if attempt == _MAX_RETRIES - 1:
+                raise
+            continue
+        return changed
+    return 0
 
 
 def repair_dangling_fold_targets(
@@ -159,54 +193,100 @@ def repair_dangling_fold_targets(
     """
     report = FoldTargetRepairReport()
     wiki_root = Path(wiki_root)
-    if not wiki_root.is_dir():
+    view = dir_view(wiki_root)
+    if not view.present():
         return report
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    names = sorted(
+        m.key.name
+        for m in view.pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+    for name in names:
+        path = wiki_root / name
         report.pages_scanned += 1
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            report.errors.append((path, str(exc)))
-            continue
-        meta, body = parse_frontmatter(text)
-        if not is_tombstone(meta):
-            continue
-        folded_into = tombstone_target(meta)
-        if not folded_into:
-            continue
-        # Already resolvable directly (the post-athenaeum#2545 stem form, or
-        # a bare slug that happens to BE a real filename) — nothing to do.
-        if (wiki_root / f"{folded_into}.md").is_file():
-            continue
-        report.dangling += 1
-        candidates = find_identity_pages(folded_into, wiki_root)
-        if len(candidates) != 1:
-            report.ambiguous.append(
-                (path.name, folded_into, [c.name for c in candidates])
-            )
-            continue
-        new_value = candidates[0].stem
-        if new_value == folded_into:
-            continue
-        report.changes.append((path, folded_into, new_value))
-        if apply:
-            # Issue athenaeum#2621: never rewrite a tombstone on a read-only surface.
-            require_writable_paths([path], wiki_root.parent, op="fold-target repair")
-            new_meta = dict(meta) if isinstance(meta, dict) else {}
-            new_meta[FOLDED_INTO_FIELD] = new_value
-            try:
-                atomic_write_text(path, render_frontmatter(new_meta) + body)
-            except OSError as exc:
-                report.errors.append((path, str(exc)))
-                report.changes.pop()
+        _repair_one(view, wiki_root, name, path, report, apply=apply)
 
     rewrites = {old: new for _path, old, new in report.changes}
     try:
         report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
             wiki_root, rewrites, apply=apply
         )
-    except OSError as exc:
+    except _REFUSALS:
+        raise
+    except (OSError, ConflictError) as exc:
         report.errors.append((default_merge_provenance_path(wiki_root), str(exc)))
     return report
+
+
+def _repair_one(
+    view: DirView,
+    wiki_root: Path,
+    name: str,
+    path: Path,
+    report: FoldTargetRepairReport,
+    *,
+    apply: bool,
+) -> None:
+    """Plan (and with *apply* write) the rewrite of one page's ``folded_into``.
+
+    The page is read at its version and written with ``expect=version``; when another
+    writer got in between, the page is read and planned again from the fresh text (the
+    stale plan is never replayed), up to ``_MAX_RETRIES`` times. A page that stopped
+    needing a rewrite meanwhile is simply left alone.
+    """
+    dangling_counted = False
+    for attempt in range(_MAX_RETRIES):
+        try:
+            found = view.pages.meta(name)
+            raw = view.pages.read(name)
+            if found is None or raw is None:
+                raise FileNotFoundError(name)
+            text = raw.decode("utf-8")
+        except (*_READ_ERRORS, UnicodeDecodeError, BackendKeyError) as exc:
+            report.errors.append((path, str(exc)))
+            return
+        meta, body = parse_frontmatter(text)
+        if not is_tombstone(meta):
+            return
+        folded_into = tombstone_target(meta)
+        if not folded_into:
+            return
+        # Already resolvable directly (the post-athenaeum#2545 stem form, or
+        # a bare slug that happens to BE a real filename) — nothing to do.
+        if local.probe(wiki_root / f"{folded_into}.md").is_file:
+            return
+        if not dangling_counted:
+            report.dangling += 1
+            dangling_counted = True
+        candidates = find_identity_pages(folded_into, wiki_root)
+        if len(candidates) != 1:
+            report.ambiguous.append((name, folded_into, [c.name for c in candidates]))
+            return
+        new_value = candidates[0].stem
+        if new_value == folded_into:
+            return
+        if not apply:
+            report.changes.append((path, folded_into, new_value))
+            return
+        # Issue athenaeum#2621: never rewrite a tombstone on a read-only surface.
+        require_writable_paths([path], wiki_root.parent, op="fold-target repair")
+        new_meta = dict(meta) if isinstance(meta, dict) else {}
+        new_meta[FOLDED_INTO_FIELD] = new_value
+        try:
+            view.pages.put(
+                name,
+                (render_frontmatter(new_meta) + body).encode("utf-8"),
+                expect=found.version,
+            )
+        except ConflictError as exc:
+            if attempt == _MAX_RETRIES - 1:
+                report.errors.append((path, str(exc)))
+                return
+            continue
+        except _REFUSALS:
+            raise
+        except OSError as exc:
+            report.errors.append((path, str(exc)))
+            return
+        report.changes.append((path, folded_into, new_value))
+        return

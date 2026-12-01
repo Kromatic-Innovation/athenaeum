@@ -36,7 +36,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from athenaeum import pii
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.contact_record_fold import (
     REASON_DUPLICATE,
     REASON_PAGE_REMOVED,
@@ -66,7 +65,22 @@ from athenaeum.models import (
 )
 from athenaeum.pending_merges import resolve_target_page
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.storage import require_writable_paths
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    DirView,
+    NoCallerError,
+    dir_view,
+    local,
+    require_writable_paths,
+)
+
+#: A refusal on a write is never an error entry: it propagates.
+_REFUSALS = (AccessDenied, NoCallerError, local.LocalRefusal)
+
+#: Bounded retries for a read-modify-write that loses a compare-and-swap.
+_MAX_RETRIES = 5
 
 #: How far :func:`_live_ends` follows a chain of absorbed uids. Folds are
 #: acyclic by construction; this only bounds a hand-edited loop.
@@ -117,11 +131,15 @@ def _read_wiki_facts(wiki_root: Path) -> _WikiFacts:
     (``status: folded``) is NOT live, though ``EntityIndex`` indexes it.
     """
     facts = _WikiFacts(wiki_root=wiki_root)
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return facts
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    names = sorted(
+        m.key.name
+        for m in dir_view(wiki_root).pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+    for page_name in names:
+        path = wiki_root / page_name
         parsed = EntityIndex.read_page_record(path)
         if parsed is None:
             continue
@@ -460,22 +478,52 @@ def apply_contact_record_repair(
     # guard against), so this worklist — built once, before any action ran
     # — still covers every record that could have one once they are done.
     for record_path in plan.orphan_fact_entry_paths:
-        if not record_path.exists():
-            continue
-        try:
-            text = record_path.read_text(encoding="utf-8")
-            meta, body = parse_frontmatter(text)
-            meta = meta if isinstance(meta, dict) else {}
-            pruned, dropped = prune_orphan_fact_entries(meta)
-        except (OSError, UnicodeDecodeError) as exc:
-            result.errors.append(f"{type(exc).__name__} reading a record to prune orphan facts")
-            continue
-        if not dropped:
-            continue
-        try:
-            atomic_write_text(record_path, render_frontmatter(pruned) + "\n" + body)
-        except OSError as exc:
-            result.errors.append(f"{type(exc).__name__} pruning orphan fact entries")
-            continue
-        result.orphan_fact_entries_pruned += dropped
+        view, name = _record_view(root, record_path)
+        for attempt in range(_MAX_RETRIES):
+            try:
+                found = view.pages.meta(name)
+                if found is None:
+                    break
+                raw = view.pages.read(name)
+                if raw is None:
+                    break
+                meta, body = parse_frontmatter(raw.decode("utf-8"))
+                meta = meta if isinstance(meta, dict) else {}
+                pruned, dropped = prune_orphan_fact_entries(meta)
+            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
+                result.errors.append(f"{type(exc).__name__} reading a record to prune orphan facts")
+                break
+            if not dropped:
+                break
+            try:
+                view.pages.put(
+                    name,
+                    (render_frontmatter(pruned) + "\n" + body).encode("utf-8"),
+                    expect=found.version,
+                )
+            except ConflictError:
+                # The record changed since it was read: read it again and prune the
+                # fresh content (the stale pruned copy is never written back).
+                if attempt == _MAX_RETRIES - 1:
+                    result.errors.append("ConflictError pruning orphan fact entries")
+                continue
+            except _REFUSALS:
+                raise
+            except OSError as exc:
+                result.errors.append(f"{type(exc).__name__} pruning orphan fact entries")
+                break
+            result.orphan_fact_entries_pruned += dropped
+            break
     return result
+
+
+def _record_view(root: Path, record_path: Path) -> tuple[DirView, str]:
+    """The directory view and the page name that address *record_path*.
+
+    A record inside *root* is addressed relative to it; one outside (a plan built over
+    another root) by its own directory.
+    """
+    try:
+        return dir_view(root), record_path.relative_to(root).as_posix()
+    except ValueError:
+        return dir_view(record_path.parent), record_path.name
