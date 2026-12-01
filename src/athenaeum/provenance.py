@@ -642,7 +642,7 @@ def record_merge_provenance(
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
-    except Exception as exc:  # noqa: BLE001 — ledger write must never break a merge
+    except Exception as exc:  # a ledger write must never break a merge
         if _is_refusal(exc):
             # A storage refusal is a decision, not an I/O failure: it is never swallowed.
             raise
