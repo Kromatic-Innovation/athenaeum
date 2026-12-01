@@ -118,6 +118,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import athenaeum.storage.registry as _registry
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import local, paths
 from athenaeum.storage.backend import (
@@ -135,7 +136,6 @@ from athenaeum.storage.backends.files import (
     NamespaceLayout,
     wiki_class,
 )
-from athenaeum.storage.ledger_text import free_text_fields
 
 __all__ = [
     "DirView",
@@ -156,12 +156,12 @@ _LOOSE = "loose"
 _SCHEMA_DIR = "_schema"
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
 
-#: The treatments :func:`_privacy_treatment` gives: free text that is screened once the
-#: switch is on; a machine record that is checked and refused, never rewritten; not text.
-ROUTE = "route"
-VERIFY = "verify"
-OPAQUE = "opaque"
-_ROUTED_CLASSES = frozenset({"pages", "queue", "quarantine"})
+#: The treatments :func:`_privacy_treatment` gives, declared in the artifact registry
+#: (athenaeum#3521): free text that is screened once the switch is on; a machine record
+#: that is checked and refused, never rewritten; not text.
+ROUTE = _registry.ROUTE
+VERIFY = _registry.VERIFY
+OPAQUE = _registry.OPAQUE
 
 
 @dataclass(frozen=True)
@@ -234,10 +234,8 @@ def _nothing(_name: str) -> bool:
 def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None = None) -> str:
     """The treatment of the object called *name*: decided by what it is.
 
-    Minimal until athenaeum#3521 replaces it with the registry table. Pages, queue
-    files and quarantined pages are :data:`ROUTE`; a ledger is :data:`ROUTE` when it
-    declares free-text fields and :data:`VERIFY` otherwise; every other name is
-    :data:`VERIFY`.
+    The answer is :func:`athenaeum.storage.registry.privacy_treatment`, the one reader
+    of the artifact registry's declarations; this function only finds the namespace.
 
     With *layout* (a bound view) *name* is relative to the owning location and that
     location's layout names the namespace, so the same object gets the same treatment
@@ -253,11 +251,7 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
         # not on disk yet names the same file on a folding volume, so it gets the
         # treatment of the name it folds to rather than none.
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
-    if owner in _ROUTED_CLASSES:
-        return ROUTE
-    if owner == "ledgers" and free_text_fields(inner):
-        return ROUTE
-    return VERIFY
+    return _registry.privacy_treatment(owner or "", inner)
 
 
 def _privacy_step(treatment: str, name: str, data: bytes, caller: Any) -> bytes:

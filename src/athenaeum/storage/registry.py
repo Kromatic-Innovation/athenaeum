@@ -50,16 +50,34 @@ Layering: pure data over the standard library, no import of any other athenaeum 
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import cast
 
 __all__ = [
+    "ALL",
     "ANCHORS",
     "ARTIFACT_REGISTRY",
     "ArtifactDeclaration",
     "FACES",
+    "LEDGER_FREE_TEXT",
+    "LEDGERS_WITHOUT_FREE_TEXT",
+    "OPAQUE",
     "OPERATIONAL_SCOPES",
+    "OUT_OF_STORE_LEDGERS",
     "PERSISTENCE_CLASSES",
+    "PLACEMENT_BY_PAGE_TYPE",
+    "PLACEMENT_DEFAULT",
+    "ROUTE",
+    "ROUTED_NAMESPACES",
+    "SEALED_LEDGERS_WITH_FREE_TEXT",
+    "SealedLedgerDecision",
     "STORE_NAMESPACES",
+    "TREATMENTS",
+    "VERIFY",
+    "canonical_ledger",
+    "placement",
+    "privacy_treatment",
 ]
 
 #: The four R3 persistence classes (design note §5.2).
@@ -89,6 +107,199 @@ ANCHORS = frozenset(
         "package",
     }
 )
+
+
+# ---------------------------------------------------------------------------
+# Privacy treatment and placement (athenaeum#3521)
+#
+# Every artifact has exactly one treatment, decided by what it is and never by the
+# caller. ``privacy_treatment`` is the only reader; the facade's write path and the
+# directory view's choke point both call it.
+# ---------------------------------------------------------------------------
+
+#: Free text. Classify; a private value goes to its vault and a pointer stands in, or it
+#: is discarded; a class no rule places is refused. For a ledger only the declared
+#: free-text fields are routed.
+ROUTE = "route"
+#: A machine record whose bytes are load-bearing. Classify; any private value refuses the
+#: write, naming the class and field and never the value. The bytes are never changed.
+VERIFY = "verify"
+#: Not text, or already vault content. Never classified.
+OPAQUE = "opaque"
+TREATMENTS = frozenset({ROUTE, VERIFY, OPAQUE})
+
+#: The artifact is placed by the configured routing of its page type.
+PLACEMENT_BY_PAGE_TYPE = "page-type"
+#: The artifact lives in the default location.
+PLACEMENT_DEFAULT = "default"
+PLACEMENTS = frozenset({PLACEMENT_BY_PAGE_TYPE, PLACEMENT_DEFAULT})
+
+#: The namespaces whose objects are free text, so a write to one is routed. Every other
+#: namespace is ``verify`` unless the object is declared otherwise.
+ROUTED_NAMESPACES = frozenset({"raw", "quarantine", "queue", "pages"})
+
+#: The namespaces whose objects are placed by the configured routing of their page type.
+_PAGE_TYPE_NAMESPACES = frozenset({"pages"})
+
+#: ``*`` in a ledger's field set: every field of the row may carry free text.
+ALL = "*"
+
+_DIRECTORY_LEDGERS = frozenset(
+    {
+        "_verdicts",
+        "_transcript_receipts",
+        "_witness_anchors",
+        "_store_reviews",
+        "_store_decisions",
+    }
+)
+
+
+def _f(*names: str) -> frozenset[str]:
+    return frozenset(names)
+
+
+#: Ledger -> the row fields that can carry free text (it absorbed ``ledger_text``'s
+#: three tables, athenaeum#3521). A ledger named
+#: here is ``route`` for the fields it lists; one named in
+#: :data:`LEDGERS_WITHOUT_FREE_TEXT` is ``verify``; a ledger in neither is ``verify``
+#: too. A file ledger is keyed by its file name, a directory of month shards by
+#: ``<directory>/``.
+LEDGER_FREE_TEXT: Mapping[str, frozenset[str]] = {
+    "_corrections_applied.jsonl": _f("submitter", "source"),
+    "_merge_provenance.jsonl": _f("aliases_added", "links_rewritten", "folded_sources"),
+    "_rename_provenance.jsonl": _f("old_name", "new_name", "reason", "by"),
+    "_axiom_governance.jsonl": _f("reason"),
+    "_calibration.jsonl": _f("reason", "note"),
+    "_auto_apply_proposals.jsonl": _f("note"),
+    "_decision_presentations.jsonl": _f("presentation"),
+    "_decisions_queue.jsonl": _f(ALL),
+    "_dimension_proposals.jsonl": _f(
+        "separates", "example_pairs", "name", "reason", "applies_to", "backfill_plan"
+    ),
+    "_drops.jsonl": _f("excerpt", "reason"),
+    "_field_constraint_violations.jsonl": _f("value", "name"),
+    "_type_rejected.jsonl": _f("name"),
+    "_store_link_rejected.jsonl": _f("violations"),
+    "_page_recompiles.jsonl": _f(ALL),
+    "_policy_pack_edit_proposals.jsonl": _f("rationale", "proposed_diff"),
+    "_quarantine.jsonl": _f("detail", "note"),
+    "_reasoning_tier_decisions.jsonl": _f("reason"),
+    "_relevance_policy_audit.jsonl": _f("rule", "before", "after", "command"),
+    "_relevance_policy_edit_proposals.jsonl": _f("rationale", "note", "rule", "rule_key"),
+    "_resolution_claims.jsonl": _f("note", "reason"),
+    "_pending_retractions.jsonl": _f("reason"),
+    "_rule_proposals.jsonl": _f("rule_yaml", "projected_impact", "rationale", "rule_name", "note"),
+    "_schema_amendment_proposals.jsonl": _f("proposed_amendment", "field_group"),
+    "_tier_movement_proposals.jsonl": _f("rationale"),
+    "_supersessions.jsonl": _f("reason", "located_passages"),
+    "_verdicts_history.jsonl": _f(ALL),
+    "_verdicts/": _f("decided_by", "stale_reason", "basis"),
+    "_transcript_receipts/": _f(
+        "witness_paste", "witness_miss", "witness_ref", "transcript_entrypoint", "transcript_origin"
+    ),
+    "_store_decisions/": _f("question", "pages", "other_pages", "detail"),
+}
+
+#: In-store ledgers whose rows are ids, hashes, enums, counts and timestamps only.
+LEDGERS_WITHOUT_FREE_TEXT: frozenset[str] = frozenset(
+    {
+        "_note_corrections_applied.jsonl",
+        "_decision_budget_events.jsonl",
+        "_decision_budget_shapes.jsonl",
+        "_raise_ledger.jsonl",
+        "_raise_acceptance.jsonl",
+        "_shape_rules_applied.jsonl",
+        "_shape_rule_dispositions.jsonl",
+        "_witness_anchors/",
+        "_store_reviews/",
+    }
+)
+
+#: Underscore-named ``.jsonl`` files that are not in-store ledgers: machine-local
+#: kinds, the contacts root, the off-corpus surface and raw-tree files.
+OUT_OF_STORE_LEDGERS: frozenset[str] = frozenset(
+    {
+        "_adapter_provenance_records.jsonl",
+        "_attribution_log.jsonl",
+        "_attribution_memo.jsonl",
+        "_attribution_observe_report_acks.jsonl",
+        "_attribution_observe_reports.jsonl",
+        "_contact_record_retirements.jsonl",
+        "_decay_sweep_records.jsonl",
+        "_last_turn_topics.jsonl",
+        "_ledger.jsonl",
+        "_observation_supersessions.jsonl",
+        "_observations.jsonl",
+        "_push_records.jsonl",
+        "_push_references.jsonl",
+        "_redaction_ledger.jsonl",
+        "_resolved_contradictions.jsonl",
+        "_retirements.jsonl",
+        "_store_intake_dispatch.jsonl",
+    }
+)
+
+
+@dataclass(frozen=True)
+class SealedLedgerDecision:
+    """The recorded decision for one ledger that seals its rows and declares free text."""
+
+    treatment: str
+    reason: str
+
+
+#: Ledgers that seal their rows AND declare free-text fields, with the decision for each
+#: (athenaeum#3521). A sealed row depends on its exact bytes, so a screen that rewrites a
+#: field after the seal is computed breaks the seal; the decision is to route the fields
+#: before the seal is computed, or to declare the ledger ``verify``. A ledger that seals
+#: and declares text must be listed here; it is never left to the default.
+SEALED_LEDGERS_WITH_FREE_TEXT: Mapping[str, SealedLedgerDecision] = {
+    "_transcript_receipts/": SealedLedgerDecision(
+        ROUTE,
+        "Receipts are signed and anchored over their raw lines. Today's behaviour is kept: "
+        "the declared witness fields are routed. athenaeum.transcript_receipts.append_receipt "
+        "computes the seal from the line it built, before the facade screens it, so a routed "
+        "field would stop matching its seal. Moving the screen ahead of the seal is a change "
+        "outside the storage package and is tracked as an open question on athenaeum#3521.",
+    ),
+}
+
+
+def canonical_ledger(name: str) -> str:
+    """The declaration key of ledger object *name* (``wiki/``-relative or root-relative)."""
+    head, sep, _rest = name.partition("/")
+    if sep and head in _DIRECTORY_LEDGERS:
+        return f"{head}/"
+    return name
+
+
+def privacy_treatment(namespace: str, name: str) -> str:
+    """The one declared treatment of object *name* in *namespace*: ``route``, ``verify`` or ``opaque``.
+
+    Decided by what the object is, never by the caller. A free-text namespace is ``route``;
+    a ledger is ``route`` when it declares free-text fields, ``opaque`` when the object is
+    not a ``.jsonl`` row file (a binary proof), and ``verify`` otherwise; a name no
+    declaration covers is ``verify``, so an undeclared writer is refused the moment it
+    stores a private value.
+    """
+    if namespace in ROUTED_NAMESPACES:
+        return ROUTE
+    if namespace == "ledgers":
+        if not name.endswith(("/", ".jsonl")):
+            return OPAQUE  # not rows: a proof or a state file, nothing to classify
+        return ROUTE if canonical_ledger(name) in LEDGER_FREE_TEXT else VERIFY
+    return VERIFY
+
+
+def placement(namespace: str, name: str = "") -> str:
+    """Where the artifact is placed: by its page type's configured routing, or the default.
+
+    The declaration, not the caller, decides whether routing by page type applies
+    (:func:`athenaeum.storage.routing.resolve` asks here).
+    """
+    del name  # reserved: a name-level declaration refines the namespace's
+    return PLACEMENT_BY_PAGE_TYPE if namespace in _PAGE_TYPE_NAMESPACES else PLACEMENT_DEFAULT
 
 
 @dataclass(frozen=True)
@@ -133,8 +344,15 @@ class ArtifactDeclaration:
     names: tuple[str, ...] = ()
     #: Content is private (files ``0600``): the excluded surface, private kinds.
     private: bool = False
-    #: Holds free text written by or about people, so it is screened.
-    free_text: bool = False
+    #: What a write to it does about privacy: ``route``, ``verify`` or ``opaque``. Left
+    #: empty it is derived from what the row is (:func:`privacy_treatment`); a ledger's is
+    #: always the one :data:`LEDGER_FREE_TEXT` / :data:`LEDGERS_WITHOUT_FREE_TEXT` declare.
+    privacy_treatment: str = ""
+    #: Where it is stored: ``page-type`` (the configured vault routing of its page type
+    #: decides) or ``default``. Derived from the namespace when left empty.
+    placement: str = ""
+    #: The ledger seals its rows (a signature or an external timestamp over exact bytes).
+    seals_rows: bool = False
     #: An operator edits it by hand, so a copy changed on both sides is held for a person.
     hand_edited: bool = False
     #: Where it goes, when that differs from where it is (athenaeum#3227).
@@ -220,6 +438,38 @@ class ArtifactDeclaration:
             )
         if not self.names and self.path:
             object.__setattr__(self, "names", (self.path.rsplit("/", 1)[-1],))
+        self._declare_privacy()
+
+    def _declare_privacy(self) -> None:
+        if self.face == "store":
+            derived = privacy_treatment(cast(str, self.namespace), self.ledger_key)
+            derived_placement = placement(cast(str, self.namespace))
+        else:
+            derived, derived_placement = OPAQUE, PLACEMENT_DEFAULT
+        if not self.privacy_treatment:
+            object.__setattr__(self, "privacy_treatment", derived)
+        if not self.placement:
+            object.__setattr__(self, "placement", derived_placement)
+        if self.privacy_treatment not in TREATMENTS:
+            raise ValueError(
+                f"artifact {self.name!r}: privacy_treatment {self.privacy_treatment!r} "
+                f"not in {sorted(TREATMENTS)}"
+            )
+        if self.placement not in PLACEMENTS:
+            raise ValueError(f"artifact {self.name!r}: placement {self.placement!r} is unknown")
+        if (self.privacy_treatment, self.placement) != (derived, derived_placement):
+            raise ValueError(
+                f"artifact {self.name!r}: declares {self.privacy_treatment}/{self.placement} "
+                f"but the tables say {derived}/{derived_placement}"
+            )
+
+    @property
+    def ledger_key(self) -> str:
+        """The key of a ledger row in :data:`LEDGER_FREE_TEXT`; ``""`` for any other row."""
+        if self.face != "store" or self.namespace != "ledgers":
+            return ""
+        base = self.path.rsplit("/", 1)[-1]
+        return f"{base}/" if self.shape == "dir" else base
 
     @property
     def target(self) -> tuple[str, str]:
@@ -242,7 +492,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="raw",
         shape="dir",
-        free_text=True,
         owners=(
             "raw_screening.py:RAW_DIRNAME",
             "storage/screen.py:RAW_DIRNAME",
@@ -259,7 +508,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki",
         shape="dir",
-        free_text=True,
         hand_edited=True,
     ),
     ArtifactDeclaration(
@@ -274,7 +522,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="",
         shape="dir",
         names=(),
-        free_text=True,
     ),
     ArtifactDeclaration(
         name="fts5-index-db",
@@ -387,7 +634,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="queue",
         anchor="knowledge-root",
         path="wiki/_pending_questions.md",
-        free_text=True,
         hand_edited=True,
     ),
     ArtifactDeclaration(
@@ -400,7 +646,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="queue",
         anchor="knowledge-root",
         path="wiki/_pending_questions_archive.md",
-        free_text=True,
         hand_edited=True,
     ),
     ArtifactDeclaration(
@@ -413,7 +658,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="queue",
         anchor="knowledge-root",
         path="wiki/_pending_merges.md",
-        free_text=True,
         hand_edited=True,
         owners=(
             "prior_rulings.py:PENDING_FILENAME",
@@ -429,7 +673,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="queue",
         anchor="knowledge-root",
         path="wiki/_pending_merges_archive.md",
-        free_text=True,
         hand_edited=True,
         owners=(
             "prior_rulings.py:ARCHIVE_FILENAME",
@@ -515,7 +758,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_axiom_governance.jsonl",
-        free_text=True,
         owners=(
             "axiom_governance.py:AXIOM_LEDGER_FILENAME",
         ),
@@ -530,7 +772,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_corrections_applied.jsonl",
-        free_text=True,
         owners=(
             "corrections.py:CORRECTIONS_LEDGER_FILENAME",
         ),
@@ -545,7 +786,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_note_corrections_applied.jsonl",
-        free_text=True,
         owners=(
             "note_corrections.py:NOTE_CORRECTIONS_LEDGER_FILENAME",
         ),
@@ -588,7 +828,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="knowledge-root",
         path="wiki/_rule_proposals.jsonl",
-        free_text=True,
         owners=(
             "rule_proposals.py:RULE_PROPOSALS_LEDGER_FILENAME",
         ),
@@ -604,7 +843,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="raw/_resolved_contradictions.jsonl",
         names=("_resolved_contradictions.jsonl",),
-        free_text=True,
     ),
     ArtifactDeclaration(
         name="observations-ledger",
@@ -617,7 +855,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="excluded-surface",
         path="_observations.jsonl",
         private=True,
-        free_text=True,
         owners=(
             "pii.py:OBSERVATION_LOG_FILENAME",
         ),
@@ -633,7 +870,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="excluded-surface",
         path="_observation_supersessions.jsonl",
         private=True,
-        free_text=True,
         owners=(
             "pii.py:SUPERSESSION_LOG_FILENAME",
         ),
@@ -743,7 +979,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="ledgers",
         anchor="cache",
         path="_drops.jsonl",
-        free_text=True,
         target_anchor="knowledge-root",
         target_path="wiki/_drops.jsonl",
         owners=(
@@ -762,7 +997,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="cache",
         path="drop-quarantine",
         shape="dir",
-        free_text=True,
         target_anchor="knowledge-root",
         target_path="wiki/_quarantine/drop-quarantine",
         owners=(
@@ -879,7 +1113,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="templates",
         shape="dir",
-        free_text=True,
         hand_edited=True,
     ),
     ArtifactDeclaration(
@@ -934,7 +1167,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_store/reviews",
         shape="dir",
-        free_text=True,
         hand_edited=True,
     ),
     ArtifactDeclaration(
@@ -1263,7 +1495,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_verdicts",
         shape="dir",
-        free_text=True,
         owners=(
             "verdicts.py:LEDGER_DIRNAME",
         ),
@@ -1337,6 +1568,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_transcript_receipts",
         shape="dir",
+        seals_rows=True,
         names=("_transcript_receipts",),
         owners=(
             "corrections.py:_RECEIPTS_DIRNAME",
@@ -1354,6 +1586,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_witness_anchors",
         shape="dir",
+        seals_rows=True,
         owners=(
             "witness_anchor.py:WITNESS_ANCHORS_DIRNAME",
         ),
@@ -1384,7 +1617,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="_store_decisions",
         shape="dir",
-        free_text=True,
         owners=(
             "store_decisions.py:QUEUE_DIRNAME",
         ),
@@ -1399,7 +1631,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="state",
         anchor="knowledge-root",
         path="wiki/_corrections_parked.json",
-        free_text=True,
         owners=(
             "corrections.py:PARKED_CORRECTIONS_FILENAME",
         ),
@@ -1485,7 +1716,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_fold_evidence",
         shape="dir",
-        free_text=True,
         owners=(
             "verdict_effects.py:FOLD_EVIDENCE_DIRNAME",
         ),
@@ -1514,7 +1744,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="queue",
         anchor="knowledge-root",
         path="wiki/_deferred_work.md",
-        free_text=True,
         hand_edited=True,
         owners=(
             "librarian.py:DEFERRED_MANIFEST_NAME",
@@ -1545,7 +1774,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="config",
         anchor="knowledge-root",
         path="wiki/_schema/field-constraints.md",
-        free_text=True,
         hand_edited=True,
         owners=(
             "field_constraints.py:FIELD_CONSTRAINTS_FILENAME",
@@ -1561,7 +1789,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         namespace="config",
         anchor="knowledge-root",
         path="wiki/_schema/relevance-policy.md",
-        free_text=True,
         hand_edited=True,
         owners=(
             "relevance_policy.py:POLICY_FILENAME",
@@ -1578,7 +1805,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_quarantine",
         shape="dir",
-        free_text=True,
         owners=(
             "quarantine.py:QUARANTINE_DIR_NAME",
         ),
@@ -1594,7 +1820,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_type_rejected",
         shape="dir",
-        free_text=True,
         owners=(
             "wiki_write_guard.py:TYPE_REJECTED_DIR_NAME",
         ),
@@ -1610,7 +1835,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_field_constraint_rejected",
         shape="dir",
-        free_text=True,
         owners=(
             "field_constraints.py:FIELD_CONSTRAINT_REJECTED_DIR_NAME",
         ),
@@ -1626,7 +1850,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_store_link_rejected",
         shape="dir",
-        free_text=True,
         owners=(
             "store_links.py:STORE_LINK_REJECTED_DIR_NAME",
         ),
@@ -1642,7 +1865,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="raw/_stores",
         shape="dir",
-        free_text=True,
         owners=(
             "storage/routing.py:STORE_RAW_DIRNAME",
         ),
@@ -1659,7 +1881,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_contact_record_retirements.jsonl",
         names=("_contact_record_retirements.jsonl",),
         private=True,
-        free_text=True,
         owners=(
             "pii.py:RECORD_RETIREMENT_LOG_FILENAME",
         ),
@@ -1676,7 +1897,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_attribution_log.jsonl",
         names=("_attribution_log.jsonl",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_LOG_FILENAME",
         ),
@@ -1693,7 +1913,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_attribution/_key",
         names=("_attribution/_key",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_KEY_FILENAME",
         ),
@@ -1711,7 +1930,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         shape="dir",
         names=("_attribution/suspects",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_SUSPECTS_DIRNAME",
         ),
@@ -1728,7 +1946,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_attribution_memo.jsonl",
         names=("_attribution_memo.jsonl",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_MEMO_FILENAME",
         ),
@@ -1745,7 +1962,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_attribution_observe_reports.jsonl",
         names=("_attribution_observe_reports.jsonl",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_OBSERVE_REPORT_FILENAME",
         ),
@@ -1762,7 +1978,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="_attribution_observe_report_acks.jsonl",
         names=("_attribution_observe_report_acks.jsonl",),
         private=True,
-        free_text=True,
         owners=(
             "pii_attribution.py:ATTRIBUTION_OBSERVE_REPORT_ACK_FILENAME",
         ),
