@@ -92,7 +92,7 @@ from athenaeum.verdicts import page_id_for_path
 
 if TYPE_CHECKING:
     from athenaeum.provider import LLMBackend
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 __all__ = [
     "ClusterComparatorResult",

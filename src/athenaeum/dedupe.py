@@ -26,7 +26,7 @@ Per-claim provenance preservation (issue athenaeum#90):
 Idempotence: ``merge_duplicate_persons(..., apply=True)`` is a no-op on
 already-merged pairs (absorbed file missing → ``already_merged`` count).
 
-Layering: L4 domain/pipeline module. May import L3 services (``atomic_io``,
+Layering: L4 domain/pipeline module. May import L3 services (``storage``,
 ``models``) freely. Factoring rule: only the HIGH-confidence
 apollo_id/linkedin_url/exact-name person-dedupe path lives here; MEDIUM-tier
 fuzzy matching (human-triage CSV workflow) is deliberately NOT ported —
@@ -35,6 +35,7 @@ that stays a cwc-side script, per the module's own note above.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -44,11 +45,47 @@ from typing import Any, Iterable
 
 import yaml
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import refuse_read_only_write
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    dir_view,
+    local,
+    refuse_read_only_write,
+)
 from athenaeum.store_boundary import assert_same_surface, locator_for, same_surface
 from athenaeum.store_links import admit_page_write
+
+#: How many times a read-modify-write re-plans against a fresh read when a concurrent
+#: writer changes the page between the read and the write.
+_REWRITE_ATTEMPTS = 5
+
+
+def _decode(raw: bytes) -> str:
+    """*raw* as ``Path.read_text(encoding="utf-8")`` returned it: universal newlines."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_page_raw(path: Path) -> tuple[str, bytes]:
+    """``(version, bytes)`` of the page at *path*; the version is taken before the bytes.
+
+    A write that names the version refuses when the page changed after this read.
+    :class:`FileNotFoundError` when there is no such page, as ``read_text`` raised.
+    """
+    pages = dir_view(path.parent).pages
+    found = pages.meta(path.name)
+    raw = pages.read(path.name)
+    if found is None or raw is None:
+        raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(path)!r}")
+    return found.version, raw
+
+
+def _read_page(path: Path) -> tuple[str, str]:
+    """``(version, text)`` of the page at *path* (see :func:`_read_page_raw`)."""
+    version, raw = _read_page_raw(path)
+    return version, _decode(raw)
+
 
 # Honorifics + suffixes to drop before name matching.
 _HONORIFICS = {
@@ -334,11 +371,22 @@ def _load_persons(wiki_root: Path, identifier_key: str | None) -> list[dict[str,
     ``"strong_id"`` for :func:`find_duplicate_persons` to group on.
     """
     persons: list[dict[str, Any]] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
+    view = dir_view(wiki_root)
+    names = sorted(
+        found.key.name for found in view.files.list(recursive=False, pattern="*.md")
+    )
+    for name in names:
+        path = wiki_root / name
+        if name.startswith("_"):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            raw = view.pages.read(name)
+            if raw is None:
+                continue
+            text = _decode(raw)
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            # The persons found decide a merge: a refusal is not "skip this page".
+            raise
         except (OSError, UnicodeDecodeError):
             continue
         meta, _body = parse_frontmatter(text)
@@ -817,6 +865,12 @@ def _merge_body(canonical_body: str, absorbed_body: str, absorbed_uid: str) -> s
     )
 
 
+def _add_counts(into: dict[str, int] | None, counts: dict[str, int]) -> None:
+    if into is not None:
+        for key, count in counts.items():
+            into[key] = into.get(key, 0) + count
+
+
 def _perform_merge(
     canonical_path: Path,
     absorbed_path: Path,
@@ -827,39 +881,81 @@ def _perform_merge(
     dropped: dict[str, int] | None = None,
     wiki_root: Path | None = None,
 ) -> str:
-    canonical_text = canonical_path.read_text(encoding="utf-8")
-    absorbed_text = absorbed_path.read_text(encoding="utf-8")
-    cmeta, cbody = parse_frontmatter(canonical_text)
-    ameta, abody = parse_frontmatter(absorbed_text)
-    if not cmeta or not ameta:
-        return f"SKIP_PARSE:{canonical_path.name}|{absorbed_path.name}"
-    canonical_uid = str(cmeta.get("uid") or "")
-    absorbed_uid = str(ameta.get("uid") or "")
-    if not canonical_uid or not absorbed_uid:
-        return f"SKIP_NO_UID:{absorbed_path.name}"
+    canonical_pages = dir_view(canonical_path.parent).pages
+    absorbed_pages = dir_view(absorbed_path.parent).pages
+    # The canonical as it stood before this call wrote anything, and the version of what
+    # this call last wrote to it (``None`` until a write landed).
+    canonical_version, canonical_raw = _read_page_raw(canonical_path)
+    written: str | None = None
+    merged_outcome = ""
+    for _attempt in range(_REWRITE_ATTEMPTS):
+        try:
+            absorbed_version, absorbed_text = _read_page(absorbed_path)
+        except FileNotFoundError:
+            if written is not None:
+                return merged_outcome  # another writer removed it: the merge is complete
+            raise
+        canonical_text = _decode(canonical_raw)
+        cmeta, cbody = parse_frontmatter(canonical_text)
+        ameta, abody = parse_frontmatter(absorbed_text)
+        if not cmeta or not ameta:
+            return f"SKIP_PARSE:{canonical_path.name}|{absorbed_path.name}"
+        canonical_uid = str(cmeta.get("uid") or "")
+        absorbed_uid = str(ameta.get("uid") or "")
+        if not canonical_uid or not absorbed_uid:
+            return f"SKIP_NO_UID:{absorbed_path.name}"
 
-    new_meta = _merge_meta(
-        cmeta,
-        ameta,
-        absorbed_uid,
-        google_contact_keys=google_contact_keys,
-        strong_identifier_keys=strong_identifier_keys,
-        owner=owner,
-        dropped=dropped,
+        # Counts of this plan only: a plan that is re-made after a conflict adds none.
+        plan_dropped: dict[str, int] = {}
+        new_meta = _merge_meta(
+            cmeta,
+            ameta,
+            absorbed_uid,
+            google_contact_keys=google_contact_keys,
+            strong_identifier_keys=strong_identifier_keys,
+            owner=owner,
+            dropped=plan_dropped,
+        )
+        new_body = _merge_body(cbody, abody, absorbed_uid)
+        new_text = render_frontmatter(new_meta) + "\n" + new_body
+
+        if dry_run:
+            _add_counts(dropped, plan_dropped)
+            return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
+
+        if wiki_root is not None and not admit_page_write(
+            wiki_root, canonical_path, new_text, source="dedupe-merge"
+        ):
+            _add_counts(dropped, plan_dropped)
+            return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
+        merged_outcome = f"MERGED:{absorbed_uid}->{canonical_uid}"
+        try:
+            written = canonical_pages.put(
+                canonical_path.name,
+                new_text.encode("utf-8"),
+                expect=canonical_version if written is None else written,
+            )
+        except ConflictError:
+            # The canonical changed under the merge: plan again from what is there now.
+            canonical_version, canonical_raw = _read_page_raw(canonical_path)
+            written = None
+            continue
+        try:
+            absorbed_pages.delete(absorbed_path.name, expect=absorbed_version)
+        except ConflictError:
+            # The absorbed page changed after it was read: plan again from the canonical
+            # as it stood BEFORE this call wrote (never from the merged text, which would
+            # carry the old absorbed body a second time) and the absorbed page as it is.
+            continue
+        _add_counts(dropped, plan_dropped)
+        return merged_outcome
+    if written is not None:
+        # Nothing of this merge may stay behind when the absorbed page is not removed.
+        with contextlib.suppress(ConflictError):
+            canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
+    raise ConflictError(
+        f"{canonical_path.name} or {absorbed_path.name} kept changing under the merge"
     )
-    new_body = _merge_body(cbody, abody, absorbed_uid)
-    new_text = render_frontmatter(new_meta) + "\n" + new_body
-
-    if dry_run:
-        return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
-
-    if wiki_root is not None and not admit_page_write(
-        wiki_root, canonical_path, new_text, source="dedupe-merge"
-    ):
-        return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
-    atomic_write_text(canonical_path, new_text)
-    absorbed_path.unlink()
-    return f"MERGED:{absorbed_uid}->{canonical_uid}"
 
 
 def rewrite_references(
@@ -887,32 +983,50 @@ def rewrite_references(
     Ports the cwc-side ``merge_duplicate_persons.py::rewrite_references``
     behavior (issue athenaeum#103). Returns the count of files rewritten; with
     ``dry_run=True``, returns the count that *would* be rewritten.
+
+    Each rewrite is conditional on the version read; a file another writer changes is
+    read again and the substitution re-applied, up to five times, then
+    :class:`~athenaeum.storage.ConflictError` (the caller reports it and carries on).
     """
     n = 0
-    try:
-        canonical_resolved = canonical_path.resolve()
-    except OSError:
-        canonical_resolved = canonical_path
-    for path in wiki_dir.glob("*.md"):
-        if path.name.startswith("_"):
+    canonical_resolved = local.probe(canonical_path).resolved
+    view = dir_view(wiki_dir)
+    for found in view.files.list(recursive=False, pattern="*.md"):
+        name = found.key.name
+        if name.startswith("_"):
+            continue
+        path = wiki_dir / name
+        if local.probe(path).resolved == canonical_resolved:
             continue
         try:
-            if path.resolve() == canonical_resolved:
-                continue
-        except OSError:
-            if path == canonical_path:
-                continue
-        try:
-            text = path.read_text(encoding="utf-8")
+            version, text = _read_page(path)
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            # The sweep rewrites what it reads: a refusal is not "skip this page".
+            raise
         except (OSError, UnicodeDecodeError):
             continue
-        if absorbed_uid not in text:
-            continue
-        new_text = text.replace(absorbed_uid, canonical_uid)
-        if new_text != text:
-            if not dry_run:
-                atomic_write_text(path, new_text)
+        for _attempt in range(_REWRITE_ATTEMPTS):
+            if absorbed_uid not in text:
+                break
+            new_text = text.replace(absorbed_uid, canonical_uid)
+            if new_text == text:
+                break
+            if dry_run:
+                n += 1
+                break
+            try:
+                view.pages.put(name, new_text.encode("utf-8"), expect=version)
+            except ConflictError:
+                # Changed under the sweep: re-apply the substitution to what is there now.
+                try:
+                    version, text = _read_page(path)
+                except FileNotFoundError:
+                    break
+                continue
             n += 1
+            break
+        else:
+            raise ConflictError(f"{path.name} kept changing under the reference rewrite")
     return n
 
 
@@ -929,7 +1043,9 @@ def merge_duplicate_persons(
 
     Idempotent: pairs whose absorbed file is already gone are counted
     under ``already_merged`` and skipped. Defaults to dry-run; pass
-    ``apply=True`` to write changes.
+    ``apply=True`` to write changes. A pair whose pages keep changing under the merge
+    (``ConflictError`` after five re-plans) lands in ``report.errors`` and the run goes on;
+    a storage refusal propagates.
 
     ``wiki_root`` is used only to resolve relative paths recorded on
     :class:`DuplicatePair` — absolute paths bypass it.
@@ -964,7 +1080,7 @@ def merge_duplicate_persons(
     si_keys = tuple(strong_identifier_keys)
     report = MergeReport(dry_run=not apply)
     contact_index = None
-    if contacts_root is not None and Path(contacts_root).is_dir():
+    if contacts_root is not None and local.probe(Path(contacts_root)).is_dir:
         from athenaeum.pii import ExcludedRecordIndex
 
         contact_index = ExcludedRecordIndex(Path(contacts_root))
@@ -1016,10 +1132,10 @@ def merge_duplicate_persons(
             cpath = wiki_root / cpath
         if not apath.is_absolute() and wiki_root is not None:
             apath = wiki_root / apath
-        if not cpath.exists():
+        if not local.probe(cpath).exists:
             report.missing_canonical += 1
             continue
-        if not apath.exists():
+        if not local.probe(apath).exists:
             report.already_merged += 1
             continue
         pair_dropped: dict[str, int] = {}
@@ -1042,7 +1158,10 @@ def merge_duplicate_persons(
                 dropped=pair_dropped,
                 wiki_root=wiki_root,
             )
-        except (OSError, UnicodeDecodeError) as exc:
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            raise
+        except (OSError, UnicodeDecodeError, ConflictError) as exc:
+            # A pair whose pages keep changing is reported and left for the next run.
             report.errors.append(f"{pair.absorbed_uid}: {exc}")
             continue
         if outcome.startswith("REFUSED_STORE_LINK"):
@@ -1074,7 +1193,7 @@ def merge_duplicate_persons(
             # Use the directory the canonical lives in as the wiki dir
             # (matches the existing absolute-path-first contract on
             # DuplicatePair).
-            sweep_dir = cpath.parent if cpath.parent.exists() else wiki_root
+            sweep_dir = cpath.parent if local.probe(cpath.parent).exists else wiki_root
             if sweep_dir is not None:
                 try:
                     report.references_rewritten += rewrite_references(
@@ -1084,7 +1203,9 @@ def merge_duplicate_persons(
                         wiki_dir=sweep_dir,
                         dry_run=not apply,
                     )
-                except OSError as exc:
+                except (local.LocalRefusal, AccessDenied, BackendKeyError):
+                    raise
+                except (OSError, ConflictError) as exc:
                     report.errors.append(
                         f"rewrite_references {pair.absorbed_uid}: {exc}"
                     )

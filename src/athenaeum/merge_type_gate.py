@@ -68,6 +68,7 @@ from athenaeum.config import (
     resolve_min_merge_confidence,
 )
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import AccessDenied, BackendKeyError, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +84,14 @@ def read_memory_class(path: Path) -> str | None:
     a validated :class:`~athenaeum.schemas.WikiBase` instance).
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = read_file(path)
+        if raw is None:
+            return None
+        # Universal newlines, as ``Path.read_text`` returned the text.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        # The verdict decides a merge proposal's fate: a refusal is not "untyped".
+        raise
     except (OSError, UnicodeDecodeError):
         return None
     meta, _ = parse_frontmatter(text)

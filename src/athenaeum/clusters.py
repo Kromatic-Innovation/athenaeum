@@ -51,16 +51,15 @@ import logging
 import math
 import os
 import re
-import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import AutoMemoryFile
+from athenaeum.storage import dir_view, local, write_file
 from athenaeum.vecmath import cosine
 
 log = logging.getLogger(__name__)
@@ -155,10 +154,10 @@ def _indexed_id_for(am: AutoMemoryFile, extra_roots: Sequence[Path]) -> str | No
     scan. Returns None if the path doesn't live under any configured root
     (e.g. a stale record from a reloaded config).
     """
-    ampath = am.path.resolve()
+    ampath = local.probe(am.path).resolved
     for root in extra_roots:
         try:
-            rel = ampath.relative_to(root.resolve()).as_posix()
+            rel = ampath.relative_to(local.probe(root).resolved).as_posix()
         except ValueError:
             continue
         return f"{root.name}/{rel}"
@@ -706,10 +705,10 @@ def cluster_auto_memory_files(
         relpaths: list[str] = []
         for am in members:
             relpath = None
-            ampath = am.path.resolve()
+            ampath = local.probe(am.path).resolved
             for root in extra_roots:
                 try:
-                    relpath = ampath.relative_to(root.resolve()).as_posix()
+                    relpath = ampath.relative_to(local.probe(root).resolved).as_posix()
                     break
                 except ValueError:
                     continue
@@ -777,25 +776,6 @@ def _cluster_embedder_identity(
     return EMBEDDER_MIXED
 
 
-def _atomic_replace(target: Path, text: str) -> None:
-    """Write *text* to *target* atomically (tempfile + os.replace)."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmppath = tempfile.mkstemp(
-        prefix=target.name + ".",
-        dir=str(target.parent),
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmppath, target)
-    except Exception:
-        try:
-            os.unlink(tmppath)
-        except OSError:
-            pass
-        raise
-
-
 def write_cluster_report(
     clusters: Iterable[Cluster],
     output_path: Path,
@@ -815,7 +795,7 @@ def write_cluster_report(
     text = "\n".join(payload_lines) + ("\n" if payload_lines else "")
 
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8")
 
     timestamped: Path | None = None
     if rotate:
@@ -823,9 +803,9 @@ def write_cluster_report(
         timestamped = output_path.with_name(
             f"{output_path.stem}-{ts}{output_path.suffix}"
         )
-        atomic_write_text(timestamped, text)
+        write_file(timestamped, data)
 
-    _atomic_replace(output_path, text)
+    write_file(output_path, data)
     return output_path, timestamped
 
 
@@ -867,10 +847,11 @@ def prune_cluster_rotations(output_path: Path, *, keep: int) -> list[Path]:
         rf"^{re.escape(output_path.stem)}-\d{{8}}T\d{{6}}Z"
         rf"{re.escape(output_path.suffix)}$"
     )
+    view = dir_view(output_path.parent)
     rotations = sorted(
-        p
-        for p in output_path.parent.glob(pattern)
-        if p.name != canonical_name and p.is_file() and stamp_re.match(p.name)
+        output_path.parent / found.key.name
+        for found in view.files.list(recursive=False, pattern=pattern)
+        if found.key.name != canonical_name and stamp_re.match(found.key.name)
     )
     if len(rotations) <= keep:
         return []
@@ -878,7 +859,7 @@ def prune_cluster_rotations(output_path: Path, *, keep: int) -> list[Path]:
     doomed = rotations[:-keep]
     pruned: list[Path] = []
     for path in doomed:
-        path.unlink()
+        view.files.delete(path.name)
         pruned.append(path)
     return pruned
 
