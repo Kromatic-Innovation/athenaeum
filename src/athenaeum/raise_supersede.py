@@ -61,14 +61,13 @@ Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 
 from __future__ import annotations
 
-import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.config import StructuredUpsertSpec
 from athenaeum.models import (
     is_tombstone,
@@ -79,6 +78,7 @@ from athenaeum.models import (
 from athenaeum.page_merge import merge_page
 from athenaeum.raise_acceptance import (
     _RIGHTS_TO_RAISE,
+    _STORAGE_ERRORS,
     COMMIT_LINE_KEY,
     DECISION_KIND_HELD,
     DUPLICATE,
@@ -90,6 +90,8 @@ from athenaeum.raise_acceptance import (
     _pages_at_uid,
     _payload_text,
     _proposer_rights,
+    _read_text,
+    _write_text,
 )
 from athenaeum.raise_acceptance_ledger import (
     DISPOSITION_ACCEPTED,
@@ -112,7 +114,6 @@ from athenaeum.raise_messages import (
 )
 from athenaeum.raise_projection import PROJECTED_KEYS, derived_uid, payload_hash
 from athenaeum.raise_provenance import RaisedFrom, RaisedFromError, parse_raised_from
-from athenaeum.store import commit_paths, read_blob, write_blob
 from athenaeum.store_access import StoreDeclaration, load_store_declaration
 from athenaeum.store_decisions import file_decision
 from athenaeum.store_intake import intake_accepts
@@ -160,9 +161,9 @@ def _read_copy(path: Path, raise_id: str) -> _Copy | str:
     """The copy at *path*, or a state: ``folded`` (a tombstone), ``other`` (a page
     that is not a copy of *raise_id*)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
         meta, body = parse_frontmatter(text)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (*_STORAGE_ERRORS, UnicodeDecodeError, ValueError):
         return "other"
     if not isinstance(meta, dict):
         return "other"
@@ -333,15 +334,17 @@ def _write_and_commit(
     root: Path, copy: _Copy, new_text: str, msg: RaiseMessage, uid: str, what: str
 ) -> str | None:
     """Replace the copy atomically and commit it; restore it if the commit fails."""
-    atomic_write_text(copy.path, new_text)
+    _write_text(copy.path, new_text)
     try:
-        return commit_paths(
-            root,
+        repo = storage.repository(root)
+        if repo is None:
+            return None
+        return repo.commit_paths(
             [copy.path],
             f"{what} ({uid})\n\n{commit_line(msg.raise_id or '', msg.seq or 0)}\n",
         )
-    except (subprocess.CalledProcessError, OSError):
-        atomic_write_text(copy.path, copy.text)
+    except (storage.HistoryError, *_STORAGE_ERRORS):
+        _write_text(copy.path, copy.text)
         raise
 
 
@@ -569,7 +572,8 @@ def _apply_supersede(
     # Passing `path` instead would smudge write_blob's plaintext, and the successor
     # form copies either kind of id, so the row's kind alone cannot pick the mode;
     # the fix is tracked as a follow-up rather than guessed here.
-    base_bytes = read_blob(Path(target_root), base_blob) if base_blob else None
+    repo = storage.repository(Path(target_root))
+    base_bytes = repo.read_blob(base_blob) if base_blob and repo is not None else None
     if base_bytes is None:
         return hold(
             "ancestor_unreadable",
@@ -630,10 +634,12 @@ def _finish(
     """
     assert msg.raise_id is not None
     if accepted_text is not None:
-        accepted_blob = write_blob(
-            Path(target_root),
+        repo = storage.repository(Path(target_root))
+        if repo is None:
+            raise storage.HistoryError(f"{target_root} is not inside a git repository")
+        accepted_blob = repo.pin(
             accepted_text.encode("utf-8"),
-            f"{ANCESTOR_REF_PREFIX}/{msg.raise_id}/{msg.message_id}",
+            ref=f"{ANCESTOR_REF_PREFIX}/{msg.raise_id}/{msg.message_id}",
         )
     assert accepted_blob is not None
     commit = _write_and_commit(
