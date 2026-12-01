@@ -1020,6 +1020,11 @@ class RebuildLock:
             return False
         self.log(f"reclaiming lock (recorded pid={pid if pid is not None else 'none'} dead/absent)")
         self._reap(pid, pgid)
+        # Clear the dead claim only if it is still the one read above: a contender
+        # that reclaimed first has written its own live pid, which must stay.
+        if self._read("pid") != pid:
+            self.log("lost reclaim race — another rebuild took the lock, skipping")
+            return False
         self.area.delete("pid")
         self.area.delete("pgid")
         if self._claim():

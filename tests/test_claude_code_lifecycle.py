@@ -759,6 +759,26 @@ def test_a_dead_holder_is_reclaimed(kroot: Path, cache: Path) -> None:
     assert any(c[0] == "session-end" and "--references-only" not in c for c in fake.calls)
 
 
+def test_reclaim_keeps_a_claim_another_contender_made_first(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    lock_dir = cache / "rebuild.lock"
+    lock_dir.mkdir()
+    (lock_dir / "pid").write_text(f"{dead.pid}\n", encoding="utf-8")
+    logs: list[str] = []
+    lock = lc.RebuildLock(cache, logs.append)
+
+    def rival_reclaims(_pid: Any, _pgid: Any) -> None:
+        (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    monkeypatch.setattr(lock, "_reap", rival_reclaims)
+    assert lock.acquire() is False
+    assert (lock_dir / "pid").read_text(encoding="utf-8") == f"{os.getpid()}\n"
+    assert logs[-1] == "lost reclaim race — another rebuild took the lock, skipping"
+
+
 def test_a_live_orphan_group_of_a_dead_leader_is_reaped(cache: Path) -> None:
     child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True
