@@ -336,7 +336,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         (getattr(args, "with_rules", False), getattr(args, "rules_dest", None), "rules"),
     ):
         if wanted and flag:
-            check_copy_destination(Path(flag).expanduser().resolve(), knowledge_root, what=kind)
+            check_copy_destination(_resolved(Path(flag).expanduser()), knowledge_root, what=kind)
 
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
