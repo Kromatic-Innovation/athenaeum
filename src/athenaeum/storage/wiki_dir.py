@@ -118,9 +118,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import athenaeum.storage.registry as _registry
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import local, paths
-from athenaeum.storage import registry as _registry
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,

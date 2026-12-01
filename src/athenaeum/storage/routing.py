@@ -70,6 +70,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
+import athenaeum.storage.registry as _registry
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     HISTORY_VALUES,
@@ -83,7 +84,6 @@ from athenaeum.config import (
     resolve_storage_routes,
 )
 from athenaeum.storage import load_config, paths
-from athenaeum.storage import registry as _registry
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 

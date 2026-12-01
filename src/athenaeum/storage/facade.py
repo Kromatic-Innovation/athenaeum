@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
+import athenaeum.storage.registry as _registry
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -57,7 +58,6 @@ from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
 from athenaeum.storage import local
 from athenaeum.storage import paths as _paths
-from athenaeum.storage import registry as _registry
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
