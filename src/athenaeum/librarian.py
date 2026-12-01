@@ -14277,26 +14277,27 @@ def _load_ingest_manifest_stats(path: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
-#: The state kind of each cache-dir stamp this module keeps (named ``<cache_dir>/<name>``).
-_STATE_KINDS: dict[str, str] = {
-    "ingest-manifest.json": "ingest_manifest",
-    "auto-memory-manifest.json": "auto_memory_manifest",
-    "full-compile-stamp.json": "full_compile_stamp",
-    "reasoning-trigger-stamp.json": "reasoning_trigger_stamp",
-    "spend-limit-notice.json": "spend_limit_notice",
-}
-
-
 def _state_for(path: Path) -> _storage_local.State:
-    """The state kind behind the cache-dir stamp at *path*."""
-    return _storage_local.state(_STATE_KINDS[Path(path).name], cache_dir=Path(path).parent)
+    """The state kind behind the cache-dir stamp at *path* (named ``<cache_dir>/<name>``).
+
+    The name is looked up through this module's own filename constants at call time, so a
+    stamp is always the registered kind of the constant that names it.
+    """
+    kinds = {
+        INGEST_MANIFEST_NAME: "ingest_manifest",
+        AUTO_MEMORY_MANIFEST_NAME: "auto_memory_manifest",
+        FULL_COMPILE_STAMP_NAME: "full_compile_stamp",
+        REASONING_TRIGGER_STAMP_NAME: "reasoning_trigger_stamp",
+        "spend-limit-notice.json": "spend_limit_notice",
+    }
+    return _storage_local.state(kinds[Path(path).name], cache_dir=Path(path).parent)
 
 
 def _read_state(path: Path) -> Any | None:
     """The JSON value of the stamp at *path*; ``None`` when absent, unreadable or malformed."""
     try:
         found = _state_for(path).get()
-    except (OSError, ValueError, _storage_local.LocalRefusal):
+    except (OSError, ValueError, KeyError, _storage_local.LocalRefusal):
         return None
     return None if found is None else found.value
 
