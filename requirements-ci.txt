@@ -131,7 +131,7 @@ mcp==2.3.0
 mdurl==0.1.2
 mmh3==5.2.1
 more-itertools==11.1.0
-multidict==6.9.1
+multidict==7.2.1
 numpy==2.4.6
 oauthlib==4.0.1
 onnxruntime==1.28.0
