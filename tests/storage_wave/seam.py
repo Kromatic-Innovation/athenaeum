@@ -106,11 +106,21 @@ def _target(call: ast.Call) -> str | None:
     second = call.args[1] if len(call.args) > 1 else None
     if base and isinstance(second, ast.Constant) and isinstance(second.value, str):
         return f"{base}.{second.value}"
+    if base and second is not None and base.rsplit(".", 1)[-1] in _DYNAMIC_RECEIVERS:
+        # setattr(Path, name, ...) with a computed name: it can replace any I/O method.
+        return f"{base}.{DYNAMIC}"
     return base
+
+
+#: What :func:`_target` puts in place of an attribute name it cannot read.
+DYNAMIC = "<dynamic>"
+_DYNAMIC_RECEIVERS = frozenset({"Path", "PosixPath", "WindowsPath", "PurePath", "builtins"})
 
 
 def _is_seam_target(dotted: str) -> bool:
     parts = dotted.split(".")
+    if parts[-2:] == ["builtins", DYNAMIC]:
+        return True
     if "shutil" in parts[:-1] or (parts and parts[-1] == "shutil"):
         return True
     for i, part in enumerate(parts):

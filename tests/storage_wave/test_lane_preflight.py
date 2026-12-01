@@ -178,6 +178,17 @@ def test_a_branch_missing_on_origin_fails(lane: Path, capsys: pytest.CaptureFixt
     assert "does not exist" in capsys.readouterr().out
 
 
+def test_a_branch_whose_name_only_suffixes_another_ref_is_missing(
+    lane: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``origin/other/<name>`` exists; ``origin/<name>`` does not: still unpushed."""
+    _git(lane, "checkout", "-q", "-b", "short")
+    _git(lane, "push", "-q", "origin", "short:refs/heads/other/short")
+    code = _preflight().main(["--repo", str(lane), "--only", "pushed", "--branch", "short"])
+    assert code != 0
+    assert "does not exist" in capsys.readouterr().out
+
+
 def test_an_edit_to_the_frozen_file_fails_with_the_lane_message(
     lane: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

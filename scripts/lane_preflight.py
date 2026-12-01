@@ -300,7 +300,8 @@ def check_pushed(ctx: Context) -> Result:
     code, dirty = _git(ctx, "status", "--porcelain")
     if dirty:
         problems.append("uncommitted changes:\n" + _tail(dirty, 8))
-    code, remote = _git(ctx, "ls-remote", "--heads", "origin", ctx.branch)
+    # The full ref name: a bare branch name matches every ref that ends with it.
+    code, remote = _git(ctx, "ls-remote", "origin", f"refs/heads/{ctx.branch}")
     if code != 0:
         # No reachable origin: fall back to the tracking ref a last fetch left behind.
         code, tracked = _git(
@@ -308,7 +309,9 @@ def check_pushed(ctx: Context) -> Result:
         )
         remote_sha = tracked if code == 0 else ""
     else:
-        remote_sha = remote.split()[0] if remote else ""
+        wanted = f"refs/heads/{ctx.branch}"
+        exact = [line.split()[0] for line in remote.splitlines() if line.split()[1:] == [wanted]]
+        remote_sha = exact[0] if exact else ""
     if not remote_sha:
         problems.append(f"origin/{ctx.branch} does not exist: push the branch")
     elif remote_sha != head:

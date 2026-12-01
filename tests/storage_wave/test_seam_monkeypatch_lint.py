@@ -35,6 +35,8 @@ from tests.storage_wave.seam import (
         'mock.patch("shutil.rmtree")',
         'patch.object(Path, "mkdir")',
         'patch("pathlib.Path.unlink")',
+        "monkeypatch.setattr(Path, name, fake)",  # a computed name can be any I/O method
+        "monkeypatch.setattr(builtins, attr, fake)",
     ],
 )
 def test_the_lint_rejects_a_seam_monkeypatch(line: str) -> None:
