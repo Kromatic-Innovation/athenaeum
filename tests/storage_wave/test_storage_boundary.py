@@ -897,6 +897,52 @@ def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> No
     assert {rows[t] for t in promptwitness_tests} == {owners.SHARED_LANE}
 
 
+def test_owners_csv_lanes_match_a_fresh_build() -> None:
+    """``owners.csv`` is exactly what ``build_owners()`` derives now (athenaeum#3500).
+
+    The file-set check above misses a stale lane: dropping a test from
+    ``legacy_removal.txt`` or changing ``IMPORT_CONFIRMED_PREFIXES`` moves a file
+    to another lane without adding or removing a row. ``build_owners()`` reads the
+    committed ``module_lanes.csv`` and the test tree only, so this runs offline.
+    """
+    owners = _load_script("storage_wave_owners")
+    rows = owners.build_owners()
+    built = dict(rows)
+    committed = owners.read_owners()
+    moved = sorted(
+        f"{test}: {committed.get(test)} -> {lane}"
+        for test, lane in built.items()
+        if committed.get(test) != lane
+    )
+    gone = sorted(set(committed) - set(built))
+    assert not moved and not gone, (
+        "owners.csv is stale; run scripts/storage_wave_owners.py "
+        f"(lane differs: {moved[:5]}, no longer a test file: {gone[:5]})"
+    )
+    expected = owners.render_csv(
+        ("owning_lane", "test_file"), [(lane, test) for test, lane in rows]
+    )
+    assert owners.OWNERS.read_text(encoding="utf-8") == expected, (
+        "owners.csv has the right lanes but not the generated layout; "
+        "run scripts/storage_wave_owners.py"
+    )
+
+
+@pytest.mark.parametrize("listed", sorted(_load_script("storage_wave_owners").read_legacy_tests()))
+def test_dropping_a_legacy_removal_test_moves_its_lane(listed: str) -> None:
+    """Each test ``legacy_removal.txt`` lists gets another lane without its line, so
+    deleting that line without regenerating fails the check above (athenaeum#3500)."""
+    owners = _load_script("storage_wave_owners")
+    known = set(owners.all_modules())
+    module_lanes = owners.read_module_lanes()
+    legacy_tests = owners.read_legacy_tests()
+    path = REPO / listed
+    assert owners.owner_of(path, module_lanes, known, legacy_tests) == owners.LEGACY_LANE
+    assert owners.read_owners()[listed] == owners.LEGACY_LANE
+    without = owners.owner_of(path, module_lanes, known, legacy_tests - {listed})
+    assert without != owners.LEGACY_LANE
+
+
 # --------------------------------------------------------------------------
 # The storage API's own names are not lint hits (athenaeum#3518)
 # --------------------------------------------------------------------------
