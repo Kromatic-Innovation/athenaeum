@@ -838,15 +838,20 @@ def _reset_model_rates() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _ambient_test_caller() -> Iterator[None]:
-    """Run every test as a named test caller (athenaeum#3237).
+    """Run every test as the install's owner (athenaeum#3237, athenaeum#3486).
 
     The storage facade takes its caller from ``acting_as``; a test that does not
-    care who it is gets this one. A test that checks the no-caller path clears it
-    with ``acting_as(None)``.
+    care who it is gets the caller the librarian and the CLI run as in production
+    (``RequestContext.system("cli")``). Every content read opens a store, and a
+    request principal with no vault grant is refused a vault read, so a test that
+    runs as one would fail on a read it has no interest in. A test that checks the
+    no-caller path clears it with ``acting_as(None)``; a test that checks a
+    refusal names a non-owner caller itself (see ``non_owner_caller`` in
+    ``tests/non_owner_caller.py``).
     """
     from athenaeum.request_context import RequestContext, acting_as
 
-    with acting_as(RequestContext(principal="test", transport="test")):
+    with acting_as(RequestContext.system("cli")):
         yield
 
 

@@ -126,13 +126,16 @@ from athenaeum.storage import (
     facade_for,
     is_excluded,
     is_recallable,
+    load_config,
     local,
+    open_store,
     resolve_locator_surfaces,
     storage_policy_configured,
     surface_read_permitted,
     vault_for_path,
     write_raw_intake,
 )
+from athenaeum.vault_read_gate import caller_vault_read_check
 
 if TYPE_CHECKING:
     # Issue athenaeum#550: resolves the forward reference on ``create_server``'s return
@@ -4289,6 +4292,30 @@ def create_server(
             "Install it with: pip install athenaeum[mcp]"
         ) from exc
 
+    # athenaeum#3486: models reads store content through a store's content reader,
+    # so this process holds ONE store on the knowledge root for the server's
+    # lifetime, opened with the per-caller vault predicate. Every tool call runs as
+    # a request principal; without a predicate the store's default authorizer
+    # would refuse that principal the excluded vault. ``enforce`` is the resource
+    # server switch (``serve_auth``): off, every vault read is allowed, as this
+    # server builds no per-vault gate there; on, each vault read is checked and
+    # audited for the caller's own principal, which adds the facade's
+    # ``VaultReadGate`` line next to the tool's own gate (kept on purpose: it
+    # fails closed). ``facade_for`` / ``content_reader_for`` then return this
+    # live store. Held on the server object below so it outlives this call.
+    _knowledge_root = wiki_root.parent
+    _store_config = config if config is not None else load_config(_knowledge_root)
+    _server_store = open_store(
+        _store_config,
+        _knowledge_root,
+        vault_read_allowed=caller_vault_read_check(
+            enforce=serve_auth is not None,
+            config=_store_config,
+            knowledge_root=_knowledge_root,
+            audit_log_path=audit_log_path,
+        ),
+    )
+
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
     # descriptions AND the ``entity_schema`` tool, so the three never drift.
@@ -6395,4 +6422,5 @@ def create_server(
     # before the tools (athenaeum#3176 reads the principal inside two of them).
     mcp.identity_provider_name = _identity_provider_name  # type: ignore[attr-defined]
     mcp.current_principal = _current_principal  # type: ignore[attr-defined]
+    mcp.store = _server_store  # type: ignore[attr-defined]
     return mcp
