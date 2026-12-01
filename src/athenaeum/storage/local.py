@@ -19,7 +19,28 @@ The check runs when an accessor is built and again on every write, so a store
 registered after an accessor was created is still enforced. The one gap is a
 SQLite connection or a log handler already open: their later writes happen
 inside ``sqlite3`` / ``logging``, so they are checked when opened (the handler
-also on every emit), not per statement.
+also on every emit), not per statement. The log handler builds its stream on the
+checked descriptor, every time it opens (also after a ``close()``); a connection
+is verified after ``sqlite3.connect`` to be on the file that was checked, by
+``(st_dev, st_ino)``, because ``sqlite3`` can only be handed a path.
+
+What identity containment can and cannot see (athenaeum#3513). Containment walks
+the ancestors of an open directory descriptor, by ``(st_dev, st_ino)``, the way
+the kernel resolves them (``..`` and symlinks included). It therefore cannot see
+two things:
+
+* A *hardlink*: a second name for a file whose other name is outside the
+  directory. The file's directory ancestry says nothing about its other links, so
+  an append-style open refuses a descriptor whose ``st_nlink`` is above one
+  (:class:`LocalRefusal`) instead of writing through it.
+* A *bind mount* (Linux). A directory bind-mounted into the store from elsewhere
+  appears at its mount point, and the walk to its ancestors follows the mount
+  tree, so it is judged *inside* the store; containment cannot tell it was
+  mounted from outside, and the reverse also holds: a store directory bind-mounted
+  to a path outside the store is judged *outside*, though it is the same inode
+  (same ``st_dev``/``st_ino``) as the store directory. Identity is exact for what
+  the walk can reach through the mount tree; it cannot know where a mount's
+  contents come from. Do not bind-mount across the store boundary.
 
 Operator override paths: a file kind registered ``overridable`` accepts a full
 file path that replaces its cache-relative location while keeping the kind's
@@ -836,6 +857,18 @@ def _open_checked(path: Path, flags: int, mode: int, *, guard: str | None) -> in
         os.close(parent_fd)
 
 
+def _refuse_hardlink(fd: int, path: Path | str) -> None:
+    """Close *fd* and refuse when its file has another name (``st_nlink`` above one).
+
+    Identity containment judges the directory a file sits in; a hardlink to a file
+    outside the store has the same inode and would be written through, so an append
+    refuses it rather than trusting the one name it was reached by.
+    """
+    if os.fstat(fd).st_nlink > 1:
+        os.close(fd)
+        raise LocalRefusal(f"{path}: has more than one hard link; not appending through it")
+
+
 def _override_path(k: Kind, override: Path | str | None) -> Path | None:
     """The operator override for *k*: explicit argument, else its env var, else ``None``."""
     if override is not None and not k.overridable:
@@ -929,10 +962,21 @@ def _host_location(
 
 def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
     """The directory below which :func:`_ensure_dir` may create levels: the cache
-    root, or, for an override path the operator named, that file's own parent."""
-    if k.overridable and not path.is_relative_to(cache_root(cache_dir)):
-        return path.parent
-    return cache_root(cache_dir)
+    root, or, for an override path the operator named, that file's own parent.
+
+    Whether *path* is under the cache root is decided by file identity, not by
+    comparing spellings (athenaeum#3513). A path the kernel cannot resolve takes the
+    narrower anchor, its own parent: nothing above the file is ever created for it.
+    So does one the check cannot examine (an ancestor it may not search raises
+    ``PermissionError``): the narrower anchor fails toward creating less.
+    """
+    if not k.overridable:
+        return cache_root(cache_dir)
+    try:
+        inside = is_within(path, cache_root(cache_dir))
+    except (LocalRefusal, OSError):
+        inside = False
+    return cache_root(cache_dir) if inside else path.parent
 
 
 def _need(
@@ -974,7 +1018,10 @@ def _ensure_dir(directory: Path, *, private: bool, root: Path) -> None:
         root.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     levels: list[Path] = []
     here = directory
-    while here != root and root in here.parents:
+    # Walk up by file identity: a case alias or a symlinked spelling of *root* ends the
+    # walk at *root* itself, which is never listed (so never tightened). A path the
+    # kernel cannot resolve raises LocalRefusal (athenaeum#3513).
+    while here.parent != here and is_within(here, root) and not is_within(root, here):
         levels.append(here)
         here = here.parent
     for level in reversed(levels):
@@ -1311,11 +1358,15 @@ def _open_append(k: Kind, path: Path) -> int:
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
     guard = _guard_label(k)
     if k.create_mode is None:
-        return _open_checked(path, flags, _file_mode(k.private), guard=guard)
+        fd = _open_checked(path, flags, _file_mode(k.private), guard=guard)
+        _refuse_hardlink(fd, path)
+        return fd
     try:
         fd = _open_checked(path, flags | os.O_EXCL, k.create_mode, guard=guard)
     except FileExistsError:
-        return _open_checked(path, flags, k.create_mode, guard=guard)
+        fd = _open_checked(path, flags, k.create_mode, guard=guard)
+        _refuse_hardlink(fd, path)
+        return fd
     os.fchmod(fd, k.create_mode)
     return fd
 
@@ -1391,9 +1442,34 @@ class _GuardedFileHandler(logging.FileHandler):
         self._kind = k
         super().__init__(path, encoding="utf-8")
 
+    def _open(self) -> Any:
+        """Open the stream on a checked descriptor, never by path.
+
+        ``logging.FileHandler`` calls this on construction and again lazily on the first
+        emit after ``close()``; every one of those opens goes through
+        :func:`_open_checked`, so none is a second, unchecked resolution of the path.
+        """
+        path = Path(self.baseFilename)
+        fd = _open_checked(
+            path,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            _file_mode(self._kind.private),
+            guard=_guard_label(self._kind),
+        )
+        _refuse_hardlink(fd, path)  # closes fd on refusal
+        try:
+            if self._kind.private:
+                os.fchmod(fd, _PRIVATE_FILE_MODE)
+            return os.fdopen(fd, "a", encoding=self.encoding, errors=self.errors)
+        except BaseException:
+            os.close(fd)
+            raise
+
     def emit(self, record: logging.LogRecord) -> None:
         try:
             _guard(self._kind, Path(self.baseFilename))
+            if self.stream is None:
+                self.stream = self._open()
         except LocalRefusal:
             self.handleError(record)
             return
@@ -1589,6 +1665,32 @@ def _unlink_in_kind_dir(k: Kind, path: Path) -> bool:
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
 
+def _connect_on_checked(
+    path: Path, checked_fd: int, connect: Callable[[], sqlite3.Connection]
+) -> sqlite3.Connection:
+    """``connect()``, then prove the database it opened is the file *checked_fd* names.
+
+    ``sqlite3`` takes only a path, so the file it opens is resolved a second time. The
+    path is looked up again after the connect and its ``(st_dev, st_ino)`` compared with
+    the checked descriptor's; on a mismatch (the file was swapped in between, so the
+    connection is on something else) the connection is closed and :class:`LocalRefusal`
+    raised. A swap undone before the lookup is not seen.
+    """
+    conn = connect()
+    try:
+        checked = os.fstat(checked_fd)
+        try:
+            opened = os.stat(path)
+        except OSError as exc:
+            raise LocalRefusal(f"{path}: changed while the database was being opened") from exc
+        if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
+            raise LocalRefusal(f"{path}: was replaced while the database was being opened")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def sqlite(
     name: str,
     *,
@@ -1616,26 +1718,31 @@ def sqlite(
     path = _locate(k, cache_dir, override=override)
     if read_only:
         absolute = Path(os.path.abspath(path))
-        if not stat.S_ISREG(os.stat(absolute).st_mode):
-            raise FileNotFoundError(errno.ENOENT, "not a regular file", str(absolute))
-        uri = "file:" + urllib.parse.quote(str(absolute)) + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
+        check_fd = _open_checked(absolute, os.O_RDONLY | os.O_NONBLOCK, 0, guard=_guard_label(k))
+        try:
+            if not stat.S_ISREG(os.fstat(check_fd).st_mode):
+                raise FileNotFoundError(errno.ENOENT, "not a regular file", str(absolute))
+            uri = "file:" + urllib.parse.quote(str(absolute)) + "?mode=ro"
+            conn = _connect_on_checked(absolute, check_fd, lambda: sqlite3.connect(uri, uri=True))
+        finally:
+            os.close(check_fd)
     else:
         _prepare_file(k, path, _anchor(k, path, cache_dir))
         if fresh:
             for suffix in ("", *_SQLITE_SIDECARS):
                 _unlink_in_kind_dir(k, path.with_name(path.name + suffix))
         # The file is created through the checked descriptor; ``sqlite3`` itself can only be
-        # handed a path, so it reopens that path (the one window the standard library leaves).
+        # handed a path, so it reopens that path. The descriptor stays open across the
+        # connect and the file ``sqlite3`` opened is then verified to be the one checked.
         fd = _open_checked(
             path, os.O_RDWR | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k)
         )
         try:
             if k.private:
                 os.fchmod(fd, _PRIVATE_FILE_MODE)
+            conn = _connect_on_checked(path, fd, lambda: sqlite3.connect(path))
         finally:
             os.close(fd)
-        conn = sqlite3.connect(path)
     if busy_timeout_ms is not None:
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     return conn
@@ -1793,12 +1900,20 @@ class Area:
         """Append *data* with one fsynced ``O_APPEND`` write, creating the object if absent."""
         dir_fd, leaf = self._holder(name, create=True)
         try:
-            fd = paths.open_at(
-                leaf,
-                os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | _CLOEXEC,
-                _file_mode(self._k.private),
-                dir_fd,
-            )
+            try:
+                fd = paths.open_at(
+                    leaf,
+                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | _CLOEXEC,
+                    _file_mode(self._k.private),
+                    dir_fd,
+                )
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise LocalRefusal(
+                        f"{self._path / name}: is a symlink; not appending to it"
+                    ) from exc
+                raise
+            _refuse_hardlink(fd, self._path / name)
             try:
                 if self._k.private:
                     os.fchmod(fd, _PRIVATE_FILE_MODE)
@@ -1860,22 +1975,39 @@ class Area:
         """The objects: top-level files, and the files one level down as ``dir/name``."""
         found: list[str] = []
         try:
-            with os.scandir(self._path) as top:
+            # The area directory is opened once, judged like every content operation
+            # judges it, and listed by descriptor: a directory swapped for a link to a
+            # store is refused, not listed.
+            area_fd = _open_parent(self._path / "_")
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        try:
+            label = _guard_label(self._k)
+            if label is not None:
+                _refuse_dir_in_store(label, area_fd)
+            with os.scandir(area_fd) as top:
                 for entry in top:
                     if entry.name.startswith("."):
                         continue
                     if entry.is_file():
                         found.append(entry.name)
                     elif entry.is_dir(follow_symlinks=False):
-                        with os.scandir(entry.path) as inner:
-                            found.extend(
-                                f"{entry.name}/{child.name}"
-                                for child in inner
-                                if not child.name.startswith(".")
-                                and child.is_file(follow_symlinks=False)
-                            )
-        except (FileNotFoundError, NotADirectoryError):
-            return []
+                        try:
+                            sub_fd = os.open(entry.name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=area_fd)
+                        except OSError:
+                            continue  # replaced by a link, or gone, since the scan
+                        try:
+                            with os.scandir(sub_fd) as inner:
+                                found.extend(
+                                    f"{entry.name}/{child.name}"
+                                    for child in inner
+                                    if not child.name.startswith(".")
+                                    and child.is_file(follow_symlinks=False)
+                                )
+                        finally:
+                            os.close(sub_fd)
+        finally:
+            os.close(area_fd)
         return sorted(found)
 
     def delete(self, name: str) -> None:
@@ -2091,6 +2223,7 @@ class Export:
         fd = _open_checked(
             self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666, guard="export target"
         )
+        _refuse_hardlink(fd, self._path)
         try:
             view = memoryview(payload)
             while view:

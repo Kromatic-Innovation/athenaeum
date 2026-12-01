@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -691,3 +692,24 @@ class TestAuditWriteFailureIsFailClosed:
             assert challenge.startswith("Bearer")
         finally:
             unwritable.chmod(0o700)
+
+    def test_an_identity_refusal_still_gets_a_clean_401_when_the_local_face_refuses(
+        self, tmp_path: Path, corpus: Path, issuer: _FakeIssuer
+    ) -> None:
+        """The local face may refuse the append with ``LocalRefusal`` (not an ``OSError``):
+        here the audit log has a second hard link, which an append refuses (athenaeum#3513).
+        The refusal path must swallow that the same way, not crash the session manager.
+        """
+        audit_log_path = tmp_path / "audit.jsonl"
+        audit_log_path.write_text("")
+        os.link(audit_log_path, tmp_path / "second-name.jsonl")
+        status, challenge = _post_initialize_with_audit(
+            corpus,
+            issuer,
+            _serve_auth(),
+            issuer.mint(sub=STRANGER_SUBJECT),
+            audit_log_path,
+        )
+        assert status == 401
+        assert challenge.startswith("Bearer")
+        assert audit_log_path.read_text() == ""

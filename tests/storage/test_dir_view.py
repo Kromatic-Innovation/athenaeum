@@ -1533,3 +1533,78 @@ def test_an_open_stores_audit_ledger_is_never_reached_through_a_view(tmp_path: P
     assert "cache/access-audit.jsonl" not in names(view.files.list("cache/"))
     assert ledger.read_bytes() == before
     del store
+
+
+# -- review of PR 3529 (athenaeum#3513): follow-ups ----------------------------------------
+
+
+def test_a_symlinked_file_is_also_gated_in_the_directory_that_holds_it(tmp_path: Path) -> None:
+    """The entry lives where it sits, not only where it leads: a link in the default
+    location that leads into the vault is refused by the default location's authorizer
+    too. Kills the mutant that gates only the link's target."""
+    authorizer = RecordingAuthorizer(deny={("read", "wiki-markdown-embedded")})
+    store, root = _vault_store(tmp_path, authorizer=authorizer)
+    view = storage.dir_view(root)
+    (root / "wiki" / "link.md").symlink_to(root / "excluded" / "contacts" / "ada.md")
+    with acting_as(Caller.system("cli")):
+        assert view.files.read("excluded/contacts/ada.md") == b"secret"  # the vault allows it
+        with pytest.raises(AccessDenied):
+            view.files.read("wiki/link.md")
+    del store
+
+
+def test_a_listing_walk_asks_every_facade_reopened_for_its_start_gate(
+    tmp_path: Path, tables: Any, monkeypatch: Any
+) -> None:
+    """Nine descriptions of one root; the facades the start gate reopened are dropped
+    between the gate and the walk. The one that refuses ``list`` on the nested vault
+    must still be asked, or the vault is listed (names only). Kills the mutant that does
+    not keep the reopened facades alive for the walk (athenaeum#3513)."""
+    import gc
+
+    from athenaeum.storage import facade as facade_mod
+
+    root = _prepared_root(tmp_path)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    refusing = RecordingAuthorizer(deny={("list", "vault")})
+    authorizers = [RecordingAuthorizer() for _ in range(8)]
+    authorizers.insert(4, refusing)
+    stores = [
+        storage.open_facade(SENSITIVE_FILES, root, authorizer=a, cache_dir=tmp_path / "cache")
+        for a in authorizers
+    ]
+    del stores
+    tables()  # every facade dropped; the nine descriptions stay
+    # one permissive opening the caller still holds: it alone is "live" at the walk unless
+    # the reopened ones are kept
+    held = storage.open_facade(
+        SENSITIVE_FILES, root, authorizer=RecordingAuthorizer(), cache_dir=tmp_path / "cache"
+    )
+    real = wiki_dir.DirView._access
+
+    def gc_after_the_gate(self: Any, *args: Any, **kw: Any) -> Any:
+        found = real(self, *args, **kw)
+        facade_mod._RETAINED.clear()  # the reopened facades are held only a few at a time
+        gc.collect()
+        return found
+
+    monkeypatch.setattr(wiki_dir.DirView, "_access", gc_after_the_gate)
+    with acting_as(Caller.system("cli")):
+        listed = names(storage.dir_view(root).files.list())
+    assert listed == ["wiki/a.md"]
+    del held
+
+
+def test_the_forgotten_root_refusal_says_a_restart_is_needed_not_just_a_reopen(
+    tmp_path: Path, tables: Any, monkeypatch: Any
+) -> None:
+    """Reopening with other option objects never lifts the mark (athenaeum#3554 allows
+    only an identical reopening), so the message names a restart and the identity rule."""
+    root = _prepared_root(tmp_path)
+    storage.open_facade(SENSITIVE_FILES, root, authorizer=RecordingAuthorizer())
+    _forget_all(tmp_path, monkeypatch, tables)
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(local.LocalRefusal) as raised:
+            storage.dir_view(root / "vault").files.read("s.md")
+    text = str(raised.value)
+    assert "restarted" in text and "very same option objects" in text

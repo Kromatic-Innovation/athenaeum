@@ -1031,13 +1031,23 @@ class FilesBackend:
         return state[1]
 
     def stat(self, key: Key) -> Meta | None:
-        with self._target(key) as t:
+        """Metadata of *key*, or ``None``; ``Meta.key`` names the object as its directory stores it.
+
+        On a case- or normalisation-folding volume every spelling of a file opens the
+        same object, so the key reported back carries the leaf spelling the directory
+        stores (the spelling ``list`` reports), not the caller's. A lease table or a
+        journal that keys by the reported key then holds one record per file. The
+        directory components keep the caller's spelling: the leaf is the only part
+        the callers that key by name (a lease, a record) vary.
+        """
+        with self._target(key, stored_name=True) as t:
             state = self._read_state(t)
         if state is None:
             return None
         st, data = state
+        head, sep, _ = key.name.rpartition("/")
         return Meta(
-            key=key,
+            key=Key(key.namespace, f"{head}{sep}{t.leaf}"),
             version=self._version(st, data),
             size=st.st_size,
             modified=_utc(st.st_mtime),

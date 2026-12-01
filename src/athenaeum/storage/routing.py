@@ -82,7 +82,7 @@ from athenaeum.config import (
     resolve_storage_mapping,
     resolve_storage_routes,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 
@@ -1771,10 +1771,15 @@ def vault_page_roots(config: dict[str, Any] | None, knowledge_root: Path) -> dic
 
 
 def vault_for_path(path: Path, config: dict[str, Any] | None, knowledge_root: Path) -> str | None:
-    """The vault *path* is under, when a page-type rule sends whole pages there (athenaeum#3174)."""
-    resolved = path.resolve()
+    """The vault *path* is under, when a page-type rule sends whole pages there (athenaeum#3174).
+
+    Decided by file identity (:func:`athenaeum.storage.paths.is_within_path`), so a
+    case alias or a symlinked spelling of a vault is the same vault. Fails closed:
+    a path the kernel cannot resolve is reported as under the first vault rather
+    than as under none, so a sensitive page is never treated as ordinary.
+    """
     for name, root in vault_page_roots(config, knowledge_root).items():
-        if root.resolve() in resolved.parents:
+        if _protected_within(path, root, proper=True):
             return name
     return None
 
@@ -2092,13 +2097,17 @@ def declared_compile_refusal(
 def declared_compile_refusal_of(
     path: Path, config: dict[str, Any] | None, knowledge_root: Path
 ) -> tuple[str, str] | None:
-    """``(surface, reason)`` when *path* lies on a surface the declaration refuses."""
+    """``(surface, reason)`` when *path* lies on a surface the declaration refuses.
+
+    Containment is decided by file identity, so a case alias of the surface is the
+    surface. Fails closed: a path the kernel cannot resolve is treated as lying on
+    every surface, so the surface's declaration is consulted and refuses it.
+    """
     if config is None:
         config = load_config(knowledge_root)
-    resolved = Path(path).resolve()
     for name, adapter in available_adapters(config).items():
-        root = adapter.resolve_root(knowledge_root).resolve()
-        if resolved == root or root in resolved.parents:
+        root = adapter.resolve_root(knowledge_root)
+        if _protected_within(path, root):
             reason = declared_compile_refusal(name, config, knowledge_root)
             if reason:
                 return name, reason
@@ -2108,13 +2117,17 @@ def declared_compile_refusal_of(
 def read_only_surface_of(
     path: Path, config: dict[str, Any] | None, knowledge_root: Path
 ) -> str | None:
-    """The read-only surface *path* lives on, else ``None``."""
+    """The read-only surface *path* lives on, else ``None``.
+
+    Containment is decided by file identity (:func:`athenaeum.storage.paths.is_within_path`),
+    so a case alias or a symlinked spelling of the surface is the surface. Fails
+    closed: a path the kernel cannot resolve is reported as on the first read-only
+    surface, never as on none, so a write guard cannot be bypassed by an
+    unresolvable spelling.
+    """
     roots = read_only_surface_roots(config, knowledge_root)
-    if not roots:
-        return None
-    resolved = Path(path).resolve()
     for name, root in roots.items():
-        if resolved == root or root in resolved.parents:
+        if _protected_within(path, root):
             return name
     return None
 
@@ -2249,8 +2262,24 @@ def as_indexed_surface(item: IndexedRoot) -> IndexedSurface:
     return item
 
 
+def _protected_within(path: Path | str, root: Path, *, proper: bool = False) -> bool:
+    """Whether *path* is *root* or inside it, by file identity, for a protection check.
+
+    Fails closed: a path the kernel cannot resolve (a symlink loop, ``..`` through a
+    missing directory) or a root that cannot be examined answers ``True``, because a
+    protection check must never answer "not protected" for a path it could not
+    judge. *proper* excludes *root* itself.
+    """
+    try:
+        if not paths.is_within_path(path, root):
+            return False
+        return not (proper and paths.is_within_path(root, path))
+    except (paths.PathRefused, OSError):
+        return True
+
+
 def _is_within(inner: Path, outer: Path) -> bool:
-    return inner == outer or outer in inner.parents
+    return _protected_within(inner, outer)
 
 
 #: Directory under ``raw/`` holding one raw-intake directory per store a single
@@ -2301,11 +2330,11 @@ def validate_indexed_surfaces(
                 "index -- rename one"
             )
         seen[entry.prefix] = entry.root
+    # Overlap is decided by file identity; a root the kernel cannot resolve counts as
+    # overlapping (the refusal side), never as clear (athenaeum#3513).
     for label, root in checked:
-        resolved = root.resolve()
         for ex_name, ex_root in non_indexed.items():
-            ex_resolved = ex_root.resolve()
-            if _is_within(resolved, ex_resolved) or _is_within(ex_resolved, resolved):
+            if _is_within(root, ex_root) or _is_within(ex_root, root):
                 raise IndexedSurfaceError(
                     f"indexed root {root} ({label!r}) overlaps the root of the "
                     f"non-indexed surface {ex_name!r} ({ex_root}): it equals, "
@@ -2317,9 +2346,9 @@ def validate_indexed_surfaces(
         # message waiting for a store is not something the member's assistant
         # recalls. Refuse a root that is, holds or sits inside it, however it
         # got on the list (a surface, or ``recall.extra_intake_roots``).
-        store_raw = (wiki_root.parent / "raw" / STORE_RAW_DIRNAME).resolve()
+        store_raw = wiki_root.parent / "raw" / STORE_RAW_DIRNAME
         for label, root in checked:
-            if _is_within(root.resolve(), store_raw) or _is_within(store_raw, root.resolve()):
+            if _is_within(root, store_raw) or _is_within(store_raw, root):
                 raise IndexedSurfaceError(
                     f"indexed root {root} ({label!r}) equals, contains, or sits inside "
                     f"{store_raw}, a store's raw intake: messages waiting for a store "
@@ -2337,14 +2366,13 @@ def gathered_surface_mounts(
     refusal: ``embedded: true``, outside ``wiki/``, present on disk. Run-start
     reporting uses this so it never reports a surface the gather does not refuse.
     """
-    wiki_resolved = (knowledge_root / "wiki").resolve()
+    wiki_root = knowledge_root / "wiki"
     out: dict[str, tuple[Path, str | None]] = {}
     for name, adapter in available_adapters(config).items():
         root = adapter.resolve_root(knowledge_root)
-        resolved = root.resolve()
         if not adapter.corpus_policy.embedded:
             continue
-        if resolved == wiki_resolved or wiki_resolved in resolved.parents:
+        if _protected_within(root, wiki_root):  # by identity; unresolvable counts as inside
             continue
         if root.is_dir():
             out[name] = (root, adapter.store_id)
@@ -2394,7 +2422,6 @@ def resolve_indexed_surfaces(
     if config is None:
         config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    wiki_resolved = wiki_root.resolve()
     indexed: list[IndexedSurface] = []
     non_indexed: dict[str, Path] = {}
     unmounted: set[Path] = set()
@@ -2402,7 +2429,7 @@ def resolve_indexed_surfaces(
     for name, adapter in available_adapters(config).items():
         root = adapter.resolve_root(knowledge_root)
         if adapter.corpus_policy.embedded:
-            if root.resolve() == wiki_resolved or wiki_resolved in root.resolve().parents:
+            if _protected_within(root, wiki_root):  # by identity; unresolvable counts as inside
                 # The default wiki surface, or a surface inside it: the wiki
                 # walk already scans these pages flat under bare names, so
                 # listing them again would index them twice.
