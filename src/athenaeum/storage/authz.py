@@ -22,6 +22,7 @@ today (removed by athenaeum#3225):
   ======================  =====================================================
   ``system:cli``/``hook`` allowed: the install's owner, as today's command line
   ``system:scheduled``    allowed: the system itself, as today's ungated jobs
+  ``system:librarian``    allowed: the compile run reads every vault, as it always has
   ``system:unattributed`` refused: an anonymous caller holds no read grant
   ``system:serve``        refused: a server outside any request is not the owner
   any other caller        asked of the per-caller predicate the entry point
@@ -58,6 +59,7 @@ __all__ = [
     "Decision",
     "NoStamper",
     "OPERATIONS",
+    "OWNER_CALLERS",
     "READ_OPERATIONS",
     "SYSTEM_CALLERS",
     "SourceStamper",
@@ -68,7 +70,7 @@ __all__ = [
 VaultReadCheck = Callable[[RequestContext, str], bool]
 
 #: System callers that are the install itself and read vaults as the command line does.
-_OWNER_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled"})
+OWNER_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled", "librarian"})
 
 #: Operations that return data from a location.
 READ_OPERATIONS: frozenset[str] = frozenset(
@@ -84,8 +86,13 @@ OPERATIONS: frozenset[str] = READ_OPERATIONS | WRITE_OPERATIONS
 #: The names :class:`DefaultAuthorizer` resolves for ``Caller.system(name)``:
 #: ``cli`` and ``hook`` are the install's owner, ``scheduled`` is the system
 #: itself, ``serve`` is a server process outside any one request (never the
-#: owner) and ``unattributed`` is an anonymous caller. Any other name is refused.
-SYSTEM_CALLERS: frozenset[str] = frozenset({"cli", "hook", "scheduled", "serve", "unattributed"})
+#: owner), ``librarian`` is the nightly compile run (``librarian.run``: the install's owner,
+#: because the run reads and rewrites every vault today and a narrower grant would stop it
+#: compiling a restricted page; its audit rows name ``system:librarian``) and
+#: ``unattributed`` is an anonymous caller. Any other name is refused.
+SYSTEM_CALLERS: frozenset[str] = frozenset(
+    {"cli", "hook", "scheduled", "librarian", "serve", "unattributed"}
+)
 
 
 @dataclass(frozen=True)
@@ -181,7 +188,7 @@ class DefaultAuthorizer:
         # (transport ``system``); a request that merely carries a ``system:`` principal
         # string is an ordinary principal and goes to the predicate.
         if caller.transport == "system" and caller.system_name is not None:
-            return caller.system_name in _OWNER_CALLERS
+            return caller.system_name in OWNER_CALLERS
         if self._vault_read_allowed is None:
             return False
         return bool(self._vault_read_allowed(caller, location))
