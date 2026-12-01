@@ -327,7 +327,7 @@ def apply_move(
             source_files = dir_view(m.src.parent).files
             found = source_files.read_versioned(m.src.name)
             stamp = source_files.stamp(m.src.name)
-            if found is None or stamp is None:
+            if found is None:
                 raise FileNotFoundError(2, "No such file or directory", str(m.src))
             data, version = found
             # The copy keeps the source's mode and modified time.
@@ -335,8 +335,10 @@ def apply_move(
                 m.dst.name,
                 data,
                 expect=None,
-                mode=stamp.mode,
-                modified=stamp.mtime_ns / 1_000_000_000,
+                # A symlinked page has no stamp of its own: it is copied as before, with
+                # the mode and time a new file gets.
+                mode=None if stamp is None else stamp.mode,
+                modified=None if stamp is None else stamp.mtime_ns / 1_000_000_000,
             )
             try:
                 source_files.delete(m.src.name, expect=version)

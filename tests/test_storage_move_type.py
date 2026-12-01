@@ -273,6 +273,16 @@ class TestApply:
         assert not (kb / "wiki" / "soup.md").exists()
         assert storage_move.MoveRecord.from_json(record.to_json()) == record
 
+    def test_a_symlinked_page_is_still_moved(self, kb: Path) -> None:
+        wiki = kb / "wiki"
+        (wiki / "real.txt").write_bytes((wiki / "soup.md").read_bytes())
+        (wiki / "soup.md").unlink()
+        (wiki / "soup.md").symlink_to("real.txt")
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        record = storage_move.apply_move(plan, _cfg(kb), kb)
+        assert "soup.md" in record.moved
+        assert (_recipes(kb) / "soup.md").is_file() and not (wiki / "soup.md").exists()
+
     def test_a_moved_page_keeps_its_mode_and_modified_time(self, kb: Path) -> None:
         source = kb / "wiki" / "loaf.md"
         source.chmod(0o640)
