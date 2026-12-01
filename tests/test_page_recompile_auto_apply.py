@@ -655,3 +655,31 @@ class TestFinding2DeterministicApplyRefusalIsSuppressed:
         )
 
         assert invalid_plan_skip_reason(wiki, uid=uid, body=_BODY) == ""
+
+
+class TestAConflictingApplyIsSkippedNotSuppressed:
+    """Storage wave (athenaeum#3268): ``write_apply`` gives up after bounded attempts when
+    the page set keeps changing. That is transient, so the phase counts it as an error and
+    leaves the page eligible: the next run re-plans it."""
+
+    def test_a_conflict_is_not_recorded_as_an_apply_refusal(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.page_recompile_apply import REASON_CONFLICT
+
+        _seed(wiki, count=2)
+        monkeypatch.setattr(
+            "athenaeum.page_recompile_apply.write_apply",
+            _refusing_write_apply(f"{REASON_CONFLICT}: the page set kept changing", "x"),
+        )
+
+        first = _run(wiki, config=_config())
+        second = _run(wiki, config=_config())
+
+        assert first.apply_refused == 0
+        assert first.planned == 2
+        assert len(first.errors) == 2
+        assert all("auto-apply skipped" in error for error in first.errors)
+        # Nothing suppressed the pages: the second run plans both of them again.
+        assert second.planned == 2
+        assert second.invalid == 0
