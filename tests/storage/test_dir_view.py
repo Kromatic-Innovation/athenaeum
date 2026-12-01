@@ -1009,7 +1009,7 @@ def test_the_treatment_is_the_same_however_the_view_is_rooted(
             ("verify", "wiki/_index.md"),
             ("route", "wiki/people/ada.md"),
             ("route", "contacts/bo.md"),
-            ("verify", "raw/sessions/n.md"),
+            ("route", "raw/sessions/n.md"),
         ]
     assert (root / "wiki" / shard).read_bytes() == b"a\nb\nc\nd\n"
     del store
