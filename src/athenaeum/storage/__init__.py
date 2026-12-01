@@ -169,6 +169,7 @@ __all__ = [
     "DEFERRED_REPORT_SECONDS",
     "FilesystemStore",
     "HistoryError",
+    "hooks_and_signing_enabled",
     "HistoryMismatchError",
     "LEASE_HELD",
     "LEASE_NOT_TAKEN",
@@ -287,6 +288,10 @@ _FACADE = "athenaeum.storage.facade"
 #: store names go with athenaeum#3225.
 _WAVE_NAMES: dict[str, str] = {
     "HistoryError": "athenaeum.storage.backends.gitexec",
+    # Read-only: whether git hooks and commit signing run for a store, resolved in
+    # gitexec's order (env, config override, registered repo, default off). The init
+    # notice reads it through the seam (Kromatic-Innovation/athenaeum#3532).
+    "hooks_and_signing_enabled": "athenaeum.storage.backends.gitexec",
     **dict.fromkeys(
         (
             "HistoryMismatchError",
