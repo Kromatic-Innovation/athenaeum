@@ -66,6 +66,7 @@ bounce_join,wb22-subjects-owner
 calibration,wb27-cli-ledgers
 claim_kind,wb05-mcp-memory
 claude_code_adapter,wb05-mcp-memory
+claude_code_lifecycle,wb05-mcp-memory
 cli,wb27-cli-ledgers
 cli_tool_bridge,wb25-ops-host
 cluster_comparator,wb10-merge-dedupe

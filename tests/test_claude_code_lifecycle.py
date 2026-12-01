@@ -1,0 +1,901 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The Claude Code lifecycle hooks shipped as ``athenaeum-claude-lifecycle`` (athenaeum#3361).
+
+One section per hook. Each behaviour of the reference shell hook the entry point
+ports has a test here; the pull request maps them.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import claude_code_lifecycle as lc
+from athenaeum.storage import local, repository
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No deployment variable leaks in; the home directory is a temp one."""
+    for name in (
+        "KNOWLEDGE_ROOT",
+        "KNOWLEDGE_WIKI_PATH",
+        "KNOWLEDGE_RAW_PATH",
+        "KNOWLEDGE_LOCK_PATH",
+        "KNOWLEDGE_SESSION_ID",
+        "KNOWLEDGE_REFERENCES_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CONFIG_DIR",
+        "ATHENAEUM_BIN",
+        "ATHENAEUM_PYTHON",
+        "ANTHROPIC_API_KEY",
+        "JEV_API_KEY",
+        "ATHENAEUM_OP_KEY_PATH",
+        "ATHENAEUM_OP_JEV_KEY_PATH",
+        "ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE",
+        "OP_SERVICE_ACCOUNT_TOKEN",
+        "OP_TOKEN_PREFER_ENV",
+        "KNOWLEDGE_REBUILD_SETSID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+
+@pytest.fixture
+def kroot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+    return root
+
+
+@pytest.fixture
+def cache(_isolate_cache_dir: Path) -> Path:
+    return _isolate_cache_dir
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=", *args],
+        cwd=str(root),
+        check=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        },
+    )
+
+
+def _repo(root: Path) -> None:
+    _git(root, "init", "-q", "-b", "work")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "seed")
+
+
+def _page(wiki: Path, name: str, text: str) -> None:
+    wiki.joinpath(name).write_text(text, encoding="utf-8")
+
+
+def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+    rc = lc.main(argv)
+    out, err = capsys.readouterr()
+    return rc, out, err
+
+
+# ---------------------------------------------------------------------------
+# precompact
+# ---------------------------------------------------------------------------
+
+
+def test_precompact_prints_the_reference_system_message(capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out, err = _run(["precompact"], capsys)
+    assert rc == 0 and err == ""
+    assert json.loads(out) == {"systemMessage": lc.PRECOMPACT_MESSAGE}
+    assert lc.PRECOMPACT_MESSAGE.startswith(
+        "[Knowledge checkpoint] Context is about to be compacted."
+    )
+    assert "call the `remember` MCP tool now before context is lost." in lc.PRECOMPACT_MESSAGE
+
+
+# ---------------------------------------------------------------------------
+# memory symlinks
+# ---------------------------------------------------------------------------
+
+
+def test_broken_memory_symlink_is_reported_and_healthy_ones_are_not(tmp_path: Path) -> None:
+    projects = tmp_path / "home" / ".claude" / "projects"
+    for scope in ("broken", "healthy", "plain", ".hidden"):
+        (projects / scope).mkdir(parents=True)
+    (projects / "broken" / "memory").symlink_to(tmp_path / "gone")
+    (tmp_path / "there").mkdir()
+    (projects / "healthy" / "memory").symlink_to(tmp_path / "there")
+    (projects / "plain" / "memory").mkdir()
+    (projects / ".hidden" / "memory").symlink_to(tmp_path / "gone")
+
+    broken = lc.broken_memory_links()
+    assert [link.parent.name for link, _ in broken] == ["broken"]
+    warning = lc.memory_link_warning()
+    assert warning.startswith("[Knowledge warning] Broken memory symlinks detected:")
+    assert "broken/memory -> " in warning and "gone" in warning
+
+
+def test_no_projects_directory_means_no_warning() -> None:
+    assert lc.memory_link_warning() == ""
+
+
+# ---------------------------------------------------------------------------
+# drift check
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def drift_root(kroot: Path) -> Path:
+    (kroot / "raw" / "auto-memory").mkdir(parents=True)
+    (kroot / "raw" / "retros").mkdir(parents=True)
+    _page(kroot / "wiki", "a.md", "---\nname: A\n---\n")
+    _repo(kroot)
+    return kroot
+
+
+def test_drift_reports_untracked_and_modified_memory(drift_root: Path) -> None:
+    (drift_root / "raw" / "auto-memory" / "new.md").write_text("x", encoding="utf-8")
+    (drift_root / "wiki" / "a.md").write_text("changed", encoding="utf-8")
+    (drift_root / "elsewhere.md").write_text("not covered", encoding="utf-8")
+    report = lc.drift_report(drift_root)
+    assert report.startswith("[Knowledge warning] Memory drift: 2 file(s)")
+    assert "  untracked  raw/auto-memory/new.md" in report
+    assert "  modified   wiki/a.md" in report
+    assert "elsewhere.md" not in report
+    assert "This guard is READ-ONLY" in report
+    assert f"git -C {drift_root} status --short --" in report
+
+
+def test_drift_is_silent_when_clean(drift_root: Path) -> None:
+    assert lc.drift_report(drift_root) == ""
+
+
+def test_drift_is_silent_outside_a_repository(kroot: Path) -> None:
+    (kroot / "wiki" / "x.md").write_text("x", encoding="utf-8")
+    assert lc.drift_report(kroot) == ""
+
+
+def test_drift_is_silent_for_a_missing_store(tmp_path: Path) -> None:
+    assert lc.drift_report(tmp_path / "absent") == ""
+
+
+def test_live_lock_suppresses_the_report(drift_root: Path) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    (drift_root / ".athenaeum.lock").write_text(f"pid: {os.getpid()}\n", encoding="utf-8")
+    assert lc.drift_report(drift_root) == ""
+
+
+def test_dead_lock_does_not_suppress_and_is_named(drift_root: Path) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    (drift_root / ".athenaeum.lock").write_text(f'"pid": {dead.pid}\n', encoding="utf-8")
+    report = lc.drift_report(drift_root)
+    assert f"(pid {dead.pid}) is DEAD" in report
+
+
+def test_unreadable_lock_holder_does_not_suppress(drift_root: Path) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    (drift_root / ".athenaeum.lock").write_text("nobody\n", encoding="utf-8")
+    assert "holder PID could not be read" in lc.drift_report(drift_root)
+
+
+def test_lock_directory_with_a_pid_file_is_read(
+    drift_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = drift_root.parent / "lockdir"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    monkeypatch.setenv("KNOWLEDGE_LOCK_PATH", str(lock))
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    assert lc.drift_report(drift_root) == ""
+
+
+def test_lock_holder_parses_the_tolerated_shapes(tmp_path: Path) -> None:
+    for text, want in (
+        ("pid: 12\n", 12),
+        ("pid=34\n", 34),
+        ('{"pid": 56}\n', 56),
+        ("78\n", 78),
+        ("", None),
+    ):
+        lock = tmp_path / "lock"
+        lock.write_text(text, encoding="utf-8")
+        assert lc._lock_holder_pid(lock) == want
+
+
+def test_drift_list_is_capped(drift_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KNOWLEDGE_DRIFT_MAX_LIST", "2")
+    for n in range(5):
+        (drift_root / "raw" / "retros" / f"{n}.md").write_text("x", encoding="utf-8")
+    report = lc.drift_report(drift_root)
+    assert report.count("  untracked  ") == 2
+    assert "  ... and 3 more" in report
+
+
+def test_drift_check_never_writes_the_index(drift_root: Path) -> None:
+    index = drift_root / ".git" / "index"
+    before = index.read_bytes(), index.stat().st_mtime_ns
+    page = drift_root / "wiki" / "a.md"
+    past = page.stat().st_mtime - 50
+    os.utime(page, (past, past))  # stale stat cache: a plain `git status` would rewrite the index
+    lc.drift_report(drift_root)
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == before
+
+
+def test_a_failed_scan_is_no_report(drift_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("git timed out")
+
+    monkeypatch.setattr(type(repository(drift_root)), "status", boom)
+    assert lc.drift_report(drift_root) == ""
+
+
+def test_drift_check_command_writes_stderr_and_exits_zero(
+    drift_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    rc, out, err = _run(["drift-check"], capsys)
+    assert rc == 0 and out == ""
+    assert "Memory drift: 1 file(s)" in err
+
+
+def test_repository_status_codes(drift_root: Path) -> None:
+    (drift_root / "raw" / "retros" / "r.md").write_text("x", encoding="utf-8")
+    (drift_root / "wiki" / "a.md").write_text("changed", encoding="utf-8")
+    repo = repository(drift_root)
+    assert repo is not None
+    found = dict(
+        (path, code)
+        for code, path in repo.status(
+            [drift_root / "raw", drift_root / "wiki", drift_root / "absent"]
+        )
+    )
+    assert found == {"raw/retros/r.md": "??", "wiki/a.md": " M"}
+
+
+# ---------------------------------------------------------------------------
+# sidecar
+# ---------------------------------------------------------------------------
+
+
+def test_keywords_drop_skip_words_short_segments_and_keep_the_last_five() -> None:
+    assert lc.sidecar_keywords("/workspace/someone/Code/my-widget-app/src") == ["someone", "widget"]
+    assert lc.sidecar_keywords("/a/bb/ccc/dddd/eeee/ffff/gggg/hhhh") == [
+        "dddd",
+        "eeee",
+        "ffff",
+        "gggg",
+        "hhhh",
+    ]
+    assert lc.sidecar_keywords("/src/lib/app") == []
+
+
+def test_sidecar_lists_matching_pages(kroot: Path) -> None:
+    wiki = kroot / "wiki"
+    _page(wiki, "a.md", '---\nname: "Widget Works"\ntags: [widgetworks]\n---\nbody\n')
+    _page(wiki, "b.md", "---\nname: 'Other'\n---\nnothing here\n")
+    _page(wiki, "_index.md", "---\nname: Index\n---\nwidgetworks\n")
+    _page(wiki, "c.md", "---\ntype: x\n---\nwidgetworks but no name\n")
+    _page(wiki, "d.md", "\n" * 40 + "widgetworks too deep\nname: Deep\n")
+    text = lc.sidecar_context("/projects/widgetworks", wiki)
+    assert text.splitlines() == [
+        "[Knowledge context for widgetworks]",
+        "Relevant wiki pages (use `recall` MCP tool for details):",
+        "  - Widget Works",
+    ]
+
+
+def test_sidecar_match_is_case_insensitive_and_capped_at_three(kroot: Path) -> None:
+    wiki = kroot / "wiki"
+    for n in range(5):
+        _page(wiki, f"p{n}.md", f"---\nname: Page {n}\n---\nGADGETRON\n")
+    text = lc.sidecar_context("/x/gadgetron", wiki)
+    assert [line for line in text.splitlines() if line.startswith("  - ")] == [
+        "  - Page 0",
+        "  - Page 1",
+        "  - Page 2",
+    ]
+
+
+def test_sidecar_summary_starts_after_the_third_dash_line(kroot: Path) -> None:
+    wiki = kroot / "wiki"
+    _page(wiki, "a.md", "---\nname: Alpha\n---\n\nfirst para\n")
+    _page(wiki, "b.md", "---\nname: Beta\n---\nintro\n---\n# Heading\n\nsummary here\n")
+    text = lc.sidecar_context("/x/alpha-beta", wiki)
+    assert "  - Alpha" in text.splitlines()
+    assert "  - Beta: summary here" in text.splitlines()
+
+
+def test_sidecar_is_silent_without_a_wiki_or_keywords_or_matches(
+    kroot: Path, tmp_path: Path
+) -> None:
+    assert lc.sidecar_context("/x/widget", tmp_path / "no-wiki") == ""
+    _page(kroot / "wiki", "a.md", "---\nname: A\n---\nwidget\n")
+    assert lc.sidecar_context("/src/lib", kroot / "wiki") == ""
+    assert lc.sidecar_context("/x/unrelated", kroot / "wiki") == ""
+
+
+def test_sidecar_command_emits_session_start_json(
+    kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _page(kroot / "wiki", "a.md", "---\nname: Gizmo\n---\ngizmotron\n")
+    work = tmp_path / "gizmotron"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    rc, out, err = _run(["sidecar"], capsys)
+    assert rc == 0 and err == ""
+    payload = json.loads(out)
+    assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "  - Gizmo" in payload["hookSpecificOutput"]["additionalContext"]
+
+
+def test_sidecar_command_prints_nothing_when_nothing_matches(
+    kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert _run(["sidecar"], capsys) == (0, "", "")
+
+
+# ---------------------------------------------------------------------------
+# index check
+# ---------------------------------------------------------------------------
+
+
+def test_config_env_is_written_from_athenaeum_yaml(kroot: Path, cache: Path) -> None:
+    (kroot / "athenaeum.yaml").write_text(
+        "auto_recall: false\nsearch_backend: fts5\nvector:\n  provider: other\n", encoding="utf-8"
+    )
+    lc.write_config_env(kroot, cache)
+    lines = (cache / "config.env").read_text(encoding="utf-8").splitlines()
+    assert lines == ["AUTO_RECALL=false", "SEARCH_BACKEND=fts5", "VECTOR_PROVIDER=other"]
+    assert (cache / "config.env").stat().st_mode & 0o777 == 0o600
+
+
+def test_config_env_defaults_when_the_config_cannot_be_read(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import athenaeum.storage as storage
+
+    def boom(*_a: Any) -> Any:
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(storage, "load_config", boom)
+    assert lc._config_lines(kroot) == [
+        "AUTO_RECALL=true",
+        "SEARCH_BACKEND=fts5",
+        "VECTOR_PROVIDER=chromadb",
+    ]
+
+
+def test_cached_credential_lines_survive_the_rewrite(kroot: Path, cache: Path) -> None:
+    local.secret("config_env", cache_dir=cache).write(
+        b"AUTO_RECALL=true\nJEV_API_KEY=cached\nOTHER=x\n"
+    )
+    held = lc.write_config_env(kroot, cache)
+    assert held["JEV_API_KEY"] == "cached"
+    assert "OTHER" not in held
+
+
+def test_missing_credentials_are_fetched_from_1password(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local.secret("config_env", cache_dir=cache).write(b"ANTHROPIC_API_KEY=old\nJEV_API_KEY=keep\n")
+    monkeypatch.setenv("ATHENAEUM_OP_KEY_PATH", "op://vault/item/credential")
+    monkeypatch.setattr(local, "which", lambda name, **_k: f"/bin/{name}")
+    asked: list[str] = []
+    monkeypatch.setattr(lc, "op_read", lambda ref: asked.append(ref) or "fresh")
+    held = lc.write_config_env(kroot, cache)
+    assert asked == ["op://vault/item/credential"]  # no reference configured for JEV_API_KEY
+    assert held["ANTHROPIC_API_KEY"] == "fresh" and held["JEV_API_KEY"] == "keep"
+
+
+def test_a_credential_already_in_the_environment_is_not_fetched(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "from-env")
+    monkeypatch.setenv("JEV_API_KEY", "from-env")
+    monkeypatch.setenv("ATHENAEUM_OP_KEY_PATH", "op://vault/item/credential")
+    monkeypatch.setattr(local, "which", lambda name, **_k: f"/bin/{name}")
+    monkeypatch.setattr(lc, "op_read", lambda ref: pytest.fail("fetched"))
+    lc.write_config_env(kroot, cache)
+
+
+def test_keychain_token_is_loaded_only_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeKeychain:
+        def __init__(self, service: str, account: str) -> None:
+            self.args = (service, account)
+
+        def read(self) -> str:
+            return "token-" + "-".join(self.args)
+
+    monkeypatch.setattr(local, "keychain", FakeKeychain)
+    lc._op_token_from_keychain()
+    assert "OP_SERVICE_ACCOUNT_TOKEN" not in os.environ
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
+    lc._op_token_from_keychain()
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "token-svc-service-account-token"
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
+    monkeypatch.setenv("OP_TOKEN_PREFER_ENV", "1")
+    lc._op_token_from_keychain()
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
+
+
+def _done(rc: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], rc, out, err)
+
+
+def test_op_read_refuses_without_a_service_account_token() -> None:
+    assert lc.op_read("op://v/i/f", runner=lambda *a, **k: pytest.fail("ran")) is None
+
+
+def test_op_read_returns_the_value_and_runs_non_interactively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "t")
+    seen: dict[str, Any] = {}
+
+    def runner(argv: list[str], **kw: Any) -> Any:
+        seen.update(argv=argv, **kw)
+        return _done(0, "secret\n")
+
+    assert lc.op_read("op://v/i/f", runner=runner) == "secret"
+    assert seen["argv"] == ["op", "read", "op://v/i/f"]
+    assert seen["timeout"] == 15
+    assert seen["env"]["OP_BIOMETRIC_UNLOCK_ENABLED"] == "false"
+
+
+def test_op_read_retries_a_rate_limit_then_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "t")
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def runner(argv: list[str], **kw: Any) -> Any:
+        calls.append(1)
+        return _done(1, err="[ERROR] error initializing client: Too many requests")
+
+    assert lc.op_read("op://v/i/f", runner=runner, sleep=sleeps.append) is None
+    assert len(calls) == 4 and sleeps == [2, 4, 8]
+
+
+def test_op_read_does_not_retry_other_failures_or_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "t")
+    calls: list[int] = []
+
+    def failing(argv: list[str], **kw: Any) -> Any:
+        calls.append(1)
+        return _done(1, err="not found")
+
+    def hanging(argv: list[str], **kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    assert lc.op_read("op://v/i/f", runner=failing) is None and len(calls) == 1
+    assert lc.op_read("op://v/i/f", runner=hanging) is None
+
+
+def test_stopwords_cache_is_the_search_stopword_list(cache: Path) -> None:
+    from athenaeum.search import STOPWORDS
+
+    lc.write_stopwords_cache(cache)
+    assert (cache / "stopwords.txt").read_text(encoding="utf-8").split() == list(STOPWORDS)
+
+
+def _fts5_index(cache: Path, pages: int) -> Path:
+    import sqlite3
+
+    db = cache / "wiki-index.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE pages (x)")
+    conn.executemany("INSERT INTO pages VALUES (?)", [(n,) for n in range(pages)])
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_missing_index_starts_a_background_build(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[tuple[str, ...]] = []
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: started.append(a))
+    notes = lc.index_freshness(kroot, cache, "fts5")
+    assert started == [()]
+    assert notes == [
+        "[Knowledge] No fts5 index found — building in background. Recall unavailable this session."
+    ]
+
+
+def test_present_index_reports_its_count_and_never_rebuilds(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: pytest.fail("rebuilt"))
+    _page(kroot / "wiki", "a.md", "x")
+    old = os.path.getmtime(kroot / "wiki" / "a.md") - 100
+    os.utime(kroot / "wiki" / "a.md", (old, old))
+    _fts5_index(cache, 3)
+    assert lc.index_freshness(kroot, cache, "fts5") == ["[Knowledge] FTS5 index: 3 wiki pages"]
+
+
+def test_stale_index_and_newer_wiki_are_reported(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _fts5_index(cache, 1)
+    _page(kroot / "wiki", "a.md", "x")
+    old = os.path.getmtime(db) - 3 * 86400
+    os.utime(db, (old, old))
+    notes = lc.index_freshness(kroot, cache, "fts5")
+    assert notes[1].startswith("[Knowledge] Index is 72h old — run `athenaeum reindex`")
+    monkeypatch.setenv("KNOWLEDGE_STALE_SECONDS", str(10 * 86400))
+    notes = lc.index_freshness(kroot, cache, "fts5")
+    assert notes[1].startswith("[Knowledge] Wiki has been updated since last rebuild")
+
+
+def test_unreadable_count_is_reported_as_unavailable(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cache / "wiki-index.db").write_bytes(b"not sqlite")
+    assert (
+        lc.index_freshness(kroot, cache, "fts5")[0]
+        == "[Knowledge] FTS5 index present (count unavailable)"
+    )
+    (cache / "wiki-vectors").mkdir()
+    monkeypatch.setattr("athenaeum.search.vector_index_count", lambda _c: 7)
+    assert lc.index_freshness(kroot, cache, "vector")[0] == "[Knowledge] Vector index: 7 wiki pages"
+
+
+def test_index_check_command(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    rc, out, err = _run(["index-check"], capsys)
+    assert rc == 0 and out == ""
+    assert "No " in err and "building in background" in err
+    assert (cache / "config.env").exists() and (cache / "stopwords.txt").exists()
+
+
+def test_index_check_without_a_wiki_writes_nothing(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(tmp_path / "absent"))
+    assert _run(["index-check"], capsys) == (0, "", "")
+    assert not (cache / "config.env").exists()
+
+
+def test_a_failing_hook_still_exits_zero(
+    kroot: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("cache unwritable")
+
+    monkeypatch.setattr(lc, "write_config_env", boom)
+    assert _run(["index-check"], capsys)[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# session-end
+# ---------------------------------------------------------------------------
+
+
+def test_session_end_spawns_a_detached_rebuild_for_the_session(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spawned: list[tuple[list[str], bool]] = []
+    monkeypatch.setattr(
+        local, "spawn", lambda argv, detach=True, **_k: spawned.append((argv, detach))
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s-1"})))
+    assert _run(["session-end"], capsys) == (0, "", "")
+    argv, detach = spawned[0]
+    assert detach is True
+    assert argv[1:] == [
+        "-m",
+        "athenaeum.claude_code_lifecycle",
+        "rebuild",
+        "--references-session",
+        "s-1",
+    ]
+
+
+def test_session_end_without_a_payload_still_spawns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(local, "spawn", lambda argv, **_k: spawned.append(argv))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
+    assert _run(["session-end"], capsys)[0] == 0
+    assert spawned[0][-1] == "rebuild"
+
+
+# ---------------------------------------------------------------------------
+# rebuild worker
+# ---------------------------------------------------------------------------
+
+
+class FakeAthenaeum:
+    """Records each ``athenaeum`` call and answers from a script."""
+
+    def __init__(self, answers: dict[str, Any] | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.answers = answers or {}
+
+    def __call__(self, argv: list[str], **kw: Any) -> Any:
+        args = argv[1:]
+        self.calls.append(args)
+        key = "references" if "--references-only" in args else args[0]
+        if key == "reindex" and "--backend" in args:
+            key = "secondary"
+        answer = self.answers.get(
+            key, _done(0, '{"reindexed": true}' if key == "session-end" else "")
+        )
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def _rebuild(kroot: Path, cache: Path, fake: FakeAthenaeum, **kw: Any) -> lc.Rebuild:
+    opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""} | kw
+    return lc.Rebuild(knowledge_root=kroot, cache_dir=cache, runner=fake, **opts)
+
+
+def _log(cache: Path) -> str:
+    return (cache / "rebuild.log").read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _fake_bin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATHENAEUM_BIN", "athenaeum")
+
+
+def test_rebuild_does_nothing_without_a_wiki(tmp_path: Path, cache: Path) -> None:
+    fake = FakeAthenaeum()
+    assert _rebuild(tmp_path / "absent", cache, fake).execute() == 0
+    assert fake.calls == []
+
+
+def test_clean_rebuild_runs_session_end_and_advances_the_stamp(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum()
+    assert _rebuild(kroot, cache, fake, session="s", references_session="r").execute() == 0
+    common = ["--path", str(kroot), "--cache-dir", str(cache)]
+    assert fake.calls == [
+        ["session-end", "--references-only", "r", *common],
+        ["session-end", *common, "--session", "s"],
+    ]
+    assert (cache / "rebuild.stamp").exists()
+    log = _log(cache)
+    assert "no existing fts5 index — building" in log and "stamp advanced" in log
+    assert not (cache / "rebuild.lock" / "pid").exists()
+
+
+def test_reference_determination_outcomes_are_logged_and_never_fatal(
+    kroot: Path, cache: Path
+) -> None:
+    _rebuild(kroot, cache, FakeAthenaeum()).execute()
+    assert "reference determination skipped — no session id" in _log(cache)
+    fake = FakeAthenaeum(
+        {"references": _done(2, err="error: unrecognized arguments: --references-only")}
+    )
+    _rebuild(kroot, cache, fake, references_session="r1", force=True).execute()
+    assert "reference determination UNSUPPORTED for session r1" in _log(cache)
+    fake = FakeAthenaeum({"references": _done(1, err="boom")})
+    assert _rebuild(kroot, cache, fake, references_session="r2", force=True).execute() == 0
+    assert "reference determination FAILED for session r2 (rc=1)" in _log(cache)
+
+
+def test_references_session_defaults_to_the_ingest_session(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum()
+    _rebuild(kroot, cache, fake, session="s9").execute()
+    assert fake.calls[0][:3] == ["session-end", "--references-only", "s9"]
+
+
+def test_change_gate_skips_an_unchanged_corpus_and_force_bypasses_it(
+    kroot: Path, cache: Path
+) -> None:
+    _page(kroot / "wiki", "a.md", "x")
+    _fts5_index(cache, 1)
+    old = os.path.getmtime(kroot / "wiki" / "a.md") - 100
+    os.utime(kroot / "wiki" / "a.md", (old, old))
+    (cache / "rebuild.stamp").write_text("", encoding="utf-8")
+    fake = FakeAthenaeum()
+    assert _rebuild(kroot, cache, fake, references_session="r").execute() == 0
+    assert [c[0] for c in fake.calls] == ["session-end"]  # determination only
+    assert "no corpus change since last build" in _log(cache)
+    fake = FakeAthenaeum()
+    _rebuild(kroot, cache, fake, force=True).execute()
+    assert fake.calls[-1][-1] == "--full"
+    assert "force flag set — bypassing change-gate" in _log(cache)
+
+
+def test_raw_changes_open_the_change_gate(kroot: Path, cache: Path) -> None:
+    _fts5_index(cache, 1)
+    (cache / "rebuild.stamp").write_text("", encoding="utf-8")
+    old = os.path.getmtime(cache / "rebuild.stamp") - 100
+    os.utime(cache / "rebuild.stamp", (old, old))
+    (kroot / "raw").mkdir()
+    (kroot / "raw" / "new.md").write_text("x", encoding="utf-8")
+    _rebuild(kroot, cache, FakeAthenaeum()).execute()
+    assert "corpus changed" in _log(cache)
+
+
+def test_a_live_lock_holder_skips_the_run(kroot: Path, cache: Path) -> None:
+    lock = cache / "rebuild.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    fake = FakeAthenaeum()
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert [c for c in fake.calls if "--references-only" not in c] == []
+    assert f"another rebuild in progress (pid={os.getpid()} alive), skipping" in _log(cache)
+    assert (lock / "pid").read_text(encoding="utf-8") == f"{os.getpid()}\n"
+
+
+def test_a_dead_holder_is_reclaimed(kroot: Path, cache: Path) -> None:
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    lock = cache / "rebuild.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{dead.pid}\n", encoding="utf-8")
+    (lock / "pgid").write_text(f"{dead.pid}\n", encoding="utf-8")
+    fake = FakeAthenaeum()
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert f"reclaiming lock (recorded pid={dead.pid} dead/absent)" in _log(cache)
+    assert any(c[0] == "session-end" and "--references-only" not in c for c in fake.calls)
+
+
+def test_a_live_orphan_group_of_a_dead_leader_is_reaped(cache: Path) -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True
+    )
+    try:
+        lock = lc.RebuildLock(cache, lambda _m: None)
+        lock._reap(None, child.pid)  # group leader recorded, holder pid unknown: no group kill
+        assert child.poll() is None
+        logs: list[str] = []
+        lock = lc.RebuildLock(cache, logs.append)
+        lock._reap(child.pid, child.pid)
+        assert child.wait(timeout=10) != 0
+        assert logs[0] == f"reaping still-present recorded pid={child.pid}"
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_graceful_partial_reindexes_and_still_advances_the_stamp(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum({"session-end": _done(75)})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert fake.calls[-1][0] == "reindex"
+    log = _log(cache)
+    assert "resumable-partial (rc=75)" in log and "stamp advanced" in log
+
+
+def test_failed_ingest_degrades_to_reindex_and_holds_the_stamp(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum({"session-end": _done(1, err="lock held")})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert fake.calls[-1][0] == "reindex"
+    assert not (cache / "rebuild.stamp").exists()
+    log = _log(cache)
+    assert "session-end failed (rc=1) — degrading to reindex-only" in log
+    assert "ingest degraded this run — stamp NOT advanced" in log
+
+
+def test_a_timed_out_ingest_is_a_hard_kill(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum({"session-end": subprocess.TimeoutExpired(["athenaeum"], 900)})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    log = _log(cache)
+    assert "TIMEOUT after 900s (rc=124) — HARD KILL" in log
+    assert "session-end failed (rc=124)" in log
+    assert not (cache / "rebuild.stamp").exists()
+
+
+def test_a_failed_reindex_fallback_aborts_without_a_stamp(kroot: Path, cache: Path) -> None:
+    fake = FakeAthenaeum({"session-end": _done(1), "reindex": _done(1)})
+    assert _rebuild(kroot, cache, fake).execute() == 1
+    assert not (cache / "rebuild.stamp").exists()
+    assert not (cache / "rebuild.lock" / "pid").exists()
+
+
+def test_vector_backend_refreshes_the_fts5_secondary_on_its_own_stamp(
+    kroot: Path, cache: Path
+) -> None:
+    local.secret("config_env", cache_dir=cache).write(b"SEARCH_BACKEND=vector\n")
+    fake = FakeAthenaeum({"session-end": _done(0, '{"reindexed": false}')})
+    assert _rebuild(kroot, cache, fake).execute() == 0
+    assert fake.calls[-1][:3] == ["reindex", "--backend", "fts5"]
+    assert "no existing fts5 index (session-end did_reindex=false, not consulted)" in _log(cache)
+    assert (cache / "fts5-secondary.stamp").exists()
+
+    _fts5_index(cache, 1)
+    _page(kroot / "wiki", "a.md", "x")
+    old = os.path.getmtime(kroot / "wiki" / "a.md") - 100
+    os.utime(kroot / "wiki" / "a.md", (old, old))
+    fake = FakeAthenaeum()
+    _rebuild(kroot, cache, fake, force=False).execute()
+    assert "fts5 secondary current" in _log(cache)
+
+
+def test_a_failed_secondary_aborts_without_a_stamp(kroot: Path, cache: Path) -> None:
+    local.secret("config_env", cache_dir=cache).write(b"SEARCH_BACKEND=vector\n")
+    fake = FakeAthenaeum({"secondary": _done(1)})
+    assert _rebuild(kroot, cache, fake).execute() == 1
+    assert not (cache / "fts5-secondary.stamp").exists()
+    assert not (cache / "rebuild.stamp").exists()
+
+
+def test_api_key_in_config_env_is_exported_for_the_ingest(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local.secret("config_env", cache_dir=cache).write(b"ANTHROPIC_API_KEY=k\n")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _rebuild(kroot, cache, FakeAthenaeum()).execute()
+    assert os.environ.get("ANTHROPIC_API_KEY") == "k"
+    assert "key=yes" in _log(cache)
+
+
+def test_oversized_log_is_rotated_before_the_run_writes(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KNOWLEDGE_REBUILD_LOG_MAX_BYTES", "10")
+    (cache / "rebuild.log").write_text("old line that is long\n", encoding="utf-8")
+    _rebuild(kroot, cache, FakeAthenaeum()).execute()
+    assert (cache / "rebuild.log.1").read_text(encoding="utf-8") == "old line that is long\n"
+    assert "rotated rebuild.log (was 22 bytes, max 10)" in _log(cache)
+
+
+def test_athenaeum_entrypoint_resolution(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    run = lc.Rebuild(
+        force=False, session="", references_session="", knowledge_root=tmp_path, cache_dir=tmp_path
+    )
+    assert run.athenaeum_argv() == ["athenaeum"]
+    monkeypatch.delenv("ATHENAEUM_BIN")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    monkeypatch.setenv("ATHENAEUM_PYTHON", str(bindir / "python"))
+    assert run.athenaeum_argv()[1] == "-c"
+    (bindir / "athenaeum").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert run.athenaeum_argv() == [str(bindir / "athenaeum")]
+
+
+def test_rebuild_command_reads_session_flags_and_env(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_execute(self: lc.Rebuild) -> int:
+        seen.update(session=self.session, refs=self.references_session, force=self.force)
+        return 0
+
+    monkeypatch.setattr(lc.Rebuild, "execute", fake_execute)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "env-sid")
+    assert lc.main(["rebuild", "--force"]) == 0
+    assert seen == {"session": "env-sid", "refs": "env-sid", "force": True}
+    monkeypatch.setenv("KNOWLEDGE_REFERENCES_SESSION_ID", "ref-env")
+    lc.main(["rebuild", "--session", "flag-sid"])
+    assert seen == {"session": "flag-sid", "refs": "ref-env", "force": False}
+
+
+def test_unknown_subcommand_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert lc.main(["nope"]) == 2
+
+
+def test_console_script_is_registered() -> None:
+    import importlib.metadata
+
+    scripts = {ep.name: ep.value for ep in importlib.metadata.entry_points(group="console_scripts")}
+    assert scripts["athenaeum-claude-lifecycle"] == "athenaeum.claude_code_lifecycle:main"

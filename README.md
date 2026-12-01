@@ -81,6 +81,9 @@ run the `claude mcp add` line above; `init`, `doctor`, `run` and `session-end`
 do not register the server, so it stays `WARN` until you do. `hooks` stays
 a `WARN` because the per-turn recall hook is optional and the quick start does
 not wire it (see [Passive recall via hooks](docs/guides/sidecar.md)).
+The session-start, session-end and pre-compact hooks ship as the
+`athenaeum-claude-lifecycle` console script, with one subcommand per hook; the same
+guide lists them and the `settings.json` entries that register them.
 
 Once wired up, your agent can call many tools. The two you will use most are `remember`, to write an
 observation, and `recall`, to search the compiled wiki; the rest (reading a whole entity, listing

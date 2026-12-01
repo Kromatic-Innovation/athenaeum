@@ -49,6 +49,17 @@ Three more variables name where the knowledge tree lives. They predate
 | `KNOWLEDGE_RAW_PATH` | `athenaeum serve`: overrides the `raw/` root, independently of `KNOWLEDGE_WIKI_PATH`. Default: `<path>/raw` |
 | `KNOWLEDGE_WIKI_PATH` | `athenaeum serve`: overrides the `wiki/` root, independently of `KNOWLEDGE_RAW_PATH`. Default: `<path>/wiki` |
 
+The `athenaeum-claude-lifecycle` hooks also read these (the full table is in
+[Passive recall via hooks](../guides/sidecar.md)):
+
+| Variable | Description |
+|----------|-------------|
+| `KNOWLEDGE_LOCK_PATH` | `drift-check`: the librarian run lock whose live holder silences the drift report. Default: `$KNOWLEDGE_ROOT/.athenaeum.lock` |
+| `KNOWLEDGE_SESSION_ID` | `rebuild`: scopes the ingest to one session when `--session` is not given. Default: `$CLAUDE_CODE_SESSION_ID` |
+| `KNOWLEDGE_REFERENCES_SESSION_ID` | `rebuild`: the session reference determination runs for when `--references-session` is not given. Default: the ingest session |
+| `KNOWLEDGE_REBUILD_SETSID` | `rebuild`: `1` starts a new session before the run. Default: unset |
+| `OP_TOKEN_PREFER_ENV` | `index-check`: `1` keeps an inherited `OP_SERVICE_ACCOUNT_TOKEN` instead of reading the keychain item. Default: unset |
+
 **One resolution rule, every entry point** (issue athenaeum#2458). There is a
 single answer to "which backend answers a recall query", and it is
 `athenaeum.config.resolve_search_backend`: `athenaeum.yaml`'s `search_backend`

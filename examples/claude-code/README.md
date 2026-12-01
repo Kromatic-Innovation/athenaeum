@@ -16,6 +16,12 @@ that couldn't be ported to another agent runtime.
 | `rebuild-index.sh`       | SessionEnd (optional)| Out-of-band index rebuild with atomic dir lock — wire when synchronous SessionStart rebuild becomes painful (large wikis, vector backend) |
 | `stop-hook-validate.sh`  | Stop (optional)      | Warns when auto-memory frontmatter is missing citation fields — see "Auto-memory integration" below |
 
+The package also ships the session-start, session-end and pre-compact hooks as
+one console script, `athenaeum-claude-lifecycle` (subcommands `index-check`,
+`drift-check`, `sidecar`, `precompact`, `session-end` and `rebuild`). Register
+it instead of copying scripts; see
+[Passive recall via hooks](../../docs/guides/sidecar.md#i-want-the-session-start-session-end-and-pre-compact-hooks-as-entry-points).
+
 ## How the sidecar works (read this first)
 
 Athenaeum has **two phases** and the hooks only handle one of them. Both

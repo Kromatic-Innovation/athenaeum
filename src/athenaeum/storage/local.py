@@ -588,6 +588,16 @@ del _name, _relpath
 # Text files.
 register_kind("kill_switch", private=False, relpath="disabled", apis=("text",))
 register_kind("stopwords_cache", private=False, relpath="stopwords.txt", apis=("text",))
+# The Claude Code rebuild worker (athenaeum#3361, ``claude_code_lifecycle``). The names
+# are the ones a deployment's shell hook used, so a monitor of ``rebuild.stamp`` keeps
+# working when the deployment switches to the entry point.
+register_kind("rebuild_log", private=False, relpath="rebuild.log", apis=("text",))
+register_kind("rebuild_log_previous", private=False, relpath="rebuild.log.1", apis=("text",))
+register_kind("rebuild_stamp", private=False, relpath="rebuild.stamp", apis=("text",))
+register_kind(
+    "fts5_secondary_stamp", private=False, relpath="fts5-secondary.stamp", apis=("text",)
+)
+register_kind("rebuild_lock", private=False, relpath="rebuild.lock", shape="dir", apis=("area",))
 register_kind("context_seen", private=False, relpath="context-seen-{key}.txt", apis=("text",))
 # A stamp inside the vector directory that ``wiki_vectors`` hands to a third-party callable.
 register_kind(
