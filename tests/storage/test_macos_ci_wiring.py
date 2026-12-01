@@ -355,6 +355,22 @@ def test_a_push_diffs_the_pushed_range(workflow: dict[str, Any], tmp_path: Path)
     assert _decide(workflow, tmp_path, "push", setup, "HEAD~1") == "false"
 
 
+def test_a_push_counts_a_rename_out_of_storage_as_a_storage_change(
+    workflow: dict[str, Any], tmp_path: Path
+) -> None:
+    """The push diff, like the pull-request diff, must not collapse a rename (athenaeum#3513).
+
+    Without ``--no-renames`` git reports only the new name of a moved file, so moving a file
+    out of ``src/athenaeum/storage/`` would read as a docs-only push and skip the macOS run.
+    """
+    setup = (
+        "mkdir -p src/athenaeum/storage && echo x > src/athenaeum/storage/a.py"
+        " && git add -A && git commit -q -m s"
+        " && git mv src/athenaeum/storage/a.py docs_a.py && git commit -q -m mv"
+    )
+    assert _decide(workflow, tmp_path, "push", setup, "HEAD~1") == "true"
+
+
 def _if_accepts(expr: str, results: dict[str, str], run: str) -> bool:
     """Evaluate the attestation ``if:`` the way GitHub does, after the implicit
     ``success()`` rule: with no status function GitHub prepends ``success()``."""
