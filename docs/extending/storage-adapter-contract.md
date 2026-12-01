@@ -233,6 +233,35 @@ Every corpus consumer honors the matching policy bit (issue athenaeum#532):
 Each is fail-closed defense-in-depth on top of the by-construction path
 exclusion, and each is a no-op for the default all-true wiki surface.
 
+## Read-modify-write on a directory view, and the mode-preserving move
+
+Code that holds only a directory path reaches its pages and files through
+`athenaeum.storage.dir_view(root)` (`.pages` for `.md` pages, `.files` for any
+relative name). A caller that reads a file, changes it and writes it back must not
+replace a version it never saw:
+
+- `read_versioned(name)` returns `(bytes, version)`, or `None` when the file is
+  absent. The version is read *before* the bytes, so a write that lands between the
+  two steps leaves the version older than the bytes and the next step fails rather
+  than losing that write. Versions are opaque tokens, compared for equality only.
+- `put(name, data, expect=version)` replaces only that version; `delete(name,
+  expect=version)` removes only it. A mismatch raises `ConflictError` and changes
+  nothing. `expect=None` creates only, and `expect=ANY` (the default) writes
+  unconditionally.
+- `files.stamp(name)` returns the file's size, times, inode and `mode` (its
+  permission bits). `files.put(name, data, mode=..., modified=...)` writes a new file
+  with that mode and sets its modified time, so a copy can keep both.
+
+`athenaeum storage move-type` uses these: each page is read with `read_versioned`,
+written to the target store with its source mode and modified time (create-only, so a
+page that appeared there is never overwritten), then removed from the source with
+`delete(expect=version)`. If the source page was written after the move read it, that
+write is kept: the copy on the target is taken back, the page stays where it was, and
+the run reports it as left in place (`skipped` in the move record). The stuck-file
+ledger (`athenaeum.stuck_ledger`) follows the same rule on its load/write pair: a write
+replaces only the version the matching load read, and is skipped with a warning when
+the file changed since.
+
 ## Extension point: supported (with a contract test)
 
 The in-process extension point — `register_adapter`, `resolve_adapter_for_class`,

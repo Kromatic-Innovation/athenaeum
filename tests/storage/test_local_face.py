@@ -675,21 +675,14 @@ def test_vector_write_lock_is_private_through_its_lock_kind(tmp_path):
 
 
 def test_private_flags_match_the_modes_the_writing_code_uses_today():
-    private_writers = {
-        # ``audit_log`` appends through ``local.ledger("audit_log")`` since athenaeum#3257, which
-        # makes the file 0600 itself; ``test_audit_log_is_private_through_its_ledger_kind`` pins it.
-        # ``erasure_key`` is written through ``local.secret`` since athenaeum#3477, which
-        # makes the file 0600 itself; tests/test_erasure_key_source.py pins the mode.
-        # ``vector_write_lock`` is taken through ``local.lock`` since athenaeum#3262, which
-        # makes the file 0600 itself; ``test_vector_write_lock_is_private_through_its_lock_kind``
-        # pins it.
-        "contact_index": "contact_index_cache",
-        "entity_index": "entity_index_cache",
-    }
-    for kind_name, module in private_writers.items():
+    # The migrated cache modules (``contact_index_cache``, ``entity_index_cache``), like
+    # ``audit_log`` (athenaeum#3257), ``erasure_key`` (athenaeum#3477) and ``vector_write_lock``
+    # (athenaeum#3262), write through the local face, which makes the file 0600 itself: their
+    # modules no longer name a mode, so a source scan for ``0o600`` says nothing about them
+    # (athenaeum#3249). The kind's private flag is the contract; the 0600 modes are pinned by
+    # the tests above.
+    for kind_name in ("contact_index", "entity_index"):
         assert local.kind(kind_name).private is True, kind_name
-        source = (SRC / f"{module}.py").read_text(encoding="utf-8")
-        assert "0o600" in source, f"{module} no longer writes {kind_name} 0600"
     for kind_name, module in {
         "push_records": "push_metrics",
         "wiki_dedupe_embeddings": "wiki_dedupe",

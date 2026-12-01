@@ -10,8 +10,8 @@ the directory. Building a view registers nothing and creates nothing.
             ``delete``
 ``schema``  files under ``_schema/``: ``read``, ``list``
 ``files``   any relative name (``_``- and ``.``-prefixed, any extension): ``read``,
-            ``read_versioned``, ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``, ``delete``,
-            ``move``
+            ``read_versioned``, ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``,
+            ``delete``, ``move``
 ``present()``, ``ensure_dir(name)``, ``remove_empty_dir(name)``
 
 No method is called ``exists``, ``stat``, ``rename`` or any other name the storage

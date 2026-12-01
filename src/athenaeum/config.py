@@ -76,7 +76,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from athenaeum.models import default_model_rates, model_has_price
-from athenaeum.storage import local, paths
+from athenaeum.storage import local
 
 logger = logging.getLogger(__name__)
 
@@ -9342,8 +9342,8 @@ def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourc
         try:
             # '..' after a symlink would name one place to a check and another to the
             # writer (athenaeum#3505): refuse it here, before any consumer sees the path.
-            path = Path(paths.physical_normalize(path))
-        except paths.PathRefused as exc:
+            path = local.physical_normalize(path)
+        except local.LocalRefusal as exc:
             raise StorageConfigError(
                 f"erasure.key_source.path {path_raw!r} is refused: '..' cannot be resolved "
                 "to the same place by the kernel and by a textual collapse. Write the "
