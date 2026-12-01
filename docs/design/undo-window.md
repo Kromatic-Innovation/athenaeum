@@ -26,9 +26,17 @@ Athenaeum keeps one thing instead: a **short rolling undo**.
 - The window is **configurable**, with a default of **7 days**.
 - There is **one window for the whole product**. Every Athenaeum undo area reads the same single
   configuration setting. No feature gets its own window.
+- The behaviour is **the same on every storage backend**: git, a synced folder or a plain
+  directory. Every operation that removes or replaces content puts its undo copy in the undo
+  area, whatever the medium is. Nothing checks "is this git?" to decide whether to keep an undo
+  copy or whether to run at all. A storage adapter may deliver the undo through the medium's own
+  mechanism, but only when it is written explicitly to do that; the default is the shared undo
+  area.
 
 A delete or a merge older than the window is recovered through the medium: `git log` and
-`git checkout` for a git store, the service's version history for a synced folder.
+`git checkout` for a git store, the service's version history for a synced folder. A plain
+directory has no such history, and after the window the content is gone. That is a property of
+the medium the user chose, not something Athenaeum compensates for.
 
 The configuration key is introduced by the implementation work in
 [athenaeum#3582](https://github.com/Kromatic-Innovation/athenaeum/issues/3582). It does not exist
@@ -61,13 +69,14 @@ and through the medium after it.
 ## What this means for new work
 
 1. Do not add an archive directory, a `.bak` file, a trash folder or an in-tree copy that exists
-   to make a delete reversible. If the store has history, rely on it.
+   to make a delete reversible. Use the shared undo area, on every backend.
 2. If a short-lived recovery copy is genuinely needed (for example a store with no history at
    all, or a file that cannot be committed yet), write it to the shared undo area and let the
    shared purge remove it.
-3. Do not refuse work just because the store has no history (a synced folder rather than git).
-   Copy what would be lost into the undo area, then remove it. Recovery after the window is the
-   medium's own version history.
+3. Do not branch on the medium. Do not refuse work, or skip the undo copy, because the store is
+   or is not git. Copy what would be lost into the undo area, then remove it. An undo built on git
+   history (blob ids, snapshots in commits) is not a substitute for the undo area unless it lives
+   in a storage adapter written for that purpose.
 4. Do not add a second window setting. Read the shared one.
 5. Before keeping content "in case", ask whether it is an undo copy. If it is, the answer above
    applies. If it is metadata a correct or private result depends on, say so in the design note
