@@ -361,3 +361,41 @@ def test_an_ancestor_swapped_for_a_symlink_after_the_checks_is_never_followed(
         store.discard_created_root()
     assert (elsewhere / "kb").is_dir()
     assert (tmp_path / "a").is_symlink()
+
+
+def _swap_for_a_different_empty_dir(path: Path) -> None:
+    path.rename(path.with_name(path.name + "-moved"))
+    path.mkdir()
+
+
+def test_a_created_directory_swapped_for_another_directory_is_refused(
+    tmp_path: Path, as_cli: None
+) -> None:
+    """Kills the mutant that skips the pinned ``(st_dev, st_ino)`` check (athenaeum#3513)."""
+    root = tmp_path / "a" / "kb"
+    store = _open(root)
+    store.history("wiki-markdown-embedded").discard_created_repository()
+    _swap_for_a_different_empty_dir(root)
+    with pytest.raises(ConflictError, match="not the directory this open created"):
+        store.discard_created_root()
+    assert root.is_dir() and (tmp_path / "a").is_dir()  # nothing was removed
+    assert (tmp_path / "a" / "kb-moved").is_dir()
+
+
+def test_a_swap_between_the_checks_and_the_removal_is_refused_at_the_removal(
+    tmp_path: Path, as_cli: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The up-front check alone is a window; the final rmdir verifies the pin too."""
+    root = tmp_path / "a" / "kb"
+    store = _open(root)
+    store.history("wiki-markdown-embedded").discard_created_repository()
+    real_preflight = facade_mod._preflight_created_dirs
+
+    def swap_after_the_checks(dirs: object) -> None:
+        real_preflight(dirs)  # type: ignore[arg-type]
+        _swap_for_a_different_empty_dir(root)
+
+    monkeypatch.setattr(facade_mod, "_preflight_created_dirs", swap_after_the_checks)
+    with pytest.raises(ConflictError, match="not the directory this open created"):
+        store.discard_created_root()
+    assert root.is_dir()

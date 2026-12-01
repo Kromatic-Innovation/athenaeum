@@ -951,7 +951,7 @@ class DirView:
     # -- who owns an addressed name -------------------------------------------------
 
     def _owners(
-        self, target: str, what: str, revive: bool = True
+        self, target: str, what: str, revive: bool = True, alive: list[Any] | None = None
     ) -> list[tuple[Any, Any, list[str]]]:
         """``(facade, innermost location, names below its root)`` for each live facade
         that owns *target*, oldest facade first.
@@ -962,7 +962,9 @@ class DirView:
         was opened and that is not live is reopened first
         (:func:`athenaeum.storage.facade._revive`), so all of them are asked. When one
         of them can no longer be reopened, or nothing describes the store, the target is
-        refused.
+        refused. The facades reopened for the call are appended to *alive* when given, so a
+        caller that goes on to walk below the target (a listing) keeps every one of them
+        alive for the whole walk (athenaeum#3513).
         """
         facade = sys.modules.get("athenaeum.storage.facade")
         live = [] if facade is None else facade._view_roots()
@@ -994,6 +996,8 @@ class DirView:
                 if not revive:
                     raise local.LocalRefusal(f"{what} is refused: its store could not be reopened")
                 held = [facade._revive(d) for d in wanted.values()]  # alive while re-asked
+                if alive is not None:
+                    alive.extend(held)
                 try:
                     return self._owners(target, what, revive=False)
                 finally:
@@ -1003,7 +1007,10 @@ class DirView:
                 raise local.LocalRefusal(
                     f"{what} is refused: it is inside a store location that was once opened "
                     "in a way this process can no longer reopen, so its checks cannot be "
-                    "repeated; open that store again (storage.facade_for or open_facade)"
+                    "repeated. Opening the store again does not lift this unless it is opened "
+                    "with the very same option objects (the same authorizer, stamper, "
+                    "classifier and vault check, by identity); otherwise the process must be "
+                    "restarted"
                 )
         best: dict[int, tuple[Any, Any, list[str]]] = {}
         for (store, location, _text), names in zip(live, found[1 : len(head)]):
@@ -1019,12 +1026,20 @@ class DirView:
             )
         return [best[serial] for serial in sorted(best)]
 
-    def _access(self, op: str, name: str = "", *, directory: bool = False) -> _Access:
+    def _access(
+        self,
+        op: str,
+        name: str = "",
+        *,
+        directory: bool = False,
+        alive: list[Any] | None = None,
+    ) -> _Access:
         """Gate *op* on *name* (view-relative; ``""`` is the directory) and say where it lives.
 
         Every live facade that owns the addressed entry is asked, innermost location
         each: the directory the entry is in, where a symlinked entry leads, and, when
         external roots let a symlinked directory be followed, the view's own directory.
+        Facades reopened to answer are appended to *alive* (see :meth:`_owners`).
         """
         root = os.fspath(self._root)
         what = f"{name!r} under {root!r}" if name else f"a directory view over {root!r}"
@@ -1052,7 +1067,7 @@ class DirView:
         asked: dict[tuple[int, str], tuple[Any, Any]] = {}
         primary: list[tuple[Any, Any, list[str]]] = []
         for index, target in enumerate(targets):
-            owners = self._owners(target, what)
+            owners = self._owners(target, what, alive=alive)
             if index == 0:
                 primary = owners
             for store, location, _names in owners:
@@ -1090,7 +1105,11 @@ class DirView:
         """List under *prefix*: the directory it starts in is gated, and so is each
         nested location the walk would enter; one that refuses is left out."""
         start = prefix.rpartition("/")[0]
-        access = self._access("list", start, directory=True)
+        # Every facade reopened for the start gate stays alive until the walk is done:
+        # the walk asks the facades that are alive, and one dropped in between (the
+        # reopened ones are kept only a few at a time) would no longer be asked.
+        alive: list[Any] = []
+        access = self._access("list", start, directory=True, alive=alive)
         if not isinstance(access.engine, _Memory):
             listed = access.engine.listing(prefix, accepts, self._guarded(descends, access))
             return [m for m in listed if self._link_listable(m.key.name, access)]
