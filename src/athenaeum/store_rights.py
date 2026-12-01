@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Protocol
 
 from athenaeum.models import asserter_identity_key
+from athenaeum.storage import local
 from athenaeum.store_access import (
     RIGHTS,
     StoreDeclaration,
@@ -82,7 +83,7 @@ _RUN_RIGHTS: dict[
 def _identity_cache_key(
     root: Path, identity: tuple[str, ...] | None
 ) -> tuple[Path, tuple[str, ...] | None]:
-    return (Path(root).resolve(), tuple(identity) if identity else None)
+    return (local.probe(root).resolved, tuple(identity) if identity else None)
 
 
 def _cache_key(

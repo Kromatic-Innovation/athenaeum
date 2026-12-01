@@ -18,8 +18,14 @@ import yaml
 
 from athenaeum import librarian, sync_integrate
 from athenaeum.models import render_frontmatter
-from athenaeum.storage import StorageConfigError, available_adapters
-from athenaeum.store import PushFailureReason, PushResult
+from athenaeum.storage import (
+    PushFailureReason,
+    PushResult,
+    Repository,
+    StorageConfigError,
+    available_adapters,
+    repository,
+)
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
@@ -208,17 +214,18 @@ def test_a_rejected_push_fetches_integrates_and_pushes_again(
 ) -> None:
     first, second = harness.first, harness.second
     compile_page(second, "person-sam-ortiz", "Sam Ortiz")
-    real_push = sync_integrate.push_branch
+    real_push = Repository.push
     calls: list[int] = []
 
-    def racing_push(repo: Path, branch: str, remote: str = "origin") -> PushResult:
+    def racing_push(self: Repository, **kwargs: Any) -> PushResult:
         calls.append(1)
         if len(calls) == 1:  # another writer wins the race between fetch and push
             compile_page(first, "person-priya-raman", "Priya Raman")
-            assert real_push(first.root, "main").ok
-        return real_push(repo, branch, remote)
+            rival = repository(first.root, branch="main")
+            assert rival is not None and real_push(rival).ok
+        return real_push(self, **kwargs)
 
-    monkeypatch.setattr(sync_integrate, "push_branch", racing_push)
+    monkeypatch.setattr(Repository, "push", racing_push)
     outcome = push_after_compile(second.root, "main", SETTINGS)
     assert outcome.ok and outcome.attempts == 2
     assert harness.remote_tip() == second.head()
@@ -235,11 +242,11 @@ def test_after_three_rejections_the_commits_stay_local_and_push_reports_contende
     pushes: list[int] = []
     waits: list[float] = []
 
-    def always_rejected(repo: Path, branch: str, remote: str = "origin") -> PushResult:
+    def always_rejected(self: Repository, **kwargs: Any) -> PushResult:
         pushes.append(1)
         return PushResult(False, PushFailureReason.REJECTED_REMOTE_MOVED, "fetch first")
 
-    monkeypatch.setattr(sync_integrate, "push_branch", always_rejected)
+    monkeypatch.setattr(Repository, "push", always_rejected)
     settings = SyncSettings(sleep=waits.append)
     report = sync_integrate.SyncReport()
     outcome = push_after_compile(second.root, "main", settings, report)
@@ -496,8 +503,8 @@ def test_a_contended_push_is_reported_and_fires_the_push_failed_warning(
     h, kr, cfg = _wired(tmp_path, declaration_text(), None)
     _diverge(h)
     monkeypatch.setattr(
-        sync_integrate,
-        "push_branch",
+        Repository,
+        "push",
         lambda *a, **k: PushResult(False, PushFailureReason.REJECTED_REMOTE_MOVED, "x"),
     )
     monkeypatch.setattr(sync_integrate.time, "sleep", lambda _s: None)

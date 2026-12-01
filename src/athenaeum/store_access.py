@@ -41,6 +41,7 @@ from typing import Any
 import yaml
 
 from athenaeum.models import ASSERTER_TYPES, asserter_identity_key
+from athenaeum.storage import local
 
 __all__ = [
     "DECLARATION_RELPATH",
@@ -276,11 +277,10 @@ def load_store_declaration(
     ``None`` when the file is absent. A file that cannot be read or decoded is
     an invalid result, never an exception.
     """
-    path = Path(surface_root) / DECLARATION_RELPATH
     try:
-        if not path.exists() and not path.is_symlink():
+        text = local.read_store_declaration(surface_root, DECLARATION_RELPATH)
+        if text is None:
             return None
-        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return StoreDeclarationInvalid(
             (Problem(DECLARATION_RELPATH, f"cannot be read: {type(exc).__name__}"),)
