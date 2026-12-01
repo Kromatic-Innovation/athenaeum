@@ -15,6 +15,7 @@ values and the pending correction value.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -110,6 +111,17 @@ def knowledge(tmp_path: Path) -> Path:
     for d, text in declarations.items():
         (root / d / "_store" / "access.yaml").write_text(text, encoding="utf-8")
     store_rights.reset_run_rights()
+    # The run kept a store on this root (no vault predicate). A served process holds one
+    # store with the per-caller predicate, and every live store on a root is asked.
+    from athenaeum.storage import facade as facade_mod
+
+    # Every way a root was opened is asked on a directory view, so forget this run's
+    # predicate-less store (its description too), as a separate serve process would.
+    facade_mod._RETAINED.clear()
+    facade_mod._DESCRIBED.clear()
+    facade_mod._FORGOTTEN.clear()
+    facade_mod._FORGOTTEN_DESCRIPTIONS.clear()
+    gc.collect()
     pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
     assert "vault:" in pending and VALUE not in pending  # the block holds a reference
     # The tool loads its configuration from disk; YAML is a superset of JSON.

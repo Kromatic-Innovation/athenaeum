@@ -157,6 +157,7 @@ class _Served:
             audit_log_path=self.audit,
             remote_policy=remote_policy,
         )
+        self.server = server
         self.app = server.http_app(path="/mcp")
 
     def call(self, principal: tuple[str, ...] | None, tool: str, **args: Any) -> str:
@@ -485,3 +486,44 @@ class TestRoutedValuePointer:
             )
             == email
         )
+
+
+class TestInternalListingsDisposition:
+    """athenaeum#3486: internal existence/redaction reads run as the owner; values stay gated."""
+
+    def test_a_denied_read_keeps_the_do_not_email_signal_of_the_vault_record(
+        self, served: _Served, knowledge: Path
+    ) -> None:
+        record = knowledge / "vault_a" / "alex-contact.md"
+        text = record.read_text(encoding="utf-8")
+        marked = text.replace("pii: true\n", "pii: true\ndo_not_email: true\n", 1)
+        record.write_text(marked, encoding="utf-8")
+        granted = json.loads(_read(served, ALICE, "alex", "person"))
+        assert granted["do_not_email"]["marked"] is True
+        for principal in (BOB, NOBODY, None):
+            denied = json.loads(_read(served, principal, "alex", "person"))
+            assert denied["do_not_email"] == granted["do_not_email"]
+            assert denied["contact"] == {} and denied["redactions"]
+            assert not any(v in json.dumps(denied) for v in ALL_VALUES)
+
+    def test_a_request_principal_calling_the_store_directly_is_still_refused(
+        self, served: _Served, knowledge: Path
+    ) -> None:
+        from athenaeum.request_context import RequestContext, acting_as
+        from athenaeum.storage import AccessDenied
+
+        reader = served.server.store.content_reader()
+        page_a = knowledge / "vault_a" / "alex-contact.md"
+        page_b = knowledge / "vault_b" / "acme-contact.md"
+
+        def as_principal(principal: Any) -> RequestContext:
+            return RequestContext(principal=principal, transport="mcp")
+
+        with acting_as(as_principal(ALICE)):
+            assert reader.read(page_a)  # her vault
+            with pytest.raises(AccessDenied):
+                reader.read(page_b)  # not hers
+        with acting_as(as_principal(NOBODY)), pytest.raises(AccessDenied):
+            reader.read(page_a)
+        with acting_as(as_principal(None)), pytest.raises(AccessDenied):
+            reader.read(page_a)

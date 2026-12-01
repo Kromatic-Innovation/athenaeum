@@ -135,6 +135,7 @@ from athenaeum.quarantine import list_pending_quarantine
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
 )
+from athenaeum.request_context import internal_listing
 from athenaeum.retraction_cascade import read_retraction_reviews
 from athenaeum.rule_proposals import list_pending_rule_proposals
 from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_proposals
@@ -1638,7 +1639,13 @@ def _store_decisions(knowledge_root: Path) -> list[dict]:
 
     try:
         config = load_config(knowledge_root)
-        return collect_store_decisions(knowledge_root, config, resolve_owner_asserter(config))
+        # athenaeum#3486 disposition: the per-store queue listing runs as the owner (the
+        # call is already owner-only by ``answer`` rights); a restricted caller never
+        # reaches it, and the tool's per-vault gate decides which values leave.
+        with internal_listing():
+            return collect_store_decisions(
+                knowledge_root, config, resolve_owner_asserter(config)
+            )
     except Exception as exc:  # noqa: BLE001 - the personal listing must still come back
         log.warning("store decisions: skipped (%s)", type(exc).__name__)
         return []

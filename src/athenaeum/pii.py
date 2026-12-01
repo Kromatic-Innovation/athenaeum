@@ -191,6 +191,7 @@ from athenaeum.models import (
     slugify,
     valid_until_expired,
 )
+from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
@@ -5647,11 +5648,16 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     wanted = _normalize_frontmatter_uid(uid)
     if not wanted:
         return None
-    matches = [
-        path
-        for path in iter_contact_records(contacts_root)
-        if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
-    ]
+    # athenaeum#3486 disposition: an existence listing, run as the owner; the tool's
+    # per-vault gate decides which values a request principal receives.
+    with internal_listing():
+        records = iter_contact_records(contacts_root)
+    with internal_listing():
+        matches = [
+            path
+            for path in records
+            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
+        ]
     if not matches:
         return None
     if len(matches) > 1:
@@ -6089,7 +6095,16 @@ def _entity_read_from_indexes(
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
 
     record_path = contact_records.get(str(uid).strip()) if str(uid).strip() else None
-    record_meta = read_bounce_record(record_path) if record_path is not None else {}
+    if record_path is None:
+        record_meta: dict[str, Any] = {}
+    elif include_excluded:
+        record_meta = read_bounce_record(record_path)
+    else:
+        # athenaeum#3486 disposition: a withheld read still needs the record's field
+        # names for its redaction markers and its do-not-email state, and no value
+        # leaves (``include_excluded`` is False here); read it as the owner.
+        with internal_listing():
+            record_meta = read_bounce_record(record_path)
 
     fields, redactions, classifications = assemble_excluded_read(
         page_path,

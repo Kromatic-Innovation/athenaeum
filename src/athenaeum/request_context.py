@@ -34,6 +34,7 @@ __all__ = [
     "SYSTEM_PREFIX",
     "acting_as",
     "current_caller",
+    "internal_listing",
 ]
 
 #: A system caller's ``principal`` starts with this.
@@ -98,3 +99,19 @@ def acting_as(caller: RequestContext | None) -> Iterator[RequestContext | None]:
         yield caller
     finally:
         _CALLER.reset(token)
+
+
+@contextmanager
+def internal_listing() -> Iterator[RequestContext]:
+    """Run an internal, non-value existence or redaction listing as the install's owner.
+
+    athenaeum#3486 disposition: a tool call runs as a request principal, and some of
+    its internals list a vault (is there a record, which fields are redacted, which
+    queue items exist) before the tool's own per-vault gate decides which values the
+    principal may receive. Those listings ran ungated before reads went through a
+    store; this keeps exactly that. Wrap ONLY the listing call, never a read that
+    returns a value: the tool's gate, not this block, decides what leaves the tool.
+    """
+    with acting_as(RequestContext.system("cli")) as caller:
+        assert caller is not None
+        yield caller

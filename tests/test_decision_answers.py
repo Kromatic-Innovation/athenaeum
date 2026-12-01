@@ -2762,9 +2762,11 @@ class TestMutatorsDefer:
         # aliases alongside ``message`` — removed for every mutator it backs.
         from athenaeum import killswitch
 
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        raw = tmp_path / "raw"
+        # The server holds a store on the knowledge root (athenaeum#3486), and a cache
+        # directory inside a store is refused: keep the cache beside it, not under it.
+        wiki = tmp_path / "kb" / "wiki"
+        wiki.mkdir(parents=True)
+        raw = tmp_path / "kb" / "raw"
         raw.mkdir()
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
