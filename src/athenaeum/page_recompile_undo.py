@@ -1217,11 +1217,16 @@ def write_undo(
         # so its restore or delete is made at the version read now, after the detach. Every other
         # page is restored at the version read when its hash was checked.
         fresh: dict[str, str] = {}
-        for page in (*computed.restores, *computed.deletions):
-            if page.uid in detached:
-                version = _page_version(page.path)
+        for restore in computed.restores:
+            if restore.uid in detached:
+                version = _page_version(restore.path)
                 if version is not None:
-                    fresh[page.uid] = version
+                    fresh[restore.uid] = version
+        for deletion in computed.deletions:
+            if deletion.uid in detached:
+                version = _page_version(deletion.path)
+                if version is not None:
+                    fresh[deletion.uid] = version
         # Parents first, created pages last -- see the module docstring.
         try:
             deleted = _write_undo_pages(computed, fresh)

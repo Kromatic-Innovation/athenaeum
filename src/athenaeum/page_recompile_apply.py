@@ -2807,6 +2807,7 @@ def write_apply(
             exc,
         )
         post_issues.append(PlanIssue("post-write-oversize-notice-archive-failed", plan.uid))
+    assert computed.parent_path is not None  # ok implies this is set
     reread_parent = _reread_page(computed.parent_path)
     _, reread_parent_body = parse_frontmatter(reread_parent)
     if not computed.attachments and reread_parent != computed.parent_text:
