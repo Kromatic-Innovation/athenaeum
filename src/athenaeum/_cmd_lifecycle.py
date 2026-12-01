@@ -292,8 +292,7 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
 def _print_git_hooks_notice(target: Path) -> None:
     """Say that athenaeum's own git operations skip hooks and signing, unless opted in."""
     from athenaeum.config import StorageConfigError, resolve_storage_git_hooks_and_signing
-    from athenaeum.storage import load_config
-    from athenaeum.storage import hooks_and_signing_enabled
+    from athenaeum.storage import hooks_and_signing_enabled, load_config
 
     try:
         declared: bool | None = resolve_storage_git_hooks_and_signing(load_config(target))
