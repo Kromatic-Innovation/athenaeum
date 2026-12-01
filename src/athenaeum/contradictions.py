@@ -53,6 +53,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.json_utils import extract_json_object
@@ -74,6 +75,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
@@ -148,6 +150,15 @@ conflict_type must be null, and rationale can explain briefly why no conflict
 was found (or be empty)."""
 
 
+def _read_member_text(am: AutoMemoryFile) -> str:
+    """Return the member file's text, or ``""`` when it is unreadable or gone."""
+    try:
+        data = storage.read_file(am.path)
+        return "" if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError):
+        return ""
+
+
 def _member_snippet(am: AutoMemoryFile) -> str:
     """Return a bounded body excerpt for one auto-memory file.
 
@@ -156,10 +167,7 @@ def _member_snippet(am: AutoMemoryFile) -> str:
     Falls back to ``am.description`` + ``am.name`` if the body is empty or
     unreadable (e.g. file deleted between discovery and this call).
     """
-    try:
-        text = am.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        text = ""
+    text = _read_member_text(am)
     if text:
         _, body = parse_frontmatter(text)
     else:
@@ -200,9 +208,8 @@ def _member_scope_header(am: AutoMemoryFile) -> str:
       ``inferred`` (an unestablished origin adds no signal).
     - ``updated:`` — the frontmatter ``updated`` date; omitted when absent.
     """
-    try:
-        text = am.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    text = _read_member_text(am)
+    if not text:
         return ""
     meta, _ = parse_frontmatter(text)
     if not meta:
