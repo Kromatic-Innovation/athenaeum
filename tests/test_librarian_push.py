@@ -144,6 +144,25 @@ def quiet_root(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def _fake_push(
+    monkeypatch: pytest.MonkeyPatch,
+    captured: list[tuple[str, str | None, bool]],
+    *,
+    ok: bool,
+    detail: str = "",
+) -> None:
+    """Replace the storage push with a recorder: ``(remote, branch, upstream)``."""
+    from athenaeum.storage.backends import git as storage_git
+
+    def fake_push(
+        root: Path, remote: str, branch: str | None, held: Any, *, upstream: bool
+    ) -> Any:
+        captured.append((remote, branch, upstream))
+        return storage_git.PushResult(ok=ok, detail=detail, returncode=0 if ok else 1)
+
+    monkeypatch.setattr(storage_git, "_push_guarded", fake_push)
+
+
 class TestGitPushUnit:
     def test_returns_false_without_git_repo(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -174,16 +193,42 @@ class TestGitPushUnit:
     ) -> None:
         from athenaeum import librarian
 
-        captured: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-            captured.append(list(cmd))
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        monkeypatch.setattr(librarian.subprocess, "run", fake_run)
+        captured: list[tuple[str, str | None, bool]] = []
+        _fake_push(monkeypatch, captured, ok=True)
         ok = librarian.git_push(push_root, remote="backup", branch="develop")
         assert ok is True
-        assert captured == [["git", "push", "backup", "develop"]]
+        assert captured == [("backup", "develop", True)]
+
+
+class TestGitPushContainedAndTimeouts:
+    """Review findings on the storage conversion (athenaeum#3272)."""
+
+    def test_a_root_inside_another_repository_is_not_pushed(
+        self, push_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.librarian import git_push
+
+        captured: list[tuple[str, str | None, bool]] = []
+        _fake_push(monkeypatch, captured, ok=True)
+        inner = push_root / "nested-kb"
+        inner.mkdir()
+        assert git_push(inner) is False
+        assert captured == []  # the containing repository was never touched
+
+    def test_a_git_timeout_is_a_non_fatal_failure(
+        self, push_root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import git_push
+        from athenaeum.storage.backends import git as storage_git
+
+        def boom(*a: Any, **k: Any) -> Any:
+            raise storage.HistoryError("git push timed out")
+
+        monkeypatch.setattr(storage_git, "_push_guarded", boom)
+        caplog.set_level("WARNING", logger="athenaeum")
+        assert git_push(push_root, track_failure_streak=False) is False
+        assert any("athenaeum-push-failed" in r.message for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -264,10 +309,7 @@ class TestPushFailureAlertState:
         assert librarian.git_push(push_root, remote="origin") is False
         assert push_state.load_state(cache_dir)["consecutive"] == 1
 
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        monkeypatch.setattr(librarian.subprocess, "run", fake_run)
+        _fake_push(monkeypatch, [], ok=True)
         assert librarian.git_push(push_root, remote="origin") is True
         assert push_state.load_state(cache_dir) == {"consecutive": 0, "last_reason": ""}
 
@@ -282,12 +324,9 @@ class TestPushFailureAlertState:
         first_state = push_state.load_state(cache_dir)
         assert first_state["consecutive"] == 1
 
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-            return subprocess.CompletedProcess(
-                cmd, 1, stdout="", stderr="a completely different failure reason"
-            )
-
-        monkeypatch.setattr(librarian.subprocess, "run", fake_run)
+        _fake_push(
+            monkeypatch, [], ok=False, detail="a completely different failure reason"
+        )
         assert librarian.git_push(push_root, remote="origin") is False
         second_state = push_state.load_state(cache_dir)
         # A NEW reason is not evidence the OLD one is still happening --
