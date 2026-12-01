@@ -449,6 +449,45 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
 
+    audit_p = s_sub.add_parser(
+        "privacy-audit",
+        help=(
+            "Print what screening would have changed in directory-view writes, grouped "
+            "by object and outcome (would_refuse, would_rewrite, unchanged), from the "
+            "machine-local view privacy audit ledger. Names and classes only, never a "
+            "value. Read-only; exit status is zero."
+        ),
+    )
+    audit_p.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory holding the ledger (default: the configured cache root).",
+    )
+    audit_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit the groups as a JSON list.",
+    )
+
+
+def _cmd_storage_privacy_audit(args: argparse.Namespace) -> int:
+    """Print the view privacy audit ledger grouped (athenaeum#3522). Read-only."""
+    import json
+
+    from athenaeum.storage import (
+        privacy_audit_report,
+        privacy_audit_rows,
+        render_privacy_audit_report,
+    )
+
+    groups = privacy_audit_report(privacy_audit_rows(getattr(args, "cache_dir", None)))
+    if getattr(args, "json", False):
+        sys.stdout.write(json.dumps(groups, indent=2, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(render_privacy_audit_report(groups))
+    return 0
+
 
 def _cmd_storage_status(args: argparse.Namespace) -> int:
     """Print the storage status report (:mod:`athenaeum.storage_status`). Read-only.
@@ -483,6 +522,8 @@ def cmd_storage(args: argparse.Namespace) -> int:
     sub = getattr(args, "storage_target", None)
     if sub == "status":
         return _cmd_storage_status(args)
+    if sub == "privacy-audit":
+        return _cmd_storage_privacy_audit(args)
     if sub == "migrate-pii":
         return _cmd_storage_migrate_pii(args)
     if sub == "lint-pii":
@@ -492,7 +533,8 @@ def cmd_storage(args: argparse.Namespace) -> int:
     if sub == "move-type":
         return _cmd_storage_move_type(args)
     print(
-        "usage: athenaeum storage {migrate-pii,lint-pii,lint-mapping,move-type,status} [...]",
+        "usage: athenaeum storage "
+        "{migrate-pii,lint-pii,lint-mapping,move-type,privacy-audit,status} [...]",
         file=sys.stderr,
     )
     return 2

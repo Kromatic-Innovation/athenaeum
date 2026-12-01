@@ -98,7 +98,11 @@ Privacy (athenaeum#3221)
     the location's layout, so a view over ``wiki/``, one over a sub-directory and the
     single-file functions agree) and passes the bytes through :func:`_privacy_step`.
     During the storage wave that step returns them unchanged, so a view write stores
-    exactly what it is given: parity with the direct file write it replaces.
+    exactly what it is given: parity with the direct file write it replaces. Just
+    before it, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
+    it has a classifier, what the treatment would do and appends one row to the
+    machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
+    fails the write (``athenaeum storage privacy-audit`` prints the ledger grouped).
     athenaeum#3225 switches screening on inside that step. No public parameter
     selects, skips or weakens it, and none may be added.
 
@@ -114,12 +118,14 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import fnmatch
+import logging
 import os
 import stat as stat_mod
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -144,15 +150,22 @@ from athenaeum.storage.backends.files import (
 
 __all__ = [
     "DirView",
+    "PRIVACY_AUDIT_KIND",
+    "PRIVACY_OUTCOMES",
     "Stamp",
     "WikiView",
     "append_file",
     "dir_view",
+    "privacy_audit_report",
+    "privacy_audit_rows",
     "read_file",
     "remove_file",
+    "render_privacy_audit_report",
     "wiki_view",
     "write_file",
 ]
+
+_log = logging.getLogger(__name__)
 
 _PAGES = "pages"
 _SCHEMA = "schema"
@@ -249,6 +262,13 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
     however the view that reached it was rooted. Without it (a view no facade owns,
     which can never screen) *name* is taken as ``wiki/``-relative.
     """
+    return _registry.privacy_treatment(*_privacy_object(name, layout))
+
+
+def _privacy_object(
+    name: str, layout: Mapping[str, NamespaceLayout] | None = None
+) -> tuple[str, str]:
+    """``(namespace, name in it)`` of the object *name* (see :func:`_privacy_treatment`)."""
     owner: str | None
     if layout is None:
         owner, inner = wiki_class(logical_name(name)), name
@@ -258,19 +278,109 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
         # not on disk yet names the same file on a folding volume, so it gets the
         # treatment of the name it folds to rather than none.
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
-    return _registry.privacy_treatment(owner or "", inner)
+    return owner or "", inner
 
 
 def _privacy_step(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
     """The bytes to store for *data*. During the storage wave: *data*, unchanged.
 
-    athenaeum#3522 makes this record what screening would have done; athenaeum#3225
-    makes it apply the facade's screen for :data:`ROUTE` and the refusal for
-    :data:`VERIFY`. *caller* is the caller the owning facade checked, ``None`` for a
-    view no facade owns (which has no configuration and can never screen).
+    :func:`_privacy_audit`, called just before, records what screening would have done
+    (athenaeum#3522); athenaeum#3225 makes this step apply the facade's screen for
+    :data:`ROUTE` and the refusal for :data:`VERIFY`. *caller* is the caller the owning
+    facade checked, ``None`` for a view no facade owns (which has no configuration and
+    can never screen).
     """
     del treatment, name, caller
     return data
+
+
+#: The machine-local ledger of :func:`_privacy_audit` (athenaeum#3522).
+PRIVACY_AUDIT_KIND = "view_privacy_audit"
+#: Its outcomes, in the order the report lists them: the ones a resolution is owed for first.
+PRIVACY_OUTCOMES = ("would_refuse", "would_rewrite", "unchanged")
+
+
+def _privacy_audit(access: _Access, treatment: str, subject: str, data: bytes) -> None:
+    """Record what screening *data* would do, without doing it (athenaeum#3522). TRANSITIONAL.
+
+    Runs only for a view bound to a facade that has a classifier: the treatment the
+    object's declaration names is run by
+    :meth:`~athenaeum.storage.facade.StorageFacade._privacy_outcome` and one row is
+    appended to the ``view_privacy_audit`` ledger in that facade's cache: the time, the
+    caller's label, the namespace, the object's name in it, the treatment, the outcome
+    (``unchanged``, ``would_rewrite`` or ``would_refuse``) and the classes found. Never
+    a value and never a span of text. Any failure is logged and swallowed: the audit
+    observes, so it never fails the write it watches. athenaeum#3225 removes it when
+    :func:`_privacy_step` applies the treatment.
+    """
+    store = access.facade
+    if store is None or store._classifier is None:
+        return
+    namespace = ""
+    try:
+        namespace, inner = _privacy_object(subject, access.layout)
+        outcome, classes = store._privacy_outcome(
+            treatment, namespace, inner, data, access.location
+        )
+        local.ledger(PRIVACY_AUDIT_KIND, cache_dir=store._cache_dir).append(
+            {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "caller": access.caller.label() if access.caller is not None else "",
+                "namespace": namespace,
+                "artifact": inner,
+                "treatment": treatment,
+                "outcome": outcome,
+                "classes": list(classes),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 - an audit never fails the write it watches
+        # The exception's text is not logged: a classifier's message may quote the bytes.
+        _log.warning(
+            "view privacy audit failed for a %s write (%s); the write proceeds",
+            namespace or "view",
+            type(exc).__name__,
+        )
+
+
+def privacy_audit_rows(cache_dir: Path | str | None = None) -> list[dict[str, Any]]:
+    """Every row of the ``view_privacy_audit`` ledger, oldest first (a torn line is skipped)."""
+    return local.ledger(PRIVACY_AUDIT_KIND, cache_dir=cache_dir).read(tolerant=True)
+
+
+def privacy_audit_report(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* grouped by object and outcome: what the screening switch would change.
+
+    One group per ``(namespace, artifact, treatment, outcome)``, with the number of rows
+    and every class found. Refusals come first, then rewrites, then unchanged writes;
+    within an outcome, by namespace and name.
+    """
+    fields = ("namespace", "artifact", "treatment", "outcome")
+    groups: dict[tuple[str, ...], dict[str, Any]] = {}
+    for row in rows:
+        key = tuple(str(row.get(f, "")) for f in fields)
+        group = groups.setdefault(key, {**dict(zip(fields, key)), "count": 0, "classes": set()})
+        group["count"] += 1
+        group["classes"].update(str(c) for c in row.get("classes") or ())
+    rank = {outcome: i for i, outcome in enumerate(PRIVACY_OUTCOMES)}
+    ordered = sorted(
+        groups.values(),
+        key=lambda g: (rank.get(g["outcome"], len(rank)), g["namespace"], g["artifact"]),
+    )
+    return [{**g, "classes": sorted(g["classes"])} for g in ordered]
+
+
+def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
+    """*groups* (from :func:`privacy_audit_report`) as one line each, plus totals."""
+    if not groups:
+        return "no directory-view writes audited\n"
+    lines = [
+        f"{g['outcome']:<14} {g['treatment']:<7} {g['count']:>6}  "
+        f"{g['namespace'] or '-'}:{g['artifact']}  classes={','.join(g['classes']) or '-'}"
+        for g in groups
+    ]
+    totals = {o: sum(g["count"] for g in groups if g["outcome"] == o) for o in PRIVACY_OUTCOMES}
+    total = "total " + " ".join(f"{o}={n}" for o, n in totals.items())
+    return "\n".join([*lines, total]) + "\n"
 
 
 def _view_write(
@@ -303,6 +413,7 @@ def _view_write(
     assert data is not None
     subject = name if access.rel is None else access.rel
     treatment = _privacy_treatment(subject, access.layout if access.rel is not None else None)
+    _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(treatment, subject, data, access.caller)
     if op == "put":
         return engine.put(name, stored, expect, mode, modified)
@@ -745,6 +856,9 @@ class _Access:
     #: The owning location's layout and the name relative to that location.
     layout: Mapping[str, NamespaceLayout] | None
     rel: str | None
+    #: The facade that owns the name and its innermost location; ``None`` when unbound.
+    facade: Any = None
+    location: str | None = None
 
 
 def _ident(path: str | os.PathLike[str]) -> tuple[int, int] | None:
@@ -1124,7 +1238,7 @@ class DirView:
         else:
             engine = _Disk(self._root, self._external, sensitive)
         owners_key = tuple(sorted((s._serial, loc.name) for s, loc, _n in primary))
-        return _Access(engine, caller, owners_key, layout, "/".join(rel))
+        return _Access(engine, caller, owners_key, layout, "/".join(rel), store, location.name)
 
     # -- listings -------------------------------------------------------------------
 
