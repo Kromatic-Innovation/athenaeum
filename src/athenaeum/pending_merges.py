@@ -75,11 +75,12 @@ outer fence's closer. See :func:`_scan_fence_state` (athenaeum#292).
 
 from __future__ import annotations
 
+import copy
+import fnmatch
 import hashlib
 import json
 import logging
 import re
-import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -100,7 +101,6 @@ from athenaeum.answers import (
     raise_pending_question,
     resolve_by_id,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.comparator import CoordinateWidenImpossible, _widen_dimension
 from athenaeum.decision_framing import (
     WIDEN_CANDIDATES_LABEL,
@@ -138,6 +138,7 @@ if TYPE_CHECKING:
     # write path that never runs an audit (`audit_counters=None`, every
     # pre-athenaeum#1627 caller).
     from athenaeum.audit_on_touch import AuditOnTouchCounters
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
@@ -145,7 +146,14 @@ from athenaeum.sidecar_blocks import (
     scan_fence_state,
     split_blocks,
 )
-from athenaeum.storage import refuse_read_only_write
+from athenaeum.storage import (
+    ANY,
+    BackendKeyError,
+    ConflictError,
+    HistoryError,
+    local,
+    refuse_read_only_write,
+)
 from athenaeum.store_boundary import (
     CrossStoreMergeError,
     assert_same_surface,
@@ -155,6 +163,174 @@ from athenaeum.store_boundary import (
 from athenaeum.verdicts import content_hash
 
 log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Storage seam (storage epic athenaeum#3221, wave lane wb04-pending-merges)
+# ---------------------------------------------------------------------------
+#
+# Every file a path names in this module is reached through
+# :func:`athenaeum.storage.dir_view` (queue sidecars and wiki pages alike) or the
+# repository handle, never by a direct file or process call. The helpers keep the
+# direct calls' shapes (text in, text out, ``FileNotFoundError`` for a missing file)
+# so the call sites read as they did.
+
+#: Errors a read through the seam raises where ``Path.read_text`` raised ``OSError``.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+#: Attempts a compare-and-swap rewrite makes (each re-plans against a fresh read)
+#: before the conflict is raised to the caller.
+_CAS_ATTEMPTS = 5
+
+
+def _universal_newlines(text: str) -> str:
+    """Text mode's newline translation (``\\r\\n`` and ``\\r`` become ``\\n``)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _door(path: Path) -> tuple[Any, str]:
+    """``(door, name)`` for the file at *path*: ``pages`` for a page, else ``files``."""
+    target = Path(path)
+    view = storage.dir_view(target.parent)
+    name = target.name
+    if name.endswith(".md") and not name.startswith(("_", ".")):
+        return view.pages, name
+    return view.files, name
+
+
+def _read_text_versioned(path: Path) -> tuple[str | None, str | None]:
+    """``(text, version)`` of the file at *path*; ``(None, None)`` when there is none.
+
+    The version is taken before the bytes are read, so a write that passes it as
+    ``expect=`` never replaces a file that changed in between.
+    """
+    door, name = _door(path)
+    meta = door.meta(name)
+    if meta is None:
+        return None, None
+    data = door.read(name)
+    if data is None:
+        return None, None
+    return _universal_newlines(data.decode("utf-8")), meta.version
+
+
+def _read_text(path: Path) -> str:
+    """``path.read_text(encoding="utf-8")`` through the seam (``FileNotFoundError`` if absent)."""
+    door, name = _door(path)
+    data = door.read(name)
+    if data is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return _universal_newlines(data.decode("utf-8"))
+
+
+def _read_bytes(path: Path) -> bytes:
+    """``path.read_bytes()`` through the seam (``FileNotFoundError`` if absent)."""
+    door, name = _door(path)
+    data = door.read(name)
+    if data is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return data
+
+
+def _file_present(path: Path) -> bool:
+    """Whether a file exists at *path* (store content: the queue sidecars)."""
+    door, name = _door(path)
+    return door.meta(name) is not None
+
+
+def _is_file(path: Path) -> bool:
+    """Whether *path* is a regular file, following symlinks."""
+    return local.probe(path).is_file
+
+
+def _resolved(path: Path) -> Path:
+    """*path* made absolute with symlinks followed (it need not exist)."""
+    return local.probe(path).resolved
+
+
+def _write_text(path: Path, text: str, *, expect: Any = ANY) -> str:
+    """Write *text* to *path* atomically and return the new version.
+
+    Replaces only *expect*'s version when one is named. Parents are created.
+    """
+    door, name = _door(path)
+    return door.put(name, text.encode("utf-8"), expect=expect)
+
+
+def _cas_rewrite(
+    path: Path,
+    rewrite: Callable[[str | None], str | None],
+    *,
+    skip_unreadable: bool = False,
+) -> str | None:
+    """Replace the text of *path* with ``rewrite(text)``; ``None`` leaves it alone.
+
+    The write replaces only the version that was read; a file another writer
+    changed meanwhile is read again and *rewrite* is applied to that, so a
+    concurrent edit is never dropped. Returns the text written (``None`` when
+    *rewrite* declined, or, with *skip_unreadable*, when the file could not be
+    read). The conflict is raised after :data:`_CAS_ATTEMPTS`.
+    """
+    for attempt in range(_CAS_ATTEMPTS):
+        try:
+            text, version = _read_text_versioned(path)
+        except _READ_ERRORS:
+            if skip_unreadable:
+                return None
+            raise
+        new = rewrite(text)
+        if new is None:
+            return None
+        try:
+            _write_text(path, new, expect=version)
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            continue
+        return new
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _write_or_replan(
+    path: Path,
+    new_text: str,
+    version: str | None,
+    replan: Callable[[str], str | None],
+) -> bool:
+    """Write *new_text* over the *version* that was read; re-plan when it lost a race.
+
+    On a conflict the file is read again and ``replan(fresh_text)`` computes the
+    edit from it (``None`` declines), so another writer's change is built on, never
+    overwritten. Returns whether a write happened.
+    """
+    try:
+        _write_text(path, new_text, expect=version)
+    except ConflictError:
+        pass
+    else:
+        return True
+    return _cas_rewrite(path, lambda text: None if text is None else replan(text)) is not None
+
+
+def _prepend_archived(archive_path: Path, section: str) -> None:
+    """Put *section* at the top of the ``# Archived Merges`` file at *archive_path*."""
+
+    def rewrite(existing: str | None) -> str:
+        existing_archive = existing or ""
+        if existing_archive.strip():
+            if existing_archive.startswith("# Archived Merges"):
+                _, _, rest = existing_archive.partition("\n")
+                return "# Archived Merges\n\n" + section + "\n\n---\n\n" + rest.lstrip()
+            return "# Archived Merges\n\n" + section + "\n\n---\n\n" + existing_archive.lstrip()
+        return "# Archived Merges\n\n" + section + "\n"
+
+    _cas_rewrite(archive_path, rewrite)
+
+
+def _list_files(root: Path, *, recursive: bool = True) -> list[Path]:
+    """Regular files under *root* as paths, sorted as :meth:`Path.rglob` results sort."""
+    metas = storage.dir_view(root).files.list("", recursive=recursive)
+    return sorted(Path(root) / meta.key.name for meta in metas)
+
 
 # Same overall grammar as :data:`athenaeum.resolutions._WIKILINK_RE`
 # (Obsidian-style ``[[slug]]`` / ``[[slug|alias]]``) but with the optional
@@ -333,7 +509,7 @@ def _withdraw_stale_widen_question(
     cleanup of a now-stale question, never a precondition for the fold
     itself, which has already succeeded by the time this is called.
     """
-    if not pending_path.exists():
+    if not _file_present(pending_path):
         return
     try:
         questions = parse_pending_questions(pending_path)
@@ -421,8 +597,8 @@ def filename_slug_by_uid(path: Path, meta: object) -> str | None:
 def _is_tombstone_file(path: Path) -> bool:
     """Whether the page at *path* is a ``status: folded`` tombstone (athenaeum#2082)."""
     try:
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        meta, _ = parse_frontmatter(_read_text(path))
+    except _READ_ERRORS:
         return False
     return is_tombstone(meta)
 
@@ -430,35 +606,41 @@ def _is_tombstone_file(path: Path) -> bool:
 def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) -> list[Path]:
     """The per-root half of :func:`find_identity_pages` (one surface root)."""
     found: list[Path] = []
+    bare_name = f"{target_slug}.md"
+    candidate_pattern = f"*-{target_slug}.md"
     if recursive:
         try:
-            bare_pages = sorted(root.rglob(f"{target_slug}.md"))
-            candidates = sorted(root.rglob(f"*-{target_slug}.md"))
-        except OSError:
+            listed = _list_files(root)
+        except _READ_ERRORS:
             return found
+        bare_pages = [p for p in listed if p.name == bare_name]
+        candidates = [p for p in listed if fnmatch.fnmatchcase(p.name, candidate_pattern)]
         for bare in bare_pages:
             rel = bare.relative_to(root)
             if (
-                bare.is_file()
-                and not bare.name.startswith("_")
+                not bare.name.startswith("_")
                 and not any(p.startswith(".") for p in rel.parts)
                 and not _is_tombstone_file(bare)
             ):
                 found.append(bare)
     else:
-        bare = root / f"{target_slug}.md"
-        if bare.is_file() and not _is_tombstone_file(bare):
+        bare = root / bare_name
+        if _is_file(bare) and not _is_tombstone_file(bare):
             found.append(bare)
         try:
-            candidates = sorted(root.glob(f"*-{target_slug}.md"))
-        except OSError:
+            candidates = [
+                p
+                for p in _list_files(root, recursive=False)
+                if fnmatch.fnmatchcase(p.name, candidate_pattern)
+            ]
+        except _READ_ERRORS:
             candidates = []
     for fpath in candidates:
-        if fpath.name.startswith("_") or not fpath.is_file():
+        if fpath.name.startswith("_"):
             continue
         try:
-            f_text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            f_text = _read_text(fpath)
+        except _READ_ERRORS:
             continue
         f_meta, _ = parse_frontmatter(f_text)
         # Issue athenaeum#2082: a tombstone (``status: folded``) is a redirect
@@ -532,12 +714,12 @@ def find_fold_target_collisions(
     (or, like ``propose-fold``, attempt its own narrower recovery) rather
     than let :func:`resolve_target_page` guess.
     """
-    other_resolved = {p.resolve() for p in other_paths}
-    canonical_resolved = canonical_path.resolve()
+    other_resolved = {_resolved(p) for p in other_paths}
+    canonical_resolved = _resolved(canonical_path)
     return [
         fpath.name
         for fpath in find_identity_pages(merge_target_name, wiki_root)
-        if fpath.resolve() != canonical_resolved and fpath.resolve() not in other_resolved
+        if _resolved(fpath) != canonical_resolved and _resolved(fpath) not in other_resolved
     ]
 
 
@@ -560,8 +742,8 @@ def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None
     facts: list[DeclaredRelationshipFacts] = []
     for p in paths:
         try:
-            text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text(p)
+        except _READ_ERRORS:
             text = ""
         meta, _ = parse_frontmatter(text)
         if not isinstance(meta, dict):
@@ -610,7 +792,7 @@ def resolve_target_page(merge_target_name: str, wiki_root: Path) -> Path | None:
     # the slug silently reading as "create a new page".
     slug = slugify(merge_target_name)
     bare = wiki_root / f"{slug}.md" if slug else None
-    if bare is not None and bare.is_file() and _is_tombstone_file(bare):
+    if bare is not None and _is_file(bare) and _is_tombstone_file(bare):
         return bare
     return None
 
@@ -827,17 +1009,20 @@ def resolve_source_path(source: str, *, wiki_root: Path) -> Path | None:
     direct = Path(source).expanduser()
     if not direct.is_absolute():
         direct = Path(wiki_root).expanduser() / direct
-    if direct.is_file():
+    if _is_file(direct):
         return direct
     candidate = Path(wiki_root).expanduser() / Path(source).name
-    if candidate.is_file():
+    if _is_file(candidate):
         return candidate
     # athenaeum#2619: a page on an extra surface is part of the same lookup space.
     for extra in extra_surface_roots(Path(wiki_root).expanduser()):
         rel = extra / Path(source)
-        if not Path(source).is_absolute() and rel.is_file():
+        if not Path(source).is_absolute() and _is_file(rel):
             return rel
-        found = sorted(extra.rglob(Path(source).name))
+        try:
+            found = [p for p in _list_files(extra) if p.name == Path(source).name]
+        except _READ_ERRORS:
+            found = []
         if found:
             return found[0]
     return None
@@ -881,7 +1066,7 @@ def source_content_digest(
             data = b""
             if path is not None:
                 try:
-                    data = path.read_bytes()
+                    data = _read_bytes(path)
                 except OSError:  # pragma: no cover - raced deletion
                     data = b""
             digest = hashlib.sha256(data).hexdigest()
@@ -1137,9 +1322,9 @@ def render_pending_merges(merges: Sequence[PendingMerge]) -> str:
 
 def parse_pending_merges(merges_path: Path) -> list[PendingMerge]:
     """Parse ``_pending_merges.md`` into :class:`PendingMerge` objects."""
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         return []
-    return parse_pending_merges_text(merges_path.read_text(encoding="utf-8"))
+    return parse_pending_merges_text(_read_text(merges_path))
 
 
 def write_pending_merge(
@@ -1269,17 +1454,21 @@ def write_pending_merge(
     )
     block_id = _make_id(sources, merge_target_name)
 
-    if merges_path.exists():
-        text = merges_path.read_text(encoding="utf-8")
-        existing_ids = {pm.id for pm in parse_pending_merges(merges_path)}
-        if block_id in existing_ids:
-            log.info("pending_merges: id %s already present; skipping", block_id)
-            return block
-        combined = text.rstrip() + "\n\n---\n\n" + block + "\n"
-    else:
-        merges_path.parent.mkdir(parents=True, exist_ok=True)
-        combined = "# Pending Merges\n\n" + block + "\n"
-    atomic_write_text(merges_path, combined)
+    already_present = False
+
+    def append_block(text: str | None) -> str | None:
+        nonlocal already_present
+        already_present = False
+        if text is None:
+            return "# Pending Merges\n\n" + block + "\n"
+        if block_id in {pm.id for pm in parse_pending_merges_text(text)}:
+            already_present = True
+            return None
+        return text.rstrip() + "\n\n---\n\n" + block + "\n"
+
+    _cas_rewrite(merges_path, append_block)
+    if already_present:
+        log.info("pending_merges: id %s already present; skipping", block_id)
     return block
 
 
@@ -1315,13 +1504,16 @@ def _audit_pending_merge_sources(
     for raw_path in sources:
         path = Path(raw_path)
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text, version = _read_text_versioned(path)
+        except _READ_ERRORS:
+            continue
+        if text is None:
             continue
         meta, body = parse_frontmatter(text)
         uid = meta.get("uid") if meta else None
         if not isinstance(uid, str) or not uid.strip():
             continue
+        before = copy.deepcopy(meta)
 
         call_kwargs: dict[str, Any] = {}
         if freshness_hours is not None:
@@ -1338,7 +1530,20 @@ def _audit_pending_merge_sources(
             **call_kwargs,
         )
         if verdict is not None and verdict.error is None:
-            atomic_write_text(path, render_frontmatter(meta) + "\n" + body)
+            stamped = {k: v for k, v in meta.items() if k not in before or before[k] != v}
+            dropped = [k for k in before if k not in meta]
+
+            def restamp(current: str) -> str | None:
+                # The page changed since it was read: apply the audit's own changes
+                # (what it set or removed) to the page as it is now.
+                fresh_meta, fresh_body = parse_frontmatter(current)
+                fresh_meta = dict(fresh_meta or {})
+                fresh_meta.update(stamped)
+                for key in dropped:
+                    fresh_meta.pop(key, None)
+                return render_frontmatter(fresh_meta) + "\n" + fresh_body
+
+            _write_or_replan(path, render_frontmatter(meta) + "\n" + body, version, restamp)
 
 
 def _preview_draft_body(draft_merged_body: str, preview_chars: int) -> tuple[str, bool]:
@@ -1536,31 +1741,38 @@ def _add_merge_rejection_declaration(
     if _ro is not None:
         log.warning("pending_merges: %s", _ro)
         return False
-    if not source_path.is_file():
+    if not _is_file(source_path):
         log.warning("pending_merges: source file missing: %s", source_path)
         return False
     try:
-        text = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text, version = _read_text_versioned(source_path)
+    except _READ_ERRORS:
         return False
-    meta, body = parse_frontmatter(text)
-    if not isinstance(meta, dict):
-        meta = {}
+    if text is None:
+        return False
     target_slug = slugify(other_name)
-    rejected_raw = meta.get("merge_rejected_with")
-    if isinstance(rejected_raw, list):
-        existing = [str(r) for r in rejected_raw]
-    elif isinstance(rejected_raw, str) and rejected_raw.strip():
-        existing = [rejected_raw.strip()]
-    else:
-        existing = []
-    if any(slugify(r) == target_slug for r in existing):
+
+    def declare(current: str) -> str | None:
+        meta, body = parse_frontmatter(current)
+        if not isinstance(meta, dict):
+            meta = {}
+        rejected_raw = meta.get("merge_rejected_with")
+        if isinstance(rejected_raw, list):
+            existing = [str(r) for r in rejected_raw]
+        elif isinstance(rejected_raw, str) and rejected_raw.strip():
+            existing = [rejected_raw.strip()]
+        else:
+            existing = []
+        if any(slugify(r) == target_slug for r in existing):
+            return None
+        existing.append(other_name)
+        meta["merge_rejected_with"] = existing
+        return render_frontmatter(meta) + body
+
+    new_text = declare(text)
+    if new_text is None:
         return False
-    existing.append(other_name)
-    meta["merge_rejected_with"] = existing
-    new_text = render_frontmatter(meta) + body
-    atomic_write_text(source_path, new_text)
-    return True
+    return _write_or_replan(source_path, new_text, version, declare)
 
 
 def _source_slugs(sources: list[str]) -> list[str]:
@@ -1632,24 +1844,21 @@ def _rewrite_inbound_wikilinks(
     old_slug_set = set(old_slugs)
     n = 0
     try:
-        skip_resolved = skip.resolve() if skip is not None else None
+        skip_resolved = _resolved(skip) if skip is not None else None
     except OSError:
         skip_resolved = skip
-    for path in sorted(wiki_root.glob("*.md")):
+    for path in [
+        p for p in _list_files(wiki_root, recursive=False) if fnmatch.fnmatchcase(p.name, "*.md")
+    ]:
         if path.name.startswith("_"):
             continue
         if skip is not None:
             try:
-                if path.resolve() == skip_resolved:
+                if _resolved(path) == skip_resolved:
                     continue
             except OSError:
                 if path == skip:
                     continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-
         matched_old_slugs: set[str] = set()
 
         def _replace(m: "re.Match[str]") -> str:
@@ -1661,9 +1870,16 @@ def _rewrite_inbound_wikilinks(
             alias_suffix = m.group(2) or ""
             return f"[[{canonical_slug}{alias_suffix}]]"
 
-        new_text = _WIKILINK_REWRITE_RE.sub(_replace, text)
-        if new_text != text:
-            atomic_write_text(path, new_text)
+        def _rewrite(current: str | None) -> str | None:
+            # Re-run on every re-read, so a page another writer changed meanwhile
+            # is rewritten from its new text and the detail below matches it.
+            matched_old_slugs.clear()
+            if current is None:
+                return None
+            new_text = _WIKILINK_REWRITE_RE.sub(_replace, current)
+            return None if new_text == current else new_text
+
+        if _cas_rewrite(path, _rewrite, skip_unreadable=True) is not None:
             n += 1
             if touched is not None:
                 touched.append(path)
@@ -1765,38 +1981,44 @@ def _purge_vector_ids(
 def _same_file(a: Path, b: Path) -> bool:
     """True when ``a`` and ``b`` denote the same file (issue athenaeum#748).
 
-    Uses :meth:`Path.samefile` when both paths exist (catches hardlinks and
-    distinct spellings of one file), and falls back to comparing
-    ``resolve()`` d paths otherwise so the check is meaningful even when one
-    side has already been removed. Never raises — a comparison error degrades
-    to ``False`` (treat as distinct) so this guard can only ever PREVENT a
-    delete, never cause one.
+    Compares the files' identity (inode with size and times, which a hardlink
+    shares; the probe does not carry the device) when both paths exist (catches
+    hardlinks and distinct spellings of one file), and falls back to comparing the
+    resolved paths otherwise so the check is meaningful even when one side has
+    already been removed. Never raises — a comparison error degrades to ``False``
+    (treat as distinct) so this guard can only ever PREVENT a delete, never cause
+    one.
     """
     try:
-        if a.exists() and b.exists():
-            return a.samefile(b)
-        return a.resolve() == b.resolve()
+        found_a, found_b = local.probe(a), local.probe(b)
+        if found_a.exists and found_b.exists:
+            return found_a.resolved == found_b.resolved or (
+                found_a.ino == found_b.ino
+                and found_a.size == found_b.size
+                and found_a.mtime_ns == found_b.mtime_ns
+                and found_a.ctime_ns == found_b.ctime_ns
+            )
+        return found_a.resolved == found_b.resolved
     except OSError:
         return False
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``git <args>`` with ``cwd=root`` (issue athenaeum#947).
+def _commit_scoped(repo: "storage.Repository", rel_paths: list[str], message: str) -> None:
+    """Commit exactly *rel_paths* (repository-relative) if any changed (issue athenaeum#947).
 
-    Matches the existing precedent in :func:`athenaeum.corrections._git` /
-    :func:`athenaeum.auto_memory_prune._git`. Uses ``check=False`` — callers
-    inspect ``.returncode`` themselves — so a git failure degrades to a
-    reported condition (or a silent no-op, per call site) rather than
-    raising out of a fold. A fold must never crash on a git hiccup; it may
-    only ever fail closed via an explicit ``error_code``.
+    Scoped to the named paths, never the whole tree, so an operator's OTHER
+    pre-staged or modified content can never be swept into the commit. A path
+    with no change commits nothing. A git failure degrades to a logged warning
+    rather than raising out of a fold: a fold must never crash on a git hiccup;
+    it may only ever fail closed via an explicit ``error_code``. A refusal by the
+    store (an authorization or read-only-surface refusal) is not a git failure and
+    propagates.
     """
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        if repo.uncommitted(rel_paths):
+            repo.commit_paths(rel_paths, message)
+    except HistoryError as exc:
+        log.warning("pending_merges: git commit skipped (%s): %s", message, exc)
 
 
 def _find_git_repo(wiki_root: Path) -> Path | None:
@@ -1807,13 +2029,13 @@ def _find_git_repo(wiki_root: Path) -> Path | None:
     containing ``knowledge_root`` itself. Other modules that gate destructive
     writes on git (:func:`athenaeum.decay_sweep.apply_sweep`,
     :func:`athenaeum.corrections.retire_batch`) are handed ``knowledge_root``
-    directly and can just check ``(knowledge_root / ".git").exists()``; that
-    idiom is not available here without threading a brand-new parameter
-    through every ``resolve_merge`` caller (the MCP tool, the CLI, every
-    test). Instead, ask git itself: run ``git rev-parse --show-toplevel``
-    with ``cwd=wiki_root`` and trust its answer — this finds the repo root
+    directly and can just check for a repository at it; that idiom is not
+    available here without threading a brand-new parameter through every
+    ``resolve_merge`` caller (the MCP tool, the CLI, every test). Instead, ask
+    the storage package for the repository that contains *wiki_root*
+    (``git rev-parse --show-toplevel``), which finds the repository root
     regardless of how many directories separate ``wiki_root`` from it, and
-    works identically whether ``wiki_root`` IS the repo root or a
+    works identically whether ``wiki_root`` IS the repository root or a
     subdirectory of it.
 
     Never raises. Any failure — git not installed, ``wiki_root`` missing,
@@ -1823,21 +2045,9 @@ def _find_git_repo(wiki_root: Path) -> Path | None:
     without git).
     """
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(wiki_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
+        return storage.repository_root(wiki_root)
+    except (OSError, ValueError, HistoryError):
         return None
-    if result.returncode != 0:
-        return None
-    top = result.stdout.strip()
-    if not top:
-        return None
-    return Path(top)
 
 
 # ---------------------------------------------------------------------------
@@ -2054,7 +2264,7 @@ def _widen_questions_for(
     matched on the ``(proposal <id>)`` text the raiser writes into the
     block's description, because one canonical can be the target of several
     proposals and ``entity`` alone cannot tell them apart."""
-    if not pending_path.exists():
+    if not _file_present(pending_path):
         return []
     try:
         questions = parse_pending_questions(pending_path)
@@ -2264,9 +2474,11 @@ def _apply_fold_into_existing(
     # Read the PRE-EXISTING target's frontmatter first — its ``aliases:``
     # (accumulated by any prior fold) must survive the draft-body overwrite
     # in step 1 below, so this MUST happen before that write.
+    prior_target_version: str | None = None
     try:
-        prior_target_text = target_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        read_prior, prior_target_version = _read_text_versioned(target_path)
+        prior_target_text = "" if read_prior is None else read_prior
+    except _READ_ERRORS:
         prior_target_text = ""
     prior_meta, _ = parse_frontmatter(prior_target_text)
     if not isinstance(prior_meta, dict):
@@ -2333,13 +2545,17 @@ def _apply_fold_into_existing(
     # detect in general (the acyclic guarantee holds by construction only
     # because this is refused, not because it is checked exhaustively).
     source_texts: dict[str, str] = {}
+    source_versions: dict[str, str | None] = {}
     source_metas: dict[str, dict[str, Any]] = {}
     for src in folded_sources:
         src_path = Path(src)
         try:
-            src_text = src_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            src_text = ""
+            read_text, source_versions[src] = _read_text_versioned(src_path)
+        except _READ_ERRORS:
+            read_text = None
+        src_text = "" if read_text is None else read_text
+        if read_text is None:
+            source_versions[src] = None
         src_meta, _ = parse_frontmatter(src_text)
         if not isinstance(src_meta, dict):
             src_meta = {}
@@ -2818,62 +3034,51 @@ def _apply_fold_into_existing(
     # --quiet` returncode != 0) — the common case where the target/sources
     # are already fully committed from a prior run is a legitimate no-op,
     # not an error.
-    repo_root_resolved = repo_root.resolve()
+    repo_root_resolved = _resolved(repo_root)
     snapshot_rel_paths: list[str] = []
     for p in (target_path, *[Path(s) for s in folded_sources]):
         try:
-            snapshot_rel_paths.append(str(p.resolve().relative_to(repo_root_resolved)))
+            snapshot_rel_paths.append(str(_resolved(p).relative_to(repo_root_resolved)))
         except ValueError:
             # Outside repo_root -- cannot be captured by a git snapshot.
             # Step 5 below applies the identical relative_to() check before
             # deleting, so a path that fails here is also never deleted.
             continue
-    if snapshot_rel_paths:
-        _git(repo_root, "add", "--", *snapshot_rel_paths)
-        staged = _git(repo_root, "diff", "--cached", "--quiet", "--", *snapshot_rel_paths)
-        if staged.returncode != 0:
-            _git(
-                repo_root,
-                "commit",
-                "-m",
-                f"librarian: fold provenance snapshot ({target_slug}) (athenaeum#947)",
-                "--",
-                *snapshot_rel_paths,
-            )
+    repo = storage.repository(repo_root)
+    if snapshot_rel_paths and repo is not None:
+        _commit_scoped(
+            repo,
+            snapshot_rel_paths,
+            f"librarian: fold provenance snapshot ({target_slug}) (athenaeum#947)",
+        )
 
     # Step 1 — write the merged (coordinate-widened) draft body to the
     # canonical target.
-    atomic_write_text(target_path, effective_draft_body)
+    # The write replaces only the version the aliases above were read from: a page
+    # edited since is not overwritten with a draft built on its older text. This
+    # is the first mutation of the fold, so refusing here changes nothing.
+    try:
+        _write_text(
+            target_path,
+            effective_draft_body,
+            expect=ANY if prior_target_version is None else prior_target_version,
+        )
+    except ConflictError:
+        return {
+            "ok": False,
+            "error_code": "fold_target_changed",
+            "message": (
+                f"fold target {target_path} changed while the fold was being "
+                "prepared; nothing was written. Re-run the merge."
+            ),
+            "resolved_block": None,
+        }
 
     # Step 3 — alias map, deduped. The draft body just written in step 1 may
     # carry its OWN frontmatter (a merge draft can legitimately open with
     # one) — that becomes the base we add aliases: onto, with the prior
     # target's aliases: carried forward first so a second fold accumulates
     # rather than resetting.
-    target_text = target_path.read_text(encoding="utf-8")
-    target_meta, target_body = parse_frontmatter(target_text)
-    if not isinstance(target_meta, dict):
-        target_meta = {}
-    carried_meta = _add_aliases_to_frontmatter(
-        target_meta, list(prior_aliases_list)
-    )
-    # Issue athenaeum#2071: a folded source's differing opaque-identifier
-    # value (``identity_aliases``, collected in the widen loop above) goes
-    # into the SAME ``aliases:`` frontmatter list as a folded source's
-    # name slug — the existing alias mechanism, reused rather than a new
-    # frontmatter key, so an inbound reference by either the page's name
-    # or its superseded subject id still resolves to the canonical.
-    new_meta = _add_aliases_to_frontmatter(
-        carried_meta, folded_slugs + identity_aliases
-    )
-    # Issue athenaeum#2546 AC2 ("carried through folds"): the canonical
-    # keeps its OWN merge_rejected_with (read from prior_meta -- the draft
-    # body just overwritten into target_path in step 1 may carry none at
-    # all), and any merge_rejected_with a folded-away source held is
-    # merged into it too. Self-references are stripped: an entry naming
-    # the canonical itself, or naming one of THIS SAME fold's other
-    # sources, is moot the instant both land on the one surviving page --
-    # a page cannot be recorded as rejecting a merge with itself.
     prior_rejected_raw = prior_meta.get("merge_rejected_with")
     carried_rejections = (
         [str(r) for r in prior_rejected_raw] if isinstance(prior_rejected_raw, list) else []
@@ -2886,12 +3091,51 @@ def _apply_fold_into_existing(
     carried_rejections = [
         r for r in carried_rejections if slugify(r) not in self_identity_slugs
     ]
-    new_meta = _add_merge_rejected_with_to_frontmatter(new_meta, carried_rejections)
-    if new_meta != target_meta:
-        final_target_text = render_frontmatter(new_meta) + target_body
-        atomic_write_text(target_path, final_target_text)
-    else:
-        final_target_text = target_text
+
+    def _with_aliases(current_text: str) -> str:
+        """*current_text* with the fold's aliases and carried rejections merged in."""
+        current_meta, current_body = parse_frontmatter(current_text)
+        if not isinstance(current_meta, dict):
+            current_meta = {}
+        carried_meta = _add_aliases_to_frontmatter(
+            current_meta, list(prior_aliases_list)
+        )
+        # Issue athenaeum#2071: a folded source's differing opaque-identifier
+        # value (``identity_aliases``, collected in the widen loop above) goes
+        # into the SAME ``aliases:`` frontmatter list as a folded source's
+        # name slug — the existing alias mechanism, reused rather than a new
+        # frontmatter key, so an inbound reference by either the page's name
+        # or its superseded subject id still resolves to the canonical.
+        merged_meta = _add_aliases_to_frontmatter(
+            carried_meta, folded_slugs + identity_aliases
+        )
+        # Issue athenaeum#2546 AC2 ("carried through folds"): the canonical
+        # keeps its OWN merge_rejected_with (read from prior_meta -- the draft
+        # body just overwritten into target_path in step 1 may carry none at
+        # all), and any merge_rejected_with a folded-away source held is
+        # merged into it too. Self-references are stripped (above): an entry
+        # naming the canonical itself, or naming one of THIS SAME fold's other
+        # sources, is moot the instant both land on the one surviving page --
+        # a page cannot be recorded as rejecting a merge with itself.
+        merged_meta = _add_merge_rejected_with_to_frontmatter(merged_meta, carried_rejections)
+        if merged_meta != current_meta:
+            return render_frontmatter(merged_meta) + current_body
+        return current_text
+
+    target_text, target_version = _read_text_versioned(target_path)
+    if target_text is None:
+        raise FileNotFoundError(2, "No such file or directory", str(target_path))
+    final_target_text = _with_aliases(target_text)
+    if final_target_text != target_text:
+
+        def _replan_aliases(current_text: str) -> str | None:
+            # The page changed since step 1: merge the aliases into it as it is now.
+            nonlocal final_target_text
+            replanned = _with_aliases(current_text)
+            final_target_text = replanned
+            return None if replanned == current_text else replanned
+
+        _write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
     aliases_added = [
         s for s in folded_slugs + identity_aliases if s not in existing_alias_slugs
     ]
@@ -2938,10 +3182,10 @@ def _apply_fold_into_existing(
             # depth so no code path can tombstone the page being folded into.
             if _same_file(src_path, target_path):
                 continue
-            if not src_path.is_file():
+            if not _is_file(src_path):
                 continue
             try:
-                rel_src = str(src_path.resolve().relative_to(repo_root_resolved))
+                rel_src = str(_resolved(src_path).relative_to(repo_root_resolved))
             except ValueError:
                 log.warning(
                     "pending_merges: folded source %s is outside git repo %s; "
@@ -2957,17 +3201,25 @@ def _apply_fold_into_existing(
             # canonical the two are identical, so this is a no-op there.
             stamped_meta = stamp_tombstone(source_metas[src], target_path.stem)
             _, src_body = parse_frontmatter(source_texts[src])
-            atomic_write_text(src_path, render_frontmatter(stamped_meta) + src_body)
-            add_result = _git(repo_root, "add", "--", rel_src)
-            if add_result.returncode == 0:
-                tombstone_staged_rel.append(rel_src)
-            else:
-                log.warning(
-                    "pending_merges: git add failed for tombstoned source "
-                    "%s (%s)",
-                    src_path,
-                    add_result.stderr.strip(),
-                )
+
+            def restamp(current: str) -> str | None:
+                # The source changed since the preflight read: stamp the tombstone
+                # onto the page as it is now (a page folded away meanwhile stays).
+                fresh_meta, fresh_body = parse_frontmatter(current)
+                if not isinstance(fresh_meta, dict):
+                    fresh_meta = {}
+                if is_tombstone(fresh_meta):
+                    return None
+                tombstone = stamp_tombstone(fresh_meta, target_path.stem)
+                return render_frontmatter(tombstone) + fresh_body
+
+            _write_or_replan(
+                src_path,
+                render_frontmatter(stamped_meta) + src_body,
+                source_versions[src],
+                restamp,
+            )
+            tombstone_staged_rel.append(rel_src)
             tombstoned_paths.append(src)
         except OSError as exc:
             log.warning(
@@ -2997,31 +3249,21 @@ def _apply_fold_into_existing(
     # commit cannot silently absorb unrelated dirty state either.
     add_rel_paths = list(
         dict.fromkeys(
-            [str(target_path.resolve().relative_to(repo_root_resolved))]
+            [str(_resolved(target_path).relative_to(repo_root_resolved))]
             + [
-                str(p.resolve().relative_to(repo_root_resolved))
+                str(_resolved(p).relative_to(repo_root_resolved))
                 for p in rewritten_touched
             ]
             + tombstone_staged_rel
         )
     )
-    if add_rel_paths:
-        _git(repo_root, "add", "--", *add_rel_paths)
-    commit_b_rel_paths = add_rel_paths
-    if commit_b_rel_paths:
-        staged_b = _git(
-            repo_root, "diff", "--cached", "--quiet", "--", *commit_b_rel_paths
+    if add_rel_paths and repo is not None:
+        folded_slug_desc = ", ".join(folded_slugs) if folded_slugs else "(none)"
+        _commit_scoped(
+            repo,
+            add_rel_paths,
+            f"librarian: fold {folded_slug_desc} into {target_slug} (athenaeum#947)",
         )
-        if staged_b.returncode != 0:
-            folded_slug_desc = ", ".join(folded_slugs) if folded_slugs else "(none)"
-            _git(
-                repo_root,
-                "commit",
-                "-m",
-                f"librarian: fold {folded_slug_desc} into {target_slug} (athenaeum#947)",
-                "--",
-                *commit_b_rel_paths,
-            )
 
     # Issue athenaeum#2071's post-success withdrawal of the IDENTITY-resolved
     # dimensions' stale questions used to live here. Issue athenaeum#2514 AC4
@@ -3095,9 +3337,21 @@ def _archive_stale_merge_block(
         detail=reason,
     )
 
-    primary_parts = ["# Pending Merges", *remaining_blocks]
-    new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(merges_path, new_primary)
+    def without_archived(text: str | None) -> str | None:
+        # Every OTHER block, from the file as it is now (so a block another writer
+        # added meanwhile survives). Without a parseable block to match on, the
+        # caller's own list is all there is.
+        if archived_pm is None or text is None:
+            kept = remaining_blocks
+        else:
+            kept = [
+                b
+                for b in _split_blocks(text)
+                if (pm := _parse_block(b)) is None or pm.id != archived_pm.id
+            ]
+        return "\n\n---\n\n".join(["# Pending Merges", *kept]) + "\n"
+
+    _cas_rewrite(merges_path, without_archived)
 
     _withdraw_widen_questions_for_proposals(
         merges_path.parent / "_pending_questions.md",
@@ -3105,26 +3359,7 @@ def _archive_stale_merge_block(
         "was archived",
     )
 
-    archive_path = merges_path.parent / "_pending_merges_archive.md"
-    existing_archive = ""
-    if archive_path.exists():
-        existing_archive = archive_path.read_text(encoding="utf-8")
-    if existing_archive.strip():
-        if existing_archive.startswith("# Archived Merges"):
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Archived Merges\n\n" + archived_block + "\n\n---\n\n" + rest.lstrip()
-            )
-        else:
-            combined = (
-                "# Archived Merges\n\n"
-                + archived_block
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Archived Merges\n\n" + archived_block + "\n"
-    atomic_write_text(archive_path, combined)
+    _prepend_archived(merges_path.parent / "_pending_merges_archive.md", archived_block)
 
 
 #: ``resolve_merge`` error code for a merge across two surfaces (athenaeum#2619).
@@ -3304,14 +3539,21 @@ def resolve_merge(
             ),
             "resolved_block": None,
         }
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         return {
             "ok": False,
             "error_code": "file_missing",
             "message": f"pending merges file not found: {merges_path}",
             "resolved_block": None,
         }
-    text = merges_path.read_text(encoding="utf-8")
+    text, merges_version = _read_text_versioned(merges_path)
+    if text is None:
+        return {
+            "ok": False,
+            "error_code": "file_missing",
+            "message": f"pending merges file not found: {merges_path}",
+            "resolved_block": None,
+        }
     blocks = _split_blocks(text)
     if not blocks:
         return {
@@ -3403,7 +3645,7 @@ def resolve_merge(
     # Apply the side-effect tied to the decision BEFORE flushing the file.
     if decision == "approve":
         root = wiki_root or merges_path.parent
-        root.mkdir(parents=True, exist_ok=True)
+        storage.dir_view(root).ensure_dir()
         target_slug = slugify(target_pm.merge_target_name)
         # Issue athenaeum#1642: resolve the target by IDENTITY, through the
         # same :func:`resolve_target_page` the proposal-time
@@ -3494,9 +3736,9 @@ def resolve_merge(
             # folded onto it afterwards.
             try:
                 canonical_meta, _ = parse_frontmatter(
-                    target_path.read_text(encoding="utf-8")
+                    _read_text(target_path)
                 )
-            except (OSError, UnicodeDecodeError):
+            except _READ_ERRORS:
                 canonical_meta = {}
             canonical_uid_for_contacts = str(
                 (canonical_meta or {}).get("uid", "") or ""
@@ -3595,9 +3837,9 @@ def resolve_merge(
                 for folded in fold_result["folded_sources"]:
                     try:
                         folded_meta, _ = parse_frontmatter(
-                            Path(folded).read_text(encoding="utf-8")
+                            _read_text(Path(folded))
                         )
-                    except (OSError, UnicodeDecodeError):
+                    except _READ_ERRORS:
                         continue
                     absorbed_uid = str(
                         (folded_meta or {}).get("uid", "") or ""
@@ -3639,7 +3881,20 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
-            atomic_write_text(target_path, target_pm.draft_merged_body)
+            try:
+                _write_text(target_path, target_pm.draft_merged_body, expect=None)
+            except ConflictError:
+                # The page appeared since the check above: same refusal, nothing
+                # was overwritten.
+                return {
+                    "ok": False,
+                    "error_code": "target_exists",
+                    "message": (
+                        f"{target_path} already exists; rename merge_target_name "
+                        "or resolve the existing memory first"
+                    ),
+                    "resolved_block": None,
+                }
 
         record_merge_provenance(
             root,
@@ -3696,7 +3951,7 @@ def resolve_merge(
                 "resolved_block": None,
             }
         other_sources = [
-            s for s in target_pm.sources if Path(s).resolve() != resolved_target.resolve()
+            s for s in target_pm.sources if _resolved(Path(s)) != _resolved(resolved_target)
         ]
         if len(other_sources) != 1:
             return {
@@ -3711,7 +3966,7 @@ def resolve_merge(
             }
         child_path = Path(other_sources[0])
         try:
-            child_meta, _ = parse_frontmatter(child_path.read_text(encoding="utf-8"))
+            child_meta, _ = parse_frontmatter(_read_text(child_path))
         except (OSError, UnicodeDecodeError) as exc:
             return {
                 "ok": False,
@@ -3720,7 +3975,7 @@ def resolve_merge(
                 "resolved_block": None,
             }
         try:
-            target_meta, _ = parse_frontmatter(resolved_target.read_text(encoding="utf-8"))
+            target_meta, _ = parse_frontmatter(_read_text(resolved_target))
         except (OSError, UnicodeDecodeError) as exc:
             return {
                 "ok": False,
@@ -3796,15 +4051,15 @@ def resolve_merge(
             custom slugs round-trip; fall back to the filename stem (minus
             a conventional raw-intake prefix) only when the frontmatter is
             missing/unreadable."""
-            if path.is_file():
+            if _is_file(path):
                 try:
-                    text = path.read_text(encoding="utf-8")
+                    text = _read_text(path)
                     meta, _ = parse_frontmatter(text)
                     if isinstance(meta, dict):
                         raw_name = meta.get("name")
                         if isinstance(raw_name, str) and raw_name.strip():
                             return raw_name.strip()
-                except (OSError, UnicodeDecodeError):
+                except _READ_ERRORS:
                     pass
             stem = path.stem
             for prefix in ("feedback_", "project_", "reference_", "user_", "recall_"):
@@ -3823,7 +4078,7 @@ def resolve_merge(
         # SURVIVING side's own frontmatter, so whichever of A/B later gets
         # folded away must have carried its own copy for the other's link
         # to be there to carry forward.
-        if not src_a.is_file():
+        if not _is_file(src_a):
             warnings.append(
                 "merge_rejection_write_failed: source A unavailable or unwritable; "
                 "merge will re-propose on next run"
@@ -3838,7 +4093,7 @@ def resolve_merge(
                     "merge_rejection_write_failed: source A unavailable or "
                     "unwritable; merge will re-propose on next run"
                 )
-        if not src_b.is_file():
+        if not _is_file(src_b):
             warnings.append(
                 "merge_rejection_write_failed: source B unavailable or unwritable; "
                 "merge will re-propose on next run"
@@ -3858,7 +4113,38 @@ def resolve_merge(
 
     primary_parts = ["# Pending Merges", *rewritten]
     primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(merges_path, primary_body)
+
+    def _replan_flush(current: str) -> str | None:
+        # The queue changed since it was read, after the decision's side effects
+        # ran: flip the checkbox on the block as it is now, keeping what the other
+        # writer did. A block resolved or removed meanwhile has nothing left to flip.
+        nonlocal resolved_text
+        fresh: list[str] = []
+        flipped_text: str | None = None
+        for fresh_block in _split_blocks(current):
+            fresh_pm = _parse_block(fresh_block)
+            if fresh_pm is None or fresh_pm.id != merge_id or fresh_pm.resolved:
+                fresh.append(fresh_block)
+                continue
+            flipped_text = _rewrite_block_resolved(
+                fresh_block,
+                decision,
+                note,
+                auto_applied=auto_applied and decision == "approve",
+                answered_at=answered_at,
+            )
+            fresh.append(flipped_text)
+        if flipped_text is None:
+            log.warning(
+                "pending_merges: merge %s was resolved or removed by another writer "
+                "while it was being applied; the queue is left as that writer wrote it",
+                merge_id,
+            )
+            return None
+        resolved_text = flipped_text
+        return "\n\n---\n\n".join(["# Pending Merges", *fresh]) + "\n"
+
+    _write_or_replan(merges_path, primary_body, merges_version, _replan_flush)
 
     response: dict = {
         "ok": True,
@@ -3888,35 +4174,38 @@ def ingest_resolved_merges(merges_path: Path) -> int:
     happens. This is what makes the 13 MB regressed sidecar shrink on the
     next run instead of only when a human happens to resolve a merge.
     """
-    if not merges_path.exists():
-        return 0
-    text = merges_path.read_text(encoding="utf-8")
-    blocks = _split_blocks(text)
-
     archive_path = merges_path.parent / "_pending_merges_archive.md"
     iso_ts = now_iso()
-
-    remaining: list[str] = []
     archived: list[str] = []
     archived_ids: list[str] = []
-    for block_text in blocks:
-        pm = _parse_block(block_text)
-        if pm is None or not pm.resolved:
-            remaining.append(block_text)
-            continue
-        archived.append(f"{block_text}\n\n**Archived**: {iso_ts}\n")
-        archived_ids.append(pm.id)
 
-    # Recompose the primary file from recognized blocks. Any leaked orphan
-    # ``## From`` fragment that _split_blocks no longer treats as a block is
-    # dropped here, draining the sidecar (issue athenaeum#394). Compact even when
-    # nothing was archived this run, but only actually write when the bytes
-    # would change, so a clean file is left untouched.
-    primary_parts = ["# Pending Merges", *remaining]
-    new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
-    if not archived:
-        if new_primary != text:
-            atomic_write_text(merges_path, new_primary)
+    def plan(text: str | None) -> str | None:
+        # Recomputed from the file as it is on every attempt, so a block another
+        # writer added (or resolved) between the read and the write is not lost.
+        archived.clear()
+        archived_ids.clear()
+        if text is None:
+            return None
+        blocks = _split_blocks(text)
+        remaining: list[str] = []
+        for block_text in blocks:
+            pm = _parse_block(block_text)
+            if pm is None or not pm.resolved:
+                remaining.append(block_text)
+                continue
+            archived.append(f"{block_text}\n\n**Archived**: {iso_ts}\n")
+            archived_ids.append(pm.id)
+
+        # Recompose the primary file from recognized blocks. Any leaked orphan
+        # ``## From`` fragment that _split_blocks no longer treats as a block is
+        # dropped here, draining the sidecar (issue athenaeum#394). Compact even when
+        # nothing was archived this run, but only actually write when the bytes
+        # would change, so a clean file is left untouched.
+        primary_parts = ["# Pending Merges", *remaining]
+        new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
+        if new_primary == text:
+            return None
+        if not archived:
             log.info(
                 "pending_merges: compacted sidecar %s (%d -> %d bytes), "
                 "no resolved blocks to archive",
@@ -3924,30 +4213,15 @@ def ingest_resolved_merges(merges_path: Path) -> int:
                 len(text),
                 len(new_primary),
             )
+        return new_primary
+
+    if not _file_present(merges_path):
+        return 0
+    _cas_rewrite(merges_path, plan)
+    if not archived:
         return 0
 
-    atomic_write_text(merges_path, new_primary)
-
-    existing_archive = ""
-    if archive_path.exists():
-        existing_archive = archive_path.read_text(encoding="utf-8")
-    new_section = "\n\n---\n\n".join(archived)
-    if existing_archive.strip():
-        if existing_archive.startswith("# Archived Merges"):
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Archived Merges\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-            )
-        else:
-            combined = (
-                "# Archived Merges\n\n"
-                + new_section
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Archived Merges\n\n" + new_section + "\n"
-    atomic_write_text(archive_path, combined)
+    _prepend_archived(archive_path, "\n\n---\n\n".join(archived))
     _withdraw_widen_questions_for_proposals(
         merges_path.parent / "_pending_questions.md", archived_ids, "was archived"
     )
@@ -4051,11 +4325,11 @@ def _classify_source(src: str, *, base: Path | None = None) -> _SourceStatus:
     path = Path(src).expanduser()
     if base is not None and not path.is_absolute():
         path = Path(base).expanduser() / path
-    if not path.is_file():
+    if not _is_file(path):
         return _SourceStatus(missing=True, folded=False)
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _READ_ERRORS:
         return _SourceStatus(missing=True, folded=False)
     meta, _ = parse_frontmatter(text)
     if meta and is_tombstone(meta):
@@ -4109,8 +4383,8 @@ def _own_target_identity(own_target_path: Path) -> tuple[str | None, str | None]
     that is not the page's own ``uid:``).
     """
     try:
-        text = own_target_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(own_target_path)
+    except _READ_ERRORS:
         return None, None
     meta, _ = parse_frontmatter(text)
     slug = identity_slug(own_target_path, meta)
@@ -4218,158 +4492,152 @@ def revalidate_pending_merges(
     ``apply=True`` to write. ``now`` is injectable for deterministic tests.
     """
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         return result
 
-    text = merges_path.read_text(encoding="utf-8")
-    blocks = _split_blocks(text)
+    # The analysis reads the file and the pages it names; the write replaces only the
+    # version that was analysed. A queue another writer changed meanwhile is analysed
+    # again from its new text (bounded), never overwritten with a stale plan.
+    for attempt in range(_CAS_ATTEMPTS):
+        text, merges_version = _read_text_versioned(merges_path)
+        if text is None:
+            return result
+        blocks = _split_blocks(text)
+        result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
 
-    ts = now_iso(now)
-    wiki_root = merges_path.parent
-    # knowledge_root (wiki_root's parent) — the same base `list_pending_merges`
-    # resolves a relative source against via
-    # `all_sources_authorized`/`is_page_authorized_at`.
-    knowledge_root = wiki_root.parent
-    remaining: list[str] = []
-    retired_blocks: list[str] = []
-    satisfied_blocks: list[str] = []
+        ts = now_iso(now)
+        wiki_root = merges_path.parent
+        # knowledge_root (wiki_root's parent) — the same base `list_pending_merges`
+        # resolves a relative source against via
+        # `all_sources_authorized`/`is_page_authorized_at`.
+        knowledge_root = wiki_root.parent
+        remaining: list[str] = []
+        retired_blocks: list[str] = []
+        satisfied_blocks: list[str] = []
 
-    for block_text in blocks:
-        pm = _parse_block(block_text)
-        # Only unresolved, parseable blocks are candidates. Everything else
-        # (resolved, or unparseable) is preserved exactly.
-        if pm is None or pm.resolved:
-            remaining.append(block_text)
-            continue
-        reason = _merge_proposal_suppression_reason(
-            n_sources=len(pm.sources),
-            confidence=pm.confidence,
-            config=config,
-        )
-        if reason is None:
-            statuses = [_classify_source(s, base=knowledge_root) for s in pm.sources]
-            missing_count = sum(1 for st in statuses if st.missing)
-            folded = [st for st in statuses if st.folded]
-
-            # Issue athenaeum#2522 AC2: every source folded (none missing,
-            # none still live) AND every one of them folded into THIS
-            # proposal's OWN target -> the merge already happened in
-            # effect. Resolve "own target" the same way approve-time does
-            # (:func:`resolve_target_page`), then compare by NORMALISED
-            # bare slug (:func:`_folded_into_matches`) rather than raw
-            # filename-stem equality -- a legacy, pre-athenaeum#2545
-            # tombstone's `folded_into` is a bare slug even when its target
-            # is uid-prefixed, so comparing stems verbatim misses it. A
-            # WRONG target (folded into some third page) or a PARTIAL fold
-            # (some sources still live or missing) does not qualify and
-            # falls through to the ordinary stale path below.
-            if folded and len(folded) == len(pm.sources):
-                own_target_path = resolve_target_page(pm.merge_target_name, wiki_root)
-                if own_target_path is not None:
-                    own_target_slug, own_target_uid = _own_target_identity(
-                        own_target_path
-                    )
-                    if own_target_slug is not None and all(
-                        _folded_into_matches(
-                            st.folded_into,
-                            target_slug=own_target_slug,
-                            own_uid=own_target_uid,
-                        )
-                        for st in folded
-                    ):
-                        result.satisfied.append(
-                            SatisfiedProposal(
-                                id=pm.id,
-                                merge_target_name=pm.merge_target_name,
-                                n_sources=len(pm.sources),
-                                confidence=pm.confidence,
-                                folded_into=own_target_path.stem,
-                            )
-                        )
-                        satisfied_blocks.append(
-                            block_text
-                            + "\n\n"
-                            + _archive_trailer(
-                                pm.sources,
-                                wiki_root=wiki_root,
-                                disposition="Archived",
-                                ts=ts,
-                                detail=(
-                                    "satisfied: all sources already folded "
-                                    f"into {own_target_path.stem!r}"
-                                ),
-                            )
-                        )
-                        continue
-
-            if missing_count or folded:
-                reason = _describe_source_staleness(
-                    [st.folded_into for st in folded], missing_count, len(pm.sources)
-                )
-        if reason is None:
-            remaining.append(block_text)
-            continue
-        result.retired.append(
-            RetiredProposal(
-                id=pm.id,
-                merge_target_name=pm.merge_target_name,
+        for block_text in blocks:
+            pm = _parse_block(block_text)
+            # Only unresolved, parseable blocks are candidates. Everything else
+            # (resolved, or unparseable) is preserved exactly.
+            if pm is None or pm.resolved:
+                remaining.append(block_text)
+                continue
+            reason = _merge_proposal_suppression_reason(
                 n_sources=len(pm.sources),
                 confidence=pm.confidence,
-                reason=reason,
+                config=config,
             )
-        )
-        # Issue athenaeum#2514 AC2: record WHAT the sources contained at the
-        # moment of the archive. Without it the archive is a ruling nobody
-        # can tell has gone stale, so the proposers could only ever ignore
-        # it -- which is exactly why a sweep that archived 17 proposals was
-        # followed by a night that re-proposed every one of them.
-        retired_blocks.append(
-            block_text
-            + "\n\n"
-            + _archive_trailer(
-                pm.sources,
-                wiki_root=wiki_root,
-                disposition="Retired",
-                ts=ts,
-                detail=f"gate: {reason}",
+            if reason is None:
+                statuses = [_classify_source(s, base=knowledge_root) for s in pm.sources]
+                missing_count = sum(1 for st in statuses if st.missing)
+                folded = [st for st in statuses if st.folded]
+
+                # Issue athenaeum#2522 AC2: every source folded (none missing,
+                # none still live) AND every one of them folded into THIS
+                # proposal's OWN target -> the merge already happened in
+                # effect. Resolve "own target" the same way approve-time does
+                # (:func:`resolve_target_page`), then compare by NORMALISED
+                # bare slug (:func:`_folded_into_matches`) rather than raw
+                # filename-stem equality -- a legacy, pre-athenaeum#2545
+                # tombstone's `folded_into` is a bare slug even when its target
+                # is uid-prefixed, so comparing stems verbatim misses it. A
+                # WRONG target (folded into some third page) or a PARTIAL fold
+                # (some sources still live or missing) does not qualify and
+                # falls through to the ordinary stale path below.
+                if folded and len(folded) == len(pm.sources):
+                    own_target_path = resolve_target_page(pm.merge_target_name, wiki_root)
+                    if own_target_path is not None:
+                        own_target_slug, own_target_uid = _own_target_identity(
+                            own_target_path
+                        )
+                        if own_target_slug is not None and all(
+                            _folded_into_matches(
+                                st.folded_into,
+                                target_slug=own_target_slug,
+                                own_uid=own_target_uid,
+                            )
+                            for st in folded
+                        ):
+                            result.satisfied.append(
+                                SatisfiedProposal(
+                                    id=pm.id,
+                                    merge_target_name=pm.merge_target_name,
+                                    n_sources=len(pm.sources),
+                                    confidence=pm.confidence,
+                                    folded_into=own_target_path.stem,
+                                )
+                            )
+                            satisfied_blocks.append(
+                                block_text
+                                + "\n\n"
+                                + _archive_trailer(
+                                    pm.sources,
+                                    wiki_root=wiki_root,
+                                    disposition="Archived",
+                                    ts=ts,
+                                    detail=(
+                                        "satisfied: all sources already folded "
+                                        f"into {own_target_path.stem!r}"
+                                    ),
+                                )
+                            )
+                            continue
+
+                if missing_count or folded:
+                    reason = _describe_source_staleness(
+                        [st.folded_into for st in folded], missing_count, len(pm.sources)
+                    )
+            if reason is None:
+                remaining.append(block_text)
+                continue
+            result.retired.append(
+                RetiredProposal(
+                    id=pm.id,
+                    merge_target_name=pm.merge_target_name,
+                    n_sources=len(pm.sources),
+                    confidence=pm.confidence,
+                    reason=reason,
+                )
             )
-        )
+            # Issue athenaeum#2514 AC2: record WHAT the sources contained at the
+            # moment of the archive. Without it the archive is a ruling nobody
+            # can tell has gone stale, so the proposers could only ever ignore
+            # it -- which is exactly why a sweep that archived 17 proposals was
+            # followed by a night that re-proposed every one of them.
+            retired_blocks.append(
+                block_text
+                + "\n\n"
+                + _archive_trailer(
+                    pm.sources,
+                    wiki_root=wiki_root,
+                    disposition="Retired",
+                    ts=ts,
+                    detail=f"gate: {reason}",
+                )
+            )
 
-    result.kept = len(remaining)
+        result.kept = len(remaining)
 
-    if not apply or not (retired_blocks or satisfied_blocks):
-        return result
+        if not apply or not (retired_blocks or satisfied_blocks):
+            return result
 
-    # --- apply: rewrite primary (handled blocks removed) + append archive ---
-    primary_parts = ["# Pending Merges", *remaining]
-    new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(merges_path, new_primary)
+        # --- apply: rewrite primary (handled blocks removed) + append archive ---
+        primary_parts = ["# Pending Merges", *remaining]
+        new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
+        try:
+            _write_text(merges_path, new_primary, expect=merges_version)
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            continue
+        break
 
-    archive_path = merges_path.parent / "_pending_merges_archive.md"
     # Both dispositions land in the SAME archive file (retired first, then
     # satisfied -- an arbitrary but stable order); this sidecar was never
     # meant to fork into two files, only the block's own ``**Retired**:``
     # vs ``**Archived**:`` line distinguishes why it's there.
-    new_section = "\n\n---\n\n".join([*retired_blocks, *satisfied_blocks])
-    existing_archive = ""
-    if archive_path.exists():
-        existing_archive = archive_path.read_text(encoding="utf-8")
-    if existing_archive.strip():
-        if existing_archive.startswith("# Archived Merges"):
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Archived Merges\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-            )
-        else:
-            combined = (
-                "# Archived Merges\n\n"
-                + new_section
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Archived Merges\n\n" + new_section + "\n"
-    atomic_write_text(archive_path, combined)
+    archive_path = merges_path.parent / "_pending_merges_archive.md"
+    _prepend_archived(archive_path, "\n\n---\n\n".join([*retired_blocks, *satisfied_blocks]))
 
     if result.retired:
         _withdraw_widen_questions_for_proposals(
@@ -4447,97 +4715,91 @@ def withdraw_pending_merges_for_retired_pages(
     ``apply=True`` to write.
     """
     result = WithdrawalResult(withdrawn=[], kept=0, applied=False)
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         return result
 
     retired_names = {p.name for p in retired_pages}
     retired_stems = {p.stem for p in retired_pages}
 
-    text = merges_path.read_text(encoding="utf-8")
-    blocks = _split_blocks(text)
+    # The analysis reads the file; the write replaces only the version that was
+    # analysed. A queue another writer changed meanwhile is analysed again from its
+    # new text (bounded), never overwritten with a stale plan.
+    for attempt in range(_CAS_ATTEMPTS):
+        text, merges_version = _read_text_versioned(merges_path)
+        if text is None:
+            return result
+        blocks = _split_blocks(text)
+        result = WithdrawalResult(withdrawn=[], kept=0, applied=False)
 
-    ts = now_iso(now)
-    remaining: list[str] = []
-    withdrawn_blocks: list[str] = []
+        ts = now_iso(now)
+        remaining: list[str] = []
+        withdrawn_blocks: list[str] = []
 
-    for block_text in blocks:
-        pm = _parse_block(block_text)
-        if pm is None or pm.resolved:
-            remaining.append(block_text)
-            continue
+        for block_text in blocks:
+            pm = _parse_block(block_text)
+            if pm is None or pm.resolved:
+                remaining.append(block_text)
+                continue
 
-        hit_source = next(
-            (s for s in pm.sources if Path(s).name in retired_names), None
-        )
-        target_retired = slugify(pm.merge_target_name) in retired_stems
-
-        if hit_source is None and not target_retired:
-            remaining.append(block_text)
-            continue
-
-        if target_retired:
-            why = f"target page {slugify(pm.merge_target_name)!r} was retired"
-        else:
-            assert hit_source is not None  # the `continue` above ruled out both-None
-            why = f"source {Path(hit_source).name!r} was retired"
-        full_reason = f"{why}: {reason}" if reason else why
-
-        result.withdrawn.append(
-            WithdrawnMergeProposal(
-                id=pm.id, merge_target_name=pm.merge_target_name, reason=full_reason
+            hit_source = next(
+                (s for s in pm.sources if Path(s).name in retired_names), None
             )
-        )
-        # Issue athenaeum#2514 review: digest-stamped like every other
-        # archive writer. A retired page is usually gone for good, so the
-        # digest will keep matching and this archive will keep binding --
-        # which is the right outcome. But "usually" is not "always": a page
-        # restored from the retirement is a genuine source change, and that
-        # should make the proposal askable again rather than leave it
-        # suppressed by an archive nobody can disprove.
-        withdrawn_blocks.append(
-            block_text
-            + "\n\n"
-            + _archive_trailer(
-                pm.sources,
-                wiki_root=merges_path.parent,
-                disposition="Retired",
-                ts=ts,
-                detail=full_reason,
+            target_retired = slugify(pm.merge_target_name) in retired_stems
+
+            if hit_source is None and not target_retired:
+                remaining.append(block_text)
+                continue
+
+            if target_retired:
+                why = f"target page {slugify(pm.merge_target_name)!r} was retired"
+            else:
+                assert hit_source is not None  # the `continue` above ruled out both-None
+                why = f"source {Path(hit_source).name!r} was retired"
+            full_reason = f"{why}: {reason}" if reason else why
+
+            result.withdrawn.append(
+                WithdrawnMergeProposal(
+                    id=pm.id, merge_target_name=pm.merge_target_name, reason=full_reason
+                )
             )
-        )
+            # Issue athenaeum#2514 review: digest-stamped like every other
+            # archive writer. A retired page is usually gone for good, so the
+            # digest will keep matching and this archive will keep binding --
+            # which is the right outcome. But "usually" is not "always": a page
+            # restored from the retirement is a genuine source change, and that
+            # should make the proposal askable again rather than leave it
+            # suppressed by an archive nobody can disprove.
+            withdrawn_blocks.append(
+                block_text
+                + "\n\n"
+                + _archive_trailer(
+                    pm.sources,
+                    wiki_root=merges_path.parent,
+                    disposition="Retired",
+                    ts=ts,
+                    detail=full_reason,
+                )
+            )
 
-    result.kept = len(remaining)
+        result.kept = len(remaining)
 
-    if not apply or not withdrawn_blocks:
-        return result
+        if not apply or not withdrawn_blocks:
+            return result
 
-    # --- apply: rewrite primary (withdrawn blocks removed) + append archive,
-    # mirroring `revalidate_pending_merges`'s file-writing shape exactly.
-    primary_parts = ["# Pending Merges", *remaining]
-    new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(merges_path, new_primary)
+        # --- apply: rewrite primary (withdrawn blocks removed) + append archive,
+        # mirroring `revalidate_pending_merges`'s file-writing shape exactly.
+        primary_parts = ["# Pending Merges", *remaining]
+        new_primary = "\n\n---\n\n".join(primary_parts) + "\n"
+        try:
+            _write_text(merges_path, new_primary, expect=merges_version)
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            continue
+        break
 
     archive_path = merges_path.parent / "_pending_merges_archive.md"
-    new_section = "\n\n---\n\n".join(withdrawn_blocks)
-    existing_archive = ""
-    if archive_path.exists():
-        existing_archive = archive_path.read_text(encoding="utf-8")
-    if existing_archive.strip():
-        if existing_archive.startswith("# Archived Merges"):
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Archived Merges\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-            )
-        else:
-            combined = (
-                "# Archived Merges\n\n"
-                + new_section
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Archived Merges\n\n" + new_section + "\n"
-    atomic_write_text(archive_path, combined)
+    _prepend_archived(archive_path, "\n\n---\n\n".join(withdrawn_blocks))
 
     _withdraw_widen_questions_for_proposals(
         merges_path.parent / "_pending_questions.md",

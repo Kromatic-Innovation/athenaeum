@@ -63,11 +63,11 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def claim_id(decision_id: str, decision_type: str) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def read_resolution_claims(
@@ -118,12 +118,13 @@ def read_resolution_claims(
     """Read every well-formed record (claim or revocation), tolerating a torn
     trailing line. ``[]`` when the ledger does not exist."""
     target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw = storage.read_file(target)
+    except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
         return []
+    if raw is None:
+        return []
+    raw_text = raw.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()

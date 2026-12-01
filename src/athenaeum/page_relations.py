@@ -64,9 +64,9 @@ counter ``athenaeum doctor`` (:mod:`athenaeum.doctor`) reports.
 verdict, recompile planning, and any bulk migration of existing rows — none
 of those are touched here.
 
-Layering: L3 service. Imports only :mod:`athenaeum.atomic_io` (L0),
-:mod:`athenaeum.models` (L1) and :mod:`athenaeum.storage` (L1, the locator
-surfaces a per-type page can live on) — all well below every NAMED caller this
+Layering: L3 service. Imports only :mod:`athenaeum.models` (L1) and
+:mod:`athenaeum.storage` (L1, the page directory view, the single-file helpers
+and the locator surfaces a per-type page can live on) — all well below every NAMED caller this
 relation is meant to serve: ``tiers.py``'s recompile pass, the merge
 resolver (``merge.py``/``wiki_dedupe.py``), and ``cli.py``'s ``_cmd_*``
 layer (L5). Placing this module below all three means none of them has to
@@ -83,14 +83,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
     parse_superseded_by,
     render_frontmatter,
 )
-from athenaeum.storage import require_writable_paths, resolve_locator_surfaces
+from athenaeum.storage import (
+    BackendKeyError,
+    dir_view,
+    local,
+    read_file,
+    require_writable_paths,
+    resolve_locator_surfaces,
+    write_file,
+)
 
 #: The four origins a relation can be set from (issue athenaeum#2535 AC1).
 VALID_VIA: frozenset[str] = frozenset({"split", "attach", "fold", "manual"})
@@ -103,6 +110,25 @@ ROLE_CHILD = "child"
 #: Read-compat only (AC4) -- nothing writes these roles any more.
 _LEGACY_ROLE_PARENT_NAMES_CHILD = "split-into"
 _LEGACY_ROLE_CHILD_NAMES_PARENT = "split-from"
+
+
+def _read_text(path: Path) -> str:
+    """The page's text, as ``Path.read_text(encoding="utf-8")`` returned it
+    (universal newlines); a missing page raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the page atomically (an existing page keeps its mode)."""
+    write_file(path, text.encode("utf-8"))
+
+
+#: What a degrading read swallows: the old ``OSError`` plus the storage refusals
+#: for a name or location it will not read.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
 
 
 class RelationError(Exception):
@@ -213,9 +239,13 @@ def _discover_wiki_pages(wiki_root: Path) -> list[Path]:
     (``_``-prefixed) excluded -- the same shallow-scan convention several
     other domain modules each keep their own copy of (e.g.
     :func:`athenaeum.retire_pages.resolve_uids`)."""
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return []
-    return sorted(p for p in wiki_root.glob("*.md") if p.is_file() and not p.name.startswith("_"))
+    return sorted(
+        wiki_root / meta.key.name
+        for meta in dir_view(wiki_root).pages.list(hidden=True)
+        if "/" not in meta.key.name
+    )
 
 
 def _surface_pages(wiki_root: Path, config: dict[str, Any] | None) -> list[Path]:
@@ -226,9 +256,12 @@ def _surface_pages(wiki_root: Path, config: dict[str, Any] | None) -> list[Path]
     """
     pages: list[Path] = []
     for surface in resolve_locator_surfaces(wiki_root.parent, config):
-        if surface.root.is_dir():
+        if local.probe(surface.root).is_dir:
             pages.extend(
-                p for p in sorted(surface.root.rglob("*.md")) if not p.name.startswith("_")
+                sorted(
+                    surface.root / meta.key.name
+                    for meta in dir_view(surface.root).pages.list(hidden=True)
+                )
             )
     return pages
 
@@ -242,8 +275,8 @@ def _index_pages_by_uid(wiki_root: Path, config: dict[str, Any] | None = None) -
     index: dict[str, Path] = {}
     for path in [*_discover_wiki_pages(wiki_root), *_surface_pages(wiki_root, config)]:
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text(path)
+        except _READ_ERRORS:
             continue
         meta, _ = parse_frontmatter(text)
         uid = meta.get("uid")
@@ -254,8 +287,8 @@ def _index_pages_by_uid(wiki_root: Path, config: dict[str, Any] | None = None) -
 
 def _read_meta(path: Path) -> dict[str, object]:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _READ_ERRORS:
         return {}
     meta, _ = parse_frontmatter(text)
     return meta
@@ -435,16 +468,16 @@ def apply_sub_pages_section(body: str, children: list[tuple[str, str, str]]) -> 
 
 
 def _write_both_or_rollback(path_a: Path, text_a: str, path_b: Path, text_b: str) -> None:
-    """Write *path_a* then *path_b*, atomically (:func:`athenaeum.atomic_io.atomic_write_text`).
+    """Write *path_a* then *path_b*, atomically (an atomic page write).
     If writing *path_b* raises, *path_a* is restored to its own pre-call
     bytes before the exception propagates -- a caller never observes a
     half-applied relation (issue athenaeum#2535 AC2)."""
-    original_a = path_a.read_text(encoding="utf-8")
-    atomic_write_text(path_a, text_a)
+    original_a = _read_text(path_a)
+    _write_text(path_a, text_a)
     try:
-        atomic_write_text(path_b, text_b)
+        _write_text(path_b, text_b)
     except Exception:
-        atomic_write_text(path_a, original_a)
+        _write_text(path_a, original_a)
         raise
 
 
@@ -493,8 +526,8 @@ def set_relation(
 
     child_meta = _read_meta(child_path)
     parent_meta = _read_meta(parent_path)
-    child_body = parse_frontmatter(child_path.read_text(encoding="utf-8"))[1]
-    parent_body = parse_frontmatter(parent_path.read_text(encoding="utf-8"))[1]
+    child_body = parse_frontmatter(_read_text(child_path))[1]
+    parent_body = parse_frontmatter(_read_text(parent_path))[1]
 
     if child_uid == parent_uid or child_uid in _ancestor_uids(index, parent_meta):
         raise RelationError(f"setting {parent_uid} as {child_uid}'s parent would form a cycle")
@@ -586,7 +619,7 @@ def remove_relation(
     )
 
     child_meta = _read_meta(child_path)
-    child_body = parse_frontmatter(child_path.read_text(encoding="utf-8"))[1]
+    child_body = parse_frontmatter(_read_text(child_path))[1]
     rel = read_relations(child_meta)
     if rel.parent is None:
         raise RelationError(f"{child_uid} has no parent to detach")
@@ -604,11 +637,11 @@ def remove_relation(
 
     parent_path = index.get(parent_uid)
     if parent_path is None:
-        atomic_write_text(child_path, new_child_text)
+        _write_text(child_path, new_child_text)
         return
 
     parent_meta = _read_meta(parent_path)
-    parent_body = parse_frontmatter(parent_path.read_text(encoding="utf-8"))[1]
+    parent_body = parse_frontmatter(_read_text(parent_path))[1]
 
     other_rows = [row for row in _related_rows(parent_meta) if not _is_child_relation_row(row)]
     remaining = [c for c in read_relations(parent_meta).children if c.uid != child_uid]
@@ -694,18 +727,28 @@ def resolve_page_meta_by_uid(
     naming a page no longer on disk) renders exactly like an unresolved
     outbound wikilink elsewhere in this codebase: never an error.
     """
-    if not uid or not wiki_root.is_dir():
+    if not uid or not local.probe(wiki_root).is_dir:
         return None
     try:
-        candidates = sorted(wiki_root.glob(f"{uid}*.md"))
-    except OSError:
+        candidates = sorted(
+            wiki_root / meta.key.name
+            for meta in dir_view(wiki_root).pages.list(uid, hidden=True)
+            if "/" not in meta.key.name
+        )
+    except (OSError, local.LocalRefusal, BackendKeyError):
         return None
     # Only on a wiki miss, so the hot recall path pays nothing for a page that
     # lives in ``wiki/`` (athenaeum#2618: a page may live on a mapped surface).
     if not any(_is_uid_candidate(p, uid) for p in candidates):
         for surface in resolve_locator_surfaces(wiki_root.parent, config):
-            if surface.root.is_dir():
-                candidates.extend(sorted(surface.root.rglob(f"{uid}*.md")))
+            if local.probe(surface.root).is_dir:
+                candidates.extend(
+                    sorted(
+                        surface.root / meta.key.name
+                        for meta in dir_view(surface.root).pages.list(hidden=True)
+                        if meta.key.name.rpartition("/")[2].startswith(uid)
+                    )
+                )
     for path in candidates:
         if path.stem != uid and not path.stem.startswith(f"{uid}-"):
             continue

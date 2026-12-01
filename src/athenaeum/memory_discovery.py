@@ -47,6 +47,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from athenaeum.storage import local
+
 #: Rough bytes-per-token ratio for the SIZE-DEPENDENT part of the estimate
 #: only: a file's own text is sent in each of its classify calls
 #: (:data:`CALLS_PER_FILE`). English markdown prose averages well under 4
@@ -124,26 +126,27 @@ def discover_project_memories(projects_root: Path | None = None) -> list[Project
 
     root = (projects_root or default_projects_root()).expanduser()
     try:
-        scope_dirs = sorted(p for p in root.iterdir() if p.is_dir())
+        scope_names = local.host_dir("claude_projects", root=root).list(dirs=True)
     except OSError:
         return []
 
     results: list[ProjectMemory] = []
-    for scope_dir in scope_dirs:
+    for scope_name in scope_names:
+        scope_dir = root / scope_name
         memory_dir = scope_dir / "memory"
-        if not memory_dir.is_dir():
+        if not local.probe(memory_dir).is_dir:
             continue
         try:
-            md_paths = sorted(memory_dir.glob("*.md"))
+            md_names = local.host_dir("claude_projects", root=memory_dir).list("*.md")
         except OSError:
             continue
         files: list[MemoryFile] = []
-        for md_path in md_paths:
-            try:
-                st = md_path.stat()
-            except OSError:
+        for md_name in md_names:
+            md_path = memory_dir / md_name
+            found = local.probe(md_path)
+            if found.size is None or found.mtime is None:
                 continue
-            files.append(MemoryFile(path=md_path, size_bytes=st.st_size, mtime=st.st_mtime))
+            files.append(MemoryFile(path=md_path, size_bytes=found.size, mtime=found.mtime))
         if not files:
             continue
         results.append(

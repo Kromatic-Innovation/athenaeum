@@ -235,6 +235,49 @@ class TestRunRetirePassIndexSweep:
         assert member.exists()
 
 
+class TestRetireNeverDeletesWhatHistoryDoesNotHold:
+    def test_a_held_member_is_not_deleted_and_nothing_is_committed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import pytest
+
+        from athenaeum.storage import HistoryError
+
+        kr, member, scope_name = _knowledge_root(tmp_path)
+        member.write_text("---\nname: c\n---\nEdited since the seed.\n", encoding="utf-8")
+        # The store registers its own raw hold when the pass opens it, so name the held
+        # path where the repository handle asks for it.
+        monkeypatch.setattr(
+            "athenaeum.storage.backends.git.held_raw_paths_for_commit",
+            lambda _repo, rels: [r for r in rels if r.endswith(member.name)],
+        )
+        head = _git(kr, "rev-parse", "HEAD").stdout
+        with pytest.raises(HistoryError, match="does not hold"):
+            run_retire_pass([_landed_entry(scope_name)], kr, config=_config(), projects_root=None)
+        assert member.read_text(encoding="utf-8").endswith("Edited since the seed.\n")
+        assert _git(kr, "rev-parse", "HEAD").stdout == head
+
+    def test_a_member_behind_a_symlinked_scope_is_never_deleted_through_it(
+        self, tmp_path: Path
+    ) -> None:
+        kr, member, scope_name = _knowledge_root(tmp_path)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (kr / "raw" / "auto-memory" / scope_name / member.name).rename(elsewhere / member.name)
+        scope = kr / "raw" / "auto-memory" / scope_name
+        for child in list(scope.iterdir()):
+            child.rename(elsewhere / child.name)
+        scope.rmdir()
+        scope.symlink_to(elsewhere, target_is_directory=True)
+
+        report = run_retire_pass(
+            [_landed_entry(scope_name)], kr, config=_config(), projects_root=None
+        )
+
+        assert report.moved == []
+        assert (elsewhere / member.name).exists()
+
+
 class TestIndexPrunedInRunSummary:
     """AC5: a pruning event is visible in the greppable librarian-run-summary."""
 

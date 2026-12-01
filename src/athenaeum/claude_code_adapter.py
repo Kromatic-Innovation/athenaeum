@@ -240,7 +240,6 @@ import json
 import logging
 import os
 import signal
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -254,6 +253,7 @@ from athenaeum.config import (
     resolve_search_backend,
 )
 from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.storage import local
 
 #: Default periodic in-session anchor interval, in minutes (issue
 #: athenaeum#2156), read hook-time via ``ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES``
@@ -379,12 +379,12 @@ def _load_config_env(cache_dir: Path) -> None:
     # wholesale as a clean proxy for "no budget arithmetic" — a false
     # positive for path-joining specifically, sidestepped here rather than
     # loosening the guard.
-    config_env_path = cache_dir.joinpath("config.env")
     try:
-        if not config_env_path.is_file():
+        raw_env = local.secret("config_env", cache_dir=cache_dir).read()
+        if raw_env is None:
             return
-        lines = config_env_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        lines = raw_env.decode("utf-8").splitlines()
+    except (OSError, local.LocalRefusal):
         return
     for raw_line in lines:
         line = raw_line.strip()
@@ -505,12 +505,9 @@ def _spawn_detached_anchor(ledger_dir: Path) -> None:
     process itself does no network I/O; any network call the child makes
     happens entirely after this function has already returned.
     """
-    subprocess.Popen(
+    local.spawn(
         [sys.executable, "-m", "promptwitness.cli", "anchor", "--dir", str(ledger_dir)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        detach=True,
     )
 
 
@@ -537,12 +534,9 @@ def _log_witness_error(cache_dir: Path, exc: BaseException) -> None:
     never become a second failure that reaches this adapter's own
     ``except Exception`` and gets swallowed with no trace at all."""
     try:
-        path = cache_dir.joinpath("witness_hook_errors.jsonl")
-        path.parent.mkdir(parents=True, exist_ok=True)
         ts = datetime.now(timezone.utc).isoformat()
         record = json.dumps({"ts": ts, "error": type(exc).__name__})
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(f"{record}\n")
+        local.ledger("witness_hook_errors", cache_dir=cache_dir).append_line(f"{record}\n")
     except Exception:  # noqa: BLE001 - logging a failure must never itself raise
         pass
 

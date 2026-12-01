@@ -100,17 +100,15 @@ import hmac
 import json
 import secrets
 import shlex
-import shutil
-import subprocess
 import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.storage import local
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
 #: Default TCP port. Arbitrary but fixed, purely a convenience default --
@@ -300,7 +298,7 @@ def _run_tail_contract(
     function, not a long-lived connection.
     """
     argv = _tail_argv(session_id=session_id, path=path, cache_dir=cache_dir)
-    result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    result = local.run(argv, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise ViewerContractError(
             f"push-metrics tail exited {result.returncode}: {result.stderr.strip()}"
@@ -361,7 +359,7 @@ def _run_liveness_contract(*, path: Path, cache_dir: Path | None) -> dict[str, A
     """
     argv = _liveness_argv(path=path, cache_dir=cache_dir)
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+        result = local.run(argv, capture_output=True, text=True, check=False)
         payload = json.loads(result.stdout)
     except (OSError, json.JSONDecodeError):
         payload = None
@@ -621,20 +619,14 @@ def _load_topics_for_query_hash(query_hash: str, *, cache_dir: Path | None) -> l
     """
     if not query_hash:
         return None
-    trace_path = resolve_cache_dir(cache_dir) / TOPICS_TRACE_FILENAME
     try:
-        lines = trace_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        rows = local.ledger("topics_trace", cache_dir=resolve_cache_dir(cache_dir)).read(
+            tolerant=True
+        )
+    except (OSError, local.LocalRefusal):
         return None
-    for line in reversed(lines):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if not isinstance(row, dict) or row.get("query_hash") != query_hash:
+    for row in reversed(rows):
+        if row.get("query_hash") != query_hash:
             continue
         topics = row.get("topics")
         if isinstance(topics, list) and all(isinstance(t, str) for t in topics):
@@ -809,8 +801,7 @@ def _load_static_html() -> bytes:
     """Read the packaged ``index.html`` via ``importlib.resources`` — never a
     hardcoded filesystem ``Path`` literal, so this works the same whether
     athenaeum is running from a source checkout or an installed wheel."""
-    resource = resources.files("athenaeum.viewer_static").joinpath("index.html")
-    return resource.read_bytes()
+    return local.resource("athenaeum.viewer_static", "index.html")
 
 
 class _ViewerRequestHandler(BaseHTTPRequestHandler):
@@ -896,11 +887,7 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
             self._reject(404, "no page for that id inside the knowledge root")
             return
         try:
-            subprocess.Popen(
-                [*self.editor_command, str(target)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            local.spawn([*self.editor_command, str(target)], detach=False)
         except (OSError, ValueError) as exc:
             self._reject(500, f"could not launch editor: {exc}")
             return
@@ -973,7 +960,7 @@ def warn_if_editor_missing(editor_command: tuple[str, ...]) -> bool:
     """
     if not editor_command:
         return False
-    if shutil.which(editor_command[0]) is not None:
+    if local.which(editor_command[0], executable=True) is not None:
         return True
     print(
         f"warning: editor {editor_command[0]!r} is not on PATH -- clicking a page "

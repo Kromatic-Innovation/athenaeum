@@ -56,6 +56,7 @@ import errno
 import fcntl
 import fnmatch
 import hashlib
+import importlib
 import importlib.metadata
 import importlib.resources
 import json
@@ -66,6 +67,7 @@ import socket
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -97,6 +99,8 @@ __all__ = [
     "Handoff",
     "HostDir",
     "HostFile",
+    "KEYCHAIN_INSTALL_HINT",
+    "Keychain",
     "Kind",
     "KindError",
     "Ledger",
@@ -119,7 +123,9 @@ __all__ = [
     "export",
     "handoff",
     "host_dir",
+    "is_within",
     "host_file",
+    "keychain",
     "kind",
     "kinds",
     "ledger",
@@ -486,7 +492,6 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("push_failure_state", "push_failure_state.json"),
     ("zero_yield_state", "zero_yield_state.json"),
     ("recovery_yield_state", "recovery_yield_state.json"),
-    ("import_memory_state", "import_memory_state.json"),
     ("full_rebuild_marker", "full-rebuild-required.json"),
     ("full_compile_stamp", "full-compile-stamp.json"),
     ("ingest_manifest", "ingest-manifest.json"),
@@ -501,6 +506,10 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
 register_kind(
     "body_email_index", private=True, relpath="registry-body-emails.json", apis=("state",)
+)
+# Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
+register_kind(
+    "import_memory_state", private=True, relpath="import_memory_state.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
@@ -704,6 +713,24 @@ def _refuse_in_store(label: str, path: Path) -> None:
             inside = True
         if inside:
             raise _store_refusal(label)
+
+
+def is_within(path: Path | str, root: Path | str) -> bool:
+    """Whether *path* is *root* or something inside it, decided by file identity.
+
+    Symlinks and ``..`` are resolved the way a write to *path* would resolve them,
+    and a case alias on a case-insensitive volume is the same directory; no
+    spelling of either path is compared (:func:`athenaeum.storage.paths.is_within_path`).
+    *root* need not exist yet, and neither need the tail of *path*.
+
+    Raises :class:`LocalRefusal` for a path the kernel cannot resolve (a symlink
+    loop, ``..`` through a missing directory): it is not provably outside *root*,
+    so the caller picks the side to fail on rather than this predicate guessing.
+    """
+    try:
+        return paths.is_within_path(path, root)
+    except paths.PathRefused as exc:
+        raise LocalRefusal(f"cannot decide whether {path} is inside {root}: {exc}") from exc
 
 
 def _store_refusal(label: str) -> LocalRefusal:
@@ -1386,6 +1413,100 @@ def secret(
     k = _need(name, "secret", shape="file", private=True, what="secret")
     path = _locate(k, cache_dir, override=override)
     return Secret(k, path, _anchor(k, path, cache_dir))
+
+
+# ---------------------------------------------------------------------------
+# keychain
+# ---------------------------------------------------------------------------
+
+#: The ``pip`` hint a missing ``keyring`` is refused with.
+KEYCHAIN_INSTALL_HINT = "pip install 'athenaeum[keychain]'"
+
+
+def _macos_keyring_backend() -> Any:
+    """The ``keyring`` macOS backend, instantiated directly (athenaeum#3498).
+
+    Never ``keyring.get_keyring()``, ``get_password`` or ``set_password``: those honour
+    ``PYTHON_KEYRING_BACKEND``, a ``keyringrc.cfg`` file and the priority of any installed
+    plugin, any of which would silently swap the backend that holds the key. Refused off
+    macOS and when the ``keychain`` extra is not installed.
+    """
+    if sys.platform != "darwin":
+        raise LocalRefusal(
+            f"the macOS Keychain is only available on macOS, not {sys.platform!r}; "
+            "the key is not falling back to a file"
+        )
+    try:
+        # By name, not an ``import`` statement: this tier-0 module imports the standard
+        # library and ``athenaeum.clock`` only (a test pins it), and ``keyring`` is an extra.
+        macos = importlib.import_module("keyring.backends.macOS")
+    except ImportError as exc:
+        raise LocalRefusal(
+            f"the macOS Keychain source needs the 'keyring' package: {KEYCHAIN_INSTALL_HINT}"
+        ) from exc
+    return macos.Keyring()
+
+
+class Keychain:
+    """One secret in the macOS login keychain, as text under a fixed service and account.
+
+    Not synced by this package and never listed. Every backend failure is a
+    :class:`LocalRefusal`: ``keyring.errors.KeyringError`` and ``RuntimeError`` from the
+    backend, a missing ``keyring`` package, a platform that is not macOS. A ``None`` result
+    on :meth:`read` means "no item" only because the backend is the pinned macOS one (or
+    the one a test injected); there is no other backend to ask.
+
+    Caveat from ``keyring`` itself: any script run by the same Python executable as the same
+    user can read the item without a prompt.
+    """
+
+    def __init__(self, service: str, account: str, backend: Any = None) -> None:
+        self._service = service
+        self._account = account
+        self._backend = backend
+
+    def _keyring(self) -> Any:
+        if self._backend is None:
+            self._backend = _macos_keyring_backend()
+        return self._backend
+
+    def _call(self, method: str, *args: str) -> Any:
+        backend = self._keyring()
+        try:
+            keyring_error = importlib.import_module("keyring.errors").KeyringError
+        except ImportError as exc:
+            raise LocalRefusal(f"the keychain needs 'keyring': {KEYCHAIN_INSTALL_HINT}") from exc
+        try:
+            return getattr(backend, method)(self._service, self._account, *args)
+        except (keyring_error, RuntimeError, NameError) as exc:
+            # NameError: the macOS backend's native ``api`` failed to import and it is unbound.
+            # The message of a backend error can name the item; the class alone is enough.
+            raise LocalRefusal(f"the keychain refused {method}: {type(exc).__name__}") from exc
+
+    def read(self) -> str | None:
+        """The stored text, or ``None`` when the keychain holds no item."""
+        value = self._call("get_password")
+        return value if value else None
+
+    def write(self, value: str) -> None:
+        """Store *value*, replacing any item."""
+        self._call("set_password", value)
+
+    def delete(self) -> bool:
+        """Delete the item. ``True`` iff there was one."""
+        if self.read() is None:
+            return False
+        self._call("delete_password")
+        return True
+
+
+def keychain(service: str, account: str, *, backend: Any = None) -> Keychain:
+    """The macOS login keychain item *service* / *account*.
+
+    *backend* is for tests: a ``keyring.backend.KeyringBackend`` used instead of the macOS
+    one. Without it the backend is always ``keyring.backends.macOS.Keyring``.
+    """
+    return Keychain(service, account, backend)
 
 
 # ---------------------------------------------------------------------------
