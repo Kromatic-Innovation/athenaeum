@@ -195,6 +195,7 @@ the full disposition.
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -449,13 +450,18 @@ def screen_raw_for_compile(
 _MAX_ID_PROBES = 64
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
     """Write one vault record atomically through the storage seam (parents are created).
 
-    Kept under this name because tests of the multi-target write inject a failing
-    target by replacing it on this module.
+    The name and the ``(path, text)`` call shape are a cross-lane test seam
+    (tests/test_storage_multi_target.py replaces this function on this module to
+    inject a failing target) and must not change until
+    Kromatic-Innovation/athenaeum#3225. The annotation is deliberately
+    ``PathLike``, so this function is not in the frozen-signature list; that does
+    not make it free to change.
     """
-    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
+    target = Path(path)
+    dir_view(target.parent).pages.put(target.name, text.encode("utf-8"))
 
 
 def _collision_free_record_id(record_id: str, *, value: str, vault: Path) -> str:
