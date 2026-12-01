@@ -929,10 +929,19 @@ def _host_location(
 
 def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
     """The directory below which :func:`_ensure_dir` may create levels: the cache
-    root, or, for an override path the operator named, that file's own parent."""
-    if k.overridable and not path.is_relative_to(cache_root(cache_dir)):
-        return path.parent
-    return cache_root(cache_dir)
+    root, or, for an override path the operator named, that file's own parent.
+
+    Whether *path* is under the cache root is decided by file identity, not by
+    comparing spellings (athenaeum#3513). A path the kernel cannot resolve takes the
+    narrower anchor, its own parent: nothing above the file is ever created for it.
+    """
+    if not k.overridable:
+        return cache_root(cache_dir)
+    try:
+        inside = is_within(path, cache_root(cache_dir))
+    except LocalRefusal:
+        inside = False
+    return cache_root(cache_dir) if inside else path.parent
 
 
 def _need(
@@ -974,7 +983,10 @@ def _ensure_dir(directory: Path, *, private: bool, root: Path) -> None:
         root.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     levels: list[Path] = []
     here = directory
-    while here != root and root in here.parents:
+    # Walk up by file identity: a case alias or a symlinked spelling of *root* ends the
+    # walk at *root* itself, which is never listed (so never tightened). A path the
+    # kernel cannot resolve raises LocalRefusal (athenaeum#3513).
+    while here.parent != here and is_within(here, root) and not is_within(root, here):
         levels.append(here)
         here = here.parent
     for level in reversed(levels):
