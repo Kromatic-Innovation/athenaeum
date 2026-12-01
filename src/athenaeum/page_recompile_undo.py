@@ -160,13 +160,12 @@ from __future__ import annotations
 import difflib
 import logging
 import re
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from dataclasses import replace as dataclasses_replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_apply import APPLY_KIND, _git_blob_id
@@ -188,7 +187,18 @@ from athenaeum.page_relations import (
     read_relations,
     remove_relation,
 )
-from athenaeum.storage import open_store, require_writable_paths
+from athenaeum.storage import (
+    AccessDenied,
+    ConflictError,
+    HistoryError,
+    dir_view,
+    local,
+    open_store,
+    read_file,
+    repository,
+    require_writable_paths,
+    write_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +218,14 @@ UNDO_REFUSED = "refused"
 #: diff is EMPTY (the page already holds the pre-image) and whose stated
 #: reason -- "someone edited this" -- is false.
 REASON_ALREADY_UNDONE = "already_undone"
+
+#: A page this undo was about to restore changed while it was running, on every one of
+#: the bounded attempts. Nothing is left restored: the pages an attempt had already
+#: written are put back as it found them.
+REASON_CONFLICT = "concurrent_change"
+
+#: How many times :func:`write_undo` re-decides after a page changed underneath it.
+_MAX_UNDO_ATTEMPTS = 5
 
 #: The one refusal that is an operator MISTAKE rather than a finding about
 #: the corpus: there is no ``apply`` record for the plan id given. Named as a
@@ -308,19 +326,23 @@ def read_git_blob(knowledge_root: Path, blob_id: str) -> bytes | None:
     """
     if not blob_id:
         return None
+    repo = repository(knowledge_root)
+    if repo is None:
+        return None
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(knowledge_root), "cat-file", "blob", blob_id],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
+        # Raw (no ``path``): the id is the sha1 of the bytes the apply read from the
+        # working tree, never a filter-cleaned form, and the hash check below needs the
+        # stored bytes exactly.
+        blob = repo.read_blob(blob_id)
+    except AccessDenied:
+        raise
+    except (HistoryError, OSError):
         return None
-    if proc.returncode != 0:
+    if blob is None:
         return None
-    if _git_blob_id(proc.stdout) != blob_id:
+    if _git_blob_id(blob) != blob_id:
         return None
-    return proc.stdout
+    return blob
 
 
 # ---------------------------------------------------------------------------
@@ -389,16 +411,15 @@ def find_inbound_links(
         for key in (filename, Path(filename).stem if filename else ""):
             if key:
                 names_to_uid[key] = uid
-    excluded = {p.resolve() for p in exclude}
+    excluded = {local.probe(p).resolved for p in exclude}
     found: list[InboundLink] = []
     for path in [*_discover_wiki_pages(Path(wiki_root)), *_surface_pages(Path(wiki_root), config)]:
-        try:
-            if path.resolve() in excluded:
-                continue
-        except OSError:  # pragma: no cover - defensive
+        if local.probe(path).resolved in excluded:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = _read_text(path)
+        except AccessDenied:
+            raise
         except (OSError, UnicodeDecodeError):
             continue
         meta, body = parse_frontmatter(text)
@@ -568,6 +589,12 @@ class PageRestore:
     #: onto the ``undo`` ledger record because the planner's own skip (AC6)
     #: compares the page's live hash against exactly this value.
     pre_content_hash: str
+    #: The page's storage version, read BEFORE :attr:`current_text`; the pre-image is
+    #: written with ``expect=version``.
+    version: str = ""
+    #: The page's text as :func:`compute_undo` found it (what the apply left), which an
+    #: undo that loses a race part-way writes back to the pages it already restored.
+    current_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -576,6 +603,9 @@ class PageDeletion:
 
     uid: str
     path: Path
+    #: The page's storage version, read before its hash was checked; the delete is
+    #: made with ``expect=version``.
+    version: str = ""
 
 
 @dataclass(frozen=True)
@@ -672,13 +702,17 @@ def compute_undo(
         is_created = page_uid in created_set
 
         path = Path(recorded_path) if recorded_path else None
-        if path is None or not path.is_file():
+        # The version is read here, BEFORE the page's bytes below: the restore or the
+        # delete is made with it, so a page that changed after the hash check is refused.
+        version = _page_version(path) if path is not None else None
+        if version is None:
             # A moved or renamed page is still findable by uid; the recorded
             # path is only the first guess.
             path = index.get(page_uid)
+            version = _page_version(path) if path is not None else None
         label = page_uid or (path.name if path is not None else recorded_path)
 
-        if path is None or not path.is_file():
+        if path is None or version is None:
             if is_created:
                 # Already gone: undo wanted to delete it and someone did.
                 # Nothing to write, nothing to adjudicate.
@@ -690,7 +724,9 @@ def compute_undo(
         touched_paths.add(path)
 
         try:
-            current_text = path.read_text(encoding="utf-8")
+            current_text = _read_text(path)
+        except AccessDenied:
+            raise
         except (OSError, UnicodeDecodeError):
             blocked.append(
                 BlockedPage(uid=page_uid, path=str(path), reason=REASON_PAGE_UNREADABLE)
@@ -737,7 +773,7 @@ def compute_undo(
             continue
 
         if is_created:
-            deletions.append(PageDeletion(uid=page_uid, path=path))
+            deletions.append(PageDeletion(uid=page_uid, path=path, version=version))
             continue
 
         if not pre_hash:
@@ -786,6 +822,8 @@ def compute_undo(
                 path=path,
                 text=pre_image_text,
                 pre_content_hash=pre_hash,
+                version=version,
+                current_text=current_text,
             )
         )
 
@@ -988,6 +1026,83 @@ def _build_ledger_record(computed: ComputedUndo) -> dict[str, Any]:
     }
 
 
+def _page_version(path: Path | None) -> str | None:
+    """The storage version of the page file at *path*, or ``None`` when there is none."""
+    if path is None:
+        return None
+    found = dir_view(path.parent).files.meta(path.name)
+    return None if found is None else found.version
+
+
+def _read_text(path: Path) -> str:
+    """The page's text; :class:`FileNotFoundError` when it is gone."""
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8")
+
+
+def _put_page(path: Path, text: str, *, expect: str) -> str:
+    """Replace one page, only while it is still version *expect*; return the new version.
+
+    The one place :func:`write_undo` writes a page, so a test can inject a failure here.
+    """
+    return write_file(path, text.encode("utf-8"), expect=expect)
+
+
+def _delete_page(path: Path, *, expect: str) -> bool:
+    """Remove a created page, only while it is still version *expect*."""
+    return dir_view(path.parent).files.delete(path.name, expect=expect)
+
+
+def _write_undo_pages(
+    computed: ComputedUndo, fresh_versions: Mapping[str, str]
+) -> tuple[PageDeletion, ...]:
+    """Restore every pre-image, then delete the created pages; return those deleted.
+
+    Each restore is a compare-and-swap at the version :func:`compute_undo` read (or, for a
+    page the detach just rewrote, the version read after it). A lost race raises
+    :class:`~athenaeum.storage.ConflictError` once the pages this call had already restored
+    are put back as it found them, so the caller can re-decide. A created page that changed
+    since it was checked is not deleted: it carries someone's edits, and the undo record
+    does not list it.
+    """
+    done: list[tuple[PageRestore, str]] = []
+    try:
+        for restore in computed.restores:
+            version = fresh_versions.get(restore.uid, restore.version)
+            done.append((restore, _put_page(restore.path, restore.text, expect=version)))
+    except ConflictError:
+        refusal: AccessDenied | None = None
+        for restore, written in reversed(done):
+            try:
+                _put_page(restore.path, restore.current_text, expect=written)
+            except ConflictError:
+                log.warning("page-recompile undo: %s changed since it was restored", restore.path)
+            except AccessDenied as exc:
+                refusal = refusal or exc
+            except OSError:  # pragma: no cover - defensive
+                pass
+        if refusal is not None:
+            raise refusal
+        raise
+    deleted: list[PageDeletion] = []
+    for deletion in computed.deletions:
+        try:
+            _delete_page(
+                deletion.path, expect=fresh_versions.get(deletion.uid, deletion.version)
+            )
+        except ConflictError:
+            log.warning("page-recompile undo: created page %s left in place", deletion.path)
+            continue
+        except AccessDenied:
+            raise
+        except OSError:
+            pass
+        deleted.append(deletion)
+    return tuple(deleted)
+
+
 def write_undo(
     wiki_root: Path,
     *,
@@ -1006,89 +1121,120 @@ def write_undo(
     blocking page and writes no page (QUEUED); or returns the refusal and
     its count (REFUSED). *dry_run* stops after the decision: nothing is
     written, not even the queue item (AC7).
+
+    **Concurrent change.** Every restore is a compare-and-swap at the version read when
+    the page's hash was checked. When one is refused, the pages already restored are put
+    back and the whole decision is re-made from the pages as they are now (a page that
+    changed since the apply is then QUEUED with its diff), at most
+    :data:`_MAX_UNDO_ATTEMPTS` times. Then the result is a REFUSED outcome with reason
+    :data:`REASON_CONFLICT` and nothing restored: this function never raises
+    :class:`~athenaeum.storage.ConflictError`.
     """
-    computed = compute_undo(wiki_root, plan_id=plan_id, ledger_path=ledger_path, config=config)
-
-    if dry_run:
-        return UndoOutcome(
-            action=computed.action,
-            reason=computed.reason,
-            plan_id=computed.plan_id,
-            uid=computed.uid,
-            restored_uids=tuple(r.uid for r in computed.restores),
-            deleted_uids=tuple(d.uid for d in computed.deletions),
-            blocked=computed.blocked,
-            inbound_links=computed.inbound_links,
-            dry_run=True,
+    for _attempt in range(_MAX_UNDO_ATTEMPTS):
+        computed = compute_undo(
+            wiki_root, plan_id=plan_id, ledger_path=ledger_path, config=config
         )
 
-    if computed.action == UNDO_REFUSED:
-        return UndoOutcome(
-            action=UNDO_REFUSED,
-            reason=computed.reason,
-            plan_id=computed.plan_id,
-            uid=computed.uid,
-            inbound_links=computed.inbound_links,
-        )
-
-    if computed.action == UNDO_QUEUED:
-        item = _queue_undo_proposal(computed, wiki_root=wiki_root, pending_path=pending_path)
-        return UndoOutcome(
-            action=UNDO_QUEUED,
-            reason=computed.reason,
-            plan_id=computed.plan_id,
-            uid=computed.uid,
-            blocked=computed.blocked,
-            # `raise_pending_question` names its id `decision_id` on the
-            # success path; `id` is accepted as a fallback so a future rename
-            # degrades to an empty string rather than a KeyError.
-            queued_item_id=str(item.get("decision_id") or item.get("id") or ""),
-        )
-
-    # AC11 of issue athenaeum#2548: "an attach is undone by a detach", and
-    # it runs FIRST -- `remove_relation` rewrites both sides of the pair,
-    # so the authoritative pre-image restores below must land on top of it,
-    # not under it. A refusal here is never fatal: the restore that follows
-    # reproduces the pre-image bytes regardless, and the only way
-    # `remove_relation` refuses is that the relation is already gone.
-    for attachment in computed.attachments:
-        try:
-            remove_relation(wiki_root, child_uid=attachment.child_uid, config=config)
-        except (RelationError, OSError) as exc:
-            # OSError as well as RelationError (Seer finding on PR athenaeum#2579,
-            # and it is a real one): `remove_relation` WRITES both pages
-            # through `atomic_write_text`, so a filesystem error is
-            # reachable here -- and letting it propagate would abort the
-            # undo between the detach and the restores, leaving the wiki in
-            # a state that is neither the pre-image nor the post-apply one.
-            # Swallowing it is strictly safer because the detach is
-            # belt-and-braces and the RESTORE below is authoritative: it
-            # writes the pre-image bytes, which already encode "no
-            # relation". If the filesystem is genuinely failing, the restore
-            # raises instead, before any ledger record or snapshot claims
-            # the undo happened.
-            log.debug(
-                "page-recompile undo: detach of %s from %s skipped: %s",
-                attachment.child_uid,
-                attachment.parent_uid,
-                exc,
+        if dry_run:
+            return UndoOutcome(
+                action=computed.action,
+                reason=computed.reason,
+                plan_id=computed.plan_id,
+                uid=computed.uid,
+                restored_uids=tuple(r.uid for r in computed.restores),
+                deleted_uids=tuple(d.uid for d in computed.deletions),
+                blocked=computed.blocked,
+                inbound_links=computed.inbound_links,
+                dry_run=True,
             )
 
-    # Issue athenaeum#2621: never restore or delete a page on a read-only surface.
-    require_writable_paths(
-        [*(r.path for r in computed.restores), *(d.path for d in computed.deletions)],
-        wiki_root.parent,
-        config,
-        op="recompile undo",
-    )
-    # Parents first, created pages last -- see the module docstring.
-    for restore in computed.restores:
-        atomic_write_text(restore.path, restore.text)
-    for deletion in computed.deletions:
+        if computed.action == UNDO_REFUSED:
+            return UndoOutcome(
+                action=UNDO_REFUSED,
+                reason=computed.reason,
+                plan_id=computed.plan_id,
+                uid=computed.uid,
+                inbound_links=computed.inbound_links,
+            )
+
+        if computed.action == UNDO_QUEUED:
+            item = _queue_undo_proposal(computed, wiki_root=wiki_root, pending_path=pending_path)
+            return UndoOutcome(
+                action=UNDO_QUEUED,
+                reason=computed.reason,
+                plan_id=computed.plan_id,
+                uid=computed.uid,
+                blocked=computed.blocked,
+                # `raise_pending_question` names its id `decision_id` on the
+                # success path; `id` is accepted as a fallback so a future rename
+                # degrades to an empty string rather than a KeyError.
+                queued_item_id=str(item.get("decision_id") or item.get("id") or ""),
+            )
+
+        # AC11 of issue athenaeum#2548: "an attach is undone by a detach", and
+        # it runs FIRST -- `remove_relation` rewrites both sides of the pair,
+        # so the authoritative pre-image restores below must land on top of it,
+        # not under it. A refusal here is never fatal: the restore that follows
+        # reproduces the pre-image bytes regardless, and the only way
+        # `remove_relation` refuses is that the relation is already gone.
+        detached: set[str] = set()
+        for attachment in computed.attachments:
+            detached.update((attachment.child_uid, attachment.parent_uid))
+            try:
+                remove_relation(wiki_root, child_uid=attachment.child_uid, config=config)
+            except AccessDenied:
+                raise
+            except (RelationError, OSError, ConflictError) as exc:
+                # OSError as well as RelationError (Seer finding on PR athenaeum#2579,
+                # and it is a real one): `remove_relation` WRITES both pages, so a
+                # filesystem error is reachable here -- and letting it propagate would
+                # abort the undo between the detach and the restores, leaving the wiki
+                # in a state that is neither the pre-image nor the post-apply one.
+                # Swallowing it is strictly safer because the detach is
+                # belt-and-braces and the RESTORE below is authoritative: it
+                # writes the pre-image bytes, which already encode "no
+                # relation". If the filesystem is genuinely failing, the restore
+                # raises instead, before any ledger record or snapshot claims
+                # the undo happened. A storage refusal (``AccessDenied``) is not
+                # swallowed. ConflictError is the same case: the relation writer
+                # gave up on a page that kept changing.
+                log.debug(
+                    "page-recompile undo: detach of %s from %s skipped: %s",
+                    attachment.child_uid,
+                    attachment.parent_uid,
+                    exc,
+                )
+
+        # Issue athenaeum#2621: never restore or delete a page on a read-only surface.
+        require_writable_paths(
+            [*(r.path for r in computed.restores), *(d.path for d in computed.deletions)],
+            wiki_root.parent,
+            config,
+            op="recompile undo",
+        )
+        # A page the detach just rewrote has a new version that is this undo's own doing,
+        # so its restore or delete is made at the version read now, after the detach. Every other
+        # page is restored at the version read when its hash was checked.
+        fresh: dict[str, str] = {}
+        for page in (*computed.restores, *computed.deletions):
+            if page.uid in detached:
+                version = _page_version(page.path)
+                if version is not None:
+                    fresh[page.uid] = version
+        # Parents first, created pages last -- see the module docstring.
         try:
-            deletion.path.unlink()
-        except OSError:
-            pass
+            deleted = _write_undo_pages(computed, fresh)
+        except ConflictError:
+            continue
+        break
+    else:
+        return UndoOutcome(
+            action=UNDO_REFUSED,
+            reason=REASON_CONFLICT,
+            plan_id=plan_id,
+            uid=computed.uid,
+        )
+    computed = dataclasses_replace(computed, deletions=deleted)
 
     target_ledger = (
         ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
@@ -1114,6 +1260,7 @@ def write_undo(
 
 __all__ = [
     "REASON_ALREADY_UNDONE",
+    "REASON_CONFLICT",
     "REASON_POST_HASH_MISSING",
     "REASON_PRE_HASH_MISSING",
     "REASON_NO_APPLY_RECORD",

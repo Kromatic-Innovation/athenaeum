@@ -134,6 +134,7 @@ from athenaeum.page_recompile_queue import (
     queue_plan_for_approval,
     rejected_page_skip_reason,
 )
+from athenaeum.storage import AccessDenied, read_file
 
 log = logging.getLogger(__name__)
 
@@ -705,7 +706,12 @@ def _read_meta_and_body(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     from athenaeum.models import parse_frontmatter
 
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = read_file(path)
+        if raw is None:
+            return None, None
+        text = raw.decode("utf-8")
+    except AccessDenied:
+        raise
     except (OSError, UnicodeDecodeError):
         return None, None
     meta, body = parse_frontmatter(text)

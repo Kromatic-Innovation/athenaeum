@@ -73,7 +73,6 @@ Layering: L4 domain/pipeline, the same layer as its S1 sibling
 from __future__ import annotations
 
 import hashlib
-import importlib.resources
 import json
 import logging
 import re
@@ -98,8 +97,7 @@ from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
 from athenaeum.page_recompile import SegmentResult, Unit, check_conservation
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
-from athenaeum.storage import load_entity_index
-from athenaeum.store import append_line_durable
+from athenaeum.storage import AccessDenied, append_file, load_entity_index, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -112,8 +110,7 @@ log = logging.getLogger(__name__)
 
 def _load_prompt(filename: str) -> str:
     """Read one packaged prompt from ``athenaeum/prompts/`` (AC3)."""
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(filename)
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", filename).decode("utf-8")
 
 
 #: Module-level constants so ``prompt_registry._resolve`` can ``getattr``
@@ -772,7 +769,12 @@ def resolve_standalone_groups(plan: RecompilePlan, index: EntityIndex) -> Recomp
             continue
         meta: dict[str, Any] = {}
         try:
-            parsed, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
+            page_bytes = read_file(path)
+            if page_bytes is None:
+                raise FileNotFoundError(str(path))
+            parsed, _body = parse_frontmatter(page_bytes.decode("utf-8"))
+        except AccessDenied:
+            raise
         except (OSError, UnicodeDecodeError):
             parsed = {}
         if isinstance(parsed, dict):
@@ -1205,12 +1207,15 @@ def read_page_recompile_ledger(
     target = (
         ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
+        raw_bytes = read_file(target)
+    except AccessDenied:
+        raise
     except OSError:
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         stripped = line.strip()
@@ -1226,7 +1231,7 @@ def read_page_recompile_ledger(
 
 
 def _append_record(path: Path, record: Mapping[str, Any]) -> None:
-    append_line_durable(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    append_file(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def append_plan_record(
@@ -1969,7 +1974,12 @@ def plan_page(
     if path is None:
         return PlanRunResult(plan=None, usage=usage, error=f"no page with uid {uid}")
     try:
-        text = path.read_text(encoding="utf-8")
+        page_bytes = read_file(path)
+        if page_bytes is None:
+            raise FileNotFoundError(str(path))
+        text = page_bytes.decode("utf-8")
+    except AccessDenied:
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         return PlanRunResult(plan=None, usage=usage, error=f"unreadable page: {exc}")
 

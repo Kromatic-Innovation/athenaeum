@@ -1,0 +1,8 @@
+# Storage wave lane wb12-page-recompile: modules with zero storage-boundary hits (athenaeum#3268).
+_cmd_recompile
+page_recompile
+page_recompile_apply
+page_recompile_nightly
+page_recompile_plan
+page_recompile_queue
+page_recompile_undo

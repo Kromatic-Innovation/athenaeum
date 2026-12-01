@@ -80,6 +80,7 @@ from athenaeum.footnote_markers import (
 )
 from athenaeum.models import parse_frontmatter, validity_bound_str
 from athenaeum.page_relations import is_inactive_relation_target
+from athenaeum.storage import AccessDenied, dir_view
 
 #: Frontmatter key :func:`athenaeum.tiers.check_page_size_gate` sets on a
 #: page it let a merge into while over the page-size threshold. Formerly
@@ -296,11 +297,17 @@ def find_recompile_candidates(
     ceiling = resolve_oversize_hard_ceiling_chars(config)
     candidates: list[RecompileCandidate] = []
     blocked: list[BlockedPage] = []
-    for fpath in sorted(wiki_root.glob("*.md")):
-        if fpath.name.startswith("_"):
-            continue
+    view = dir_view(wiki_root)
+    names = sorted(m.key.name for m in view.pages.list(hidden=True) if "/" not in m.key.name)
+    for name in names:
+        fpath = wiki_root / name
         try:
-            text = fpath.read_text(encoding="utf-8")
+            raw = view.pages.read(name)
+            if raw is None:
+                raise FileNotFoundError(name)
+            text = raw.decode("utf-8")
+        except AccessDenied:
+            raise
         except (OSError, UnicodeDecodeError):
             blocked.append(BlockedPage(path=fpath, uid="", reason="unreadable"))
             continue

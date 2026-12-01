@@ -1910,3 +1910,66 @@ class TestAC13ChangelogEntry:
         for phrase in ("move", "standalone", "attach"):
             assert phrase in unreleased.lower(), phrase
         assert "athenaeum#2548" in unreleased
+
+
+# ---------------------------------------------------------------------------
+# Storage wave (athenaeum#3268): a move target is written with the version it was read at.
+# ---------------------------------------------------------------------------
+
+
+class TestMoveTargetConcurrentChange:
+    def _race(self, monkeypatch: pytest.MonkeyPatch, *, times: int) -> dict[str, Any]:
+        import athenaeum.page_recompile_apply as apply_mod
+
+        real_put = apply_mod._put_page
+        state: dict[str, Any] = {"puts": 0, "edits": 0, "last": ""}
+
+        def racing(path: Path, text: str, *, expect: str | None) -> str:
+            if path.name == "target01.md":
+                state["puts"] += 1
+                if state["edits"] < times:
+                    state["edits"] += 1
+                    original = path.read_text(encoding="utf-8")
+                    head, rest = original.split("\n", 1)
+                    state["last"] = f"{head}\nconcurrent_edit: {'x' * state['edits']}\n{rest}"
+                    path.write_text(state["last"], encoding="utf-8")
+            return real_put(path, text, expect=expect)
+
+        monkeypatch.setattr(apply_mod, "_put_page", racing)
+        return state
+
+    def test_a_target_edited_once_keeps_the_edit_and_still_receives_the_section(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _source, target, _other = _seed(wiki)
+        _plan, plan_id = _move_one_section(wiki)
+        state = self._race(monkeypatch, times=1)
+
+        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+
+        assert outcome.ok, (outcome.reason, outcome.issues)
+        assert state["puts"] == 2
+        text = target.read_text(encoding="utf-8")
+        assert "concurrent_edit" in text
+        assert "## Pricing" in text
+
+    def test_a_target_that_keeps_changing_leaves_every_page_as_it_was(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_apply as apply_mod
+
+        source, target, other = _seed(wiki)
+        source_before = source.read_bytes()
+        other_before = other.read_bytes()
+        _plan, plan_id = _move_one_section(wiki)
+        state = self._race(monkeypatch, times=10_000)
+
+        outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
+
+        assert outcome.ok is False
+        assert outcome.reason.startswith(apply_mod.REASON_CONFLICT)
+        assert state["puts"] == apply_mod._MAX_APPLY_ATTEMPTS
+        assert source.read_bytes() == source_before
+        assert other.read_bytes() == other_before
+        assert target.read_text(encoding="utf-8") == state["last"]
+        assert not (wiki / apply_mod.JOURNAL_FILENAME).exists()
