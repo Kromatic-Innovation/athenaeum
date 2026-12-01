@@ -96,6 +96,15 @@ not silently baked in — see the athenaeum#797 completion report for the full l
   fallback) and the incoming source name the same writer (issue
   athenaeum#1803) — the writer is superseding its own earlier value, not
   losing to a different claimant. See :func:`_same_writer`.
+- The same tie-break compares against the page's ``updated:`` as it stood
+  BEFORE the current batch first wrote the page (issue athenaeum#3621), not
+  the stamp an earlier record of the same batch just left. Otherwise a batch
+  applied on a later day than its ``observed_at`` would defer its own later
+  fields against its first field's stamp. The pre-batch value is used only
+  while the page still carries the stamp this batch wrote; a page touched by
+  anything else since (including an earlier batch in the same run) is compared
+  at its current stamp, so cross-writer arbitration is unchanged. Tracking is
+  per batch (:func:`process_batch_file`); see :func:`_tiebreak_updated`.
 """
 
 from __future__ import annotations
@@ -1346,6 +1355,44 @@ def _claim_attestation(
     )
 
 
+def _tiebreak_updated(
+    batch_touches: "dict[Path, list[Any]] | None", path: Path, current: Any
+) -> Any:
+    """The ``updated:`` value §6.2's observed_at tie-break compares against
+    (issue athenaeum#3621): the page's stamp BEFORE the current batch first wrote
+    it, whenever the page still carries the stamp this batch itself wrote.
+    Without a batch tracker, or when the stamp is not our own (something else
+    touched the page since), it is the page's current stamp, unchanged."""
+    entry = batch_touches.get(path) if batch_touches is not None else None
+    if (
+        entry is not None
+        and entry[1] is not None
+        and current == entry[1]
+        and _parse_observed_date(entry[0]) is not None
+    ):
+        # An undated pre-batch page falls through to the current stamp, which
+        # keeps the athenaeum#1803 same-day same-writer path as it was.
+        return entry[0]
+    return current
+
+
+def _note_batch_write(
+    batch_touches: "dict[Path, list[Any]] | None",
+    path: Path,
+    pre_updated: Any,
+    stamp: Any,
+) -> None:
+    """Record that this batch is about to stamp ``path`` with ``stamp``; the
+    pre-batch value is captured only on the batch's FIRST write to the page."""
+    if batch_touches is None:
+        return
+    entry = batch_touches.get(path)
+    if entry is None:
+        batch_touches[path] = [pre_updated, stamp]
+    else:
+        entry[1] = stamp
+
+
 def decide_verdict(
     *,
     existing_source: Any,
@@ -1670,6 +1717,7 @@ def process_correction_record(
     dry_run_pages: DryRunPageOverlay | None = None,
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
+    batch_touches: "dict[Path, list[Any]] | None" = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity (the tier-0 applier);
     see :func:`_process_correction_record` for the full contract. Never raises for a
@@ -1687,6 +1735,7 @@ def process_correction_record(
         dry_run_pages=dry_run_pages,
         ratified_source=ratified_source,
         attribution_context=attribution_context,
+        batch_touches=batch_touches,
         replans=_REPLAN_ATTEMPTS,
     )
 
@@ -1704,6 +1753,7 @@ def _process_correction_record(
     ratified_source: Any | None,
     attribution_context: "AttributionContext | None",
     replans: int,
+    batch_touches: "dict[Path, list[Any]] | None" = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
     applier. Never raises for a non-conformant record; every failure mode
@@ -2025,6 +2075,7 @@ def _process_correction_record(
             ratified_source=ratified_source,
             attribution_context=attribution_context,
             replans=replans - 1,
+            batch_touches=batch_touches,
         )
 
     if resolution.kind == "existing":
@@ -2347,7 +2398,9 @@ def _process_correction_record(
                 observed_at=observed_at,
                 monotone=monotone,
                 op=op,
-                existing_updated=existing_meta.get("updated"),
+                existing_updated=_tiebreak_updated(
+                    batch_touches, entity_path, existing_meta.get("updated")
+                ),
                 incumbent_attributed=incumbent_attributed,
                 trust_domain=trust_domain,
                 trust_edges=trust_edges,
@@ -2691,6 +2744,9 @@ def _process_correction_record(
         merged_read["valid_until"] = correction_valid_until
 
     merged_read["updated"] = date.today().isoformat()
+    _note_batch_write(
+        batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]
+    )
     validate_wiki_meta(
         merged_read,
         declared_types=load_schema_list(index.wiki_root / "_schema", "types.md")
@@ -2864,6 +2920,9 @@ def process_batch_file(
 
     record_lines = [ln for ln in lines[1:] if ln.strip()]
     results: list[CorrectionRecordResult] = []
+    # athenaeum#3621: per-batch (never shared across batches) record of each
+    # page's `updated:` before THIS batch first wrote it.
+    batch_touches: dict[Path, list[Any]] = {}
     for ordinal, raw_line in enumerate(record_lines):
         n_before = len(results)
         try:
@@ -2905,6 +2964,7 @@ def process_batch_file(
                 # finding, athenaeum#2210 PR review): calling the seam at
                 # all appends a log row, and dry_run must write nothing.
                 attribution_context=attribution_context if not dry_run else None,
+                batch_touches=batch_touches,
             )
         )
         for placed in results[n_before:]:
