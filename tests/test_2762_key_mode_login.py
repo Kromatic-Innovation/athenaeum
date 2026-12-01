@@ -42,7 +42,6 @@ def _fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> 
 
 def _no_claude_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _b, *a, **k: None)
-    monkeypatch.setattr(os.path, "exists", lambda _b: False)
 
 
 _LOGGED_OUT = 'echo "Not logged in · Please run /login"; exit 1'

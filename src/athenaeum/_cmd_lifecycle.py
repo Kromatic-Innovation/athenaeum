@@ -24,6 +24,12 @@ import sys
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
+
+
+def _resolved(path: Path) -> Path:
+    """*path* made absolute with symlinks followed (``Path.resolve``), through storage."""
+    return _local_storage.probe(path).resolved
 
 
 def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -404,7 +410,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     if getattr(args, "with_templates", False):
         dest = args.templates_dest if args.templates_dest else target / "templates"
-        dest = dest.expanduser().resolve()
+        dest = _resolved(dest.expanduser())
         written, skipped = copy_templates(dest, force=args.force)
         for fname in written:
             print(f"  wrote   {dest / fname}")
@@ -419,7 +425,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     if getattr(args, "with_rules", False):
         rules_dest = args.rules_dest if args.rules_dest else target / "rules"
-        rules_dest = rules_dest.expanduser().resolve()
+        rules_dest = _resolved(rules_dest.expanduser())
         written, skipped = copy_example_rules(rules_dest, force=args.force)
         for fname in written:
             print(f"  wrote   {rules_dest / fname} (mode: observe)")
@@ -467,8 +473,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(format_status_line(getattr(args, "cache_dir", None)))
         print()
 
-    target = args.path.expanduser().resolve()
-    if not target.exists():
+    target = _resolved(args.path.expanduser())
+    if not _local_storage.probe(target).exists:
         # Under --json the two prose lines go to stderr, so stdout stays
         # either valid JSON or empty — never half-JSON prose.
         stream = sys.stderr if as_json else sys.stdout
@@ -563,15 +569,15 @@ def cmd_spend(args: argparse.Namespace) -> int:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import load_config
 
-    target = args.path.expanduser().resolve()
-    config = load_config(target) if target.exists() else None
+    target = _resolved(args.path.expanduser())
+    config = load_config(target) if _local_storage.probe(target).exists else None
 
     if args.ledger is not None:
-        ledger_path = args.ledger.expanduser().resolve()
+        ledger_path = _resolved(args.ledger.expanduser())
     else:
         ledger_path = spend.resolve_ledger_path(
             config,
-            cache_dir=resolve_cache_dir(args.cache_dir).resolve(),
+            cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
             wiki_root=target / "wiki",
         )
 
@@ -677,7 +683,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
     try:
         outstanding = spend.outstanding_reservations(
             target / "wiki",
-            cache_dir=resolve_cache_dir(args.cache_dir).resolve(),
+            cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
         )
     except Exception:  # noqa: BLE001 — additive section, never breaks the report
         outstanding = []

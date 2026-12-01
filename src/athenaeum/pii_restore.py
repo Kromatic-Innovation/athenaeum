@@ -95,13 +95,19 @@ store is athenaeum#691's job, an ``~operator`` run, not this repo's tests).
 from __future__ import annotations
 
 import re
-import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.pii import EMAIL_PATTERN, iter_contact_records
+from athenaeum.storage import (
+    ConflictError,
+    HistoryError,
+    Repository,
+    dir_view,
+    local,
+    repository,
+)
 from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
 
 #: The migration marker this module restores tokens behind. Re-exported from
@@ -372,19 +378,20 @@ def _classify_or_refuse(
 # --------------------------------------------------------------------------- #
 
 
-def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _repo(repo_root: Path) -> Repository:
+    """The repository holding *repo_root*, or :class:`GitHistoryUnavailableError`."""
+    repo = repository(repo_root)
+    if repo is None:
+        raise GitHistoryUnavailableError(
+            f"git history cannot be consulted under {repo_root}: not a git repository"
+        )
+    return repo
 
 
-def _show(repo_root: Path, rev: str, relpath: str) -> str | None:
-    """``git show <rev>:<relpath>``, or ``None`` if that blob does not exist."""
-    proc = _git(repo_root, "show", f"{rev}:{relpath}")
-    return proc.stdout if proc.returncode == 0 else None
+def _show(repo: Repository, rev: str, path: str) -> str | None:
+    """The text of *path* at *rev*, or ``None`` if that blob does not exist."""
+    raw = repo.read_path_at(path, rev)
+    return None if raw is None else raw.decode("utf-8", errors="replace")
 
 
 def _history_with_paths(repo_root: Path, current_relpath: str) -> list[tuple[str, str]]:
@@ -394,12 +401,11 @@ def _history_with_paths(repo_root: Path, current_relpath: str) -> list[tuple[str
     ``git log --follow`` already resolves the rename chain against the given
     starting path; what it does not hand back directly is "which path do I
     pass to ``git show <sha>:<path>`` for commit N" once a rename has
-    happened further back. This walks the ``--name-status`` output newest-
-    to-oldest, tracking the currently-followed path and updating it the
-    moment an ``R<score>\told\tnew`` line's *new* side matches: every commit
-    at or before the rename is then paired with the OLD path, which is
-    exactly what a raw ``git show <old-sha>:<current-path>`` lookup (the
-    thing the pre-athenaeum#1037 script effectively did) gets wrong.
+    happened further back. :meth:`athenaeum.storage.Repository.log` returns
+    each commit paired with the name the file had at that commit, so every
+    commit at or before a rename is paired with the OLD path -- exactly what
+    a raw ``git show <old-sha>:<current-path>`` lookup (the thing the
+    pre-athenaeum#1037 script effectively did) gets wrong.
 
     Raises:
         GitHistoryUnavailableError: if the ``git log`` invocation itself
@@ -408,45 +414,15 @@ def _history_with_paths(repo_root: Path, current_relpath: str) -> list[tuple[str
             return is reserved for a git command that SUCCEEDED and found
             no history, which is a real, reportable corpus fact).
     """
-    proc = _git(
-        repo_root,
-        "log",
-        "--follow",
-        "--format=@@%H",
-        "--name-status",
-        "--",
-        current_relpath,
-    )
-    if proc.returncode != 0:
+    repo = _repo(repo_root)
+    try:
+        return repo.log(repo_root / current_relpath, follow=True)
+    except HistoryError as exc:
         raise GitHistoryUnavailableError(
             f"git log --follow failed for {current_relpath!r} under "
-            f"{repo_root} (exit {proc.returncode}): "
-            f"{proc.stderr.strip() or '<no stderr>'}"
-        )
-    if not proc.stdout.strip():
-        return []
-    entries: list[tuple[str, str]] = []
-    tracked = current_relpath
-    for block in proc.stdout.split("@@")[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        sha = lines[0].strip()
-        path_here = tracked
-        for line in lines[1:]:
-            if not line.strip():
-                continue
-            parts = line.split("\t")
-            status = parts[0]
-            if status.startswith("R") and len(parts) == 3:
-                old, new = parts[1], parts[2]
-                if new == tracked:
-                    path_here = new
-                    tracked = old
-            elif len(parts) == 2 and parts[1] == tracked:
-                path_here = parts[1]
-        entries.append((sha, path_here))
-    return entries
+            f"{repo_root} (exit {exc.returncode}): "
+            f"{str(exc.stderr).strip() or '<no stderr>'}"
+        ) from exc
 
 
 def _find_preimage_token(
@@ -465,8 +441,12 @@ def _find_preimage_token(
     before_pat = re.escape(anchor_before) if anchor_before else r"^"
     after_pat = re.escape(anchor_after) if anchor_after else r"$"
     pattern = re.compile(before_pat + r"(.+?)" + after_pat, re.MULTILINE)
+    repo = _repo(repo_root)
     for sha, path in _history_with_paths(repo_root, current_relpath):
-        text = _show(repo_root, sha, path)
+        try:
+            text = _show(repo, sha, path)
+        except HistoryError:
+            text = None
         if text is None:
             continue
         m = pattern.search(text)
@@ -506,20 +486,15 @@ def _resolve_retro_filename(repo_root: Path, timestamp_key: str) -> str | None:
     is still reachable through ``--all``). Returns the true filename (with
     the issue-number list intact) or ``None`` if no such add is found.
     """
-    proc = _git(
-        repo_root,
-        "log",
-        "--all",
-        "--diff-filter=A",
-        "--name-only",
-        "--format=",
-        "--",
-        f"raw/retros/{timestamp_key}--*.md",
-    )
-    if proc.returncode != 0:
+    repo = repository(repo_root)
+    if repo is None:
         return None
     prefix = f"raw/retros/{timestamp_key}--"
-    for line in proc.stdout.splitlines():
+    try:
+        added = repo.added_paths(f"{prefix}*.md", all_refs=True)
+    except HistoryError:
+        return None
+    for line in added:
         line = line.strip()
         if line.startswith(prefix) and line.endswith(".md"):
             return Path(line).name
@@ -551,13 +526,18 @@ def _is_excluded_path(path: Path, contacts_root: Path) -> bool:
     writes under ``excluded/``" AC is a real refusal in the code path, not
     just an accident of directory layout.
     """
-    resolved = path.resolve()
+    resolved = local.probe(path).resolved
     try:
-        resolved.relative_to(contacts_root.resolve())
+        resolved.relative_to(local.probe(contacts_root).resolved)
         return True
     except ValueError:
         pass
     return "excluded" in resolved.parts
+
+
+def _universal_newlines(text: str) -> str:
+    """*text* with ``\\r\\n`` and ``\\r`` read as ``\\n``, as a text-mode ``read_text`` does."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def find_markers(wiki_root: Path, contacts_root: Path) -> list[MarkerHit]:
@@ -570,15 +550,18 @@ def find_markers(wiki_root: Path, contacts_root: Path) -> list[MarkerHit]:
     is never even a candidate.
     """
     hits: list[MarkerHit] = []
-    if not wiki_root.is_dir():
-        return hits
-    for page in sorted(wiki_root.rglob("*.md")):
-        if _is_excluded_path(page, contacts_root):
+    files = dir_view(wiki_root).files
+    for listed in files.list(pattern="*.md"):
+        name = listed.key.name
+        if _is_excluded_path(wiki_root / name, contacts_root):
             continue
-        text = page.read_text(encoding="utf-8", errors="replace")
+        raw = files.read(name)
+        if raw is None:
+            continue
+        text = _universal_newlines(raw.decode("utf-8", errors="replace"))
         if MARKER not in text:
             continue
-        rel = str(page.relative_to(wiki_root.parent))
+        rel = f"{wiki_root.name}/{name}"
         for line_no, line in enumerate(text.split("\n"), start=1):
             for m in re.finditer(re.escape(MARKER), line):
                 hits.append(MarkerHit(rel, line_no, m.start(), line))
@@ -833,8 +816,7 @@ def apply_restore_plan(
             raise PiiRestoreSafetyError(
                 f"refusing to write under the excluded surface: {page_path}"
             )
-        new_text = _apply_page_restorations(page_path, restorations)
-        atomic_write_text(page_path, new_text)
+        _rewrite_page(repo_root, relpath, restorations)
         pages_changed += 1
 
     post_count = len(iter_contact_records(contacts_root))
@@ -848,24 +830,64 @@ def apply_restore_plan(
     )
 
 
-def _apply_page_restorations(page_path: Path, restorations: list[Restoration]) -> str:
-    """Rebuild one page's text with every restoration's marker replaced.
+#: Bounded retries for a page that changed between its read and its write.
+_MAX_WRITE_ATTEMPTS = 5
+
+
+def _rewrite_page(repo_root: Path, relpath: str, restorations: list[Restoration]) -> None:
+    """Replace every restoration's marker on one page, compare-and-swap.
+
+    The page is read at a version and written back only while it still has that
+    version. When it changed in between, the page is read afresh and the
+    restorations are applied to the fresh text (never a replay of the stale one);
+    a marker that is no longer where the plan found it is a
+    :class:`PiiRestoreSafetyError`, because writing at a stale (line, offset)
+    would damage the page. After ``_MAX_WRITE_ATTEMPTS`` conflicts the
+    :class:`~athenaeum.storage.ConflictError` propagates.
+    """
+    files = dir_view(repo_root).files
+    for attempt in range(_MAX_WRITE_ATTEMPTS):
+        found = files.meta(relpath)
+        raw = files.read(relpath)
+        if found is None or raw is None:
+            raise FileNotFoundError(f"page vanished before it could be restored: {relpath}")
+        text = _universal_newlines(raw.decode("utf-8"))
+        new_text = _apply_page_restorations(text, restorations, verify=attempt > 0)
+        try:
+            files.put(relpath, new_text.encode("utf-8"), expect=found.version)
+            return
+        except ConflictError:
+            if attempt == _MAX_WRITE_ATTEMPTS - 1:
+                raise
+
+
+def _apply_page_restorations(
+    text: str, restorations: list[Restoration], *, verify: bool = False
+) -> str:
+    """Rebuild one page's *text* with every restoration's marker replaced.
 
     Applied by (line, offset) rather than a whole-text ``str.replace`` so
     two markers on the same line -- or a token that happens to contain
     marker-like text -- can never cross-contaminate each other's
-    substitution.
+    substitution. With *verify* (a re-plan after the page changed under us) each
+    marker must still sit at its planned position or the page is left alone.
     """
-    text = page_path.read_text(encoding="utf-8")
     lines = text.split("\n")
     by_line: dict[int, list[Restoration]] = {}
     for r in restorations:
         by_line.setdefault(r.hit.line_no, []).append(r)
     for line_no, entries in by_line.items():
         idx = line_no - 1
+        if verify and not 0 <= idx < len(lines):
+            raise PiiRestoreSafetyError(f"page changed under the restore (line {line_no} gone)")
         line = lines[idx]
         for r in sorted(entries, key=lambda r: r.hit.char_offset, reverse=True):
             offset = r.hit.char_offset
+            if verify and line[offset : offset + len(MARKER)] != MARKER:
+                raise PiiRestoreSafetyError(
+                    f"page changed under the restore: no marker at line {line_no}, "
+                    f"offset {offset}; re-run to re-plan"
+                )
             line = line[:offset] + r.token + line[offset + len(MARKER) :]
         lines[idx] = line
     return "\n".join(lines)

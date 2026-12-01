@@ -106,7 +106,6 @@ import hashlib
 import json
 import logging
 import re
-import subprocess
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -124,7 +123,6 @@ if TYPE_CHECKING:
 
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
     resolve_corrections_fields,
@@ -153,22 +151,35 @@ from athenaeum.registry import LIST_HANDLE_KEYS, SOURCE_HANDLE_KEYS
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
+    BackendKeyError,
+    ConflictError,
+    HistoryError,
     StorageConfigError,
+    Store,
     UndeclaredVaultDataError,
+    append_file,
     apply_to_targets,
     available_adapters,
+    dir_view,
     discard_rule_for_field_any_type,
+    facade_for,
+    has_raw_hold,
     is_excluded,
     load_config,
     load_entity_index,
+    local,
     location_for_class,
     note_discard,
+    note_no_restore_point,
     open_store,
+    read_file,
+    remove_file,
+    repository,
     route_for,
     routes_yaml,
     target_root,
+    write_file,
 )
-from athenaeum.store import Store, append_line_durable, note_no_restore_point
 from athenaeum.trust_graph import (
     EQUAL,
     INCOMPARABLE,
@@ -184,6 +195,61 @@ from athenaeum.trust_graph import (
 from athenaeum.witness_attestation import AttestationIndex, resolve_default_witness_dir
 
 log = logging.getLogger(__name__)
+
+#: What a degrading read swallows: the old ``OSError`` plus the storage refusals
+#: for a name or location it will not read.
+_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_text(path: Path) -> str:
+    """The file at *path* as text; a missing file is the ``FileNotFoundError`` it always was."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the file at *path* with *text* through storage's atomic write."""
+    write_file(path, text.encode("utf-8"))
+
+
+#: A file that changed between its read and its write is read again and the edit
+#: planned afresh, this many times in all, before the write is given up on.
+_REPLAN_ATTEMPTS = 5
+
+
+def _read_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the file at *path*. The version is read before the bytes,
+    so a write that names it never replaces a file that changed in between. A missing
+    file is the ``FileNotFoundError`` it always was."""
+    files = dir_view(path.parent).files
+    page = files.meta(path.name)
+    data = files.read(path.name)
+    if page is None or data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8"), page.version
+
+
+def _write_if_unchanged(path: Path, text: str, version: str | None) -> None:
+    """Replace the file at *path* with *text* only while it is still at *version*;
+    :class:`~athenaeum.storage.ConflictError` when another writer got there first."""
+    assert version is not None, "a write to a page that was read carries its version"
+    dir_view(path.parent).files.put(path.name, text.encode("utf-8"), expect=version)
+
+
+def _exists(path: Path) -> bool:
+    return local.probe(path).exists
+
+
+def _is_dir(path: Path) -> bool:
+    return local.probe(path).is_dir
+
+
+def _universal_lines(text: str) -> list[str]:
+    """*text* split into lines as a universal-newline text read splits them (ends kept)."""
+    translated = text.replace("\r\n", "\n").replace("\r", "\n")
+    return re.findall(r"[^\n]*\n|[^\n]+", translated)
 
 #: `schema_version` values this build knows how to process. A batch
 #: declaring any other value is deliberately NOT a valid envelope
@@ -498,10 +564,12 @@ def load_registry(knowledge_root: Path) -> dict[str, Any]:
     entity identity needs reasoning, so it goes up the ladder"), never a
     crash.
     """
-    registry_path = knowledge_root / "registry.json"
     try:
-        raw = json.loads(registry_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = dir_view(knowledge_root).files.read("registry.json")
+        if data is None:
+            return {}
+        raw = json.loads(data.decode("utf-8"))
+    except (*_READ_ERRORS, ValueError):
         return {}
     entities = raw.get("entities") if isinstance(raw, dict) else None
     return entities if isinstance(entities, dict) else {}
@@ -603,7 +671,7 @@ def _resolve_email_handle(
         )
 
     path = index.get_by_uid(uids[0])
-    if path is None or not path.exists() or not index.has_entity_format(path):
+    if path is None or not _exists(path) or not index.has_entity_format(path):
         # The measured orphan population (roughly 47 of 12,960 records on the
         # 2026-08-12 snapshot): the address IS known, and its person page is
         # missing. Raise a tier, never create, never crash — and say WHY, so a
@@ -642,7 +710,7 @@ def _page_exists(path: Path, dry_run_pages: DryRunPageOverlay | None) -> bool:
     (issue athenaeum#873). ``dry_run_pages`` is only ever non-empty while
     processing a dry-run batch, so a real run's check is exactly
     ``path.exists()``, unchanged."""
-    if path.exists():
+    if _exists(path):
         return True
     return dry_run_pages is not None and path in dry_run_pages
 
@@ -693,7 +761,7 @@ def resolve_target(
         if not isinstance(uid, str) or not uid.strip():
             return None
         path = index.get_by_uid(uid.strip())
-        if path is not None and path.exists() and index.has_entity_format(path):
+        if path is not None and _exists(path) and index.has_entity_format(path):
             return path
         return None
 
@@ -713,7 +781,7 @@ def resolve_target(
         if resolved is None:
             return None
         path = resolved.path
-        if not path.exists() or not index.has_entity_format(path):
+        if not _exists(path) or not index.has_entity_format(path):
             return None
         return _cross_type_guard(path, etype.strip())
 
@@ -937,8 +1005,8 @@ def _cross_type_guard(
         meta, _ = overlaid
     else:
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except OSError:
+            meta, _ = parse_frontmatter(_read_text(path))
+        except _READ_ERRORS:
             return None
     existing_type = str(meta.get("type", "") or "").strip()
     if existing_type and existing_type != declared_type:
@@ -1158,13 +1226,19 @@ def _iter_receipt_dicts(wiki_root: Path) -> Iterable[dict[str, Any]]:
     original: a per-line ``json.JSONDecodeError`` is skipped, never
     raised.
     """
-    receipts_dir = wiki_root / _RECEIPTS_DIRNAME
-    if not receipts_dir.is_dir():
+    try:
+        metas = dir_view(wiki_root).files.list(
+            f"{_RECEIPTS_DIRNAME}/", recursive=False, pattern="*.jsonl"
+        )
+    except _READ_ERRORS:
         return
-    for path in sorted(receipts_dir.glob("*.jsonl")):
+    for name in sorted(meta.key.name for meta in metas):
         try:
-            raw_text = path.read_text(encoding="utf-8")
-        except OSError:
+            data = dir_view(wiki_root).files.read(name)
+            if data is None:
+                continue
+            raw_text = data.decode("utf-8")
+        except _READ_ERRORS:
             continue
         for line in raw_text.splitlines():
             line = line.strip()
@@ -1481,8 +1555,10 @@ def _record_as_prose(
     value: Any,
     source: Any,
     note: str,
+    version: str | None,
 ) -> None:
-    """§7.2 case 3: no schema slot, one-off — append the fact as body prose."""
+    """§7.2 case 3: no schema slot, one-off — append the fact as body prose. Raises
+    :class:`~athenaeum.storage.ConflictError` when the page is no longer at *version*."""
     today = date.today().isoformat()
     lines = [
         f"- {today}: `{field_name}` = {value!r} (source: {source}"
@@ -1493,7 +1569,7 @@ def _record_as_prose(
     merged_meta = dict(existing_meta)
     merged_meta["updated"] = today
     validate_wiki_meta(merged_meta)
-    atomic_write_text(entity_path, render_frontmatter(merged_meta) + "\n" + new_body)
+    _write_if_unchanged(entity_path, render_frontmatter(merged_meta) + "\n" + new_body, version)
 
 
 def _build_created_entity_meta(
@@ -1594,6 +1670,40 @@ def process_correction_record(
     dry_run_pages: DryRunPageOverlay | None = None,
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
+) -> CorrectionRecordResult:
+    """Process one correction record against a target entity (the tier-0 applier);
+    see :func:`_process_correction_record` for the full contract. Never raises for a
+    non-conformant record. The page is written only if it is still the version that was
+    read: a page that changed is read again and the record re-decided (5 attempts), and
+    a page that never settles ends ``raised-tier`` (the §8 hand-off), never overwritten."""
+    return _process_correction_record(
+        raw_record,
+        envelope,
+        index=index,
+        knowledge_root=knowledge_root,
+        registry_entities=registry_entities,
+        config=config,
+        dry_run=dry_run,
+        dry_run_pages=dry_run_pages,
+        ratified_source=ratified_source,
+        attribution_context=attribution_context,
+        replans=_REPLAN_ATTEMPTS,
+    )
+
+
+def _process_correction_record(
+    raw_record: dict[str, Any],
+    envelope: dict[str, Any],
+    *,
+    index: EntityIndex,
+    knowledge_root: Path,
+    registry_entities: dict[str, Any],
+    config: dict[str, Any] | None,
+    dry_run: bool,
+    dry_run_pages: DryRunPageOverlay | None,
+    ratified_source: Any | None,
+    attribution_context: "AttributionContext | None",
+    replans: int,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
     applier. Never raises for a non-conformant record; every failure mode
@@ -1896,6 +2006,27 @@ def process_correction_record(
         return _raised("ratified correction target no longer resolves to an existing page")
 
     just_created = False
+    read_version: str | None = None
+
+    def _replan() -> CorrectionRecordResult:
+        """The page changed between its read and its write: decide the record again
+        against what is there now, or hand it off once the page will not settle."""
+        if replans <= 1:
+            return _raised("target page kept changing; nothing was written")
+        return _process_correction_record(
+            raw_record,
+            envelope,
+            index=index,
+            knowledge_root=knowledge_root,
+            registry_entities=registry_entities,
+            config=config,
+            dry_run=dry_run,
+            dry_run_pages=dry_run_pages,
+            ratified_source=ratified_source,
+            attribution_context=attribution_context,
+            replans=replans - 1,
+        )
+
     if resolution.kind == "existing":
         entity_path = resolution.path
         assert entity_path is not None
@@ -1912,8 +2043,8 @@ def process_correction_record(
             existing_meta, existing_body = overlaid
         else:
             try:
-                existing_text = entity_path.read_text(encoding="utf-8")
-            except OSError:
+                existing_text, read_version = _read_versioned(entity_path)
+            except _READ_ERRORS:
                 return _raised("target page unreadable")
             existing_meta, existing_body = parse_frontmatter(existing_text)
             if not existing_meta:
@@ -1984,7 +2115,7 @@ def process_correction_record(
         uid = str(created_meta["uid"])
         entity_name0 = str(created_meta["name"])
         entity_path = index.wiki_root / f"{uid}-{slugify(entity_name0)}.md"
-        if entity_path.exists() or index.get_by_uid(uid) is not None:
+        if _exists(entity_path) or index.get_by_uid(uid) is not None:
             # A freshly-minted uid colliding with something already on
             # disk/in the index — vanishingly unlikely (uuid4), but never
             # overwrite an existing page under a uid this run just minted.
@@ -1999,14 +2130,13 @@ def process_correction_record(
             if dry_run_pages is not None:
                 dry_run_pages[entity_path] = (existing_meta, existing_body)
         else:
-            atomic_write_text(entity_path, render_frontmatter(created_meta) + "\n")
+            _write_text(entity_path, render_frontmatter(created_meta) + "\n")
             # Re-parse the just-written bytes, same discipline every other
             # create path in this repo follows (batch.py/librarian.py):
             # downstream code sees exactly the on-disk bytes, not the
             # in-memory dict that produced them.
-            existing_meta, existing_body = parse_frontmatter(
-                entity_path.read_text(encoding="utf-8")
-            )
+            created_text, read_version = _read_versioned(entity_path)
+            existing_meta, existing_body = parse_frontmatter(created_text)
 
         # Keep the in-run registry AND index views current for BOTH the
         # real write and a dry-run preview (issues athenaeum#865 / athenaeum#873): the
@@ -2072,15 +2202,19 @@ def process_correction_record(
             )
         elif slot.get("prose"):
             if not dry_run:
-                _record_as_prose(
-                    entity_path,
-                    existing_meta,
-                    existing_body,
-                    field_name=field_name,
-                    value=value,
-                    source=source,
-                    note=note,
-                )
+                try:
+                    _record_as_prose(
+                        entity_path,
+                        existing_meta,
+                        existing_body,
+                        field_name=field_name,
+                        value=value,
+                        source=source,
+                        note=note,
+                        version=read_version,
+                    )
+                except ConflictError:
+                    return _replan()
             return _result(
                 "recorded-as-prose", f"no schema slot for {field_name!r}; recorded as prose"
             )
@@ -2415,7 +2549,7 @@ def process_correction_record(
         completes the rest (athenaeum#3169).
         """
         root = target_root(name, config, knowledge_root)
-        if op == "remove" and not root.is_dir():
+        if op == "remove" and not _is_dir(root):
             raise FileNotFoundError(f"target root of {name!r} is not reachable")
         path, meta, body = _read_surface_record(root, uid)
         meta.setdefault("uid", uid)
@@ -2563,9 +2697,12 @@ def process_correction_record(
         or sorted(KNOWN_TYPES),
         config=config,
     )
-    atomic_write_text(
-        entity_path, render_frontmatter(merged_read) + "\n" + existing_body
-    )
+    try:
+        _write_if_unchanged(
+            entity_path, render_frontmatter(merged_read) + "\n" + existing_body, read_version
+        )
+    except ConflictError:
+        return _replan()
     if monotone_apply:
         log.info(
             "corrections: monotone apply — field=%s target=%s source=%s",
@@ -2633,20 +2770,24 @@ def find_correction_batches(raw_root: Path) -> list[tuple[Path, str, dict[str, A
     sorted by filename so batches apply FIFO across submitters (§10.2).
     """
     candidates: list[tuple[Path, str, dict[str, Any]]] = []
-    if not raw_root.exists():
-        return candidates
-    for source_dir in sorted(raw_root.iterdir()):
-        if not source_dir.is_dir() or source_dir.name in _SKIPPED_SOURCES:
+    files = dir_view(raw_root).files
+    for source in sorted(files.dirs()):
+        if source in _SKIPPED_SOURCES:
             continue
-        for fpath in sorted(source_dir.glob("*.jsonl")):
+        for name in sorted(
+            meta.key.name for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl")
+        ):
             try:
-                with fpath.open("r", encoding="utf-8") as fh:
-                    first_line = fh.readline()
-            except (OSError, UnicodeDecodeError):
+                data = files.read(name)
+                if data is None:
+                    continue
+                # Only the first line is decoded, as the line read this replaced did.
+                first_line = re.split(rb"\r\n|\r|\n", data, maxsplit=1)[0].decode("utf-8") + "\n"
+            except (*_READ_ERRORS, UnicodeDecodeError):
                 continue
             envelope = parse_batch_envelope(first_line)
             if envelope is not None:
-                candidates.append((fpath, source_dir.name, envelope))
+                candidates.append((raw_root / name, source, envelope))
     candidates.sort(key=lambda c: c[0].name)
     return candidates
 
@@ -2719,8 +2860,7 @@ def process_batch_file(
             knowledge_root, config, entity_index=index
         )
 
-    with path.open("r", encoding="utf-8") as fh:
-        lines = fh.readlines()
+    lines = _universal_lines(_read_text(path))
 
     record_lines = [ln for ln in lines[1:] if ln.strip()]
     results: list[CorrectionRecordResult] = []
@@ -3038,9 +3178,7 @@ def write_correction_handoff(
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uuid8 = uuid.uuid4().hex[:8]
-    target_dir = raw_root / outcome.source
-    target_dir.mkdir(parents=True, exist_ok=True)
-    out_path = target_dir / f"{timestamp}-{uuid8}.md"
+    out_path = raw_root / outcome.source / f"{timestamp}-{uuid8}.md"
 
     lines = [
         f"Field corrections raised from batch `{outcome.batch_id}` "
@@ -3077,7 +3215,7 @@ def write_correction_handoff(
         meta_lines.append(f"  {k}: {v!r}")
     meta_lines.append("---")
     content = "\n".join(meta_lines) + "\n\n" + body
-    atomic_write_text(out_path, content)
+    dir_view(raw_root).files.put(f"{outcome.source}/{out_path.name}", content.encode("utf-8"))
     # Issue athenaeum#1419 (AC1/AC3): never offer this file to the reasoning
     # tiers. See the docstring above for why this must be unconditional
     # (every handoff note, not just allowlist-redacted ones) — mirrors the
@@ -3100,10 +3238,10 @@ def default_corrections_ledger_path(wiki_root: Path) -> Path:
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    :func:`athenaeum.storage.append_file` — the single shared implementation
+    issue athenaeum#980 (S5) collapsed this module's copy onto (design note
+    §2.4 / §6.2)."""
+    append_file(path, line.encode("utf-8"))
 
 
 def build_ledger_record(outcome: BatchOutcome) -> dict[str, Any]:
@@ -3210,8 +3348,8 @@ def _withheld_target_uid(
         )
         if path is None:
             return None
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        meta, _ = parse_frontmatter(_read_text(path))
+    except (*_READ_ERRORS, ValueError):
         return None
     found = str(meta.get("uid") or "").strip()
     return found or None
@@ -3345,33 +3483,30 @@ def previously_handed_off_refs(
     call :func:`write_correction_handoff` again for records it already handed
     off, writing a duplicate `.md` file every carried-over run.
     """
-    path = default_corrections_ledger_path(wiki_root)
     refs: set[int] = set()
-    if not path.exists():
+    try:
+        data = dir_view(wiki_root).files.read(CORRECTIONS_LEDGER_FILENAME)
+    except _READ_ERRORS:
+        return refs
+    if data is None:
         return refs
     by_id: dict[str, list[int]] = {}
     for r in results:
         if r.ordinal is not None:
             by_id.setdefault(r.correction_id, []).append(r.ordinal)
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(rec, dict) or rec.get("batch_id") != batch_id:
-                    continue
-                refs.update(
-                    n for n in (rec.get("raised_tier_refs") or []) if isinstance(n, int)
-                )
-                for old_id in rec.get("raised_tier_correction_ids") or []:
-                    refs.update(by_id.get(old_id, ()))
-    except OSError:
-        return refs
+    for line in _universal_lines(data.decode("utf-8")):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict) or rec.get("batch_id") != batch_id:
+            continue
+        refs.update(n for n in (rec.get("raised_tier_refs") or []) if isinstance(n, int))
+        for old_id in rec.get("raised_tier_correction_ids") or []:
+            refs.update(by_id.get(old_id, ()))
     return refs
 
 
@@ -3398,10 +3533,12 @@ def load_parked_corrections(wiki_root: Path) -> dict[str, dict[str, Any]]:
     fail-open discipline as :func:`athenaeum.stuck_ledger.load_stuck_ledger`
     -- a parse error must never wedge a run; at worst a parked correction is
     re-parked (not lost) the next time its batch is (re)submitted."""
-    path = default_parked_corrections_path(wiki_root)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = dir_view(wiki_root).files.read(PARKED_CORRECTIONS_FILENAME)
+        if data is None:
+            return {}
+        raw = json.loads(data.decode("utf-8"))
+    except (*_READ_ERRORS, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -3410,12 +3547,55 @@ def save_parked_corrections(wiki_root: Path, store: dict[str, dict[str, Any]]) -
     """Persist the parked-corrections store, or remove it when empty --
     mirrors :func:`athenaeum.stuck_ledger.write_stuck_ledger`'s "no stale
     file left behind" rule."""
-    path = default_parked_corrections_path(wiki_root)
+    files = dir_view(wiki_root).files
     if not store:
-        if path.exists():
-            path.unlink()
+        files.delete(PARKED_CORRECTIONS_FILENAME)
         return
-    atomic_write_text(path, json.dumps(store, indent=2, sort_keys=True) + "\n")
+    files.put(
+        PARKED_CORRECTIONS_FILENAME,
+        (json.dumps(store, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+
+
+def _update_parked_corrections(
+    wiki_root: Path,
+    edit: Callable[[dict[str, dict[str, Any]]], None],
+    *,
+    skip_if_unchanged: bool = False,
+) -> None:
+    """Apply *edit* to the parked-corrections store and write it back only while the
+    file is still the version that was read. A store that changed meanwhile is read
+    again and *edit* applied to what is there now (5 attempts); the edit must be a
+    change to rows, not a copy of the store. An empty result removes the file.
+    :class:`~athenaeum.storage.ConflictError` when the store never settles."""
+    files = dir_view(wiki_root).files
+    for _ in range(_REPLAN_ATTEMPTS):
+        head = files.meta(PARKED_CORRECTIONS_FILENAME)
+        version = head.version if head is not None else None
+        try:
+            data = files.read(PARKED_CORRECTIONS_FILENAME) if head is not None else None
+            raw = json.loads(data.decode("utf-8")) if data is not None else {}
+        except (*_READ_ERRORS, ValueError):
+            raw = {}
+        store: dict[str, dict[str, Any]] = raw if isinstance(raw, dict) else {}
+        before = json.dumps(store, sort_keys=True) if skip_if_unchanged else ""
+        edit(store)
+        if skip_if_unchanged and json.dumps(store, sort_keys=True) == before:
+            return
+        try:
+            if not store:
+                if version is not None:
+                    files.delete(PARKED_CORRECTIONS_FILENAME, expect=version)
+            else:
+                files.put(
+                    PARKED_CORRECTIONS_FILENAME,
+                    (json.dumps(store, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+                    expect=version,
+                )
+        except ConflictError:
+            continue
+        return
+    raise ConflictError("the parked-corrections store kept changing; nothing more was written")
 
 
 def _park_new_results(
@@ -3432,8 +3612,20 @@ def _park_new_results(
     row's ``first_seen``/``attempts`` are left untouched."""
     if not parked_results:
         return
-    store = load_parked_corrections(wiki_root)
-    changed = False
+    def _add(store: dict[str, dict[str, Any]]) -> None:
+        _add_parked_rows(store, parked_results, envelope=envelope, outcome=outcome, today=today)
+
+    _update_parked_corrections(wiki_root, _add, skip_if_unchanged=True)
+
+
+def _add_parked_rows(
+    store: dict[str, dict[str, Any]],
+    parked_results: list[CorrectionRecordResult],
+    *,
+    envelope: dict[str, Any],
+    outcome: BatchOutcome,
+    today: date,
+) -> None:
     for r in parked_results:
         if r.correction_id in store:
             continue
@@ -3454,9 +3646,6 @@ def _park_new_results(
             "first_seen": today.isoformat(),
             "attempts": 0,
         }
-        changed = True
-    if changed:
-        save_parked_corrections(wiki_root, store)
 
 
 def _row_as_raw_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -3565,7 +3754,10 @@ def retry_parked_corrections(
         knowledge_root, config, entity_index=index
     )
 
-    changed = False
+    # What this pass did to the store, as changes to rows: the write re-applies them to
+    # the store as it is then, so a row another writer parked meanwhile survives.
+    removed: set[str] = set()
+    attempts_after: dict[str, int] = {}
     applied_delta = 0
     for correction_id, row in list(store.items()):
         if deadline_check is not None and deadline_check():
@@ -3631,11 +3823,10 @@ def retry_parked_corrections(
                 )
                 append_corrections_ledger(wiki_root, outcome)
                 counts["raised-tier"] = counts.get("raised-tier", 0) + 1
-                del store[correction_id]
+                removed.add(correction_id)
             else:
-                row["attempts"] = attempts
+                attempts_after[correction_id] = attempts
                 counts["parked"] = counts.get("parked", 0) + 1
-            changed = True
             continue
 
         if result.disposition in ("escalated", "held-schema-proposal"):
@@ -3643,8 +3834,7 @@ def retry_parked_corrections(
             if escalate_one(result, outcome):
                 append_corrections_ledger(wiki_root, outcome)
                 counts[result.disposition] = counts.get(result.disposition, 0) + 1
-                del store[correction_id]
-                changed = True
+                removed.add(correction_id)
             # Rate-cap miss: leave the row parked untouched for next run.
             continue
 
@@ -3664,11 +3854,18 @@ def retry_parked_corrections(
         counts[result.disposition] = counts.get(result.disposition, 0) + 1
         if result.disposition in ("applied", "routed-elsewhere"):
             applied_delta += 1
-        del store[correction_id]
-        changed = True
+        removed.add(correction_id)
 
-    if changed:
-        save_parked_corrections(wiki_root, store)
+    if removed or attempts_after:
+
+        def _apply_delta(current: dict[str, dict[str, Any]]) -> None:
+            for done in removed:
+                current.pop(done, None)
+            for kept, attempts in attempts_after.items():
+                if kept in current:
+                    current[kept]["attempts"] = attempts
+
+        _update_parked_corrections(wiki_root, _apply_delta)
     return counts, applied_delta
 
 
@@ -3677,14 +3874,28 @@ def retry_parked_corrections(
 # ---------------------------------------------------------------------------
 
 
-def _git(knowledge_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _adopt_held_batch(knowledge_root: Path, rel: str, config: dict[str, Any] | None) -> bool:
+    """Adopt (screen) the raw batch *rel* through the storage facade when the raw hold
+    keeps it out of history; ``True`` when nothing is held or the batch is now adopted,
+    ``False`` when screening refused or left it held. The hold is never bypassed, and a
+    batch that cannot be screened without being processed stays held (it is never marked
+    processed here). The hold is read from the run's *config*, not from disk."""
+    from athenaeum import raw_screening
+
+    if not rel.startswith("raw/") or not (
+        raw_screening.hold_active(config) or has_raw_hold(knowledge_root)
+    ):
+        return True
+    name = rel[len("raw/") :]
+    try:
+        raw = facade_for(knowledge_root, config).raw
+        if name not in raw.unadopted():
+            return True
+        raw.adopt(name)
+        return name not in raw.unadopted()
+    except (OSError, local.LocalRefusal, BackendKeyError, PermissionError) as exc:
+        log.warning("corrections: adopting held batch %s failed (%s)", rel, type(exc).__name__)
+        return False
 
 
 def retire_batch(
@@ -3692,6 +3903,19 @@ def retire_batch(
     batch_path: Path,
     *,
     store: Store | None = None,
+) -> bool:
+    """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
+    signature is frozen until athenaeum#3225, so the run's config travels through the
+    private helper, which :func:`run_correction_phase` calls directly."""
+    return _retire_batch(knowledge_root, batch_path, store=store, config=None)
+
+
+def _retire_batch(
+    knowledge_root: Path,
+    batch_path: Path,
+    *,
+    store: Store | None = None,
+    config: dict[str, Any] | None = None,
 ) -> bool:
     """§5.4: once every record in a batch is terminal, retire it — a
     ``git rm`` after a provenance-snapshot commit, recoverable from git
@@ -3713,13 +3937,16 @@ def retire_batch(
     git repo. Defaults to a :class:`~athenaeum.store.FilesystemStore` over
     *knowledge_root*. Returns ``True`` on success.
     """
-    if not batch_path.exists():
+    if not _exists(batch_path):
         return True
-    store = store if store is not None else open_store(load_config(knowledge_root), knowledge_root)
+    if store is None:
+        store = open_store(
+            config if config is not None else load_config(knowledge_root), knowledge_root
+        )
     if store.capabilities.declares_no_history:
         note_no_restore_point(log, knowledge_root, "corrections")
         try:
-            batch_path.unlink()
+            remove_file(batch_path)
         except OSError as exc:
             log.warning("corrections: could not remove batch %s: %s", batch_path, exc)
             return False
@@ -3733,32 +3960,34 @@ def retire_batch(
         )
         return False
     try:
-        rel = str(batch_path.resolve().relative_to(knowledge_root.resolve()))
+        rel = str(
+            local.probe(batch_path).resolved.relative_to(local.probe(knowledge_root).resolved)
+        )
     except ValueError:
         rel = str(batch_path)
-    _git(knowledge_root, "add", "--", rel)
-    staged = _git(knowledge_root, "diff", "--cached", "--quiet")
-    if staged.returncode != 0:
-        _git(
-            knowledge_root,
-            "commit",
-            "-m",
-            f"librarian: field-correction batch provenance snapshot ({rel})",
-        )
-    rm_result = _git(knowledge_root, "rm", "--quiet", "-f", "--", rel)
-    if rm_result.returncode != 0:
+    repo = repository(knowledge_root)
+    if repo is not None and not _adopt_held_batch(knowledge_root, rel, config):
         log.warning(
-            "corrections: git rm failed for %s — refusing to retire (no "
-            "unlink fallback)",
+            "corrections: batch %s is held by the raw screen and could not be adopted — "
+            "leaving it in place (not retired)",
             batch_path,
         )
         return False
-    _git(
-        knowledge_root,
-        "commit",
-        "-m",
-        f"librarian: field-correction batch retired ({rel})",
-    )
+    try:
+        if repo is None:
+            raise HistoryError(f"{knowledge_root} is not inside a git repository")
+        repo.commit_paths(
+            [batch_path], f"librarian: field-correction batch provenance snapshot ({rel})"
+        )
+        repo.remove_paths([batch_path], f"librarian: field-correction batch retired ({rel})")
+    except HistoryError as exc:
+        log.warning(
+            "corrections: git rm failed for %s — refusing to retire (no "
+            "unlink fallback): %s",
+            batch_path,
+            exc,
+        )
+        return False
     return True
 
 
@@ -4164,7 +4393,7 @@ def drop_pending_value(
         names = [
             n
             for n in sorted(pii._rule_target_names(config))
-            if target_root(n, config, knowledge_root).is_dir()
+            if _is_dir(target_root(n, config, knowledge_root))
         ]
     if names:
         pii.delete_record_section(
@@ -4371,10 +4600,13 @@ def run_correction_phase(
             continue
 
         try:
-            size = path.stat().st_size
-            with path.open("r", encoding="utf-8") as fh:
-                n_records = sum(1 for i, ln in enumerate(fh) if i > 0 and ln.strip())
-        except OSError:
+            data = read_file(path)
+            if data is None:
+                raise FileNotFoundError(f"no such file: {path}")
+            size = len(data)
+            batch_lines = _universal_lines(data.decode("utf-8"))
+            n_records = sum(1 for i, ln in enumerate(batch_lines) if i > 0 and ln.strip())
+        except _READ_ERRORS:
             summary["batches_carried_over"] += 1
             continue
 
@@ -4464,7 +4696,7 @@ def run_correction_phase(
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
-            retire_batch(knowledge_root, path)
+            _retire_batch(knowledge_root, path, config=config)
         else:
             summary["batches_carried_over"] += 1
 

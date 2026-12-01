@@ -528,7 +528,7 @@ class TestListPendingDecisionsFailSoft:
     unified store must degrade PERSISTENCE, never the read (coordinator
     review on athenaeum#1992). Two independent proofs of the same
     contract — an OS-level read-only directory (the realistic failure
-    mode) and a direct monkeypatch of ``atomic_write_text`` (the
+    mode) and a direct monkeypatch of the storage ``put`` (the
     deterministic, environment-independent proof; the same pattern
     ``tests/test_decay_bucket_classify.py`` uses for its own
     ``atomic_write_text`` fail-soft coverage) — so the result doesn't
@@ -589,6 +589,7 @@ class TestListPendingDecisionsFailSoft:
         import logging
 
         import athenaeum.decisions as decisions_mod
+        from athenaeum.storage import wiki_dir
 
         wiki_root = legacy_store["wiki_root"]
 
@@ -599,7 +600,7 @@ class TestListPendingDecisionsFailSoft:
         def _boom(*args: object, **kwargs: object) -> None:
             raise OSError("simulated: read-only file system")
 
-        monkeypatch.setattr(decisions_mod, "atomic_write_text", _boom)
+        monkeypatch.setattr(wiki_dir._Files, "put", _boom)
 
         report = decisions_mod.migrate_legacy_queues(wiki_root)
         assert report.persisted is False

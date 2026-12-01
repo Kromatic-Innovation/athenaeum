@@ -291,6 +291,58 @@ class TestApply:
 
         datetime.strptime(meta["last_audited"], "%Y-%m-%dT%H:%M:%SZ")  # parseable, raises if not
 
+    def test_conflicting_write_is_replanned_against_a_fresh_read(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A page replaced between the read and the write must make the write
+        # conflict, and the retry must re-plan from the new bytes: the other
+        # writer's edit survives next to the audit stamp, and the count says
+        # one page was written (athenaeum#3257).
+        from athenaeum import audit as audit_mod
+
+        path = _dated_page(wiki)
+        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        real_read = audit_mod._read_page
+        injected: list[int] = []
+
+        def read_then_race(target: Path) -> tuple[str, str] | None:
+            got = real_read(target)
+            if not injected:
+                injected.append(1)
+                path.write_text(
+                    path.read_text(encoding="utf-8") + "A concurrent edit.\n", encoding="utf-8"
+                )
+            return got
+
+        monkeypatch.setattr(audit_mod, "_read_page", read_then_race)
+        assert apply_audit_report(report, wiki) == 1
+        text = path.read_text(encoding="utf-8")
+        assert "A concurrent edit." in text
+        meta, _body = parse_frontmatter(text)
+        assert meta["audit_version"] == AUDIT_VERSION
+
+    def test_endless_conflicts_skip_the_verdict_and_count_nothing(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import audit as audit_mod
+
+        path = _dated_page(wiki)
+        report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")
+        real_read = audit_mod._read_page
+        edits = iter(range(100))
+
+        def read_then_race(target: Path) -> tuple[str, str] | None:
+            got = real_read(target)
+            path.write_text(
+                path.read_text(encoding="utf-8") + f"edit {next(edits)}\n", encoding="utf-8"
+            )
+            return got
+
+        monkeypatch.setattr(audit_mod, "_read_page", read_then_race)
+        assert apply_audit_report(report, wiki) == 0
+        meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        assert "audit_version" not in meta
+
     def test_determinable_coordinates_are_filled(self, wiki: Path) -> None:
         path = _dated_page(wiki)
         report = build_audit_report(wiki, client=_client(), model="claude-haiku-4-5-20251001")

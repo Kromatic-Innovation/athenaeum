@@ -80,8 +80,7 @@ from athenaeum.config import (
     resolve_witness_attestation_enabled,
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
-from athenaeum.runlock import RunLock
-from athenaeum.store import append_line_durable
+from athenaeum.storage import BackendKeyError, RunLock, dir_view, local, read_file
 from athenaeum.transcript_verify import (
     BackfillClassification,
     _is_human_record,
@@ -160,8 +159,11 @@ def member_claim_and_origin(path: Path) -> tuple[str, str | None, int | None, st
     """
     origin_scope = path.parent.name
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        data = read_file(path)
+        text = None if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+        return origin_scope, None, None, ""
+    if text is None:
         return origin_scope, None, None, ""
     meta, body = parse_frontmatter(text)
     meta = meta if isinstance(meta, dict) else {}
@@ -391,14 +393,43 @@ def partition_path(wiki_root: Path, month: str) -> Path:
     return ledger_dir(wiki_root) / f"{month}.jsonl"
 
 
-def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
+#: What a degrading ledger read swallows: the old ``OSError`` plus the storage
+#: refusals for a name or location it will not read.
+_LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+
+def read_ledger_bytes(wiki_root: Path, name: str) -> bytes | None:
+    """The ledger file *name* (relative to *wiki_root*) as bytes.
+
+    ``None`` when there is no such file or it cannot be read. The receipts ledger is
+    sealed by PHYSICAL line range, so it is read and appended through the
+    directory view's ``files`` door (byte-exact), never a screened store write.
+    """
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError:
+        return dir_view(wiki_root).files.read(name)
+    except _LEDGER_READ_ERRORS:
+        return None
+
+
+def list_ledger_names(wiki_root: Path, dirname: str) -> list[str]:
+    """Names (relative to *wiki_root*) of the ``*.jsonl`` files directly in *dirname*, sorted."""
+    try:
+        metas = dir_view(wiki_root).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
+    except _LEDGER_READ_ERRORS:
         return []
-    return _parse_jsonl_text(raw_text)
+    return sorted(meta.key.name for meta in metas)
+
+
+def append_ledger_bytes(wiki_root: Path, name: str, data: bytes) -> None:
+    """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
+    dir_view(wiki_root).files.append(name, data)
+
+
+def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+    raw = read_ledger_bytes(wiki_root, name)
+    if raw is None:
+        return []
+    return _parse_jsonl_text(raw.decode("utf-8"))
 
 
 def _parse_jsonl_text(raw_text: str) -> list[dict[str, Any]]:
@@ -442,7 +473,7 @@ def compute_transcript_prefix(path: Path) -> tuple[str, int] | None:
     caller treats that as "no receipt" (never minted from absence).
     """
     try:
-        raw = path.read_bytes()
+        raw = local.export(path).read()
     except OSError:
         return None
     lines = _complete_lines(raw)
@@ -462,7 +493,7 @@ def prefix_matches_receipt(path: Path, receipt: ReceiptEntry) -> bool:
     refusing is the safe read.
     """
     try:
-        raw = path.read_bytes()
+        raw = local.export(path).read()
     except OSError:
         return False
     return _prefix_matches_lines(_complete_lines(raw), receipt)
@@ -488,7 +519,7 @@ class _TranscriptSnapshot:
 def _read_transcript(path: Path) -> _TranscriptSnapshot | None:
     """Read *path* ONCE; ``None`` when it cannot be read (athenaeum#2048)."""
     try:
-        raw = path.read_bytes()
+        raw = local.export(path).read()
     except OSError:
         return None
     try:
@@ -546,15 +577,11 @@ class ReceiptRun:
             self.attestation_index = witness_attestation.AttestationIndex.load(
                 witness_attestation.resolve_default_witness_dir(), config=config
             )
-        d = ledger_dir(self.wiki_root)
-        if not d.is_dir():
-            return
-        for p in sorted(d.glob("*.jsonl")):
-            try:
-                raw = p.read_bytes()
-            except OSError:
+        for name in list_ledger_names(self.wiki_root, RECEIPTS_DIRNAME):
+            raw = read_ledger_bytes(self.wiki_root, name)
+            if raw is None:
                 continue
-            self._line_counts[p] = len(_complete_lines(raw))
+            self._line_counts[self.wiki_root / name] = len(_complete_lines(raw))
             for record in _parse_jsonl_text(raw.decode("utf-8", errors="replace")):
                 self._index(ReceiptEntry.from_dict(record))
 
@@ -649,7 +676,7 @@ def append_receipt(
         return path
 
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    append_line_durable(path, line.encode("utf-8"))
+    append_ledger_bytes(wiki_root, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
     # The physical (newline-terminated) line count of our own just-appended
     # range, tracked in the run index so no re-read of the partition is needed
     # (athenaeum#2048). Deliberately a PHYSICAL count, not parsed records: a
@@ -685,12 +712,9 @@ def verify_seals(
 
 def iter_receipts(wiki_root: Path) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
-    d = ledger_dir(wiki_root)
-    if not d.is_dir():
-        return []
     out: list[ReceiptEntry] = []
-    for p in sorted(d.glob("*.jsonl")):
-        for record in _read_jsonl_tolerant(p):
+    for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME):
+        for record in _read_jsonl_tolerant(wiki_root, name):
             out.append(ReceiptEntry.from_dict(record))
     return out
 
@@ -898,7 +922,7 @@ def write_receipt_for_origin(
         run = ReceiptRun(wiki_root)
 
     existing = run.lookup(origin_scope, digest, origin_session_id=origin_session_id)
-    if not transcript_path.is_file():
+    if not local.probe(transcript_path).is_file:
         # Absent/rolled off: never mint from absence; an existing receipt stands.
         return existing
     snap = run.transcript(transcript_path)  # None: present but unreadable
@@ -1186,9 +1210,11 @@ def write_receipts_for_files(
         # own presence check, and a `stat()` is not a transcript READ, so the
         # athenaeum#2048 per-run read budget is unchanged (pinned by
         # tests/test_transcript_receipts.py::TestRunReadBudget).
-        transcript_present = transcript_path_for(
-            am.origin_scope, am.origin_session_id, projects_root=projects_root
-        ).is_file()
+        transcript_present = local.probe(
+            transcript_path_for(
+                am.origin_scope, am.origin_session_id, projects_root=projects_root
+            )
+        ).is_file
         entry = write_receipt_for_origin(
             wiki_root,
             origin_scope=am.origin_scope,
@@ -1318,7 +1344,7 @@ def classify_for_correct_gate(
         origin_scope, effective_session, projects_root=projects_root
     )
 
-    if transcript_path.is_file():
+    if local.probe(transcript_path).is_file:
         # Transcript present (regardless of whether its content turns out
         # to be empty/unparseable): a receipt's prefix must still verify
         # BEFORE the live classification is trusted.

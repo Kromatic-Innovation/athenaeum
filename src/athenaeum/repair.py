@@ -34,14 +34,13 @@ belongs in :mod:`athenaeum.schemas`, not here.
 
 from __future__ import annotations
 
-import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.frontmatter_edit import (
     DEFAULTED_INFERRED_SOURCE,
     apply_frontmatter_scalars,
@@ -49,7 +48,25 @@ from athenaeum.frontmatter_edit import (
     witnessed_source_fields,
     yaml_scalar_literal,
 )
-from athenaeum.storage import require_writable_paths
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    DirView,
+    NoCallerError,
+    dir_view,
+    local,
+    require_writable_paths,
+)
+
+#: Storage failures that mean "this file could not be read" (the old ``OSError`` branches).
+_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+#: A refusal on a write is never an error entry: it propagates.
+_REFUSALS = (AccessDenied, NoCallerError, local.LocalRefusal)
+
+#: Bounded retries for a read-modify-write that loses a compare-and-swap.
+_MAX_RETRIES = 5
 
 
 @dataclass
@@ -90,25 +107,91 @@ def _split_frontmatter(text: str) -> tuple[str, str] | None:
 
 def _iter_wiki_files(wiki_root: Path):
     """Yield top-level ``*.md`` files, skipping ``_*`` (same as cwc scripts)."""
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
-        yield path
+    names = sorted(
+        m.key.name
+        for m in dir_view(wiki_root).pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+    for name in names:
+        yield wiki_root / name
 
 
-def _atomic_write(path: Path, content: str) -> None:
-    """Write ``content`` to ``path`` atomically via temp-file + ``os.replace``.
+def _read_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the file at *path*, the version taken before the read.
 
-    Avoids leaving a partial file on disk if the process is interrupted
-    mid-write — readers see either the old content or the complete new
-    content, never a truncated mix.
+    A write racing the read therefore makes a later ``put(expect=version)`` conflict
+    instead of being overwritten. Raises ``FileNotFoundError`` for a missing file and
+    ``UnicodeDecodeError`` for one that is not UTF-8.
+    """
+    files = dir_view(path.parent).files
+    found = files.meta(path.name)
+    raw = files.read(path.name)
+    if found is None or raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8"), found.version
+
+
+def _atomic_write(path: Path, content: str, *, expect: str) -> None:
+    """Write ``content`` over the page at ``path`` atomically, only if it still holds
+    the version *expect* (``ConflictError`` otherwise).
+
+    Readers see either the old content or the complete new content, never a
+    truncated mix.
     """
     # Issue athenaeum#2621: every repair pass walks ``wiki/*.md``, so the
     # knowledge root is two levels above the page; refuse a read-only surface.
     require_writable_paths([path], path.parent.parent, op="repair")
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    dir_view(path.parent).pages.put(path.name, content.encode("utf-8"), expect=expect)
+
+
+def _repair_pages(
+    wiki_root: Path,
+    report: "RepairReport",
+    plan: Callable[[Path, str], tuple[str, str] | None],
+    *,
+    apply: bool,
+) -> None:
+    """Run one repair over every top-level wiki page, planning from versioned reads.
+
+    ``plan(path, text)`` returns ``(new_content, summary)`` for a page that needs
+    the repair, or ``None`` (it records its own errors on *report*). With *apply*
+    each rewrite is written with ``expect=version``; a page another writer changed
+    in between is read and planned again from its fresh text (never the stale plan
+    replayed), up to ``_MAX_RETRIES`` times. Only rewrites actually made (or, in a
+    dry run, proposed) are counted.
+    """
+    for path in _iter_wiki_files(wiki_root):
+        report.files_scanned += 1
+        for attempt in range(_MAX_RETRIES):
+            try:
+                text, version = _read_versioned(path)
+            except (*_READ_ERRORS, UnicodeDecodeError) as exc:
+                report.errors.append((path, f"read_error: {exc}"))
+                break
+            planned = plan(path, text)
+            if planned is None:
+                break
+            new_content, summary = planned
+            if not apply:
+                report.files_changed += 1
+                report.changes.append((path, summary))
+                break
+            try:
+                _atomic_write(path, new_content, expect=version)
+            except ConflictError as exc:
+                if attempt == _MAX_RETRIES - 1:
+                    report.errors.append((path, f"write_error: {exc}"))
+                continue
+            except _REFUSALS:
+                raise
+            except OSError as exc:
+                report.files_changed += 1
+                report.changes.append((path, summary))
+                report.errors.append((path, f"write_error: {exc}"))
+                break
+            report.files_changed += 1
+            report.changes.append((path, summary))
+            break
 
 
 # ---------------------------------------------------------------------------
@@ -173,41 +256,30 @@ def repair_tag_indent(wiki_root: Path, apply: bool = False) -> RepairReport:
     already at 2-space indent are left untouched.
     """
     report = RepairReport()
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         report.errors.append((wiki_root, "wiki root not found"))
         return report
 
-    for path in _iter_wiki_files(wiki_root):
-        report.files_scanned += 1
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            report.errors.append((path, f"read_error: {exc}"))
-            continue
+    def plan(path: Path, text: str) -> tuple[str, str] | None:
         parts = _split_frontmatter(text)
         if parts is None:
-            continue
+            return None
         fm, body = parts
         new_fm, changed = _normalize_block_lists(fm)
         if not changed:
-            continue
+            return None
         # Validate the rewrite parses before recording / writing
         try:
             meta = yaml.safe_load(new_fm)
         except yaml.YAMLError as exc:
             report.errors.append((path, f"still_broken: {str(exc)[:80]}"))
-            continue
+            return None
         if not isinstance(meta, dict):
             report.errors.append((path, "not_dict_after_parse"))
-            continue
-        report.files_changed += 1
-        report.changes.append((path, "tag-indent normalized to 2-space"))
-        if apply:
-            try:
-                _atomic_write(path, "---\n" + new_fm + "\n---\n" + body)
-            except OSError as exc:
-                report.errors.append((path, f"write_error: {exc}"))
+            return None
+        return "---\n" + new_fm + "\n---\n" + body, "tag-indent normalized to 2-space"
 
+    _repair_pages(wiki_root, report, plan, apply=apply)
     return report
 
 
@@ -327,7 +399,7 @@ def migrate_legacy_source_slugs(
     from athenaeum.provenance import parse_source
 
     report = LegacySlugReport()
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         report.errors.append((wiki_root, "wiki root not found"))
         return report
 
@@ -335,35 +407,26 @@ def migrate_legacy_source_slugs(
     # unknown slugs across the whole tree before deciding whether to
     # apply — partial-apply on an unknown-slug tree would corrupt data.
     candidates: list[tuple[Path, str, str, str, str]] = []
-    # entries: (path, original_text, new_text, slug, typed_form)
+    # entries: (path, version_read, new_text, slug, typed_form)
 
     for path in _iter_wiki_files(wiki_root):
         report.files_scanned += 1
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            text, version = _read_versioned(path)
+        except (*_READ_ERRORS, UnicodeDecodeError) as exc:
             report.errors.append((path, f"read_error: {exc}"))
             continue
-        parts = _split_frontmatter(text)
-        if parts is None:
+        found = _legacy_source_edit(text)
+        if found is None:
             continue
-        fm, _body = parts
-        m = _SOURCE_LINE_RE.search(fm)
-        if not m:
-            continue
-        slug = m.group(1)
-        if slug not in LEGACY_SLUG_MAP:
+        slug, edit = found
+        if edit is None:
             report.unknown_slugs[slug] = report.unknown_slugs.get(slug, 0) + 1
             if len(report.unknown_slug_files) < 10:
                 report.unknown_slug_files.append((path, slug))
             continue
-        typed = LEGACY_SLUG_MAP[slug]
-        # Build new frontmatter by replacing ONLY the matched source
-        # line. We preserve indentation/whitespace by reusing the
-        # pre-value prefix and stripping any trailing whitespace.
-        new_fm = fm[: m.start()] + f"source: {typed}" + fm[m.end() :]
-        new_text = "---\n" + new_fm + "\n---\n" + parts[1]
-        candidates.append((path, text, new_text, slug, typed))
+        new_text, typed = edit
+        candidates.append((path, version, new_text, slug, typed))
 
     # Phase 2: if any unknown slugs were seen, ABORT. No rewrites.
     if report.unknown_slugs:
@@ -385,24 +448,69 @@ def migrate_legacy_source_slugs(
     # frontmatter issues (e.g. integer uid, malformed unrelated fields)
     # are out of scope for this migration and must NOT block the
     # trivial source rewrite. Skip (don't abort) on per-file failure.
-    for path, _orig, new_text, slug, typed in candidates:
-        try:
-            parsed = parse_source(typed)
-            if parsed is None:
-                raise ValueError("parse_source returned None")
-        except Exception as exc:  # noqa: BLE001 — defensive guard
-            report.skipped_validation_fail += 1
-            report.errors.append((path, f"invalid_source: {str(exc)[:120]}"))
-            continue
-        try:
-            _atomic_write(path, new_text)
-        except OSError as exc:
-            report.errors.append((path, f"write_error: {exc}"))
-            continue
-        report.rewrites_applied += 1
-        report.changes.append((path, f"{slug} -> {typed}"))
+    for path, version, new_text, slug, typed in candidates:
+        for attempt in range(_MAX_RETRIES):
+            try:
+                parsed = parse_source(typed)
+                if parsed is None:
+                    raise ValueError("parse_source returned None")
+            except Exception as exc:  # noqa: BLE001 — defensive guard
+                report.skipped_validation_fail += 1
+                report.errors.append((path, f"invalid_source: {str(exc)[:120]}"))
+                break
+            try:
+                _atomic_write(path, new_text, expect=version)
+            except ConflictError as exc:
+                # Changed since the scan: read it again and plan from the fresh text.
+                if attempt == _MAX_RETRIES - 1:
+                    report.errors.append((path, f"write_error: {exc}"))
+                    break
+                try:
+                    text, version = _read_versioned(path)
+                except (*_READ_ERRORS, UnicodeDecodeError) as read_exc:
+                    report.errors.append((path, f"read_error: {read_exc}"))
+                    break
+                found = _legacy_source_edit(text)
+                if found is None or found[1] is None:
+                    break  # no longer a known legacy slug: nothing left to migrate
+                slug = found[0]
+                new_text, typed = found[1]
+                continue
+            except _REFUSALS:
+                raise
+            except OSError as exc:
+                report.errors.append((path, f"write_error: {exc}"))
+                break
+            report.rewrites_applied += 1
+            report.changes.append((path, f"{slug} -> {typed}"))
+            break
 
     return report
+
+
+def _legacy_source_edit(text: str) -> tuple[str, tuple[str, str] | None] | None:
+    """Classify the bare-slug ``source:`` line of a page's *text*.
+
+    ``None`` when there is no frontmatter or no bare-slug ``source:`` line;
+    ``(slug, None)`` for a slug missing from :data:`LEGACY_SLUG_MAP`; else
+    ``(slug, (new_text, typed_form))`` where *new_text* replaces ONLY the matched line.
+    """
+    parts = _split_frontmatter(text)
+    if parts is None:
+        return None
+    fm, _body = parts
+    m = _SOURCE_LINE_RE.search(fm)
+    if not m:
+        return None
+    slug = m.group(1)
+    if slug not in LEGACY_SLUG_MAP:
+        return slug, None
+    typed = LEGACY_SLUG_MAP[slug]
+    # Build new frontmatter by replacing ONLY the matched source
+    # line. We preserve indentation/whitespace by reusing the
+    # pre-value prefix and stripping any trailing whitespace.
+    new_fm = fm[: m.start()] + f"source: {typed}" + fm[m.end() :]
+    return slug, ("---\n" + new_fm + "\n---\n" + parts[1], typed)
 
 
 # ---------------------------------------------------------------------------
@@ -465,17 +573,18 @@ class BackfillReport:
     resume_after: str | None = None
 
 
-def _iter_auto_memory_files(auto_memory_root: Path):
-    """Yield ``<auto_memory_root>/<scope>/*.md`` intake files, skipping ``_*``.
+def _iter_auto_memory_files(view: "DirView"):
+    """Yield the view-relative names of ``<scope>/*.md`` intake files, skipping ``_*``.
 
     Auto-memory is scope-indexed (``raw/auto-memory/<scope>/<name>.md``), so the
     parent directory name IS the origin scope (and the transcript scope). Files
     beginning with ``_`` (sidecars) are skipped, matching the wiki convention.
     """
-    for path in sorted(auto_memory_root.glob("*/*.md")):
-        if path.name.startswith("_"):
+    for meta in view.files.list(pattern="*/*.md"):
+        name = meta.key.name
+        if name.count("/") != 1 or name.rpartition("/")[2].startswith("_"):
             continue
-        yield path
+        yield name
 
 
 # ``_yaml_scalar_literal`` / ``_set_frontmatter_scalar`` moved to
@@ -571,9 +680,13 @@ def backfill_sources(
     )
 
     report = BackfillReport()
-    if not auto_memory_root.is_dir():
+    if not local.probe(auto_memory_root).is_dir:
         report.errors.append((auto_memory_root, "auto-memory root not found"))
         return report
+    mem_view = dir_view(
+        auto_memory_root, external_roots=[projects_root] if projects_root is not None else []
+    )
+    retries_left = [True]  # whether the current attempt may still be re-planned
 
     # Owner asserter → on_behalf_of principal name, but ONLY when it carries a
     # durable OIDC identity key (§10 discipline: no key ⇒ no identity claim).
@@ -597,36 +710,45 @@ def backfill_sources(
         attestation_index = AttestationIndex.load(resolve_default_witness_dir(), config=config)
 
     acted = 0
-    for path in _iter_auto_memory_files(auto_memory_root):
-        report.files_scanned += 1
+
+    def process(path: Path, rel: str) -> str:
+        """Plan (and with *apply* write) one memory; ``"retry"`` means plan it again.
+
+        The memory is read at its version and written with ``expect=version``; a
+        conflict undoes this attempt's counts and asks for a fresh plan.
+        """
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            raw = mem_view.files.read(rel)
+            found = mem_view.files.meta(rel)
+            if raw is None or found is None:
+                raise FileNotFoundError(str(path))
+            text = raw.decode("utf-8")
+        except (*_READ_ERRORS, UnicodeDecodeError) as exc:
             report.errors.append((path, f"read_error: {exc}"))
-            continue
+            return "skip"
         parts = _split_frontmatter(text)
         if parts is None:
-            continue
+            return "skip"
         fm, body = parts
         try:
             meta = yaml.safe_load(fm)
         except yaml.YAMLError as exc:
             report.errors.append((path, f"unparseable_frontmatter: {str(exc)[:80]}"))
-            continue
+            return "skip"
         if not isinstance(meta, dict):
-            continue
+            return "skip"
 
         # Candidate gate + idempotency: only the DEFAULTED scalar, and never a
         # memory already confirmed inferred.
         if meta.get("source") != _DEFAULTED_INFERRED_SOURCE:
-            continue
+            return "skip"
         if meta.get(_INFERRED_VERIFIED_KEY) is True:
-            continue
+            return "skip"
 
         session_id = str(meta.get("originSessionId") or "").strip()
         if not session_id:
             report.skips.append((path, "no-origin-session"))
-            continue
+            return "skip"
         turn_raw = meta.get("originTurn")
         try:
             turn = int(turn_raw) if turn_raw is not None else None
@@ -643,7 +765,7 @@ def backfill_sources(
         result = classify_backfill_records(records, session_id, turn, claim=claim)
         if result.channel == "unavailable":
             report.skips.append((path, "transcript-unavailable"))
-            continue
+            return "skip"
 
         # Attest only what could possibly be witnessed: a `user-stated`
         # match, with the flag on. `attest_user_stated_records` is THE same
@@ -722,28 +844,54 @@ def backfill_sources(
                 raise ValueError("rewritten source failed to parse")
         except (yaml.YAMLError, ValueError) as exc:
             report.errors.append((path, f"validation_failed: {str(exc)[:80]}"))
-            continue
+            return "skip"
 
         if witness_fields is not None:
-            report.witnessed += 1
+            counter = "witnessed"
         elif result.channel == "user-stated":
-            report.user_stated += 1
+            counter = "user_stated"
         elif result.channel == "agent-observed":
-            report.agent_observed += 1
+            counter = "agent_observed"
         else:
-            report.confirmed_inferred += 1
+            counter = "confirmed_inferred"
+        setattr(report, counter, getattr(report, counter) + 1)
         report.changes.append((path, summary))
 
         if apply:
             try:
-                atomic_write_text(path, "---\n" + new_fm + "\n---\n" + body)
+                mem_view.files.put(
+                    rel,
+                    ("---\n" + new_fm + "\n---\n" + body).encode("utf-8"),
+                    expect=found.version,
+                )
+            except ConflictError as exc:
+                setattr(report, counter, getattr(report, counter) - 1)
+                report.changes.pop()
+                if not retries_left[0]:
+                    report.errors.append((path, f"write_error: {exc}"))
+                    return "skip"
+                return "retry"
+            except _REFUSALS:
+                raise
             except OSError as exc:
                 report.errors.append((path, f"write_error: {exc}"))
-                continue
+                return "skip"
+        return "acted"
 
+    for rel in _iter_auto_memory_files(mem_view):
+        path = auto_memory_root / rel
+        report.files_scanned += 1
+        outcome = "skip"
+        for attempt in range(_MAX_RETRIES):
+            retries_left[0] = attempt < _MAX_RETRIES - 1
+            outcome = process(path, rel)
+            if outcome != "retry":
+                break
+        if outcome != "acted":
+            continue
         acted += 1
         if limit is not None and acted >= limit:
-            report.resume_after = f"{scope}/{path.name}"
+            report.resume_after = f"{path.parent.name}/{path.name}"
             break
 
     return report
@@ -756,34 +904,23 @@ def repair_value_quoting(wiki_root: Path, apply: bool = False) -> RepairReport:
     the rewrite parses cleanly. Idempotent on already-clean trees.
     """
     report = RepairReport()
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         report.errors.append((wiki_root, "wiki root not found"))
         return report
 
-    for path in _iter_wiki_files(wiki_root):
-        report.files_scanned += 1
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            report.errors.append((path, f"read_error: {exc}"))
-            continue
+    def plan(path: Path, text: str) -> tuple[str, str] | None:
         parts = _split_frontmatter(text)
         if parts is None:
-            continue
+            return None
         fm, body = parts
         if _yaml_parses(fm):
-            continue
+            return None
         new_fm = _VALUE_QUOTING_RE.sub(_quote_subst, fm)
         if new_fm == fm:
-            continue
+            return None
         if not _yaml_parses(new_fm):
-            continue
-        report.files_changed += 1
-        report.changes.append((path, "value-quoting repaired"))
-        if apply:
-            try:
-                _atomic_write(path, "---\n" + new_fm + "\n---\n" + body)
-            except OSError as exc:
-                report.errors.append((path, f"write_error: {exc}"))
+            return None
+        return "---\n" + new_fm + "\n---\n" + body, "value-quoting repaired"
 
+    _repair_pages(wiki_root, report, plan, apply=apply)
     return report

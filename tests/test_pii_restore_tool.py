@@ -910,3 +910,94 @@ def test_is_excluded_path_matches_contacts_root_and_path_component(
     assert _is_excluded_path(contacts_root / "some-record.md", contacts_root)
     assert _is_excluded_path(wiki_root / "excluded" / "decoy.md", contacts_root)
     assert not _is_excluded_path(wiki_root / "person-a.md", contacts_root)
+
+
+# --------------------------------------------------------------------------- #
+# athenaeum#3259: the page rewrite is a compare-and-swap that re-plans on conflict
+# --------------------------------------------------------------------------- #
+
+
+def _conflict_page(tmp_path: Path) -> tuple[Path, list[Restoration]]:
+    from athenaeum.pii_restore import MarkerHit
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    line = f"foo {MARKER} bar"
+    page = root / "wiki" / "p.md"
+    page.write_text(f"first\n{line}\nlast\n", encoding="utf-8")
+    hit = MarkerHit("wiki/p.md", 2, line.index(MARKER), line)
+    return root, [Restoration(hit, "801-835", "issue-list", "retro-filename-lookup", "ref")]
+
+
+def _compete(monkeypatch: pytest.MonkeyPatch, rewrite: object, *, always: bool = False) -> list:
+    """Make the first (or every) ``put`` of ``_rewrite_page`` lose a race to *rewrite*."""
+    import athenaeum.pii_restore as pii_restore_mod
+
+    real_view = pii_restore_mod.dir_view
+    puts: list[int] = []
+
+    class Door:
+        def __init__(self, files: object) -> None:
+            self._files = files
+
+        def __getattr__(self, attr: str) -> object:
+            return getattr(self._files, attr)
+
+        def put(self, name: str, data: bytes, **kwargs: object) -> str:
+            puts.append(1)
+            if always or len(puts) == 1:
+                current = self._files.read(name).decode("utf-8")  # type: ignore[attr-defined]
+                self._files.put(name, rewrite(current).encode("utf-8"))  # type: ignore[attr-defined, operator]
+            return self._files.put(name, data, **kwargs)  # type: ignore[attr-defined]
+
+    class View:
+        def __init__(self, root: Path) -> None:
+            self.files = Door(real_view(root).files)
+
+    monkeypatch.setattr(pii_restore_mod, "dir_view", View)
+    return puts
+
+
+def test_rewrite_page_replans_against_the_fresh_page_after_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.pii_restore import _rewrite_page
+
+    root, restorations = _conflict_page(tmp_path)
+    puts = _compete(monkeypatch, lambda text: text + "added by another writer\n")
+
+    _rewrite_page(root, "wiki/p.md", restorations)
+
+    assert len(puts) == 2
+    text = (root / "wiki" / "p.md").read_text(encoding="utf-8")
+    assert text == "first\nfoo 801-835 bar\nlast\nadded by another writer\n"
+
+
+def test_rewrite_page_refuses_a_stale_position_after_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.pii_restore import _rewrite_page
+
+    root, restorations = _conflict_page(tmp_path)
+    _compete(monkeypatch, lambda text: "inserted above\n" + text)
+
+    with pytest.raises(PiiRestoreSafetyError, match="changed under the restore"):
+        _rewrite_page(root, "wiki/p.md", restorations)
+
+    # Nothing stale was written: the page is exactly what the other writer left.
+    assert (root / "wiki" / "p.md").read_text(encoding="utf-8").startswith("inserted above\n")
+    assert MARKER in (root / "wiki" / "p.md").read_text(encoding="utf-8")
+
+
+def test_rewrite_page_gives_up_after_bounded_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.pii_restore import _MAX_WRITE_ATTEMPTS, _rewrite_page
+    from athenaeum.storage import ConflictError
+
+    root, restorations = _conflict_page(tmp_path)
+    puts = _compete(monkeypatch, lambda text: text + "x\n", always=True)
+
+    with pytest.raises(ConflictError):
+        _rewrite_page(root, "wiki/p.md", restorations)
+    assert len(puts) == _MAX_WRITE_ATTEMPTS

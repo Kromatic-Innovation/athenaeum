@@ -101,7 +101,6 @@ issue); this module only ever READS its provenance ledger via
 from __future__ import annotations
 
 import difflib
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -109,7 +108,6 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from athenaeum import provenance
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import (
@@ -119,7 +117,21 @@ from athenaeum.models import (
     slugify,
     tombstone_target,
 )
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    dir_view,
+    local,
+)
 from athenaeum.verdicts import content_hash_for_path
+
+#: Storage failures a read of one page treats as "unreadable" (the old ``OSError``
+#: branches), alongside ``UnicodeDecodeError``. A refusal on a *write* is never in
+#: this tuple: it propagates.
+_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+#: Bounded retries for a read-modify-write that loses a compare-and-swap.
+_MAX_RETRIES = 5
 
 #: Mirrors :mod:`athenaeum.pending_merges`'s private ``_WIKILINK_REWRITE_RE``
 #: byte-for-byte (``[[slug]]`` / ``[[slug|alias text]]``). Duplicated, not
@@ -174,9 +186,35 @@ def _page_slug(path: Path) -> str:
     return slugify(path.stem)
 
 
+def _top_level_pages(wiki_root: Path) -> list[str]:
+    """Sorted names of the top-level ``*.md`` files of *wiki_root* (no ``_`` prefix)."""
+    view = dir_view(wiki_root)
+    if not view.present():
+        return []
+    return sorted(
+        m.key.name
+        for m in view.pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+
+
+def _read_text_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the page at *path*; the version is taken before the read,
+    so a write racing the read makes a later ``put(expect=version)`` conflict."""
+    path = Path(path)
+    files = dir_view(path.parent).files
+    found = files.meta(path.name)
+    raw = files.read(path.name)
+    if found is None or raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8"), found.version
+
+
 def _wiki_relpath(wiki_root: Path, path: Path) -> str:
     try:
-        return str(Path(path).resolve().relative_to(Path(wiki_root).resolve()))
+        return str(
+            local.probe(Path(path)).resolved.relative_to(local.probe(Path(wiki_root)).resolved)
+        )
     except (OSError, ValueError):
         return str(path)
 
@@ -199,22 +237,18 @@ def _path_for_slug(wiki_root: Path, slug: str) -> Path | None:
     choice :func:`athenaeum.pending_merges.resolve_target_page` makes.
     """
     direct = wiki_root / f"{slug}.md"
-    if direct.is_file():
+    if local.probe(direct).is_file:
         return direct
-    if not wiki_root.exists():
-        return None
     try:
-        uid_prefixed = sorted(wiki_root.glob(f"*-{slug}.md"))
-    except OSError:
-        uid_prefixed = []
-    for candidate in uid_prefixed:
-        if candidate.name.startswith("_"):
-            continue
-        if candidate.is_file():
-            return candidate
-    for candidate in sorted(wiki_root.glob("*.md")):
-        if candidate.name.startswith("_"):
-            continue
+        names = _top_level_pages(wiki_root)
+    except _READ_ERRORS:
+        names = []
+    suffix = f"-{slug}.md"
+    for name in names:
+        if name.endswith(suffix):
+            return wiki_root / name
+    for name in names:
+        candidate = wiki_root / name
         if _page_slug(candidate) == slug:
             return candidate
     return None
@@ -234,13 +268,13 @@ def _source_matches(raw: str, wiki_root: Path, tombstone_path: Path) -> bool:
     if raw_path.name == tombstone_path.name:
         return True
     try:
-        tombstone_resolved = tombstone_path.resolve()
+        tombstone_resolved = local.probe(tombstone_path).resolved
     except OSError:
         tombstone_resolved = tombstone_path
     try:
         if raw_path.is_absolute():
-            return raw_path.resolve() == tombstone_resolved
-        return (Path(wiki_root) / raw_path).resolve() == tombstone_resolved
+            return local.probe(raw_path).resolved == tombstone_resolved
+        return local.probe(Path(wiki_root) / raw_path).resolved == tombstone_resolved
     except OSError:
         return False
 
@@ -317,7 +351,7 @@ def can_unfold_directly(
         # list means inbound links cannot be re-pointed, so this fold is not
         # directly unfoldable even if the canonical happens to be untouched.
         return False, "ledger_record_missing_unfold_fields"
-    if canonical_path is None or not canonical_path.is_file():
+    if canonical_path is None or not local.probe(canonical_path).is_file:
         return False, "canonical_missing"
     current_hash = content_hash_for_path(canonical_path)
     if current_hash is None:
@@ -365,6 +399,7 @@ def _rewrite_links_back(
 
     touched: list[str] = []
     skipped: list[str] = []
+    view = dir_view(wiki_root)
     for entry in links_rewritten:
         if not isinstance(entry, dict):
             continue
@@ -383,11 +418,6 @@ def _rewrite_links_back(
             if rel not in skipped:
                 skipped.append(rel)
             continue
-        target_path = Path(wiki_root) / rel
-        try:
-            text = target_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
 
         def _replace(m: "re.Match[str]", _to_slug: str = to_slug, _my_slug: str = my_slug) -> str:
             link_target = m.group(1).strip()
@@ -396,12 +426,40 @@ def _rewrite_links_back(
             alias_suffix = m.group(2) or ""
             return f"[[{_my_slug}{alias_suffix}]]"
 
-        new_text = _WIKILINK_RE.sub(_replace, text)
-        if new_text != text:
-            atomic_write_text(target_path, new_text)
+        if _rewrite_page(view, rel, lambda text, _r=_replace: _WIKILINK_RE.sub(_r, text)):
             if rel not in touched:
                 touched.append(rel)
     return touched, skipped
+
+
+def _rewrite_page(view: Any, rel: str, transform: Any) -> bool:
+    """Apply *transform* (``str -> str``) to the page *rel* of *view*; ``True`` if written.
+
+    Versioned: the page is read at its version and written with ``expect=version``. When
+    another writer got in between, the page is read again and *transform* runs against
+    the fresh text (never a replay of the stale edit); after ``_MAX_RETRIES`` conflicts
+    the :class:`ConflictError` propagates. An unreadable or non-UTF-8 page is skipped
+    (``False``), as before; a refusal on the write propagates.
+    """
+    for attempt in range(_MAX_RETRIES):
+        try:
+            found = view.pages.meta(rel)
+            raw = view.pages.read(rel)
+            if found is None or raw is None:
+                return False
+            text = raw.decode("utf-8")
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            return False
+        new_text = transform(text)
+        if new_text == text:
+            return False
+        try:
+            view.pages.put(rel, new_text.encode("utf-8"), expect=found.version)
+            return True
+        except ConflictError:
+            if attempt == _MAX_RETRIES - 1:
+                raise
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -534,14 +592,21 @@ def _queue_unfold_proposal(
 def load_repair_debt_counters(cache_dir: Path | None = None) -> RepairDebtCounters:
     """Load the persisted unfold outcome counters. Missing/corrupt -> zeros
     (fail-open, mirroring :func:`athenaeum.zero_yield.load_state`)."""
-    fresh: RepairDebtCounters = {"unfold_direct": 0, "unfold_queued": 0}
-    path = resolve_cache_dir(cache_dir) / REPAIR_DEBT_COUNTERS_NAME
-    if not path.exists():
-        return fresh
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return fresh
+        stored = _counters_state(resolve_cache_dir(cache_dir)).get()
+    except (OSError, ValueError, local.LocalRefusal):
+        return {"unfold_direct": 0, "unfold_queued": 0}
+    return _counters_from(stored.value if stored is not None else None)
+
+
+def _counters_state(cache_dir: Path) -> local.State:
+    """The persisted counters (the ``repair_debt_counters`` state kind) under *cache_dir*."""
+    return local.state("repair_debt_counters", cache_dir=cache_dir)
+
+
+def _counters_from(data: object) -> RepairDebtCounters:
+    """The counters held by a decoded document; anything unusable counts as zero."""
+    fresh: RepairDebtCounters = {"unfold_direct": 0, "unfold_queued": 0}
     if not isinstance(data, dict):
         return fresh
     direct = data.get("unfold_direct")
@@ -554,18 +619,74 @@ def load_repair_debt_counters(cache_dir: Path | None = None) -> RepairDebtCounte
 
 
 def _record_unfold_outcome(cache_dir: Path | None, *, direct: bool) -> RepairDebtCounters:
-    resolved = resolve_cache_dir(cache_dir)
-    counters = load_repair_debt_counters(resolved)
-    if direct:
-        counters["unfold_direct"] += 1
-    else:
-        counters["unfold_queued"] += 1
-    path = resolved / REPAIR_DEBT_COUNTERS_NAME
-    atomic_write_text(
-        path,
-        json.dumps({**counters, "updated": now_iso()}, indent=2, sort_keys=True) + "\n",
-    )
-    return counters
+    """Add one to the matching counter and persist it, versioned.
+
+    A write that loses the compare-and-swap re-reads the counters and increments the
+    fresh values (never the stale copy), up to ``_MAX_RETRIES`` times; then the
+    :class:`local.VersionConflict` propagates. A corrupt file counts as zeros and is
+    overwritten, as it always was. A refusal propagates.
+    """
+    state = _counters_state(resolve_cache_dir(cache_dir))
+    for attempt in range(_MAX_RETRIES):
+        expect: str | None | object = local.ANY
+        try:
+            stored = state.get()
+        except ValueError:
+            stored = None  # corrupt: unreadable, so overwritten (no version to compare)
+        else:
+            expect = stored.version if stored is not None else None
+        counters = _counters_from(stored.value if stored is not None else None)
+        if direct:
+            counters["unfold_direct"] += 1
+        else:
+            counters["unfold_queued"] += 1
+        try:
+            state.put(
+                {**counters, "updated": now_iso()},
+                expect=expect,
+                indent=2,
+                sort_keys=True,
+                trailing_newline=True,
+            )
+        except local.VersionConflict:
+            if attempt == _MAX_RETRIES - 1:
+                raise
+            continue
+        return counters
+    raise AssertionError("unreachable")
+
+
+def _write_restored_tombstone(
+    tombstone_path: Path,
+    canonical_slug: str,
+    meta: dict[str, object],
+    body: str,
+    version: str,
+) -> None:
+    """Write the restored page over the tombstone read at *version*.
+
+    On a conflict the tombstone is read again and the restored page is rebuilt from the
+    fresh text, never from the stale copy. If the page is no longer a tombstone folded
+    into *canonical_slug* the unfold no longer applies and the conflict propagates
+    (``ValueError`` when it is no longer a tombstone at all). Bounded by ``_MAX_RETRIES``.
+    """
+    pages = dir_view(tombstone_path.parent).pages
+    for attempt in range(_MAX_RETRIES):
+        restored = render_frontmatter(_restore_live_meta(meta)) + body
+        try:
+            pages.put(tombstone_path.name, restored.encode("utf-8"), expect=version)
+            return
+        except ConflictError:
+            if attempt == _MAX_RETRIES - 1:
+                raise
+            text, version = _read_text_versioned(tombstone_path)
+            meta, body = parse_frontmatter(text)
+            if not is_tombstone(meta):
+                raise ValueError(
+                    f"{tombstone_path} is not a tombstone (status != 'folded'); nothing to unfold"
+                ) from None
+            if tombstone_target(meta) != canonical_slug:
+                raise
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +717,7 @@ def unfold_page(
     """
     wiki_root = Path(wiki_root)
     tombstone_path = Path(tombstone_path)
-    text = tombstone_path.read_text(encoding="utf-8")
+    text, tombstone_version = _read_text_versioned(tombstone_path)
     meta, body = parse_frontmatter(text)
     if not is_tombstone(meta):
         raise ValueError(
@@ -632,8 +753,7 @@ def unfold_page(
         assert record is not None  # narrows for mypy; can_unfold_directly guarantees it
         links_rewritten = record.get("links_rewritten") or []
         touched, skipped = _rewrite_links_back(wiki_root, links_rewritten, my_slug)
-        restored_meta = _restore_live_meta(meta)
-        atomic_write_text(tombstone_path, render_frontmatter(restored_meta) + body)
+        _write_restored_tombstone(tombstone_path, canonical_slug, meta, body, tombstone_version)
         details: dict[str, Any] = {
             "merge_id": record.get("merge_id"),
             "links_repointed": touched,
@@ -649,10 +769,10 @@ def unfold_page(
         )
 
     diff_text: str | None = None
-    if canonical_path is not None and canonical_path.is_file():
+    if canonical_path is not None and local.probe(canonical_path).is_file:
         try:
-            canonical_text = canonical_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            canonical_text: str | None = _read_text_versioned(canonical_path)[0]
+        except (*_READ_ERRORS, UnicodeDecodeError):
             canonical_text = None
         if canonical_text is not None:
             diff_text = _best_effort_diff(

@@ -98,6 +98,7 @@ from athenaeum import pii, pii_attribution
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
 from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:
     from athenaeum.models import TokenUsage
@@ -260,8 +261,11 @@ def _target_name_type(
     if path is None:
         return None, None
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = read_file(path)
+        if raw is None:
+            return None, None
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
         return None, None
     meta, _ = parse_frontmatter(text)
     if not isinstance(meta, dict):
@@ -536,7 +540,7 @@ def run_contact_surface_lint(
             "The `pii` class is not mapped to an excluded surface "
             "(storage.mapping.pii); there is no contacts surface to lint."
         )
-    if resolved_contacts_root.resolve() == (root / "wiki").resolve():
+    if local.probe(resolved_contacts_root).resolved == local.probe(root / "wiki").resolved:
         raise ContactSurfaceLintError("Refusing: the contacts root is the wiki root.")
 
     context = pii_attribution.build_attribution_context(

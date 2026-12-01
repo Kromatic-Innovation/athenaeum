@@ -52,6 +52,9 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
+from athenaeum import storage
+from athenaeum.storage import local
+
 log = logging.getLogger(__name__)
 
 # Cache file lives under the knowledge root's ``raw/`` tree, beside the
@@ -207,9 +210,10 @@ def record_resolution(
     }
     try:
         path = _cache_path(knowledge_root)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        # Byte-exact append on the directory view: a facade append would screen ``note``.
+        storage.dir_view(path.parent).files.append(
+            path.name, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        )
     except OSError as exc:  # pragma: no cover - filesystem edge
         log.warning(
             "fingerprint: failed to record resolved contradiction %s (%s)",
@@ -239,13 +243,14 @@ def load_resolved_records(knowledge_root: Path) -> dict[str, dict]:
     """
     path = _cache_path(knowledge_root)
     records: dict[str, dict] = {}
-    if not path.exists():
-        return records
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - filesystem edge
+        raw = storage.dir_view(path.parent).files.read(path.name)
+    except (OSError, local.LocalRefusal, storage.BackendKeyError) as exc:  # pragma: no cover
         log.warning("fingerprint: failed to read resolved cache (%s)", exc)
         return records
+    if raw is None:
+        return records
+    text = raw.decode("utf-8")
     for line in text.splitlines():
         line = line.strip()
         if not line:

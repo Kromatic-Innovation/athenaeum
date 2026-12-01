@@ -83,9 +83,10 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.answers import parse_pending_questions, raise_pending_question
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
@@ -102,7 +103,7 @@ from athenaeum.intake import (
     auto_memory_type_from_frontmatter,
 )
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, local
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +141,11 @@ class UnclaimedFile:
     group_key: str
 
 
+def _resolved(path: Path) -> Path:
+    """*path* with symlinks followed and made absolute (``Path.resolve``)."""
+    return local.probe(path).resolved
+
+
 def find_unclaimed_raw_files(
     raw_root: Path,
     knowledge_root: Path,
@@ -160,7 +166,8 @@ def find_unclaimed_raw_files(
     itself applies (extension + naming-convention shape), which is exactly
     the layer this audit exists to backstop.
     """
-    if not raw_root.exists():
+    raw_view = storage.dir_view(raw_root)
+    if not raw_view.present():
         return []
     if config is None:
         config = load_config(knowledge_root)
@@ -168,13 +175,13 @@ def find_unclaimed_raw_files(
     non_intake = resolve_non_intake_sources(config)
     exempt_refs = load_exempt(knowledge_root)
     extra_roots = {
-        p.resolve() for p in resolve_extra_intake_roots(knowledge_root, config=config)
+        _resolved(p) for p in resolve_extra_intake_roots(knowledge_root, config=config)
     }
     # Issue athenaeum#797 §3.1: a `.jsonl` claimed by the correction phase is
     # ordinary intake by location but consumed by a DIFFERENT discovery walk
     # than `discover_raw_files`'s own — still claimed, never unrecognised.
     claimed_batches = {
-        path.resolve() for path, _source, _envelope in find_correction_batches(raw_root)
+        _resolved(path) for path, _source, _envelope in find_correction_batches(raw_root)
     }
     # Issue athenaeum#198: `raw/_resolved_contradictions.jsonl` is a known,
     # intentional loose file directly at raw_root -- the fingerprint-cache
@@ -186,20 +193,20 @@ def find_unclaimed_raw_files(
     # loose file is skipped by `if not source_dir.is_dir(): continue`); this
     # audit must agree, or resolving a raised decision would make THIS FILE
     # itself get raised on the very next run -- an audit-induced regress.
-    resolved_contradictions_path = knowledge_root.joinpath(
-        *RESOLVED_CONTRADICTIONS_RELPATH
-    ).resolve()
+    resolved_contradictions_path = _resolved(
+        knowledge_root.joinpath(*RESOLVED_CONTRADICTIONS_RELPATH)
+    )
 
     out: list[UnclaimedFile] = []
-    for fpath in sorted(raw_root.rglob("*")):
-        if not fpath.is_file():
-            continue
+    listed = sorted((m.key.name for m in raw_view.files.list()), key=PurePosixPath)
+    for fpath in (raw_root / name for name in listed):
         if fpath.name in (".gitkeep", ".DS_Store"):
             # Filesystem detritus, never intake and never an operator decision.
             continue
         if fpath.name in _AUTO_MEMORY_SKIP_NAMES:
             continue
-        if fpath.resolve() == resolved_contradictions_path:
+        resolved_path = _resolved(fpath)
+        if resolved_path == resolved_contradictions_path:
             continue
         rel = fpath.relative_to(raw_root)
         parts = rel.parts
@@ -216,7 +223,7 @@ def find_unclaimed_raw_files(
             continue
         if len(parts) >= 2 and f"{source}/{fpath.name}" in exempt_refs:
             continue
-        if fpath.resolve() in claimed_batches:
+        if resolved_path in claimed_batches:
             continue
 
         ext = fpath.suffix.lower()
@@ -235,7 +242,7 @@ def find_unclaimed_raw_files(
             )
             continue
 
-        if len(parts) == 3 and fpath.parent.parent.resolve() in extra_roots:
+        if len(parts) == 3 and _resolved(fpath.parent.parent) in extra_roots:
             # raw/<auto-memory-root>/<scope>/<file> -- the auto-memory shape.
             scope = parts[1]
             group_key = f"{source}/{scope}"
@@ -376,8 +383,11 @@ def _declares_auto_memory_type(fpath: Path) -> bool:
     a visible decision rather than a silent drop.
     """
     try:
-        text = fpath.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        data = storage.read_file(fpath)
+        text = None if data is None else data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError):
+        return False
+    if text is None:
         return False
     meta, _body = parse_frontmatter(text)
     return auto_memory_type_from_frontmatter(meta) is not None
@@ -443,11 +453,17 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
     AC6 hold once a real ``ingest-answers`` run has archived the resolution.
     """
     seen: set[str] = set()
-    if pending_path.exists():
+    pending_view = storage.dir_view(pending_path.parent)
+    if pending_view.files.meta(pending_path.name) is not None:
         for pq in parse_pending_questions(pending_path):
             if pq.fingerprint:
                 seen.add(pq.fingerprint)
-    if archive_path is not None and archive_path.exists():
+    archived = (
+        None
+        if archive_path is None
+        else storage.dir_view(archive_path.parent).files.read(archive_path.name)
+    )
+    if archived is not None:
         # Archived blocks are no longer parsed by `parse_pending_questions`
         # once `athenaeum.answers.ingest_answers` has moved them out of the
         # primary file -- a plain line-prefix scan for the fingerprint tag
@@ -455,7 +471,7 @@ def _fingerprints_already_seen(pending_path: Path, archive_path: Path | None) ->
         # (header + raw block verbatim + an "**Archived**:" trailer) and is
         # equally exact, since `**Fingerprint**:` is a fixed, unambiguous
         # prefix `athenaeum.answers.raise_pending_question` alone emits.
-        for line in archive_path.read_text(encoding="utf-8").splitlines():
+        for line in archived.decode("utf-8").splitlines():
             stripped = line.strip()
             if stripped.startswith("**Fingerprint**:"):
                 seen.add(stripped.removeprefix("**Fingerprint**:").strip())

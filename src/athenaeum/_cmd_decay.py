@@ -84,11 +84,11 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         2 - dry-run found pages that WOULD be archived (CI / sign-off signal).
     """
     from athenaeum.decay_sweep import apply_sweep, build_sweep_report
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 

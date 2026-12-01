@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -2445,24 +2446,94 @@ def resolve_locator_surfaces(
 _RAW_INTAKE_FILENAME_RETRIES = 5
 
 
+def _intake_filename() -> str:
+    """A fresh UTC-timestamp + short-id ``.md`` raw-intake file name."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{timestamp}-{uuid.uuid4().hex[:8]}.md"
+
+
+def _facade_raw_target(target_dir: Path) -> tuple[Any, Ref] | None:
+    """The live facade that owns *target_dir* and the raw ``Ref`` of the directory, or ``None``.
+
+    Matched against the open stores' location roots (a memory store's token
+    included) by identity, so any spelling of the directory finds its store. ``None``
+    when no live facade owns the directory or it is not inside the ``raw`` namespace
+    of one.
+    """
+    # ``facade`` imports this module, and the import graph is pinned acyclic
+    # (tests/test_import_graph_acyclic.py), so it is looked up by name: a facade
+    # can only be live if its module has been imported.
+    facade_mod = sys.modules.get("athenaeum.storage.facade")
+    if facade_mod is None:
+        return None
+    probe_name = os.path.join(os.path.abspath(os.fspath(target_dir)), "probe.md")
+    owner = None
+    # Containment is decided by identity (``storage.paths``), as ``facade_for`` does, so a
+    # symlinked temp dir, a case alias or a ``..`` spelling of the directory all match.
+    for live in sorted(list(facade_mod._OPEN_FACADES), key=lambda f: f._serial, reverse=True):
+        for root, _name in live._tokens:
+            try:
+                names = facade_mod._paths.names_within(probe_name, [root])[0]
+            except facade_mod._paths.PathRefused:
+                continue
+            if names:
+                owner, probe_name = live, os.path.join(os.path.abspath(root), *names)
+                break
+        if owner is not None:
+            break
+    if owner is None:
+        return None
+    try:
+        # ``ref_for_path`` classifies files, so name a file under the directory.
+        probe = owner.ref_for_path(probe_name)
+    except ValueError:
+        return None
+    if probe.namespace != "raw":
+        return None
+    return owner, probe
+
+
 def write_raw_intake(target_dir: Path, content: str) -> Path:
     """Persist one raw-intake file atomically under *target_dir* (issue athenaeum#534, M13).
 
-    Mints a UTC-timestamp + short-id ``.md`` filename, creates the directory,
-    and writes via :func:`athenaeum.atomic_io.atomic_write_text` so an
-    interrupted ``remember()`` never leaves a truncated intake file for the next
-    compile to parse. Retries the (astronomically unlikely) filename collision.
-    Returns the written path. This keeps the L5 MCP presentation layer out of
-    the L0 filesystem: it validates + injects frontmatter, then delegates the
-    write here.
+    Mints a UTC-timestamp + short-id ``.md`` filename and writes it, retrying the
+    (astronomically unlikely) filename collision. Returns the written path. This
+    keeps the L5 MCP presentation layer out of the L0 filesystem: it validates +
+    injects frontmatter, then delegates the write here.
+
+    When *target_dir* is in the ``raw`` namespace of a store a live facade holds
+    (athenaeum#3247), the file is created through that facade's raw space, so a
+    memory-backed store is written in memory and never reaches the disk; the
+    files backend writes the same bytes, name and ``0600`` mode, atomically.
+    Otherwise (no store holds the directory) the directory is created and the file
+    written via :func:`athenaeum.atomic_io.atomic_write_text`, so an interrupted
+    ``remember()`` never leaves a truncated intake file for the next compile to parse.
     """
+    through = _facade_raw_target(target_dir)
+    if through is not None:
+        owner, probe = through
+        directory = probe.name.rpartition("/")[0]
+        prefix = f"{directory}/" if directory else ""
+        data = content.encode("utf-8")
+        from athenaeum.storage.backend import ConflictError  # the backend's "already exists"
+
+        for _ in range(_RAW_INTAKE_FILENAME_RETRIES):
+            name = _intake_filename()
+            try:
+                owner.raw.put(f"{prefix}{name}", data, expect=None, location=probe.location)
+            except ConflictError:
+                continue
+            return Path(os.path.abspath(os.fspath(target_dir))) / name
+        raise FileExistsError(
+            f"could not mint a unique raw-intake filename under {target_dir} "
+            f"after {_RAW_INTAKE_FILENAME_RETRIES} attempts"
+        )
+
     target_dir.mkdir(parents=True, exist_ok=True)
 
     filepath: Path | None = None
     for _ in range(_RAW_INTAKE_FILENAME_RETRIES):
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        short_id = uuid.uuid4().hex[:8]
-        candidate = target_dir / f"{timestamp}-{short_id}.md"
+        candidate = target_dir / _intake_filename()
         if not candidate.exists():
             filepath = candidate
             break

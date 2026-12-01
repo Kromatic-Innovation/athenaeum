@@ -136,6 +136,56 @@ class TestStampClaimKind:
         assert path.read_text() == before
 
 
+class TestStampClaimKindConflict:
+    """A raw file edited while it is being classified is re-planned, never overwritten."""
+
+    @staticmethod
+    def _editing_client(path: Path, edits: int) -> tuple[MagicMock, list[int]]:
+        client = _client('{"claim_kind": "opinion"}')
+        answer = client.messages.create.return_value
+        calls: list[int] = []
+
+        def create(*args: object, **kwargs: object) -> object:
+            calls.append(1)
+            if len(calls) <= edits:
+                path.write_text(path.read_text() + f"Edited concurrently {len(calls)}.\n")
+            return answer
+
+        client.messages.create.side_effect = create
+        return client, calls
+
+    def test_edit_during_classification_is_kept_and_stamped(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "The onboarding flow feels clunky.")
+        client, calls = self._editing_client(path, edits=1)
+        assert stamp_claim_kind(path, client) == "opinion"
+        text = path.read_text()
+        assert "Edited concurrently 1." in text
+        assert parse_frontmatter(text)[0].get("claim_kind") == "opinion"
+        assert len(calls) == 2  # re-planned once against the edited file
+
+    def test_a_kind_that_appeared_meanwhile_is_not_overwritten(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "Tabs beat spaces.", frontmatter="name: probe\n")
+        client = _client('{"claim_kind": "opinion"}')
+        answer = client.messages.create.return_value
+
+        def create(*args: object, **kwargs: object) -> object:
+            path.write_text(path.read_text().replace("---\n", "---\nclaim_kind: fact\n", 1))
+            return answer
+
+        client.messages.create.side_effect = create
+        assert stamp_claim_kind(path, client) == "fact"
+        assert parse_frontmatter(path.read_text())[0].get("claim_kind") == "fact"
+
+    def test_gives_up_after_bounded_attempts_and_writes_nothing_stale(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "Some claim.")
+        client, calls = self._editing_client(path, edits=99)
+        assert stamp_claim_kind(path, client) == ""
+        text = path.read_text()
+        assert "claim_kind" not in text
+        assert "Edited concurrently 3." in text
+        assert len(calls) == 3
+
+
 # ---------------------------------------------------------------------------
 # tier0 round-trip + parse_claim_kind fail-open
 # ---------------------------------------------------------------------------

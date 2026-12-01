@@ -510,3 +510,24 @@ class TestContactRecordSettle:
         assert not absorbed.exists()
         meta, _ = parse_frontmatter(canon.read_text(encoding="utf-8"))
         assert meta["emails"] == ["b@example.org", "a@example.org"]
+
+
+class TestApplyNeverRemovesAPageHistoryDoesNotHold:
+    def test_a_held_page_refuses_the_removal(self, wiki_repo: Path) -> None:
+        from athenaeum.storage import set_raw_hold
+
+        page = wiki_repo / "wiki" / "aaaa1111-alpha.md"
+        page.write_text(_page(uid="aaaa1111", name="Alpha", body="edited"), encoding="utf-8")
+        set_raw_hold(
+            wiki_repo, lambda _repo, changed: [p for p in changed if p.endswith(page.name)]
+        )
+        head = _git(wiki_repo, "rev-parse", "HEAD").stdout
+        try:
+            candidates, _ = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+            report = apply_retirement(wiki_repo, candidates, reason="held")
+        finally:
+            set_raw_hold(wiki_repo, None)
+        assert not report.committed
+        assert any("does not hold" in e for e in report.errors)
+        assert page.exists()
+        assert _git(wiki_repo, "rev-parse", "HEAD").stdout == head

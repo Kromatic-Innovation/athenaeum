@@ -5,6 +5,7 @@ or not their facades are still alive, and only the locations a path-scoped read 
 from __future__ import annotations
 
 import gc
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -387,3 +388,263 @@ def test_a_refusal_while_reopening_a_store_is_passed_on_as_it_is(
     monkeypatch.setattr(facade_module, "_revive", refusing)
     with acting_as(Caller.system("cli")):
         assert _refused_on(lambda: repo.read_path_at("raw/a.md", "HEAD")) == excluded
+
+
+# -- a forgotten root that cannot be resolved (the CI flake after athenaeum#3545) ---------
+
+
+@pytest.fixture
+def reopen_tables() -> Any:
+    """The process's reopen tables as they were, whatever the test forgets."""
+    saved = (
+        dict(facade_module._DESCRIBED),
+        {root: set(uids) for root, uids in facade_module._FORGOTTEN.items()},
+        list(facade_module._FORGOTTEN_TOKENS),
+        {root: set(places) for root, places in facade_module._FORGOTTEN_PLACES.items()},
+        {key: set(places) for key, places in facade_module._DESCRIBED_PLACES.items()},
+        dict(facade_module._FORGOTTEN_DESCRIPTIONS),
+    )
+    yield
+    for table, was in zip(
+        (
+            facade_module._DESCRIBED,
+            facade_module._FORGOTTEN,
+            facade_module._FORGOTTEN_TOKENS,
+            facade_module._FORGOTTEN_PLACES,
+            facade_module._DESCRIBED_PLACES,
+            facade_module._FORGOTTEN_DESCRIPTIONS,
+        ),
+        saved,
+    ):
+        table.clear()
+        table.extend(was) if isinstance(table, list) else table.update(was)  # type: ignore[union-attr]
+
+
+def _forget_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Push every description out of the table, as enough later openings would."""
+    gc.collect()
+    for key in list(facade_module._RETAINED):
+        del facade_module._RETAINED[key]
+    gc.collect()
+    monkeypatch.setattr(facade_module, "_DESCRIBED_MAX", 2)
+    storage.open_facade(
+        {"storage": {"history": "none"}},
+        tmp_path / "pressure",
+        create=True,
+        cache_dir=tmp_path / "pressure-cache",
+    )
+    monkeypatch.undo()
+    gc.collect()
+
+
+def test_a_forgotten_root_spelled_through_a_missing_directory_refuses_only_its_own_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None, repo_elsewhere: Any
+) -> None:
+    """A store opened as ``t/new/../k`` (``new`` never existed) lives at ``t/k``. Once its
+    description is forgotten, the kernel cannot resolve that spelling at all; that must
+    not read as "it may be anywhere" and refuse every repository in the process."""
+    (tmp_path / "t").mkdir()
+    spelled = tmp_path / "t" / "new" / ".." / "k"
+    # The off-corpus surface is not created, so its root keeps the spelling it was given.
+    facade_module.open_store(
+        GIT, spelled, create=True, create_surfaces=False, cache_dir=tmp_path / "cache"
+    )
+    place = tmp_path / "t" / "k"
+    assert place.is_dir() and not (tmp_path / "t" / "new").exists()
+    _forget_everything(tmp_path, monkeypatch)
+    assert any(".." in Path(root).parts for root in facade_module._FORGOTTEN)
+
+    with acting_as(Caller.system("cli")):
+        # Somewhere else entirely: asked of nobody, and not refused.
+        assert repo_elsewhere.head() is not None
+        assert repo_elsewhere.tracked_paths("wiki") == ["wiki/ada.md"]
+        # The store's own place: its checks cannot be repeated, so it is refused.
+        there = _handle(place)
+        for call in (there.head, there.tracked_paths, lambda: there.tracked_paths("raw")):
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                call()
+
+
+def test_a_forgotten_root_that_cannot_be_placed_at_all_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None, repo_elsewhere: Any
+) -> None:
+    """With no record of where a forgotten root was, one the kernel cannot resolve is
+    not provably elsewhere: refused, as before."""
+    lost = os.fspath(tmp_path / "gone" / ".." / "k")
+    monkeypatch.setitem(facade_module._FORGOTTEN, lost, {-1})
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+            repo_elsewhere.head()
+        # ... and with a record whose place cannot be resolved either.
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {(os.fspath(loop), None)})
+        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+            repo_elsewhere.head()
+        # A record that places it somewhere else lifts the refusal.
+        elsewhere = (os.fspath(tmp_path / "k"), None)
+        monkeypatch.setitem(facade_module._FORGOTTEN_PLACES, lost, {elsewhere})
+        assert repo_elsewhere.head() is not None
+
+
+@pytest.fixture
+def repo_elsewhere(tmp_path: Path) -> Repository:
+    top = init_repo(tmp_path / "elsewhere")
+    write(top / "wiki" / "ada.md", "ada\n")
+    commit_all(top, "seed")
+    return _handle(top)
+
+
+class _EqualToAll(RecordingAuthorizer):
+    """An authorizer that claims to equal every other one."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = RecordingAuthorizer.__hash__
+
+
+def _refused_as_forgotten(repo: Repository) -> None:
+    with acting_as(Caller.system("cli")):
+        for call in (repo.head, repo.tracked_paths, lambda: repo.tracked_paths("raw")):
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                call()
+
+
+def test_only_an_identical_reopening_reconnects_a_forgotten_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """As for a directory view (athenaeum#3554): the store opened again with the same
+    configuration, root and option objects is the forgotten description, and is asked
+    again. Any other opening is a new one and answers for nothing that was forgotten:
+    another authorizer, an equal one that is another object, one more option."""
+    authorizer = _EqualToAll()
+    twin = _EqualToAll()
+    assert authorizer == twin and authorizer is not twin
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    cache = tmp_path / "cache"
+    repo = _handle(root)
+    _forget_everything(tmp_path, monkeypatch)
+    _refused_as_forgotten(repo)
+
+    for options in (
+        {"authorizer": twin},  # equal, not identical
+        {"authorizer": RecordingAuthorizer()},
+        {},  # the default authorizer
+        {"authorizer": authorizer, "require_caller": True},
+    ):
+        held = storage.open_facade(GIT, root, cache_dir=cache, **options)
+        _refused_as_forgotten(repo)
+        assert held.locations()
+        del held
+    assert twin.asked == []
+
+    held = storage.open_facade(GIT, root, cache_dir=cache, authorizer=authorizer)
+    del held
+    gc.collect()  # dropped: the description itself is back, and is reopened
+    authorizer.asked.clear()
+    with acting_as(Caller.system("cli")):
+        assert repo.head() is not None
+        assert repo.tracked_paths("raw") == ["raw/a.md"]
+    assert {(op, location) for _c, op, location in authorizer.asked} == {
+        ("history.read", HOME),
+        ("history.read", excluded),
+    }
+
+
+def test_an_identical_reopening_somewhere_else_does_not_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """A forgotten store that was renamed is refused under its new name; opening an
+    identical store where it used to be is another place, and lifts nothing: neither
+    for the directory that moved nor for the name it left."""
+    authorizer = RecordingAuthorizer()
+    cache = tmp_path / "cache"
+    real = tmp_path / "a" / "k"
+    storage.open_facade(GIT, real, create=True, cache_dir=cache, authorizer=authorizer)
+    _forget_everything(tmp_path, monkeypatch)
+    moved = tmp_path / "a" / "elsewhere"
+    real.rename(moved)
+    held = storage.open_facade(GIT, real, create=True, cache_dir=cache, authorizer=authorizer)
+    _refused_as_forgotten(_handle(moved))
+    _refused_as_forgotten(_handle(real))
+    del held
+    gc.collect()
+    _refused_as_forgotten(_handle(moved))
+    _refused_as_forgotten(_handle(real))
+
+
+def _as_a_later_process() -> None:
+    """Drop what this process knows of the stores opened so far, as a new process would."""
+    gc.collect()
+    for table in (
+        facade_module._RETAINED,
+        facade_module._DESCRIBED,
+        facade_module._DESCRIBED_PLACES,
+        facade_module._FORGOTTEN,
+        facade_module._FORGOTTEN_PLACES,
+        facade_module._FORGOTTEN_DESCRIPTIONS,
+    ):
+        table.clear()
+    gc.collect()
+
+
+def test_a_forgotten_root_spelled_through_a_symlink_stays_refused_when_the_symlink_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """``t/link -> e/d``: a store opened as ``t/link/../k`` is at ``e/k``, where the
+    kernel resolves it, and not at ``t/k``, the textual collapse. Once it is forgotten
+    and ``link`` is removed the spelling resolves nowhere; the place it was at does."""
+    real = tmp_path / "e" / "k"
+    (tmp_path / "e" / "d").mkdir(parents=True)
+    facade_module.open_store(GIT, real, create=True, cache_dir=tmp_path / "cache")
+    _as_a_later_process()
+    (tmp_path / "t").mkdir()
+    link = tmp_path / "t" / "link"
+    link.symlink_to(tmp_path / "e" / "d")
+    spelled = link / ".." / "k"
+    assert os.path.samefile(spelled, real)
+    facade_module.open_store(GIT, spelled, cache_dir=tmp_path / "cache")
+    _forget_everything(tmp_path, monkeypatch)
+    there = _handle(real)
+    with acting_as(Caller.system("cli")):
+        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+            there.head()
+        link.unlink()
+        for call in (there.head, lambda: there.tracked_paths("wiki")):
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                call()
+
+
+@pytest.mark.parametrize("left_behind", ["nothing", "loop", "directory"])
+def test_a_forgotten_root_is_followed_when_its_directory_is_renamed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reopen_tables: None,
+    repo_elsewhere: Any,
+    left_behind: str,
+) -> None:
+    """A renamed directory is the same directory. Whatever is left under the old name
+    (nothing, a link that resolves nowhere, another directory), the store's new name
+    is refused; a link that resolves nowhere leaves the store not provably anywhere."""
+    real = tmp_path / "a" / "k"
+    facade_module.open_store(GIT, real, create=True, cache_dir=tmp_path / "cache")
+    _forget_everything(tmp_path, monkeypatch)
+    moved = tmp_path / "a" / "K2"
+    real.rename(moved)
+    if left_behind == "loop":
+        real.symlink_to("k")
+    elif left_behind == "directory":
+        real.mkdir()
+    with acting_as(Caller.system("cli")):
+        alias = tmp_path / "a" / "k2"  # the same directory where the volume folds case
+        for spelling in [moved] + ([alias] if alias.exists() else []):
+            there = _handle(spelling)
+            for call in (there.head, lambda there=there: there.tracked_paths("wiki")):
+                with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                    call()
+        if left_behind == "loop":
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                repo_elsewhere.head()
+        else:
+            assert repo_elsewhere.head() is not None

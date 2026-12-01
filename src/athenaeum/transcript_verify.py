@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from athenaeum.models import DEFAULT_SOURCE_TYPE
+from athenaeum.storage import local
 
 
 def default_projects_root() -> Path:
@@ -238,12 +239,13 @@ def _iter_session_records(scope_dir: Path, session_id: str) -> list[object]:
     Malformed lines are skipped. Returns ``[]`` when the file is absent
     (transcript rolled off / missing).
     """
-    jsonl = scope_dir / f"{session_id}.jsonl"
-    if not jsonl.is_file():
+    name = f"{session_id}.jsonl"
+    if not local.probe(scope_dir / name).is_file:
         return []
     try:
-        text = jsonl.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        data = local.host_dir("claude_projects", root=scope_dir).file(name).read()
+        text = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, local.LocalRefusal):
         return []
     return _parse_session_text(text)
 

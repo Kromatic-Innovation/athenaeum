@@ -368,14 +368,21 @@ def test_the_sensitive_read_audit_matches_the_legacy_path(tmp_path: Path) -> Non
     for who, principal in (("alice", ALICE), ("bob", BOB)):
         with acting_as(RequestContext(principal=principal, transport="mcp")):
             outcomes[who] = store.vault.read("pii", rid)
-        assert outcomes[who] == legacy(principal)
+            assert outcomes[who] == legacy(principal)
 
     def audited(path: Path) -> list[tuple[Any, str, str]]:
         rows = [json.loads(r) for r in path.read_text().splitlines()]
         return [(tuple(r["principal"]), r["vault"], r["outcome"]) for r in rows]
 
-    assert audited(facade_log) == audited(legacy_log)
-    assert [o for _, _, o in audited(facade_log)] == ["granted", "denied"]
+    # One logical read is one audit row per log. Once the legacy join reads the record
+    # through the storage seam (athenaeum#3250) the facade's gate audits that read too,
+    # in the facade's log, so an allowed read can sit next to the facade read it is
+    # compared with; the refusal is turned away by the join's own vault check first.
+    rows = audited(facade_log)
+    assert [row for i, row in enumerate(rows) if i == 0 or row != rows[i - 1]] == audited(
+        legacy_log
+    )
+    assert [o for _, _, o in audited(legacy_log)] == ["granted", "denied"]
     assert "secret-value" not in facade_log.read_text()
 
 

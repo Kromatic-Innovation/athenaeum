@@ -905,3 +905,50 @@ class TestUsageThreading:
         assert usage.per_surface[SURFACE_C4_CONTRADICTION]["output_tokens"] == 40
         # Same knob-tagging as before -- surface is an independent addition.
         assert usage.per_knob["resolve"]["input_tokens"] == 200
+
+
+def test_mark_member_frontmatter_re_plans_when_the_member_changes_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member edited between our read and our put keeps the other writer's change."""
+    from athenaeum.models import parse_frontmatter, render_frontmatter
+    from athenaeum.resolutions import _mark_member_frontmatter
+    from athenaeum.storage import wiki_dir
+
+    member = tmp_path / "member.md"
+    member.write_text(render_frontmatter({"name": "m"}) + "body\n", encoding="utf-8")
+    real_put = wiki_dir._Pages.put
+    calls = {"n": 0}
+
+    def racing_put(self, name, data, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            member.write_text(
+                render_frontmatter({"name": "m", "tag": "kept"}) + "body\n", encoding="utf-8"
+            )
+        return real_put(self, name, data, **kwargs)
+
+    monkeypatch.setattr(wiki_dir._Pages, "put", racing_put)
+    assert _mark_member_frontmatter(member, "superseded_by", "winner") is True
+    meta, _ = parse_frontmatter(member.read_text(encoding="utf-8"))
+    assert calls["n"] == 2
+    assert meta["tag"] == "kept"
+    assert meta["superseded_by"] == "winner"
+
+
+def test_mark_member_frontmatter_propagates_a_refusal_on_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal on the read half of the edit is not reported as 'unreadable'."""
+    from athenaeum.resolutions import _mark_member_frontmatter
+    from athenaeum.storage import local, wiki_dir
+
+    member = tmp_path / "member.md"
+    member.write_text("---\nname: m\n---\nbody\n", encoding="utf-8")
+
+    def refuse(self, name):
+        raise local.LocalRefusal("refused")
+
+    monkeypatch.setattr(wiki_dir._Pages, "meta", refuse)
+    with pytest.raises(local.LocalRefusal):
+        _mark_member_frontmatter(member, "k", "v")
