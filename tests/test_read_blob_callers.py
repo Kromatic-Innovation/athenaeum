@@ -30,6 +30,16 @@ ALLOWED: dict[str, tuple[bool, ...]] = {
 }
 
 
+# Call sites that may exist, classified for when they do (a lane that adds one lands it
+# together with the call; until then the table is not asserted against).
+OPTIONAL: dict[str, tuple[bool, ...]] = {
+    # Raw: ``read_git_blob`` reads the blob id a page-recompile apply recorded, the sha1 of
+    # the working-tree bytes the apply read, and re-hashes what it gets back; a filtered
+    # read would make that check fail.
+    "page_recompile_undo.py": (False,),
+}
+
+
 def _calls() -> dict[str, list[bool]]:
     found: dict[str, list[bool]] = {}
     for py in sorted(SRC.rglob("*.py")):
@@ -48,4 +58,5 @@ def _calls() -> dict[str, list[bool]]:
 
 def test_read_blob_call_sites_are_classified() -> None:
     found = _calls()
-    assert {k: tuple(sorted(v)) for k, v in found.items()} == ALLOWED
+    expected = {**ALLOWED, **{k: v for k, v in OPTIONAL.items() if k in found}}
+    assert {k: tuple(sorted(v)) for k, v in found.items()} == expected
