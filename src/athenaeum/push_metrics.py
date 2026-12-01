@@ -82,7 +82,8 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
-from athenaeum.store import append_line_durable
+from athenaeum.measurement_docs import code_revision, rewrite_text
+from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
 from athenaeum.text_overlap import distinctive_ngram_overlap
 
 log = logging.getLogger(__name__)
@@ -429,7 +430,7 @@ class ToolUseSessionResolver:
             if not raw:
                 continue
             candidate = root / _scope_dir_name(raw)
-            if candidate.is_dir():
+            if local.probe(candidate).is_dir:
                 self._scope_dir = candidate
                 return self._scope_dir
         return None
@@ -443,13 +444,14 @@ class ToolUseSessionResolver:
         mtime order is both the cheap order and the right tiebreak.
         """
         ordered: list[Path] = []
-        if self._last_transcript is not None and self._last_transcript.is_file():
+        if self._last_transcript is not None and local.probe(self._last_transcript).is_file:
             ordered.append(self._last_transcript)
         try:
-            entries = [p for p in scope_dir.iterdir() if p.suffix == ".jsonl" and p.is_file()]
+            names = local.host_dir("claude_projects", root=scope_dir).list("*.jsonl")
         except OSError:
             return ordered
-        entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        entries = [scope_dir / name for name in names if Path(name).suffix == ".jsonl"]
+        entries.sort(key=lambda p: local.probe(p).mtime or 0.0, reverse=True)
         for path in entries:
             if path not in ordered:
                 ordered.append(path)
@@ -471,17 +473,13 @@ class ToolUseSessionResolver:
 
     def _scan_one(self, path: Path, tool_use_id: str, needle: bytes) -> str | None:
         try:
-            with path.open("rb") as fh:
-                size = fh.seek(0, os.SEEK_END)
-                start = max(0, size - self._tail_bytes)
-                fh.seek(start)
-                blob = fh.read()
+            blob, mid_file = local.export(path).read_tail(max(1, self._tail_bytes))
         except OSError:
             return None
         if needle not in blob:
             return None
         lines = blob.split(b"\n")
-        if start > 0 and lines:
+        if mid_file and lines:
             # The window almost certainly begins mid-record; that partial line
             # is unparseable and is dropped rather than guessed at.
             lines = lines[1:]
@@ -501,12 +499,31 @@ class ToolUseSessionResolver:
         return None
 
 
+#: The registered ledger kind of each file this module appends to (see
+#: ``athenaeum.storage.local``), by file name.
+_LEDGER_KINDS = {
+    PUSH_RECORDS_FILENAME: "push_records",
+    REFERENCE_RECORDS_FILENAME: "push_references",
+}
+
+#: Refusals from the storage seam. A best-effort write never swallows one: it means the
+#: location is not one this code may write, not that the disk failed.
+_STORAGE_REFUSALS = (local.LocalRefusal, AccessDenied, BackendKeyError)
+
+
+def _ledger_at(path: Path) -> local.Ledger:
+    """The ledger of the cache file at *path* (``<cache_dir>/<ledger file name>``)."""
+    try:
+        kind = _LEDGER_KINDS[path.name]
+    except KeyError:
+        raise ValueError(f"{path.name!r} is not a push-metrics ledger") from None
+    return local.ledger(kind, cache_dir=path.parent)
+
+
 def _append_line(path: Path, line: str) -> None:
-    """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    """Append one line to the ledger at *path* durably (``O_APPEND`` + fsync), through the
+    storage seam's ledger kind (issue athenaeum#980 S5 made this the one shared append)."""
+    _ledger_at(path).append_line(line)
 
 
 def push_records_path(cache_dir: Path | None = None) -> Path:
@@ -883,6 +900,12 @@ def record_push(
     or slow the live recall path, but a silent failure here would produce the
     same "reads as zero forever" hazard athenaeum#568 fixed for the spend ledger.
 
+    The one exception is a refusal from the storage seam (a *cache_dir* inside a
+    store location): that is a misconfiguration, not a disk failure, so
+    :class:`~athenaeum.storage.local.LocalRefusal` propagates. Every in-repo caller
+    (``record_hook_push``, ``context.record_context_push``, the MCP ``recall`` path)
+    wraps this call in its own best-effort guard, so recall is unaffected.
+
     *wiki_root*, when supplied, routes through
     :func:`durable_push_records_path`. Since issue athenaeum#1591 that
     resolves to the cache dir either way — both branches below now yield the
@@ -907,6 +930,8 @@ def record_push(
         )
         _append_line(path, json.dumps(record.to_dict(), separators=(",", ":")) + "\n")
         return True
+    except _STORAGE_REFUSALS:
+        raise
     except Exception as exc:  # noqa: BLE001 — must never break recall
         log.warning(
             "push-metrics record write FAILED (%s): %s — this session's push "
@@ -1377,24 +1402,11 @@ def read_reference_records(cache_dir: Path | None = None) -> list[dict[str, Any]
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    out: list[dict[str, Any]] = []
+    """Every record of the ledger at *path*; a torn or stray line is skipped, never raised."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        return _ledger_at(path).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            out.append(row)
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1797,9 +1809,10 @@ def _pushed_page_texts(wiki_root: Path | None, pushed_ids: Sequence[str]) -> dic
     wanted = [pid for pid in pushed_ids if pid]
     if wiki_root is None or not wanted:
         return {}
+    files = dir_view(wiki_root).files
     try:
-        names = sorted(entry.name for entry in wiki_root.iterdir() if entry.is_file())
-    except OSError:
+        names = sorted(meta.key.name for meta in files.list(recursive=False))
+    except (OSError, *_STORAGE_REFUSALS):
         return {}
     texts: dict[str, str] = {}
     for pid in wanted:
@@ -1807,10 +1820,10 @@ def _pushed_page_texts(wiki_root: Path | None, pushed_ids: Sequence[str]) -> dic
             if not name.endswith(".md") or not name.startswith(pid):
                 continue
             try:
-                texts[pid] = _strip_frontmatter(
-                    (wiki_root / name).read_text(encoding="utf-8", errors="replace")
-                )
-            except OSError:
+                raw = files.read(name)
+                if raw is not None:
+                    texts[pid] = _strip_frontmatter(raw.decode("utf-8", errors="replace"))
+            except (OSError, *_STORAGE_REFUSALS):
                 pass
             break
     return texts
@@ -1830,16 +1843,17 @@ def _find_session_transcript(session_id: str, projects_root: Path) -> tuple[Path
     collision across two scopes is not a realistic concern. Returns
     ``(scope_dir, scope_name)`` for the first match, or ``None``.
     """
-    if not projects_root.is_dir():
+    if not local.probe(projects_root).is_dir:
         return None
     target = f"{session_id}.jsonl"
     try:
-        scopes = sorted(p for p in projects_root.iterdir() if p.is_dir())
-    except OSError:
+        names = local.host_dir("claude_projects", root=projects_root).list(dirs=True)
+    except (OSError, local.LocalRefusal):
         return None
-    for scope_dir in scopes:
-        if (scope_dir / target).is_file():
-            return scope_dir, scope_dir.name
+    for name in names:
+        scope_dir = projects_root / name
+        if local.probe(scope_dir / target).is_file:
+            return scope_dir, name
     return None
 
 
@@ -2073,11 +2087,14 @@ def record_reference_result(
     *,
     cache_dir: Path | None = None,
 ) -> bool:
-    """Append one reference-determination record. Best-effort, never raises."""
+    """Append one reference-determination record. Best-effort: a disk failure is logged and
+    returns ``False``; a storage refusal (a *cache_dir* inside a store) propagates."""
     try:
         path = reference_records_path(cache_dir)
         _append_line(path, json.dumps(result.to_dict(), separators=(",", ":")) + "\n")
         return True
+    except _STORAGE_REFUSALS:
+        raise
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "push-metrics reference-determination write FAILED (%s): %s",
@@ -2347,35 +2364,12 @@ def _installed_version_info() -> tuple[str | None, float | None]:
         dist = importlib.metadata.distribution("athenaeum")
     except importlib.metadata.PackageNotFoundError:
         return None, None
-    version = dist.version
-    mtime: float | None = None
-    dist_info_path = getattr(dist, "_path", None)
-    if dist_info_path is not None:
-        try:
-            mtime = Path(str(dist_info_path)).stat().st_mtime
-        except OSError:
-            mtime = None
-    return version, mtime
+    return dist.version, local.package_mtime("athenaeum")
 
 
 def _get_git_sha(repo_root: Path | None = None) -> str:
-    """Best-effort short git SHA of the running checkout. ``"unknown"`` if none."""
-    import subprocess
-
-    cwd = repo_root if repo_root is not None else Path(__file__).resolve().parents[2]
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        )
-        sha = out.stdout.strip()
-        return sha if sha else "unknown"
-    except Exception:  # noqa: BLE001 — best-effort, never break the baseline run
-        return "unknown"
+    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
+    return code_revision()
 
 
 def _resolve_exclude_sessions(
@@ -2636,8 +2630,11 @@ def write_snapshot(
       replaces an earlier snapshot, never corrupts the file — each run adds
       one dated entry, re-running is always safe).
 
-    Uses :func:`athenaeum.atomic_io.atomic_write_text` for the whole-file
-    replace so a crash mid-write can never leave a torn file.
+    The whole-file replace is atomic, so a crash mid-write can never leave a torn
+    file, and it is a compare-and-swap (:func:`athenaeum.measurement_docs.rewrite_text`):
+    a writer that lands between the read and the write makes this re-read and re-apply
+    its entry, so neither entry is lost; after five lost races
+    :class:`~athenaeum.storage.ConflictError` is raised.
 
     Raises:
         ValueError: when *baseline* has zero reference-determination records
@@ -2660,32 +2657,25 @@ def write_snapshot(
             "(athenaeum#795)"
         )
 
-    from athenaeum.atomic_io import atomic_write_text
-
     new_entry = render_snapshot_section(baseline, coverage_note=coverage_note)
 
-    if not docs_path.is_file():
-        content = _SNAPSHOT_HEADER + "\n" + new_entry
-        atomic_write_text(docs_path, content)
-        return docs_path
+    def plan(existing: str | None) -> str:
+        if existing is None:
+            return _SNAPSHOT_HEADER + "\n" + new_entry
+        if _SNAPSHOT_SECTION_HEADING not in existing:
+            sep = "" if existing.endswith("\n\n") else ("\n" if existing.endswith("\n") else "\n\n")
+            return existing + sep + new_entry
+        # Section exists: append just the dated sub-entry (skip the repeated
+        # section heading) right after the existing section's heading line so
+        # snapshots accumulate newest-appended, oldest-first is unnecessary —
+        # order of appearance simply mirrors run order.
+        sub_entry_lines = new_entry.splitlines()[1:]  # drop the "## ..." heading
+        sub_entry = "\n".join(sub_entry_lines).lstrip("\n")
+        heading_idx = existing.index(_SNAPSHOT_SECTION_HEADING)
+        insert_at = heading_idx + len(_SNAPSHOT_SECTION_HEADING)
+        return existing[:insert_at] + "\n\n" + sub_entry + existing[insert_at:]
 
-    existing = docs_path.read_text(encoding="utf-8")
-    if _SNAPSHOT_SECTION_HEADING not in existing:
-        sep = "" if existing.endswith("\n\n") else ("\n" if existing.endswith("\n") else "\n\n")
-        content = existing + sep + new_entry
-        atomic_write_text(docs_path, content)
-        return docs_path
-
-    # Section exists: append just the dated sub-entry (skip the repeated
-    # section heading) right after the existing section's heading line so
-    # snapshots accumulate newest-appended, oldest-first is unnecessary —
-    # order of appearance simply mirrors run order.
-    sub_entry_lines = new_entry.splitlines()[1:]  # drop the "## ..." heading
-    sub_entry = "\n".join(sub_entry_lines).lstrip("\n")
-    heading_idx = existing.index(_SNAPSHOT_SECTION_HEADING)
-    insert_at = heading_idx + len(_SNAPSHOT_SECTION_HEADING)
-    content = existing[:insert_at] + "\n\n" + sub_entry + existing[insert_at:]
-    atomic_write_text(docs_path, content)
+    rewrite_text(docs_path, plan)
     return docs_path
 
 
@@ -3000,7 +2990,9 @@ def build_coverage_worksheet(
 
 def write_coverage_worksheet(worksheet: dict[str, Any], *, output_path: Path) -> Path:
     """Write the worksheet as a durable JSON file (never console-only)."""
-    from athenaeum.atomic_io import atomic_write_text
-
-    atomic_write_text(output_path, json.dumps(worksheet, indent=2, sort_keys=False) + "\n")
+    # ``private=True``: a new file is ``0600`` and an existing one keeps its mode, as the
+    # atomic temp-file writer this replaces did.
+    local.export(output_path).write(
+        json.dumps(worksheet, indent=2, sort_keys=False) + "\n", private=True
+    )
     return output_path

@@ -56,7 +56,6 @@ Layering: L4 domain/pipeline. Imports :mod:`athenaeum.intake`,
 from __future__ import annotations
 
 import math
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,7 +70,7 @@ from athenaeum.drain_advisor import (
     observed_tokens_per_file,
 )
 from athenaeum.intake import discover_raw_files
-from athenaeum.measurement_docs import append_measurement_section
+from athenaeum.measurement_docs import append_measurement_section, code_revision
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
 from athenaeum.storage import load_config
@@ -119,20 +118,8 @@ def _get_version() -> str:
 
 
 def _get_git_sha(repo_root: Path | None = None) -> str:
-    cwd = repo_root if repo_root is not None else Path(__file__).resolve().parents[2]
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        )
-        sha = out.stdout.strip()
-        return sha if sha else "unknown"
-    except Exception:  # noqa: BLE001 — best-effort, never break the measurement run
-        return "unknown"
+    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
+    return code_revision()
 
 
 @dataclass

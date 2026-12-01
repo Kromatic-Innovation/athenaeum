@@ -12,13 +12,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import push_metrics
 from athenaeum.config import resolve_cache_dir, resolve_push_metrics_enabled
+from athenaeum.storage import ConflictError
 
 # ---------------------------------------------------------------------------
 # Cache-dir isolation (athenaeum#791 AC1) — the push-records ledger is one of
@@ -2931,3 +2935,156 @@ class TestTailRecords:
         self._seed_push(cache_dir, session_id="s1")
         recs = list(push_metrics.tail_records(cache_dir=cache_dir, follow=False))
         assert len(recs) == 1
+
+
+class TestWriteSnapshotConcurrency:
+    """``write_snapshot`` is a compare-and-swap read-modify-write (bounded re-plan)."""
+
+    @staticmethod
+    def _baseline(cache: Path) -> push_metrics.BaselineWindow:
+        TestWriteSnapshot._seed_valid_baseline(cache)
+        return push_metrics.compute_baseline(cache_dir=cache, repo_root=Path("."))
+
+    @staticmethod
+    def _after_read(monkeypatch: pytest.MonkeyPatch, mutate: Callable[[], None]) -> None:
+        from athenaeum.storage.wiki_dir import _Files
+
+        original = _Files.read
+
+        def read(self: Any, *args: Any, **kwargs: Any) -> Any:
+            data = original(self, *args, **kwargs)
+            mutate()
+            return data
+
+        monkeypatch.setattr(_Files, "read", read)
+
+    def test_a_writer_between_read_and_put_is_not_lost(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        baseline = self._baseline(tmp_path / "cache")
+        push_metrics.write_snapshot(baseline, docs_path=docs)
+        fired: list[int] = []
+
+        def concurrent() -> None:
+            if not fired:
+                fired.append(1)
+                docs.write_text(docs.read_text() + "\n<!-- concurrent -->\n", encoding="utf-8")
+
+        self._after_read(monkeypatch, concurrent)
+        push_metrics.write_snapshot(baseline, docs_path=docs)
+        content = docs.read_text()
+        assert "<!-- concurrent -->" in content
+        assert content.count("### Snapshot") == 2
+
+    def test_a_file_that_never_settles_raises_conflict(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        baseline = self._baseline(tmp_path / "cache")
+        push_metrics.write_snapshot(baseline, docs_path=docs)
+        before = docs.read_text()
+        reads: list[int] = []
+
+        def always() -> None:
+            reads.append(1)
+            docs.write_text(docs.read_text() + "x\n", encoding="utf-8")
+
+        self._after_read(monkeypatch, always)
+        with pytest.raises(ConflictError):
+            push_metrics.write_snapshot(baseline, docs_path=docs)
+        assert len(reads) == 5
+        assert docs.read_text().count("### Snapshot") == before.count("### Snapshot")
+
+
+class TestStorageSeamBehaviour:
+    def test_a_ledger_location_the_seam_refuses_is_not_swallowed(self, tmp_path: Path) -> None:
+        """``record_push`` is best-effort for disk failures, never for a refusal."""
+        from athenaeum.storage import local
+
+        store = tmp_path / "store"
+        store.mkdir()
+        local._reset_store_locations()
+        local.register_store_location(store)
+        try:
+            record = push_metrics.build_push_record(
+                session_id="s1",
+                query="q",
+                backend="fts5",
+                hits=[("f.md", {"uid": "u1"}, push_metrics.estimate_tokens("b"))],
+            )
+            with pytest.raises(local.LocalRefusal):
+                push_metrics.record_push(record, cache_dir=store)
+            ref = push_metrics.ReferenceResult(
+                session_id="s1", ts="2026-01-01T00:00:00Z", pushed_ids=["u1"], referenced_ids=[]
+            )
+            with pytest.raises(local.LocalRefusal):
+                push_metrics.record_reference_result(ref, cache_dir=store)
+        finally:
+            local._reset_store_locations()
+
+    def test_a_disk_failure_is_still_swallowed(self, tmp_path: Path) -> None:
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        record = push_metrics.build_push_record(
+            session_id="s1",
+            query="q",
+            backend="fts5",
+            hits=[("f.md", {"uid": "u1"}, push_metrics.estimate_tokens("b"))],
+        )
+        assert push_metrics.record_push(record, cache_dir=blocker / "cache") is False
+
+    def test_the_push_failure_state_is_private(self, tmp_path: Path) -> None:
+        from athenaeum import push_state
+
+        push_state.write_state(tmp_path, consecutive=1, last_reason="boom")
+        path = tmp_path / push_state.STATE_NAME
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        push_state.write_state(tmp_path, consecutive=2, last_reason="boom")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert push_state.load_state(tmp_path) == {"consecutive": 2, "last_reason": "boom"}
+
+    def test_the_worksheet_writers_make_new_files_private(self, tmp_path: Path) -> None:
+        out = tmp_path / "out" / "worksheet.json"
+        push_metrics.write_coverage_worksheet({"a": 1}, output_path=out)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+        out.chmod(0o640)
+        push_metrics.write_coverage_worksheet({"a": 2}, output_path=out)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o640
+
+    def test_the_revision_stamp_is_the_installed_package_version(self) -> None:
+        import importlib.metadata
+
+        stamp = push_metrics._get_git_sha(Path("/nonexistent"))
+        assert stamp == importlib.metadata.version("athenaeum")
+
+
+class TestNewLedgerFileMode:
+    def test_a_new_push_ledger_file_is_0644_whatever_the_umask(self, tmp_path: Path) -> None:
+        old = os.umask(0o002)
+        try:
+            record = push_metrics.build_push_record(
+                session_id="s1",
+                query="q",
+                backend="fts5",
+                hits=[("f.md", {"uid": "u1"}, push_metrics.estimate_tokens("b"))],
+            )
+            assert push_metrics.record_push(record, cache_dir=tmp_path) is True
+            ref = push_metrics.ReferenceResult(
+                session_id="s1", ts="2026-01-01T00:00:00Z", pushed_ids=["u1"], referenced_ids=[]
+            )
+            assert push_metrics.record_reference_result(ref, cache_dir=tmp_path) is True
+        finally:
+            os.umask(old)
+        for name in (push_metrics.PUSH_RECORDS_FILENAME, push_metrics.REFERENCE_RECORDS_FILENAME):
+            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o644
+
+    def test_the_spend_ledger_probe_creates_0644_under_umask_002(self, tmp_path: Path) -> None:
+        from athenaeum import drain
+
+        old = os.umask(0o002)
+        try:
+            assert drain._ledger_writable(tmp_path / "x" / "spend.jsonl") is True
+        finally:
+            os.umask(old)
+        assert stat.S_IMODE((tmp_path / "x" / "spend.jsonl").stat().st_mode) == 0o644

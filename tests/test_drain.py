@@ -833,3 +833,27 @@ class TestStatusSurfacing:
         info = status(kr)
         assert info["drain_advisory"] is None
         assert "Backlog drain:" not in format_status(info)
+
+
+class TestLedgerWritableProbe:
+    def test_a_ledger_inside_a_store_is_refused_not_reported_unwritable(
+        self, tmp_path: Path
+    ) -> None:
+        from athenaeum.storage import local
+
+        store = tmp_path / "store"
+        store.mkdir()
+        local._reset_store_locations()
+        local.register_store_location(store)
+        try:
+            with pytest.raises(local.LocalRefusal):
+                drain._ledger_writable(store / "spend.jsonl")
+        finally:
+            local._reset_store_locations()
+        assert not (store / "spend.jsonl").exists()
+
+    def test_the_probe_creates_the_parents_and_an_empty_ledger(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "a" / "b" / "spend.jsonl"
+        assert drain._ledger_writable(ledger) is True
+        assert ledger.read_bytes() == b""
+        assert drain._ledger_writable(ledger) is True

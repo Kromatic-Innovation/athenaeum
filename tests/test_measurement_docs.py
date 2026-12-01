@@ -4,9 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from athenaeum.measurement_docs import DOCS_HEADER, append_measurement_section
+import pytest
+
+from athenaeum.measurement_docs import (
+    DOCS_HEADER,
+    REWRITE_ATTEMPTS,
+    append_measurement_section,
+)
+from athenaeum.storage import ConflictError
+from athenaeum.storage.wiki_dir import _Files
 
 _REPO_DOCS_PATH = (
     Path(__file__).resolve().parents[1] / "docs" / "measurements" / "memory-model-measurements.md"
@@ -197,3 +208,90 @@ class TestReproducingSectionInvocations:
         assert shadow_linkage.REPRODUCE_COMMAND in text
         assert backlog_price_sheet.REPRODUCE_COMMAND in text
         assert ordinary_night_table.REPRODUCE_COMMAND in text
+
+
+class TestConcurrentRewrite:
+    """The read-modify-write is a compare-and-swap with a bounded re-plan.
+
+    Each test makes another writer land between this one's read and its put. Without
+    ``expect=`` the put would overwrite that writer's change, so these fail without it.
+    """
+
+    @staticmethod
+    def _inject(monkeypatch: pytest.MonkeyPatch, method: str, mutate: Callable[[], None]) -> None:
+        """Run *mutate* right after the view's *method* returns (once per call)."""
+        original = getattr(_Files, method)
+
+        def wrapper(self: _Files, *args: Any, **kwargs: Any) -> Any:
+            result = original(self, *args, **kwargs)
+            mutate()
+            return result
+
+        monkeypatch.setattr(_Files, method, wrapper)
+
+    def test_a_writer_between_read_and_put_is_not_lost(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        append_measurement_section(docs, section_heading="## S", entry_markdown="### first")
+        fired: list[int] = []
+
+        def concurrent_writer() -> None:
+            if fired:
+                return
+            fired.append(1)
+            docs.write_text(docs.read_text() + "\n### concurrent\n", encoding="utf-8")
+
+        self._inject(monkeypatch, "read", concurrent_writer)
+        append_measurement_section(docs, section_heading="## S", entry_markdown="### mine")
+
+        text = docs.read_text()
+        assert "### concurrent" in text, "the concurrent writer's change was overwritten"
+        assert "### mine" in text and "### first" in text
+        assert len(fired) == 1
+
+    def test_a_file_created_after_the_absence_check_is_not_lost(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        fired: list[int] = []
+
+        def concurrent_creator() -> None:
+            if fired:
+                return
+            fired.append(1)
+            docs.write_text("# someone else's file\n", encoding="utf-8")
+
+        self._inject(monkeypatch, "meta", concurrent_creator)
+        append_measurement_section(docs, section_heading="## S", entry_markdown="### mine")
+
+        text = docs.read_text()
+        assert text.startswith("# someone else's file")
+        assert "### mine" in text
+
+    def test_a_file_that_never_settles_raises_conflict(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        docs.write_text("# start\n", encoding="utf-8")
+        reads: list[int] = []
+
+        def always_changing() -> None:
+            reads.append(1)
+            docs.write_text(docs.read_text() + "x\n", encoding="utf-8")
+
+        self._inject(monkeypatch, "read", always_changing)
+        with pytest.raises(ConflictError):
+            append_measurement_section(docs, section_heading="## S", entry_markdown="### mine")
+        assert len(reads) == REWRITE_ATTEMPTS
+        assert "### mine" not in docs.read_text()
+
+    def test_a_new_file_is_private_and_an_existing_file_keeps_its_mode(
+        self, tmp_path: Path
+    ) -> None:
+        docs = tmp_path / "docs.md"
+        append_measurement_section(docs, section_heading="## S", entry_markdown="### a")
+        assert stat.S_IMODE(docs.stat().st_mode) == 0o600
+        docs.chmod(0o644)
+        append_measurement_section(docs, section_heading="## S", entry_markdown="### b")
+        assert stat.S_IMODE(docs.stat().st_mode) == 0o644

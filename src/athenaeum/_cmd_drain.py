@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from athenaeum._cli_shared import exit_when_compile_disabled
+from athenaeum.storage import local as _local_storage
 
 
 def _positive_float(value: str) -> float:
@@ -117,7 +118,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()
     wiki_root = (args.wiki_root or (knowledge_root / "wiki")).expanduser()
 
-    if not knowledge_root.exists():
+    if not _local_storage.probe(knowledge_root).exists:
         print(f"Knowledge directory not found: {knowledge_root}", file=sys.stderr)
         print(
             f"Run 'athenaeum init --path {knowledge_root}' first, then retry.",
