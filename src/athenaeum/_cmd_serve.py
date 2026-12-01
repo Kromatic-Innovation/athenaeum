@@ -20,6 +20,7 @@ from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, SERVE_TRANSPORTS
 from athenaeum.logconf import configure_logging
+from athenaeum.storage import local
 
 #: Default URL path the streamable-HTTP endpoint is mounted at (issue
 #: athenaeum#2382). CLI-only, deliberately: ``--transport``/``--host``/
@@ -259,8 +260,8 @@ def _resolve_serve_roots(target: Path) -> tuple[Path, Path]:
     """
     raw_env = os.environ.get("KNOWLEDGE_RAW_PATH")
     wiki_env = os.environ.get("KNOWLEDGE_WIKI_PATH")
-    raw_root = Path(raw_env).expanduser().resolve() if raw_env else target / "raw"
-    wiki_root = Path(wiki_env).expanduser().resolve() if wiki_env else target / "wiki"
+    raw_root = local.probe(Path(raw_env).expanduser()).resolved if raw_env else target / "raw"
+    wiki_root = local.probe(Path(wiki_env).expanduser()).resolved if wiki_env else target / "wiki"
     return raw_root, wiki_root
 
 
@@ -426,10 +427,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # attributable, same as the CLI's.
     configure_logging(verbose=getattr(args, "verbose", False))
 
-    target = args.path.expanduser().resolve()
+    target = local.probe(args.path.expanduser()).resolved
     raw_root, wiki_root = _resolve_serve_roots(target)
 
-    if not target.exists():
+    if not local.probe(target).exists:
         print(f"Knowledge directory not found: {target}")
         print(f"Run 'athenaeum init --path {args.path}' first, then retry.")
         return 1
@@ -726,7 +727,7 @@ def _warn_if_backend_cache_missing(backend: str, cache_dir: Path) -> None:
     if backend == "keyword":
         return
     if backend == "fts5":
-        if not (cache_dir / "wiki-index.db").is_file():
+        if not local.probe(cache_dir / "wiki-index.db").is_file:
             print(
                 f"[warn] search_backend=fts5 but no index at "
                 f"{cache_dir / 'wiki-index.db'}.\n"
@@ -736,7 +737,7 @@ def _warn_if_backend_cache_missing(backend: str, cache_dir: Path) -> None:
             )
         return
     if backend == "vector":
-        if not (cache_dir / "wiki-vectors").is_dir():
+        if not local.probe(cache_dir / "wiki-vectors").is_dir:
             print(
                 f"[warn] search_backend=vector but no index at "
                 f"{cache_dir / 'wiki-vectors'}.\n"

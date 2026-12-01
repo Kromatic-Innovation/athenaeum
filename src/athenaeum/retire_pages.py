@@ -51,14 +51,14 @@ from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
     settle_removed_uid_records_after_removal,
 )
-from athenaeum.decay_sweep import _git, archive_via_two_commit_git_rm
+from athenaeum.decay_sweep import _READ_ERRORS, _read_text, archive_via_two_commit_git_rm
 from athenaeum.librarian import rebuild_index
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import (
     WithdrawnMergeProposal,
     withdraw_pending_merges_for_retired_pages,
 )
-from athenaeum.storage import refuse_read_only_write
+from athenaeum.storage import dir_view, local, refuse_read_only_write
 
 log = logging.getLogger(__name__)
 
@@ -135,13 +135,15 @@ def resolve_uids(
     collapse to one candidate). *errors* is empty iff every uid resolved.
     """
     by_uid: dict[str, list[Path]] = {}
-    if wiki_root.is_dir():
-        for path in sorted(wiki_root.glob("*.md")):
+    view = dir_view(wiki_root)
+    if view.present():
+        for found in view.files.list("", recursive=False, pattern="*.md"):
+            path = wiki_root / found.key.name
             if path.name.startswith("_"):
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                text = _read_text(path)
+            except _READ_ERRORS:
                 continue
             meta, _body = parse_frontmatter(text)
             uid = meta.get("uid")
@@ -187,8 +189,8 @@ def find_policy_protected(
     out: list[tuple[RetireCandidate, Any]] = []
     for cand in candidates:
         try:
-            meta, _body = parse_frontmatter(cand.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            meta, _body = parse_frontmatter(_read_text(cand.path))
+        except _READ_ERRORS:
             continue
         rule = protecting_rule(policy, meta)
         if rule is not None:
@@ -215,7 +217,7 @@ def build_retire_report(knowledge_root: Path, candidates: list[RetireCandidate])
     """
     report = RetireReport(kill=list(candidates))
     wiki_root = knowledge_root / "wiki"
-    retired_paths = [c.path.resolve() for c in candidates]
+    retired_paths = [local.probe(c.path).resolved for c in candidates]
     merges_path = wiki_root / "_pending_merges.md"
     withdrawal = withdraw_pending_merges_for_retired_pages(
         merges_path, retired_paths, reason="(dry run preview)", apply=False
@@ -264,11 +266,11 @@ def apply_retirement(
         return report
 
     wiki_root = knowledge_root / "wiki"
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     pairs: list[tuple[RetireCandidate, str]] = []
     for cand in candidates:
         try:
-            rel = str(cand.path.resolve().relative_to(kr))
+            rel = str(local.probe(cand.path).resolved.relative_to(kr))
         except ValueError:
             report.errors.append(f"{cand.path.name}: outside knowledge_root - not retired")
             continue
@@ -281,7 +283,7 @@ def apply_retirement(
     if not pairs:
         return report
     rel_paths = [rel for _, rel in pairs]
-    retired_paths = [cand.path.resolve() for cand, _ in pairs]
+    retired_paths = [local.probe(cand.path).resolved for cand, _ in pairs]
     merges_path = wiki_root / "_pending_merges.md"
 
     def _after_remove() -> tuple[list[str], str | None]:
@@ -298,12 +300,13 @@ def apply_retirement(
             return [], f"pending-merge withdrawal failed ({type(exc).__name__}): {exc}"
         report.withdrawn_merges = withdrawal.withdrawn
         if withdrawal.applied:
-            extra.append(str(merges_path.resolve().relative_to(kr)))
+            extra.append(str(local.probe(merges_path).resolved.relative_to(kr)))
             archive_path = merges_path.parent / "_pending_merges_archive.md"
-            if archive_path.exists():
-                extra.append(str(archive_path.resolve().relative_to(kr)))
+            archive_probe = local.probe(archive_path)
+            if archive_probe.exists:
+                extra.append(str(archive_probe.resolved.relative_to(kr)))
 
-        if not wiki_root.is_dir():
+        if not local.probe(wiki_root).is_dir:
             report.index_lines_removed = [p.name for p in retired_paths]
             return extra, None
 
@@ -317,19 +320,12 @@ def apply_retirement(
         except OSError as exc:
             # Abort before Commit B rather than propagating: an unhandled
             # raise here escapes `archive_via_two_commit_git_rm` with the
-            # `git rm` already staged and no archive commit written. The
+            # pages already removed and no archive commit written. The
             # error return is that helper's own documented abort path, the
-            # same one the withdrawal and `git add` failures above take.
+            # same one the withdrawal failure above takes.
             return [], f"wiki index rebuild failed ({type(exc).__name__}): {exc}"
         report.index_lines_removed = [p.name for p in retired_paths]
-        extra.append(str((wiki_root / "_index.md").resolve().relative_to(kr)))
-
-        add_result = _git(knowledge_root, "add", "--", *extra)
-        if add_result.returncode != 0:
-            return [], (
-                f"git add failed for index/pending-merge updates: "
-                f"{add_result.stderr.strip()}"
-            )
+        extra.append(str(local.probe(wiki_root / "_index.md").resolved.relative_to(kr)))
         return extra, None
 
     forced_note = ""

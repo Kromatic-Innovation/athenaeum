@@ -402,6 +402,7 @@ def reopen_tables() -> Any:
         list(facade_module._FORGOTTEN_TOKENS),
         {root: set(places) for root, places in facade_module._FORGOTTEN_PLACES.items()},
         {key: set(places) for key, places in facade_module._DESCRIBED_PLACES.items()},
+        dict(facade_module._FORGOTTEN_DESCRIPTIONS),
     )
     yield
     for table, was in zip(
@@ -411,6 +412,7 @@ def reopen_tables() -> Any:
             facade_module._FORGOTTEN_TOKENS,
             facade_module._FORGOTTEN_PLACES,
             facade_module._DESCRIBED_PLACES,
+            facade_module._FORGOTTEN_DESCRIPTIONS,
         ),
         saved,
     ):
@@ -493,20 +495,83 @@ def repo_elsewhere(tmp_path: Path) -> Repository:
     return _handle(top)
 
 
-def test_a_forgotten_root_stays_refused_when_its_store_is_opened_again(
+class _EqualToAll(RecordingAuthorizer):
+    """An authorizer that claims to equal every other one."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = RecordingAuthorizer.__hash__
+
+
+def _refused_as_forgotten(repo: Repository) -> None:
+    with acting_as(Caller.system("cli")):
+        for call in (repo.head, repo.tracked_paths, lambda: repo.tracked_paths("raw")):
+            with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
+                call()
+
+
+def test_only_an_identical_reopening_reconnects_a_forgotten_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
 ) -> None:
-    """As for a directory view: opening the store the same way again is a new
-    description, and does not answer for the one that was forgotten."""
-    authorizer = RecordingAuthorizer()
-    root, _excluded = _knowledge(tmp_path, authorizer=authorizer)
+    """As for a directory view (athenaeum#3554): the store opened again with the same
+    configuration, root and option objects is the forgotten description, and is asked
+    again. Any other opening is a new one and answers for nothing that was forgotten:
+    another authorizer, an equal one that is another object, one more option."""
+    authorizer = _EqualToAll()
+    twin = _EqualToAll()
+    assert authorizer == twin and authorizer is not twin
+    root, excluded = _knowledge(tmp_path, authorizer=authorizer)
+    cache = tmp_path / "cache"
     repo = _handle(root)
     _forget_everything(tmp_path, monkeypatch)
-    held = storage.open_facade(GIT, root, cache_dir=tmp_path / "cache", authorizer=authorizer)
+    _refused_as_forgotten(repo)
+
+    for options in (
+        {"authorizer": twin},  # equal, not identical
+        {"authorizer": RecordingAuthorizer()},
+        {},  # the default authorizer
+        {"authorizer": authorizer, "require_caller": True},
+    ):
+        held = storage.open_facade(GIT, root, cache_dir=cache, **options)
+        _refused_as_forgotten(repo)
+        assert held.locations()
+        del held
+    assert twin.asked == []
+
+    held = storage.open_facade(GIT, root, cache_dir=cache, authorizer=authorizer)
+    del held
+    gc.collect()  # dropped: the description itself is back, and is reopened
+    authorizer.asked.clear()
     with acting_as(Caller.system("cli")):
-        with pytest.raises(storage.local.LocalRefusal, match="restart the process"):
-            repo.head()
-    assert held.locations()
+        assert repo.head() is not None
+        assert repo.tracked_paths("raw") == ["raw/a.md"]
+    assert {(op, location) for _c, op, location in authorizer.asked} == {
+        ("history.read", HOME),
+        ("history.read", excluded),
+    }
+
+
+def test_an_identical_reopening_somewhere_else_does_not_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen_tables: None
+) -> None:
+    """A forgotten store that was renamed is refused under its new name; opening an
+    identical store where it used to be is another place, and lifts nothing: neither
+    for the directory that moved nor for the name it left."""
+    authorizer = RecordingAuthorizer()
+    cache = tmp_path / "cache"
+    real = tmp_path / "a" / "k"
+    storage.open_facade(GIT, real, create=True, cache_dir=cache, authorizer=authorizer)
+    _forget_everything(tmp_path, monkeypatch)
+    moved = tmp_path / "a" / "elsewhere"
+    real.rename(moved)
+    held = storage.open_facade(GIT, real, create=True, cache_dir=cache, authorizer=authorizer)
+    _refused_as_forgotten(_handle(moved))
+    _refused_as_forgotten(_handle(real))
+    del held
+    gc.collect()
+    _refused_as_forgotten(_handle(moved))
+    _refused_as_forgotten(_handle(real))
 
 
 def _as_a_later_process() -> None:
@@ -518,6 +583,7 @@ def _as_a_later_process() -> None:
         facade_module._DESCRIBED_PLACES,
         facade_module._FORGOTTEN,
         facade_module._FORGOTTEN_PLACES,
+        facade_module._FORGOTTEN_DESCRIPTIONS,
     ):
         table.clear()
     gc.collect()

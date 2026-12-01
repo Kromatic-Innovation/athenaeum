@@ -62,6 +62,7 @@ from athenaeum.pii import (
     normalize_identifier,
     read_bounce_record,
 )
+from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.storage_migrate import iter_entity_pages
 
 log = logging.getLogger(__name__)
@@ -201,6 +202,19 @@ class DivergenceReport:
         return self.complete and self.wiki.count == 0 and self.contacts.count == 0
 
 
+#: What a degrading read swallows: the old ``OSError`` and ``UnicodeDecodeError`` plus the
+#: storage refusals for a name or location it will not read.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_probe(path: Path) -> str:
+    """The text of *path*; a missing file raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8")
+
+
 def _scan_wiki(wiki_root: Path) -> tuple[SurfaceScan, dict[str, Path], int]:
     """Scan the wiki surface for pages carrying ``bounced:``.
 
@@ -209,7 +223,7 @@ def _scan_wiki(wiki_root: Path) -> tuple[SurfaceScan, dict[str, Path], int]:
     cannot be joined).
     """
     root = Path(wiki_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return (
             SurfaceScan(
                 status=SurfaceStatus.MISSING,
@@ -221,7 +235,7 @@ def _scan_wiki(wiki_root: Path) -> tuple[SurfaceScan, dict[str, Path], int]:
 
     try:
         pages = list(iter_entity_pages(root))
-    except OSError as exc:
+    except (OSError, local.LocalRefusal, BackendKeyError) as exc:
         return (
             SurfaceScan(status=SurfaceStatus.UNREADABLE, detail=f"could not list pages: {exc}"),
             {},
@@ -234,8 +248,8 @@ def _scan_wiki(wiki_root: Path) -> tuple[SurfaceScan, dict[str, Path], int]:
     count = 0
     for page in pages:
         try:
-            text = page.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_probe(page)
+        except _READ_ERRORS:
             unreadable += 1
             continue
         meta = read_page_meta(page) if text else {}
@@ -273,7 +287,7 @@ def _scan_contacts(
     count of marked addresses whose record carries no ``uid`` (unjoinable).
     """
     root = Path(contacts_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return (
             SurfaceScan(
                 status=SurfaceStatus.MISSING,
@@ -285,8 +299,8 @@ def _scan_contacts(
         )
 
     try:
-        records = sorted(p for p in root.rglob("*.md") if p.is_file())
-    except OSError as exc:
+        records = sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
+    except (OSError, local.LocalRefusal, BackendKeyError) as exc:
         return (
             SurfaceScan(
                 status=SurfaceStatus.UNREADABLE, detail=f"could not list records: {exc}"
@@ -301,8 +315,8 @@ def _scan_contacts(
     count = 0
     for record in records:
         try:
-            record.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            _read_probe(record)
+        except _READ_ERRORS:
             unreadable += 1
             continue
         meta = read_bounce_record(record)

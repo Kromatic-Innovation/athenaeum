@@ -1161,8 +1161,11 @@ def tables(tmp_path: Path, monkeypatch: Any) -> Any:
         facade_mod._RETAINED.clear()
         if everything:
             facade_mod._DESCRIBED.clear()
+            facade_mod._DESCRIBED_PLACES.clear()
             facade_mod._FORGOTTEN.clear()
             facade_mod._FORGOTTEN_TOKENS.clear()
+            facade_mod._FORGOTTEN_PLACES.clear()
+            facade_mod._FORGOTTEN_DESCRIPTIONS.clear()
         gc.collect()
 
     clear()
@@ -1290,11 +1293,114 @@ def test_cap_pressure_refuses_rather_than_fall_back_to_a_looser_description(
             with pytest.raises(local.LocalRefusal, match="no longer reopen"):
                 refused()
         assert sorted(p.name for p in (root / "vault").iterdir()) == ["s.md"]
-        # opening the store that way again does not un-forget the lost description ...
-        again = storage.open_facade(SENSITIVE_FILES, root)
+        # A looser opening (no vault, an authorizer that allows everything) does not
+        # answer for the lost description ...
+        monkeypatch.setattr(facade_mod, "_DESCRIBED_MAX", 64)
+        looser = storage.open_facade(plain, root, authorizer=RecordingAuthorizer())
         with pytest.raises(local.LocalRefusal, match="no longer reopen"):
             storage.dir_view(root / "vault").files.read("s.md")
-        del again
+        del looser
+    tables()
+    # ... and opening the store the very same way again is the lost description
+    # (athenaeum#3554): it answers again, held or dropped.
+    again = storage.facade_for(root, SENSITIVE_FILES)
+    assert not facade_mod._FORGOTTEN and not facade_mod._FORGOTTEN_DESCRIPTIONS
+    _assert_vault_is_still_a_vault(root)
+    del again
+    tables()
+    _assert_vault_is_still_a_vault(root)
+
+
+class _EqualToAll(RecordingAuthorizer):
+    """An authorizer that claims to equal every other one."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = RecordingAuthorizer.__hash__
+
+
+def _forget_all(tmp_path: Path, monkeypatch: Any, tables: Any) -> None:
+    """Push every description out of the table, as enough later openings would."""
+    from athenaeum.storage import facade as facade_mod
+
+    tables()
+    monkeypatch.setattr(facade_mod, "_DESCRIBED_MAX", 1)
+    (tmp_path / "pressure").mkdir(exist_ok=True)
+    storage.open_facade({"storage": {"history": "none"}}, tmp_path / "pressure")
+    monkeypatch.setattr(facade_mod, "_DESCRIBED_MAX", 64)
+    tables()
+
+
+def _refused_as_forgotten(root: Path) -> None:
+    with acting_as(Caller.system("cli")):
+        for refused in (
+            lambda: storage.dir_view(root / "wiki").files.read("a.md"),
+            lambda: storage.dir_view(root / "vault").files.read("s.md"),
+            lambda: storage.read_file(root / "vault" / "s.md"),
+        ):
+            with pytest.raises(local.LocalRefusal, match="no longer reopen"):
+                refused()
+
+
+def test_only_an_identical_reopening_reconnects_a_forgotten_root(
+    tmp_path: Path, tables: Any, monkeypatch: Any
+) -> None:
+    """Identical is the same configuration, root and option objects (athenaeum#3554).
+    An equal authorizer that is another object is another opening: equality is the
+    object's own claim, and a looser authorizer can make it."""
+    root = _prepared_root(tmp_path)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    cache = tmp_path / "cache"
+    first = _EqualToAll(deny={("read", "vault")})
+    twin = _EqualToAll()
+    assert first == twin and first is not twin
+    plain: dict[str, Any] = {"storage": {"history": "none"}}
+    storage.open_facade(SENSITIVE_FILES, root, authorizer=first, cache_dir=cache)
+    _forget_all(tmp_path, monkeypatch, tables)
+    _refused_as_forgotten(root)
+
+    for config, options in (
+        (SENSITIVE_FILES, {"authorizer": twin}),  # equal, not identical
+        (SENSITIVE_FILES, {}),  # the default authorizer
+        (SENSITIVE_FILES, {"authorizer": first, "require_caller": True}),  # one more option
+        (plain, {"authorizer": first}),  # another configuration
+    ):
+        held = storage.open_facade(config, root, cache_dir=cache, **options)
+        _refused_as_forgotten(root)
+        del held
+    assert twin.asked == []
+
+    held = storage.open_facade(SENSITIVE_FILES, root, authorizer=first, cache_dir=cache)
+    del held
+    tables()  # dropped: the description itself is back, and is reopened
+    first.asked.clear()
+    with acting_as(Caller.system("cli")):
+        assert storage.dir_view(root / "wiki").files.read("a.md") == b"a"
+        with pytest.raises(AccessDenied):
+            storage.dir_view(root / "vault").files.read("s.md")
+    assert {(op, location) for _c, op, location in first.asked} >= {("read", "vault")}
+
+
+def test_an_identical_reopening_somewhere_else_does_not_reconnect(
+    tmp_path: Path, tables: Any, monkeypatch: Any
+) -> None:
+    """The same spelling over another directory is another place: the description that
+    was forgotten there is not this one, so the root stays refused."""
+    root = _prepared_root(tmp_path)
+    (root / "wiki" / "a.md").write_bytes(b"a")
+    cache = tmp_path / "cache"
+    first = RecordingAuthorizer(deny_all=True)
+    storage.open_facade(SENSITIVE_FILES, root, authorizer=first, cache_dir=cache)
+    _forget_all(tmp_path, monkeypatch, tables)
+    root.rename(tmp_path / "moved")
+    replacement = _prepared_root(tmp_path)
+    (replacement / "wiki" / "a.md").write_bytes(b"a")
+    held = storage.open_facade(SENSITIVE_FILES, root, authorizer=first, cache_dir=cache)
+    _refused_as_forgotten(root)
+    del held
+    tables()
+    _refused_as_forgotten(root)
 
 
 def test_changing_the_config_dictionary_after_the_open_does_not_loosen_the_reopen(

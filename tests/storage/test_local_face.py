@@ -1106,7 +1106,7 @@ CATALOG = {
     "fts5_manifest": ("fts5-manifest.json", False, "state"),
     "vector_manifest": ("vector-manifest.json", False, "state"),
     "spend_limit_notice": ("spend-limit-notice.json", False, "state"),
-    "repair_debt_counters": ("repair_debt_counters.json", False, "state"),
+    "repair_debt_counters": ("repair_debt_counters.json", True, "state"),
     "store_access_evidence": ("store_access_evidence.json", False, "state"),
     "body_email_index": ("registry-body-emails.json", True, "state"),
 }
@@ -1183,6 +1183,22 @@ def test_catalog_paths_match_the_constants_the_writing_code_uses():
 def test_witness_hook_errors_is_written_private(cache):
     local.ledger("witness_hook_errors", cache_dir=cache).append({"e": "prompt fragment"})
     assert mode(cache / "witness_hook_errors.jsonl") == 0o600
+
+
+def test_repair_debt_counters_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
+    # Its pre-storage writer (atomic_write_text via mkstemp) created the file 0600;
+    # routing it through local.state must not loosen that (Kromatic-Innovation/athenaeum#3579).
+    name = "repair_debt_counters"
+    path = cache / "repair_debt_counters.json"
+    local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
+    assert mode(path) == 0o600
+    local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
+    assert mode(path) == 0o600
+    path.unlink()
+    path.write_text("{}")
+    os.chmod(path, 0o644)
+    local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
+    assert mode(path) == 0o600
 
 
 def test_import_memory_state_is_0600_after_write_overwrite_and_from_a_loose_file(cache):

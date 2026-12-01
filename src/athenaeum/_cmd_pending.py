@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
@@ -125,6 +126,20 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_lock_args(reresolve_parser)
     reresolve_parser.set_defaults(func=cmd_reresolve_questions)
+
+
+def _probe_target(path: Path) -> tuple[Path, bool]:
+    """``(resolved path, exists)`` of a knowledge directory the operator named."""
+    probed = storage.local.probe(Path(path).expanduser())
+    return probed.resolved, probed.exists
+
+
+def _read_page_text(path: Path) -> str:
+    """The text of the page at *path*; ``FileNotFoundError`` when there is none."""
+    raw = storage.dir_view(path.parent).pages.read(path.name)
+    if raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8")
 
 
 def _resolve_fold_question(
@@ -225,9 +240,10 @@ def _resolve_fold_question(
             _split_blocks,
         )
 
-        if not merges_path.exists():
+        raw_merges = storage.dir_view(merges_path.parent).files.read(merges_path.name)
+        if raw_merges is None:
             return
-        text = merges_path.read_text(encoding="utf-8")
+        text = raw_merges.decode("utf-8")
         blocks = _split_blocks(text)
         target_block: str | None = None
         remaining: list[str] = []
@@ -262,9 +278,12 @@ def _resolve_fold_question(
         id_a, id_b = ids
 
         def _find_page(page_id: str) -> Path | None:
-            for candidate in sorted(wiki_root.rglob("*.md")):
-                if candidate.name.startswith("_"):
-                    continue
+            names = sorted(
+                (m.key.name for m in storage.dir_view(wiki_root).pages.list(hidden=True)),
+                key=lambda n: Path(n).parts,
+            )
+            for name in names:
+                candidate = wiki_root / name
                 if page_id_for_path(candidate) == page_id:
                     return candidate
             return None
@@ -281,7 +300,7 @@ def _resolve_fold_question(
             (path_a, path_b) if canonical_id == id_a else (path_b, path_a)
         )
 
-        canonical_meta, _ = parse_frontmatter(canonical_path.read_text(encoding="utf-8"))
+        canonical_meta, _ = parse_frontmatter(_read_page_text(canonical_path))
         name = canonical_meta.get("name") if isinstance(canonical_meta, dict) else None
         if not name or not str(name).strip():
             return "held", f"canonical page {canonical_path} has no usable name: frontmatter"
@@ -337,7 +356,7 @@ def _resolve_fold_question(
                 # is alias bookkeeping + source tombstoning, never a body
                 # rewrite (same default `merges propose-fold` uses with no
                 # --draft-file).
-                draft_merged_body=canonical_path.read_text(encoding="utf-8"),
+                draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
             )
         except ValueError as exc:
@@ -449,8 +468,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.storage import load_config
 
-    target = args.path.expanduser().resolve()
-    if not target.exists():
+    target, target_exists = _probe_target(args.path)
+    if not target_exists:
         print(f"Knowledge directory not found: {target}", file=sys.stderr)
         print(
             f"Run 'athenaeum init --path {args.path}' first, then retry.",
@@ -664,8 +683,8 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
     """
     from athenaeum.pending_merges import ingest_resolved_merges
 
-    target = args.path.expanduser().resolve()
-    if not target.exists():
+    target, target_exists = _probe_target(args.path)
+    if not target_exists:
         print(f"Knowledge directory not found: {target}", file=sys.stderr)
         print(
             f"Run 'athenaeum init --path {args.path}' first, then retry.",
@@ -714,8 +733,8 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config
     from athenaeum.tiers import reresolve_open_questions
 
-    target = args.path.expanduser().resolve()
-    if not target.exists():
+    target, target_exists = _probe_target(args.path)
+    if not target_exists:
         print(f"Knowledge directory not found: {target}", file=sys.stderr)
         return 1
 

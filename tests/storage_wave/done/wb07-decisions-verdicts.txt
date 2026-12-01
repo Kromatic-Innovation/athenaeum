@@ -1,0 +1,16 @@
+# Storage wave lane WB07: decision queue and verdicts (athenaeum#3245).
+_cmd_pending
+_yesno_worker
+decision_budget
+decision_notify
+decision_presentations
+decisions
+resolution_claims
+resolutions
+retraction_cascade
+store_decisions
+supersession
+triage
+verdict_effects
+verdicts
+yesno

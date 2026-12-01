@@ -72,20 +72,19 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import Callable
 
 from athenaeum.answers import parse_pending_questions
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     resolve_cache_dir,
     resolve_extra_intake_roots,
     resolve_live_session_guard_enabled,
     resolve_live_session_guard_quiet_window_seconds,
 )
+from athenaeum.decay_sweep import _READ_ERRORS, _read_text
 from athenaeum.live_session_guard import is_live, resolve_owning_session_id
 from athenaeum.memory_index import INDEX_FILENAME, rewrite_index
 from athenaeum.merge import (
@@ -96,8 +95,19 @@ from athenaeum.merge import (
 from athenaeum.models import DEFAULT_SOURCE_TYPE, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.session_recovery import SessionRecoverer
-from athenaeum.storage import load_config, open_store, require_writable_paths
-from athenaeum.store import Store, held_raw_paths_for_commit, note_no_restore_point
+from athenaeum.storage import (
+    ConflictError,
+    HistoryError,
+    Repository,
+    Store,
+    dir_view,
+    load_config,
+    local,
+    note_no_restore_point,
+    open_store,
+    repository,
+    require_writable_paths,
+)
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
 from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path
 
@@ -167,16 +177,12 @@ class RetireReport:
     held_live_session: list[str] = field(default_factory=list)
 
 
-def _git(
-    knowledge_root: Path, *args: str, check: bool = True
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-        check=check,
-    )
+def _repository(knowledge_root: Path) -> Repository:
+    """The repository that holds *knowledge_root*; :class:`HistoryError` when there is none."""
+    repo = repository(knowledge_root)
+    if repo is None:
+        raise HistoryError(f"{knowledge_root} is not inside a git repository")
+    return repo
 
 
 def _commit_paths_if_staged(
@@ -194,19 +200,49 @@ def _commit_paths_if_staged(
     if not rel_paths:
         return False
     # athenaeum#3178: a raw file neither screened nor processed is never staged;
-    # the screened text of the rest is what the provenance snapshot commits.
-    held = set(held_raw_paths_for_commit(knowledge_root, rel_paths))
-    rel_paths = [p for p in rel_paths if p not in held]
-    if not rel_paths:
+    # the screened text of the rest is what the provenance snapshot commits
+    # (``Repository.commit_paths`` leaves the held ones out).
+    made = _repository(knowledge_root).commit_paths(
+        [knowledge_root / rel for rel in rel_paths], message
+    )
+    if made is None:
         return False
-    _git(knowledge_root, "add", "--", *rel_paths)
-    # diff --cached --quiet exits 1 when there are staged changes, 0 when clean.
-    staged = _git(knowledge_root, "diff", "--cached", "--quiet", check=False)
-    if staged.returncode == 0:
-        return False
-    _git(knowledge_root, "commit", "-m", message)
     log.info("retire: git commit: %s", message)
     return True
+
+
+def _prune_empty_dirs(root: Path, rel_paths: list[str]) -> None:
+    """Remove each directory the removal of *rel_paths* left empty, up to *root*.
+
+    ``git rm`` does this as it removes a file; a plain delete does not, so the history
+    path does it by hand to leave the tree as ``git rm`` did.
+    """
+    view = dir_view(root)
+    for rel in rel_paths:
+        parts = Path(rel).parent.parts
+        for depth in range(len(parts), 0, -1):
+            try:
+                view.remove_empty_dir("/".join(parts[:depth]))
+            except ConflictError:
+                break  # not empty: it and everything above it stay
+
+
+def _hold_after_page_conflict(
+    report: RetireReport, entry: MergedWikiEntry, members: list[Path]
+) -> None:
+    """Re-classify *entry*'s moved members as held: its wiki page changed under the pass."""
+    held = {str(m) for m in members}
+    report.moved = [m for m in report.moved if m not in held]
+    report.held.extend(sorted(held))
+    if entry.filename in report.wiki_updated:
+        report.wiki_updated.remove(entry.filename)
+    for disp in report.dispositions:
+        if disp.path in held and disp.disposition == MOVE:
+            disp.disposition = HOLD
+            disp.reason = f"wiki/{entry.filename} changed during the pass — held, retried next run"
+    log.warning(
+        "retire: wiki/%s changed during the pass; held %d member(s)", entry.filename, len(held)
+    )
 
 
 def _move_eligibility(
@@ -363,7 +399,7 @@ def _unaccounted_sidecar_text(sidecar_path: Path, parsed_raw_blocks: list[str]) 
     unaccounted for.
     """
     try:
-        text = sidecar_path.read_text(encoding="utf-8")
+        text = _read_text(sidecar_path)
     except OSError:
         return ""
     remainder = text
@@ -484,8 +520,8 @@ def _member_landed(member: Path, body: str) -> bool:
 def _member_claim(am_path: Path, fallback: str) -> str:
     """Return the member file's body text (frontmatter stripped) for verification."""
     try:
-        text = am_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(am_path)
+    except _READ_ERRORS:
         return fallback
     _, body = parse_frontmatter(text)
     body = body.strip()
@@ -673,26 +709,68 @@ def _plan_index_sweep(
 
     plan: dict[Path, tuple[str, list[str]]] = {}
     for scope_dir, retired_names in retired_by_scope.items():
-        index_path = scope_dir / INDEX_FILENAME
-        if not index_path.is_file():
-            continue
-        try:
-            text = index_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        should_drop: Callable[[str], bool]
-        if require_absent:
-            # Fail closed (athenaeum#682): retired this pass AND now absent on disk. Both
-            # captured names are used immediately (passed to rewrite_index on the
-            # next line), so closing over the loop variables is safe.
-            def should_drop(target: str) -> bool:
-                return target in retired_names and not (scope_dir / target).exists()
-        else:
-            should_drop = retired_names.__contains__
-        new_text, dropped = rewrite_index(text, should_drop)
-        if dropped:
-            plan[index_path] = (new_text, dropped)
+        planned = _plan_one_index(scope_dir, retired_names, require_absent=require_absent)
+        if planned is not None:
+            new_text, dropped, _version = planned
+            plan[scope_dir / INDEX_FILENAME] = (new_text, dropped)
     return plan
+
+
+def _plan_one_index(
+    scope_dir: Path, retired_names: set[str], *, require_absent: bool
+) -> tuple[str, list[str], str | None] | None:
+    """Plan one scope's ``MEMORY.md`` rewrite: ``(new_text, dropped, version_read)``.
+
+    ``version_read`` is the index's storage version taken BEFORE its bytes were read, so
+    a write guarded by ``expect=version_read`` is refused if anyone replaced or appended
+    to the index in between (athenaeum#3255). ``None`` when nothing is to be rewritten.
+    """
+    index_path = scope_dir / INDEX_FILENAME
+    if not local.probe(index_path).is_file:
+        return None
+    try:
+        stat = dir_view(scope_dir).files.meta(INDEX_FILENAME)
+        text = _read_text(index_path)
+    except _READ_ERRORS:
+        return None
+    should_drop: Callable[[str], bool]
+    if require_absent:
+        # Fail closed (athenaeum#682): retired this pass AND now absent on disk.
+        def should_drop(target: str) -> bool:
+            return target in retired_names and not local.probe(scope_dir / target).exists
+    else:
+        should_drop = retired_names.__contains__
+    new_text, dropped = rewrite_index(text, should_drop)
+    if not dropped:
+        return None
+    return new_text, dropped, None if stat is None else stat.version
+
+
+# Bounded re-plan attempts when a concurrent writer replaces a file between our read and write.
+_REPLAN_ATTEMPTS = 5
+
+
+def _sweep_one_index(scope_dir: Path, retired_names: set[str]) -> list[str] | None:
+    """Rewrite one scope's index guarded by the version read; re-plan on a lost race.
+
+    Returns the dropped targets (``None`` when there is nothing to drop). A
+    :class:`ConflictError` (a concurrent append or edit between read and write) re-reads
+    and re-plans against the fresh text, so the other writer's change is kept; after
+    :data:`_REPLAN_ATTEMPTS` the conflict propagates rather than overwriting blind.
+    """
+    for _attempt in range(_REPLAN_ATTEMPTS):
+        planned = _plan_one_index(scope_dir, retired_names, require_absent=True)
+        if planned is None:
+            return None
+        new_text, dropped, version = planned
+        try:
+            dir_view(scope_dir).files.put(
+                INDEX_FILENAME, new_text.encode("utf-8"), expect=version
+            )
+        except ConflictError:
+            continue
+        return dropped
+    raise ConflictError(f"{scope_dir / INDEX_FILENAME} kept changing under the retire sweep")
 
 
 def run_retire_pass(
@@ -756,7 +834,7 @@ def run_retire_pass(
     resolved_config = config if config is not None else load_config(knowledge_root)
     extra_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
     wiki_root = knowledge_root / "wiki"
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     pending_text = _unresolved_pending_text(wiki_root)
 
     # Issue athenaeum#1728: resolve the live-session guard (explicit arg > yaml
@@ -774,7 +852,7 @@ def run_retire_pass(
     )
     guard_cache_dir = cache_dir if cache_dir is not None else resolve_cache_dir()
     guard_projects_root = projects_root if projects_root is not None else default_projects_root()
-    if guard_enabled and not guard_projects_root.is_dir():
+    if guard_enabled and not local.probe(guard_projects_root).is_dir:
         # Issue athenaeum#1728 Quine review: a wrong/relocated ``CLAUDE_CONFIG_DIR``
         # (or an injected test root that doesn't exist) makes every scope
         # read as "no transcripts" -- the guard then releases EVERY hold
@@ -844,7 +922,7 @@ def run_retire_pass(
                 )
                 continue
             try:
-                m.resolve().relative_to(kr)
+                local.probe(m).resolved.relative_to(kr)
             except ValueError:
                 report.dispositions.append(
                     FileDisposition(
@@ -862,10 +940,7 @@ def run_retire_pass(
             # evaluated for members that already cleared every other
             # eligibility check, so a disabled guard costs nothing extra.
             if guard_enabled:
-                try:
-                    m_mtime = m.stat().st_mtime
-                except OSError:
-                    m_mtime = 0.0
+                m_mtime = local.probe(m).mtime or 0.0
                 owner_session_id = resolve_owning_session_id(m, m.parent.name, guard_recoverer)
                 held_live, live_reason = is_live(
                     m.parent.name,
@@ -949,6 +1024,13 @@ def run_retire_pass(
         op="retire",
     )
 
+    # The version of every page this pass will rewrite, read now so the write below is
+    # guarded: a page edited in between is held, never overwritten (athenaeum#3255).
+    page_versions: dict[str, str | None] = {}
+    for entry, _members in retiring:
+        found = dir_view(wiki_root).pages.meta(entry.filename)
+        page_versions[entry.filename] = None if found is None else found.version
+
     # Commit A — provenance snapshot. Commits the raw intake about to be
     # retired (scoped add, Quine C2) so every file we are about to git rm is
     # recoverable from history. Issue athenaeum#682: ALSO snapshot each affected scope's
@@ -961,12 +1043,13 @@ def run_retire_pass(
     for _e, members in retiring:
         for m in members:
             idx = m.parent / INDEX_FILENAME
-            if idx.is_file():
-                rel = str(idx.resolve().relative_to(kr))
+            idx_probe = local.probe(idx)
+            if idx_probe.is_file:
+                rel = str(idx_probe.resolved.relative_to(kr))
                 if rel not in index_backup_rel:
                     index_backup_rel.append(rel)
     snapshot_rel = [
-        str(m.resolve().relative_to(kr)) for _e, members in retiring for m in members
+        str(local.probe(m).resolved.relative_to(kr)) for _e, members in retiring for m in members
     ]
     if not no_history:
         _commit_paths_if_staged(
@@ -974,36 +1057,60 @@ def run_retire_pass(
             snapshot_rel + index_backup_rel,
             "librarian: auto-memory raw intake provenance snapshot",
         )
+        # All or nothing, as ``git rm`` was: a member the snapshot does not hold (a held raw
+        # file, an untracked one) is never deleted, because history could not bring it back.
+        unheld = _repository(knowledge_root).uncommitted([kr / rel for rel in snapshot_rel])
+        if unheld:
+            raise HistoryError(
+                "refusing to retire raw files the provenance snapshot does not hold: "
+                + ", ".join(sorted(unheld))
+            )
 
     # Move: enrich each retiring entry's wiki page (verified footnotes +
     # per-fact markers + retired flag) and overwrite it.
     wiki_rel: list[str] = []
-    for entry, _members in retiring:
+    written: list[tuple[MergedWikiEntry, list[Path]]] = []
+    pages = dir_view(wiki_root).pages
+    for entry, members in retiring:
         _enrich_entry(entry, projects_root)
         page = wiki_root / entry.filename
-        atomic_write_text(page, render_merged_entry(entry))
-        wiki_rel.append(str(page.resolve().relative_to(kr)))
+        data = render_merged_entry(entry).encode("utf-8")
+        try:
+            pages.put(entry.filename, data, expect=page_versions[entry.filename])
+        except ConflictError:
+            # The page changed after this pass read it. Overwriting would drop that edit;
+            # a render of this entry cannot be re-planned onto it. Unless the page already
+            # holds exactly these bytes, HOLD the entry: its raw members stay, and the
+            # next pass merges against the page as it now is.
+            if pages.read(entry.filename) != data:
+                _hold_after_page_conflict(report, entry, members)
+                continue
+        written.append((entry, members))
+        wiki_rel.append(str(local.probe(page).resolved.relative_to(kr)))
+    retiring = written
 
     # Retire: git rm the moved raw files (staged deletion, recoverable). Issue
     # athenaeum#682: this happens BEFORE the index sweep so the sweep's fail-closed
     # absence check (below) observes the post-deletion disk state — a member
     # whose file genuinely went away is pruned; one that survived is kept.
     del_rel = [
-        str(m.resolve().relative_to(kr)) for _e, members in retiring for m in members
+        str(local.probe(m).resolved.relative_to(kr)) for _e, members in retiring for m in members
     ]
-    if no_history:
-        # Declared plain files (athenaeum#3164): a plain removal, no git.
-        for _m in (m for _e, members in retiring for m in members):
-            _m.unlink(missing_ok=True)
-    else:
-        _git(knowledge_root, "rm", "--quiet", "--", *del_rel)
+    # A delete never follows a symlink: a link is removed itself, and the view refuses a
+    # member reached through a linked directory. Under history the removal is staged
+    # by the one commit below (``git rm`` and the commit were two calls before).
+    for rel in del_rel:
+        dir_view(kr).files.delete(rel)
+    if not no_history:
+        # ``git rm`` pruned every directory it left empty, and so does this.
+        _prune_empty_dirs(kr, del_rel)
     # Issue athenaeum#2736: ``git rm`` prunes every directory it leaves empty --
     # including the configured intake root itself (``raw/auto-memory``) once its
     # last scope is retired. A missing root then reads as a misconfiguration
     # ("extra_intake_root not found") on the very next resolve. The root is
     # operator-configured, not a by-product of a file, so put it back.
     for _root in extra_roots:
-        _root.mkdir(parents=True, exist_ok=True)
+        dir_view(_root).ensure_dir()
 
     # Issue athenaeum#388/#682: rewrite each retired member's sibling ``MEMORY.md`` in the
     # SAME commit as the deletion, so the always-on index never keeps a pointer
@@ -1012,13 +1119,18 @@ def run_retire_pass(
     # — a present target (e.g. a hardlinked live memory git rm could not unlink)
     # keeps its pointer, and every drop is logged BY NAME, not merely counted.
     index_rel: list[str] = []
-    for index_path, (new_text, dropped) in _plan_index_sweep(
-        retiring, require_absent=True
-    ).items():
-        atomic_write_text(index_path, new_text)
-        index_rel.append(str(index_path.resolve().relative_to(kr)))
-        report.index_pruned.extend(f"{index_path.parent.name}/{t}" for t in dropped)
-        for target in dropped:
+    retired_by_scope: dict[Path, set[str]] = {}
+    for _entry, members in retiring:
+        for m in members:
+            retired_by_scope.setdefault(m.parent, set()).add(m.name)
+    for scope_dir, retired_names in retired_by_scope.items():
+        swept = _sweep_one_index(scope_dir, retired_names)
+        if not swept:
+            continue
+        index_path = scope_dir / INDEX_FILENAME
+        index_rel.append(str(local.probe(index_path).resolved.relative_to(kr)))
+        report.index_pruned.extend(f"{index_path.parent.name}/{t}" for t in swept)
+        for target in swept:
             log.info(
                 "retire: pruned %s pointer %s/%s (target absent on disk)",
                 INDEX_FILENAME,
@@ -1027,19 +1139,15 @@ def run_retire_pass(
             )
 
     # Commit B — wiki updates + index rewrites + raw deletions TOGETHER (single
-    # recoverable commit). Scoped staging (Quine C2): the deletions are already
-    # staged by ``git rm``; we add exactly the wiki entries and indexes we
-    # rewrote, not ``-A``.
+    # recoverable commit). Scoped staging (Quine C2): exactly the deleted members,
+    # the wiki entries and the indexes we rewrote, not ``-A``.
     if not no_history:
-        _git(knowledge_root, "add", "--", *wiki_rel, *index_rel)
-        _git(
-            knowledge_root,
-            "commit",
-            "-m",
+        made = _repository(knowledge_root).commit_paths(
+            [kr / rel for rel in (*del_rel, *wiki_rel, *index_rel)],
             f"librarian: move-then-retire ({len(report.moved)} moved, "
             f"{len(report.held)} held)",
         )
-        report.committed = True
+        report.committed = made is not None
     log.info(
         "retire: moved %d raw file(s) into %d wiki entr(y/ies); held %d; committed",
         len(report.moved),

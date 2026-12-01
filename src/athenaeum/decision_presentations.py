@@ -27,12 +27,15 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 
 log = logging.getLogger(__name__)
 
 #: Filename under the knowledge root's wiki directory.
 PRESENTATIONS_FILENAME = "_decision_presentations.jsonl"
+
+#: Bounded retries for the read-merge-put in :func:`save_presentations`.
+_SAVE_ATTEMPTS = 5
 
 
 def load_presentations(wiki_root: Path) -> dict[str, dict[str, Any]]:
@@ -41,12 +44,17 @@ def load_presentations(wiki_root: Path) -> dict[str, dict[str, Any]]:
     Malformed lines are skipped: a damaged sidecar re-frames, it never breaks
     the read.
     """
-    path = wiki_root / PRESENTATIONS_FILENAME
-    out: dict[str, dict[str, Any]] = {}
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return out
+        raw = storage.dir_view(wiki_root).files.read(PRESENTATIONS_FILENAME)
+    except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
+        return {}
+    if raw is None:
+        return {}
+    return _parse(raw.decode("utf-8"))
+
+
+def _parse(text: str) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -91,25 +99,59 @@ def save_presentations(
     caller saw the whole queue). Returns ``True`` when the file is current,
     ``False`` when the write failed (logged, never raised).
     """
-    merged = dict(stored)
-    merged.update(updates)
-    if prune:
-        merged = {k: v for k, v in merged.items() if k in live_ids}
-    if merged == stored:
-        return True
-    text = "".join(
-        json.dumps(
-            {"id": k, "state_digest": v["state_digest"], "presentation": v["presentation"]},
-            sort_keys=True,
-            ensure_ascii=False,
+    files = storage.dir_view(wiki_root).files
+    for _attempt in range(_SAVE_ATTEMPTS):
+        # Re-plan on every attempt against a fresh read: a writer that landed
+        # between our read and our put is merged with, never overwritten.
+        read_failed = False
+        try:
+            meta = files.meta(PRESENTATIONS_FILENAME)
+            raw = files.read(PRESENTATIONS_FILENAME) if meta is not None else None
+            if raw is not None:
+                raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
+            # Unreadable store: overwrite it (below) rather than conflict forever.
+            meta, raw, read_failed = None, None, True
+        current = _parse(raw.decode("utf-8")) if raw is not None else dict(stored)
+        merged = dict(current)
+        merged.update(updates)
+        if prune:
+            merged = {k: v for k, v in merged.items() if k in live_ids}
+        if merged == current:
+            return True
+        text = "".join(
+            json.dumps(
+                {"id": k, "state_digest": v["state_digest"], "presentation": v["presentation"]},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            + "\n"
+            for k, v in sorted(merged.items())
         )
-        + "\n"
-        for k, v in sorted(merged.items())
+        try:
+            files.put(
+                PRESENTATIONS_FILENAME,
+                text.encode("utf-8"),
+                expect=(
+                    storage.ANY
+                    if read_failed
+                    else (None if meta is None or raw is None else meta.version)
+                ),
+            )
+        except storage.ConflictError:
+            continue
+        except OSError as exc:
+            if isinstance(exc, storage.AccessDenied):
+                raise
+            log.warning(
+                "decisions: failed to persist presentation store %s: %s",
+                wiki_root / PRESENTATIONS_FILENAME,
+                exc,
+            )
+            return False
+        return True
+    log.warning(
+        "decisions: presentation store %s kept changing; not persisted this run",
+        wiki_root / PRESENTATIONS_FILENAME,
     )
-    path = wiki_root / PRESENTATIONS_FILENAME
-    try:
-        atomic_write_text(path, text)
-    except OSError as exc:
-        log.warning("decisions: failed to persist presentation store %s: %s", path, exc)
-        return False
-    return True
+    return False

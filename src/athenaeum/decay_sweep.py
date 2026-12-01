@@ -81,7 +81,6 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -95,7 +94,17 @@ from athenaeum.contact_record_fold import (
     settle_removed_uid_records_after_removal,
 )
 from athenaeum.models import EntityIndex, parse_bucket, parse_frontmatter, valid_until_expired
-from athenaeum.store import append_line_durable
+from athenaeum.storage import (
+    BackendKeyError,
+    HistoryError,
+    Repository,
+    StoreKey,
+    dir_view,
+    has_repository,
+    local,
+    read_file,
+    repository,
+)
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +116,31 @@ SWEEP_LEDGER_FILENAME = "_decay_sweep_records.jsonl"
 
 #: Schema version stamped on every sweep-ledger record.
 SWEEP_LEDGER_SCHEMA_VERSION = 1
+
+#: What reading a page can raise short of a bug: the filesystem, a bad encoding, or a
+#: storage refusal. A page that raises one of these reads as unreadable.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_text(path: Path) -> str:
+    """The text of the page at *path*, as ``Path.read_text`` gave it (universal newlines).
+
+    Raises :class:`FileNotFoundError` for a missing page and the errors of
+    :data:`_READ_ERRORS` otherwise.
+    """
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _repository_at(root: Path) -> Repository | None:
+    """The repository whose top level is exactly *root*, or ``None``.
+
+    A parent's repository does not count: archival is git-only for recoverability, and a
+    store root that is not itself a repository has none.
+    """
+    return repository(root) if has_repository(root) else None
 
 
 @dataclass
@@ -184,15 +218,17 @@ def discover_daily_bucket_pages(wiki_root: Path) -> list[Path]:
     convention) — the underscore-prefixed operational subtree
     (``_pending_questions.md`` etc.) is never a candidate.
     """
-    if not wiki_root.is_dir():
+    view = dir_view(wiki_root)
+    if not view.present():
         return []
     candidates: list[Path] = []
-    for path in sorted(wiki_root.glob("*.md")):
+    for found in view.files.list("", recursive=False, pattern="*.md"):
+        path = wiki_root / found.key.name
         if path.name.startswith("_"):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text(path)
+        except _READ_ERRORS:
             continue
         meta, _body = parse_frontmatter(text)
         if parse_bucket(meta) == "daily":
@@ -264,8 +300,8 @@ def build_sweep_report(
     for path in discover_daily_bucket_pages(wiki_root):
         report.scanned += 1
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            text = _read_text(path)
+        except _READ_ERRORS as exc:
             report.errors.append(f"{path.name}: unreadable ({exc})")
             report.retained.append((path, "unreadable - retained for safety"))
             continue
@@ -351,20 +387,6 @@ def sweep_ledger_path(cache_dir: Path | None = None) -> Path:
     return resolve_cache_dir(cache_dir) / SWEEP_LEDGER_FILENAME
 
 
-def _append_ledger_line(path: Path, line: str) -> None:
-    """Append one line durably (``O_APPEND`` + ``fsync``), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2).
-
-    One difference stays in the CALLER's contract, not this function's body:
-    :func:`write_sweep_ledger` (unlike :func:`athenaeum.push_metrics.record_push`)
-    does NOT catch and swallow a write failure here — see that docstring for
-    why a ledger write on this path must be allowed to fail loudly.
-    """
-    append_line_durable(path, line.encode("utf-8"))
-
-
 def write_sweep_ledger(
     records: list[SweepLedgerRecord],
     *,
@@ -383,51 +405,22 @@ def write_sweep_ledger(
     and swallowed. Callers that want best-effort semantics must catch this
     themselves; :func:`apply_sweep` deliberately does not.
     """
-    path = sweep_ledger_path(cache_dir)
     lines = "".join(
         json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records
     )
-    _append_ledger_line(path, lines)
+    if not lines:
+        return
+    local.ledger("decay_sweep_records", cache_dir=resolve_cache_dir(cache_dir)).append_line(lines)
 
 
 def read_sweep_ledger(cache_dir: Path | None = None) -> list[dict[str, Any]]:
     """Read every sweep-ledger record. Tolerates a torn trailing line; never raises."""
-    path = sweep_ledger_path(cache_dir)
-    if not path.is_file():
-        return []
-    out: list[dict[str, Any]] = []
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        return local.ledger("decay_sweep_records", cache_dir=resolve_cache_dir(cache_dir)).read(
+            tolerant=True
+        )
+    except (OSError, local.LocalRefusal):
         return []
-    for raw_line in text.splitlines():
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            row = json.loads(raw_line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            out.append(row)
-    return out
-
-
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``git <args>`` with ``cwd=root``. ``check=False`` — callers inspect
-    ``.returncode`` themselves (matches :func:`athenaeum.corrections._git` /
-    :func:`athenaeum.pending_merges._git`, both of which need this because
-    ``git diff --cached --quiet``'s DELIBERATE nonzero-on-diff exit code
-    would otherwise raise on the exact call this module needs to inspect,
-    not treat as a failure).
-    """
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 @dataclass
@@ -479,7 +472,8 @@ def archive_via_two_commit_git_rm(
     if not rel_paths:
         return result
 
-    if not (knowledge_root / ".git").exists():
+    repo = _repository_at(knowledge_root)
+    if repo is None:
         msg = (
             f"no .git in {knowledge_root} - refusing to archive (archival is "
             "git-only for recoverability, issue athenaeum#904 AC7)"
@@ -488,28 +482,24 @@ def archive_via_two_commit_git_rm(
         result.errors.append(msg)
         return result
 
-    add_result = _git(knowledge_root, "add", "--", *rel_paths)
-    if add_result.returncode != 0:
-        msg = f"git add failed during archive: {add_result.stderr.strip()}"
+    try:
+        repo.commit_paths(rel_paths, snapshot_message)
+    except HistoryError as exc:
+        msg = f"provenance-snapshot commit failed: {exc}"
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
-    staged = _git(knowledge_root, "diff", "--cached", "--quiet", "--", *rel_paths)
-    if staged.returncode != 0:
-        commit_a = _git(knowledge_root, "commit", "-m", snapshot_message, "--", *rel_paths)
-        if commit_a.returncode != 0:
-            msg = f"provenance-snapshot commit failed: {commit_a.stderr.strip()}"
-            log.error("archive: %s", msg)
-            result.errors.append(msg)
-            return result
 
-    head_result = _git(knowledge_root, "rev-parse", "HEAD")
-    if head_result.returncode != 0:
-        msg = f"could not resolve recovering commit SHA: {head_result.stderr.strip()}"
+    try:
+        recovering_sha = repo.head()
+        head_error = "the repository has no commit"
+    except HistoryError as exc:
+        recovering_sha, head_error = None, str(exc)
+    if recovering_sha is None:
+        msg = f"could not resolve recovering commit SHA: {head_error}"
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
-    recovering_sha = head_result.stdout.strip()
     result.recovering_commit = recovering_sha
 
     if before_remove is not None:
@@ -518,28 +508,64 @@ def archive_via_two_commit_git_rm(
             result.errors.append(err)
             return result
 
-    rm_result = _git(knowledge_root, "rm", "--quiet", "--", *rel_paths)
-    if rm_result.returncode != 0:
-        msg = f"git rm failed during archive: {rm_result.stderr.strip()}"
+    if after_remove is None:
+        # Nothing to fold into the removal commit: ``git rm`` and the commit are one call.
+        try:
+            repo.remove_paths(rel_paths, archive_message)
+        except HistoryError as exc:
+            msg = f"archive removal failed: {exc}"
+            log.error("archive: %s", msg)
+            result.errors.append(msg)
+            return result
+        result.committed = True
+        return result
+
+    # The hook rebuilds files from the state after the removal, and its changes join the
+    # removal's commit, so the pages go first and one scoped commit takes everything.
+    # All or nothing, as ``git rm`` was: a page the snapshot does not hold (a held raw file)
+    # is never deleted, because history could not bring it back.
+    try:
+        unheld = repo.uncommitted(rel_paths)
+    except HistoryError as exc:
+        unheld = [f"(status failed: {exc})"]
+    if unheld:
+        msg = "archive removal refused, the provenance commit does not hold: " + ", ".join(
+            sorted(unheld)
+        )
+        log.error("archive: %s", msg)
+        result.errors.append(msg)
+        return result
+
+    removed = 0
+    view = dir_view(knowledge_root)
+    try:
+        for rel in rel_paths:
+            view.files.delete(rel)
+            removed += 1
+    except (OSError, BackendKeyError) as exc:
+        msg = (
+            f"archive removal failed after {removed} of {len(rel_paths)} page(s): {exc} "
+            "(the provenance commit holds every page; nothing was committed)"
+        )
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
 
     commit_paths = list(rel_paths)
-    if after_remove is not None:
-        extra_paths, err = after_remove()
-        if err is not None:
-            result.errors.append(err)
-            return result
-        commit_paths.extend(extra_paths)
+    extra_paths, err = after_remove()
+    if err is not None:
+        result.errors.append(err)
+        return result
+    commit_paths.extend(extra_paths)
 
-    commit_b = _git(knowledge_root, "commit", "-m", archive_message, "--", *commit_paths)
-    if commit_b.returncode != 0:
-        msg = f"archive commit failed: {commit_b.stderr.strip()}"
+    try:
+        made = repo.commit_paths(commit_paths, archive_message)
+    except HistoryError as exc:
+        msg = f"archive commit failed: {exc}"
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
-    result.committed = True
+    result.committed = made is not None
     return result
 
 
@@ -568,7 +594,6 @@ def _apply_off_corpus_routing(
         return
 
     from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-    from athenaeum.store import StoreKey
 
     store = off_corpus_store(config, knowledge_root)
     if store is None:
@@ -582,7 +607,8 @@ def _apply_off_corpus_routing(
     adapter = off_corpus_adapter(config)
     assert adapter is not None  # off_corpus_store already returned non-None
 
-    if not (knowledge_root / ".git").exists():
+    repo = _repository_at(knowledge_root)
+    if repo is None:
         msg = (
             f"no .git in {knowledge_root} - refusing to sweep (archival is "
             "git-only for recoverability, issue athenaeum#904 AC7)"
@@ -591,11 +617,11 @@ def _apply_off_corpus_routing(
         report.errors.append(msg)
         return
 
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     pairs: list[tuple[SweepCandidate, str]] = []
     for cand in report.routed_off_corpus:
         try:
-            rel = str(cand.path.resolve().relative_to(kr))
+            rel = str(local.probe(cand.path).resolved.relative_to(kr))
         except ValueError:
             report.errors.append(f"{cand.path.name}: outside knowledge_root - not routed")
             continue
@@ -606,44 +632,39 @@ def _apply_off_corpus_routing(
 
     # Commit A — provenance snapshot BEFORE any removal, same convention as
     # the kill-list flow below.
-    add_result = _git(knowledge_root, "add", "--", *rel_paths)
-    if add_result.returncode != 0:
-        msg = f"git add failed while routing off-corpus: {add_result.stderr.strip()}"
-        log.error("decay-sweep: %s", msg)
-        report.errors.append(msg)
-        return
-    staged = _git(knowledge_root, "diff", "--cached", "--quiet", "--", *rel_paths)
-    if staged.returncode != 0:
-        commit_a = _git(
-            knowledge_root,
-            "commit",
-            "-m",
+    try:
+        repo.commit_paths(
+            rel_paths,
             f"chore(decay-sweep): provenance snapshot before routing "
             f"{len(rel_paths)} page(s) off-corpus (athenaeum#1116)",
-            "--",
-            *rel_paths,
         )
-        if commit_a.returncode != 0:
-            msg = f"provenance-snapshot commit failed: {commit_a.stderr.strip()}"
-            log.error("decay-sweep: %s", msg)
-            report.errors.append(msg)
-            return
-
-    head_result = _git(knowledge_root, "rev-parse", "HEAD")
-    if head_result.returncode != 0:
-        msg = f"could not resolve recovering commit SHA: {head_result.stderr.strip()}"
+    except HistoryError as exc:
+        msg = f"provenance-snapshot commit failed: {exc}"
         log.error("decay-sweep: %s", msg)
         report.errors.append(msg)
         return
-    recovering_sha = head_result.stdout.strip()
+
+    try:
+        recovering_sha = repo.head()
+        head_error = "the repository has no commit"
+    except HistoryError as exc:
+        recovering_sha, head_error = None, str(exc)
+    if recovering_sha is None:
+        msg = f"could not resolve recovering commit SHA: {head_error}"
+        log.error("decay-sweep: %s", msg)
+        report.errors.append(msg)
+        return
 
     # Off-corpus write BEFORE removal from the ordinary corpus — never a
     # window where the content exists in neither place.
     contents: dict[str, bytes] = {}
     for cand, rel in pairs:
         try:
-            contents[rel] = cand.path.read_bytes()
-        except OSError as exc:
+            data = read_file(cand.path)
+            if data is None:
+                raise FileNotFoundError(f"no such file: {cand.path}")
+            contents[rel] = data
+        except (OSError, local.LocalRefusal, BackendKeyError) as exc:
             msg = f"{rel}: unreadable, not routed ({exc})"
             log.error("decay-sweep: %s", msg)
             report.errors.append(msg)
@@ -678,23 +699,14 @@ def _apply_off_corpus_routing(
         report.errors.append(msg)
         return
 
-    rm_result = _git(knowledge_root, "rm", "--quiet", "--", *rel_paths)
-    if rm_result.returncode != 0:
-        msg = f"git rm failed while routing off-corpus: {rm_result.stderr.strip()}"
-        log.error("decay-sweep: %s", msg)
-        report.errors.append(msg)
-        return
-    commit_b = _git(
-        knowledge_root,
-        "commit",
-        "-m",
-        f"chore(decay-sweep): route {len(rel_paths)} page(s) off-corpus "
-        f"(pack-authoritative, athenaeum#1116)",
-        "--",
-        *rel_paths,
-    )
-    if commit_b.returncode != 0:
-        msg = f"off-corpus routing commit failed: {commit_b.stderr.strip()}"
+    try:
+        repo.remove_paths(
+            rel_paths,
+            f"chore(decay-sweep): route {len(rel_paths)} page(s) off-corpus "
+            f"(pack-authoritative, athenaeum#1116)",
+        )
+    except HistoryError as exc:
+        msg = f"off-corpus routing removal failed: {exc}"
         log.error("decay-sweep: %s", msg)
         report.errors.append(msg)
         return
@@ -748,7 +760,7 @@ def apply_sweep(
         log.info("decay-sweep: kill-list empty - nothing to archive")
         return report
 
-    if not (knowledge_root / ".git").exists():
+    if not has_repository(knowledge_root):
         msg = (
             f"no .git in {knowledge_root} - refusing to sweep (archival is "
             "git-only for recoverability, issue athenaeum#904 AC7)"
@@ -757,7 +769,7 @@ def apply_sweep(
         report.errors.append(msg)
         return report
 
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     pairs: list[tuple[SweepCandidate, str]] = []
     # Issue athenaeum#2217: a swept page's uid must be read from its OWN
     # frontmatter BEFORE it is removed — it is gone afterwards, and
@@ -767,7 +779,7 @@ def apply_sweep(
     uid_by_path: dict[Path, str] = {}
     for cand in report.kill:
         try:
-            rel = str(cand.path.resolve().relative_to(kr))
+            rel = str(local.probe(cand.path).resolved.relative_to(kr))
         except ValueError:
             report.errors.append(
                 f"{cand.path.name}: outside knowledge_root - not swept"
