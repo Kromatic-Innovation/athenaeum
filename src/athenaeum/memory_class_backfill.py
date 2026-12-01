@@ -56,6 +56,7 @@ from athenaeum.memory_class import (
     memory_class_for_type,
 )
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -191,18 +192,38 @@ def discover_wiki_pages(wiki_root: Path) -> list[Path]:
     ledgers, schema templates) are intake/infra surfaces, not memories, and
     carry no ``memory_class`` axis.
     """
-    return sorted(
-        p for p in wiki_root.rglob("*.md") if p.is_file() and not p.name.startswith("_")
-    )
+    return sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).pages.list(hidden=True))
 
 
-def _read(path: Path) -> str | None:
+def _read_versioned(path: Path) -> tuple[str, str] | None:
+    """``(version, text)`` of the page, or ``None`` when it cannot be read.
+
+    The version is taken BEFORE the bytes, so an edit between the two reads is a
+    conflict at the write, never a lost update.
+    """
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
+        files = dir_view(path.parent).files
+        found = files.meta(path.name)
+        data = files.read(path.name)
+        if found is None or data is None:
+            raise FileNotFoundError(f"no such page: {path}")
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (  # pragma: no cover - defensive
+        OSError,
+        UnicodeDecodeError,
+        local.LocalRefusal,
+        BackendKeyError,
+    ) as exc:
         # One unreadable page out of ~23k must not abort the sweep.
         log.warning("memory-class backfill: unreadable page %s: %s", path, exc)
         return None
+    return found.version, text
+
+
+def _read(path: Path) -> str | None:
+    loaded = _read_versioned(path)
+    return None if loaded is None else loaded[1]
 
 
 def _classify_page(
@@ -539,6 +560,10 @@ def insert_memory_class(text: str, memory_class: str) -> str | None:
     return f"{text[:end]}{newline}memory_class: {memory_class}{text[end:]}"
 
 
+#: Bounded re-plan attempts when a page changes between the read and the write.
+_APPLY_ATTEMPTS = 3
+
+
 def apply_backfill(report: BackfillReport) -> int:
     """Write every assignment in *report*. Returns the number of files changed.
 
@@ -547,22 +572,31 @@ def apply_backfill(report: BackfillReport) -> int:
     gained a ``memory_class`` in between must not be overwritten (invariant 2
     holds against the tree as it is NOW, not as it was scanned).
     """
-    from athenaeum.atomic_io import atomic_write_text
-
     changed = 0
     for outcome in report.assignments:
-        text = _read(outcome.path)
-        if text is None:
-            continue
-        meta, _body = parse_frontmatter(text)
-        existing = meta.get("memory_class")
-        if isinstance(existing, str) and existing.strip():
-            continue
-        updated = insert_memory_class(text, outcome.memory_class or "")
-        if updated is None or updated == text:
-            continue
-        atomic_write_text(outcome.path, updated)
-        changed += 1
+        for _attempt in range(_APPLY_ATTEMPTS):
+            loaded = _read_versioned(outcome.path)
+            if loaded is None:
+                break
+            version, text = loaded
+            meta, _body = parse_frontmatter(text)
+            existing = meta.get("memory_class")
+            if isinstance(existing, str) and existing.strip():
+                break
+            updated = insert_memory_class(text, outcome.memory_class or "")
+            if updated is None or updated == text:
+                break
+            try:
+                dir_view(outcome.path.parent).files.put(
+                    outcome.path.name, updated.encode("utf-8"), expect=version
+                )
+            except ConflictError:
+                # Edited since it was read: plan again against what is there now.
+                continue
+            changed += 1
+            break
+        else:
+            log.warning("memory-class backfill: %s kept changing; left as is", outcome.path)
     return changed
 
 

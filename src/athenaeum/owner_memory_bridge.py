@@ -35,11 +35,10 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
-from athenaeum.storage import write_raw_intake
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local, write_raw_intake
 
 if TYPE_CHECKING:
     from athenaeum.models import AutoMemoryFile, ClassifiedEntity, EntityIndex
@@ -87,6 +86,55 @@ def restrict_to_owner(
     return kept
 
 
+#: Bounded re-plan attempts when the memory file changes between the read and the stamp.
+_STAMP_ATTEMPTS = 3
+
+
+def _read_versioned(files: Any, name: str) -> tuple[str, str]:
+    """``(version, text)`` of *name*; the version is taken BEFORE the bytes, so an edit
+    between the two reads is a conflict at the write, never a lost update."""
+    found = files.meta(name)
+    data = files.read(name)
+    if found is None or data is None:
+        raise FileNotFoundError(f"no such file: {name}")
+    # Text-mode read, as ``Path.read_text`` did: universal newlines.
+    return found.version, data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _stamp_routed(
+    files: Any, path: Path, meta: dict[str, Any], body: str, digest: str, version: str
+) -> None:
+    """Stamp ``ROUTED_KEY`` on the memory file, planning again if it changed meanwhile.
+
+    A conflict re-reads the file: if its body is no longer the one that was bridged the
+    stamp is not written (the next run bridges the new text), otherwise the stamp is
+    rendered from the fresh frontmatter. Only after the bridge write succeeded; a failed
+    stamp means the note is bridged again next run, never a lost one.
+    """
+    for _attempt in range(_STAMP_ATTEMPTS):
+        new_meta = dict(meta) if meta else {}
+        new_meta[ROUTED_KEY] = digest
+        try:
+            files.put(
+                path.name, (render_frontmatter(new_meta) + body).encode("utf-8"), expect=version
+            )
+            return
+        except ConflictError:
+            try:
+                version, text = _read_versioned(files, path.name)
+            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
+                log.warning("owner bridge: cannot stamp %s (%s)", path, exc)
+                return
+            meta, body = parse_frontmatter(text)
+            if not isinstance(meta, dict) or body_hash(body) != digest:
+                log.info("owner bridge: %s changed since it was bridged; not stamping", path)
+                return
+        except OSError as exc:
+            log.warning("owner bridge: cannot stamp %s (%s)", path, exc)
+            return
+    log.warning("owner bridge: %s kept changing; not stamping", path)
+
+
 def bridge_owner_memories(
     auto_memory_files: "list[AutoMemoryFile]",
     *,
@@ -115,9 +163,13 @@ def bridge_owner_memories(
         path = getattr(am, "path", None)
         if path is None:
             continue
+        # The directory holding the file is the view's root; a file or directory the
+        # intake tree links to elsewhere (the auto-memory bridge) is allowed through,
+        # as the plain read and write it replaces followed it.
+        files = dir_view(path.parent, external_roots=[local.probe(path).resolved.parent]).files
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            version, text = _read_versioned(files, path.name)
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
             log.warning("owner bridge: cannot read %s (%s); skipping", path, exc)
             continue
         meta, body = parse_frontmatter(text)
@@ -148,12 +200,7 @@ def bridge_owner_memories(
         # Stamp only after the bridge write succeeded; a failed stamp means the
         # note is bridged again next run (a duplicate merge the owner-verify
         # note's "never duplicate" rule absorbs), never a lost one.
-        new_meta = dict(meta) if meta else {}
-        new_meta[ROUTED_KEY] = digest
-        try:
-            atomic_write_text(path, render_frontmatter(new_meta) + body)
-        except OSError as exc:
-            log.warning("owner bridge: cannot stamp %s (%s)", path, exc)
+        _stamp_routed(files, path, meta, body, digest, version)
         bridged += 1
     if bridged:
         log.info("owner bridge: bridged %d auto-memory note(s) to the owner page", bridged)

@@ -108,6 +108,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.authority import (
     CLASS_MIRROR_OF_LIVE_SOURCE,
     CLASS_PENDING_STATE_TODO,
@@ -116,6 +117,7 @@ from athenaeum.authority import (
 )
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -382,8 +384,11 @@ def filter_never_ingest(
     refused: list[NeverIngestRefusal] = []
     for am in files:
         try:
-            text = am.path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            data = storage.read_file(am.path)
+            text = None if data is None else data.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError):
+            text = None
+        if text is None:
             kept.append(am)
             continue
         meta, body = parse_frontmatter(text)

@@ -438,11 +438,13 @@ def build_index_from_wiki(
     are not entities and must never become edge targets.
     """
     from athenaeum.models import parse_frontmatter
+    from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 
+    # Direct children only (``glob("*.md")``): nested pages are not indexed.
     paths = [
-        path
-        for path in sorted(wiki_root.glob("*.md"))
-        if not path.name.startswith("_") and not path.name.startswith("auto-")
+        wiki_root / meta.key.name
+        for meta in dir_view(wiki_root).pages.list(hidden=True)
+        if "/" not in meta.key.name and not meta.key.name.startswith("auto-")
     ]
     if len(paths) > max_pages:
         log.info(
@@ -456,8 +458,13 @@ def build_index_from_wiki(
     index = RelatednessIndex(max_terms=max_terms)
     for path in paths:
         try:
-            meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = read_file(path)
+            if data is None:
+                continue
+            # Text-mode read, as ``Path.read_text`` did: universal newlines.
+            text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            meta, body = parse_frontmatter(text)
+        except (OSError, ValueError, local.LocalRefusal, BackendKeyError):
             continue
         uid = str(meta.get("uid") or "").strip()
         if not uid:
@@ -560,7 +567,9 @@ def run_index(wiki_root: Path) -> RelatednessIndex | None:
     :data:`DEFAULT_MAX_INDEX_PAGES`. ``None`` is cached too, so an over-size
     wiki is not re-scanned once per raw file.
     """
-    key = wiki_root.resolve()
+    from athenaeum.storage import local
+
+    key = local.probe(wiki_root).resolved
     if key not in _RUN_INDEX:
         _RUN_INDEX[key] = build_index_from_wiki(wiki_root)
     return _RUN_INDEX[key]

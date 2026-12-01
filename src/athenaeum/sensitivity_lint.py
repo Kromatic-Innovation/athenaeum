@@ -83,7 +83,10 @@ from athenaeum.models import ACCESS_LEVELS, parse_frontmatter
 from athenaeum.pii import iter_corpus_files
 from athenaeum.sensitivity import available_classes
 from athenaeum.storage import (
+    BackendKeyError,
     available_adapters,
+    local,
+    read_file,
     resolve_adapter_for_class,
     routed_storage_mapping,
 )
@@ -144,8 +147,11 @@ def scan_sensitivity_class_names(corpus_root: Path) -> dict[str, list[Path]]:
     found: dict[str, list[Path]] = {}
     for path in iter_corpus_files(corpus_root):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw_bytes = read_file(path)
+            if raw_bytes is None:
+                continue
+            text = raw_bytes.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, _body = parse_frontmatter(text)
         raw = meta.get(SENSITIVITY_CLASS_FRONTMATTER_FIELD)

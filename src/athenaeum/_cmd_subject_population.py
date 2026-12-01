@@ -54,19 +54,26 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _positive_int
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
     from athenaeum.subject_population import PageDecision
 
 
-def _default_report_path() -> Path:
+def _report_stamp() -> str:
+    """The UTC timestamp a default report is named by (and the key of its ledger)."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _default_report_path(ts: str) -> Path:
     """``<cache_dir>/1944/subject-population-<UTC ts>.jsonl`` (the issue's
     own default — host-side, never committed, one file per run).
 
@@ -78,12 +85,12 @@ def _default_report_path() -> Path:
     """
     from athenaeum.config import resolve_cache_dir
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return resolve_cache_dir(None) / "1944" / f"subject-population-{ts}.jsonl"
 
 
 def _resolve_knowledge_root(args: argparse.Namespace) -> Path:
-    return (getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser().resolve()
+    root = (getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    return local.probe(root).resolved
 
 
 def _read_report_rows(path: Path) -> list["PageDecision"]:
@@ -99,24 +106,37 @@ def _read_report_rows(path: Path) -> list["PageDecision"]:
     return read_decision_report(path)
 
 
+def _has_history(knowledge_root: Path) -> bool:
+    """Whether the knowledge root's wiki location keeps a git history."""
+    from athenaeum.storage import facade_for
+
+    facade = facade_for(knowledge_root)
+    return facade.has_history(facade.location_for(None))
+
+
 def _git_uncommitted_targets(knowledge_root: Path, paths: list[Path]) -> list[Path]:
     """Return the subset of *paths* with any local git change under
     *knowledge_root*.
 
-    Routes through :meth:`athenaeum.store.FilesystemStore.uncommitted_paths`
-    rather than shelling out to ``git`` directly here --
-    ``tests/test_no_git_shelling_outside_store.py`` pins the set of modules
-    allowed their own git-argv call sites, and this command is not one of
-    them; the store already owns ``git status --porcelain`` for
-    :meth:`~athenaeum.store.FilesystemStore.snapshot`, so this is a sibling
-    method on the SAME primitive rather than a second, duplicated call
-    site. ``roots={}`` is correct: this call never touches any
-    ``StoreKey``-addressed surface, only the git-argv helper.
+    Asks the repository handle (:func:`athenaeum.storage.repository`) rather than
+    shelling out to ``git`` here: storage owns every git call. A path that does not
+    exist is never reported; every existing one is when there is no repository to ask
+    or git itself fails (fail CLOSED, never silently clean).
     """
-    from athenaeum.storage import load_config, open_store
+    from athenaeum.storage import HistoryError, repository
 
-    store = open_store(load_config(knowledge_root), knowledge_root)
-    return store.uncommitted_paths(paths)
+    existing = [p for p in paths if local.probe(p).exists]
+    if not existing:
+        return []
+    repo = repository(knowledge_root)
+    if repo is None:
+        return list(existing)
+    try:
+        reported = repo.uncommitted(existing)
+    except (HistoryError, ValueError):  # git failed, or a path lies outside the repository
+        return list(existing)
+    dirty = {local.probe(repo.root / rel).resolved for rel in reported}
+    return [p for p in existing if local.probe(p).resolved in dirty]
 
 
 def cmd_subject_population(args: argparse.Namespace) -> int:
@@ -146,7 +166,7 @@ def cmd_subject_population(args: argparse.Namespace) -> int:
 def _cmd_collect(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 
@@ -210,15 +230,27 @@ def _cmd_collect(args: argparse.Namespace) -> int:
                 embed_cache[text] = vector
         return [embed_cache[t] for t in texts]
 
-    report_path = (
-        args.resume.expanduser().resolve()
-        if args.resume
-        else (args.report.expanduser().resolve() if args.report else _default_report_path())
-    )
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-
+    # The default report is a ledger of its own kind, keyed by the run's timestamp; a
+    # report the operator named (``--report``, ``--resume``) is their file, not store content.
+    stamp = _report_stamp()
+    named = args.resume or args.report
+    report_path = local.probe(named.expanduser()).resolved if named else _default_report_path(stamp)
     prior_decisions = _read_report_rows(report_path) if args.resume else []
-    write_mode = "a" if args.resume else "w"
+
+    # The report file exists before any work does, as opening it for writing made it.
+    append_report_line: Callable[[str], None]
+    if named:
+        sink = local.export(report_path)
+        if args.resume:
+            sink.append(b"")
+        else:
+            sink.write(b"")  # a fresh report replaces a file of that name, as ``open("w")`` did
+        append_report_line = sink.append
+    else:
+        ledger = local.ledger("subject_population_reports", key=stamp)
+        if not ledger.ensure_writable():
+            raise OSError(f"cannot open the report ledger for {stamp}")
+        append_report_line = ledger.append_line
 
     def ceiling_check() -> str | None:
         return ceiling_tripped(
@@ -230,50 +262,47 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 
     registry = SubjectRegistry()
 
-    with report_path.open(write_mode, encoding="utf-8") as fh:
+    def on_decision(decision: "PageDecision") -> None:
+        append_report_line(json.dumps(decision_to_row(decision)) + "\n")
 
-        def on_decision(decision: "PageDecision") -> None:
-            fh.write(json.dumps(decision_to_row(decision)) + "\n")
-            fh.flush()
+    report = build_subject_population_report(
+        wiki_root,
+        embedder=memoized_embed,
+        confirm=confirm,
+        config=config,
+        registry=registry,
+        types=args.types,
+        limit=args.limit,
+        on_decision=on_decision,
+        prior_decisions=prior_decisions,
+        ceiling_check=ceiling_check,
+    )
 
-        report = build_subject_population_report(
-            wiki_root,
+    # Issue athenaeum#1946: additive raw-member source, same report/
+    # registry/resume/ceiling contract. Runs AFTER the wiki-page pass
+    # in this same process so the raw pass's mints continue from
+    # wherever the wiki pass's (or a resumed run's) ``registry.next_id``
+    # already is -- never a fresh counter that could collide with ids
+    # already minted. Only armed by its own flag; omitted, this is a
+    # dry-run-by-default no-op exactly like the wiki path.
+    if args.include_raw_members is not None:
+        raw_report = build_raw_member_subject_report(
+            local.probe(args.include_raw_members.expanduser()).resolved,
+            knowledge_root,
             embedder=memoized_embed,
             confirm=confirm,
             config=config,
             registry=registry,
-            types=args.types,
             limit=args.limit,
             on_decision=on_decision,
             prior_decisions=prior_decisions,
             ceiling_check=ceiling_check,
         )
-
-        # Issue athenaeum#1946: additive raw-member source, same report/
-        # registry/resume/ceiling contract. Runs AFTER the wiki-page pass
-        # in this same process so the raw pass's mints continue from
-        # wherever the wiki pass's (or a resumed run's) ``registry.next_id``
-        # already is -- never a fresh counter that could collide with ids
-        # already minted. Only armed by its own flag; omitted, this is a
-        # dry-run-by-default no-op exactly like the wiki path.
-        if args.include_raw_members is not None:
-            raw_report = build_raw_member_subject_report(
-                args.include_raw_members.expanduser().resolve(),
-                knowledge_root,
-                embedder=memoized_embed,
-                confirm=confirm,
-                config=config,
-                registry=registry,
-                limit=args.limit,
-                on_decision=on_decision,
-                prior_decisions=prior_decisions,
-                ceiling_check=ceiling_check,
-            )
-            report.scanned += raw_report.scanned
-            report.decisions.extend(raw_report.decisions)
-            if raw_report.stopped_reason and not report.stopped_reason:
-                report.stopped_reason = raw_report.stopped_reason
-                report.stopped_due_to_ceiling = raw_report.stopped_due_to_ceiling
+        report.scanned += raw_report.scanned
+        report.decisions.extend(raw_report.decisions)
+        if raw_report.stopped_reason and not report.stopped_reason:
+            report.stopped_reason = raw_report.stopped_reason
+            report.stopped_due_to_ceiling = raw_report.stopped_due_to_ceiling
 
     confirmer_calls = sum(1 for d in report.decisions if d.confirmer_ran)
 
@@ -308,7 +337,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 
 def _cmd_apply_from_report(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
-    if not (knowledge_root / ".git").exists():
+    if not _has_history(knowledge_root):
         print(f"error: {knowledge_root} is not a git repository", file=sys.stderr)
         return 1
 
@@ -317,7 +346,7 @@ def _cmd_apply_from_report(args: argparse.Namespace) -> int:
         return lock
 
     try:
-        report_path = args.from_report.expanduser().resolve()
+        report_path = local.probe(args.from_report.expanduser()).resolved
         decisions = _read_report_rows(report_path)
         if not decisions:
             print(f"error: no decisions found in report {report_path}", file=sys.stderr)

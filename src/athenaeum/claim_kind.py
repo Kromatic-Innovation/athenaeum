@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum._retry import with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -56,6 +55,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -65,6 +65,9 @@ log = logging.getLogger(__name__)
 # Char budget for the snippet shown to the classifier. A claim's epistemic
 # shape is legible from the opening; we do not need the whole body.
 _CLASSIFY_BODY_CHARS = 800
+
+# Bounded re-plan attempts when the raw file changes between the read and the stamp.
+_STAMP_ATTEMPTS = 3
 
 
 # Claim-kind classify output budget (issue athenaeum#575): a single one-word label plus
@@ -282,29 +285,48 @@ def stamp_claim_kind(
     Never raises — an intake-time classification error must not crash the
     write path.
     """
-    try:
-        content = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        log.warning("claim_kind: cannot read %s (%s); unclassified", path, exc)
-        return ""
-    meta, body = parse_frontmatter(content)
-    existing = parse_claim_kind(meta if meta else None)
-    if existing:
-        return existing
+    # The directory holding the file is the view's root; a file (or directory) the
+    # intake tree links to elsewhere (the auto-memory bridge) is allowed through, as
+    # the plain read and write it replaces followed it.
+    files = dir_view(path.parent, external_roots=[local.probe(path).resolved.parent]).files
+    for _attempt in range(_STAMP_ATTEMPTS):
+        # The version is taken BEFORE the bytes, so an edit between the two reads is
+        # a conflict at the write below, never a lost update.
+        try:
+            found = files.meta(path.name)
+            data = files.read(path.name)
+            if found is None or data is None:
+                raise FileNotFoundError(f"no such file: {path}")
+            # Text-mode read, as ``Path.read_text`` did: universal newlines.
+            content = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
+            log.warning("claim_kind: cannot read %s (%s); unclassified", path, exc)
+            return ""
+        meta, body = parse_frontmatter(content)
+        existing = parse_claim_kind(meta if meta else None)
+        if existing:
+            return existing
 
-    kind = classify_claim_kind(
-        content, client, config=config, usage=usage, wiki_root=wiki_root
-    )
-    if not kind:
-        return ""
+        kind = classify_claim_kind(
+            content, client, config=config, usage=usage, wiki_root=wiki_root
+        )
+        if not kind:
+            return ""
 
-    meta = dict(meta) if meta else {}
-    meta["claim_kind"] = kind
-    rendered = render_frontmatter(meta) + body
-    try:
-        atomic_write_text(path, rendered)
-    except OSError as exc:
-        log.warning("claim_kind: cannot write %s (%s); leaving unclassified", path, exc)
-        return ""
-    log.info("claim_kind: stamped %s on %s", kind, path.name)
-    return kind
+        meta = dict(meta) if meta else {}
+        meta["claim_kind"] = kind
+        rendered = render_frontmatter(meta) + body
+        try:
+            files.put(path.name, rendered.encode("utf-8"), expect=found.version)
+        except ConflictError:
+            # The file changed since it was read: plan again against what is there now
+            # (it may already carry a kind) instead of writing a stale edit over it.
+            log.info("claim_kind: %s changed while classifying; re-reading", path.name)
+            continue
+        except OSError as exc:
+            log.warning("claim_kind: cannot write %s (%s); leaving unclassified", path, exc)
+            return ""
+        log.info("claim_kind: stamped %s on %s", kind, path.name)
+        return kind
+    log.warning("claim_kind: %s kept changing; leaving unclassified", path)
+    return ""

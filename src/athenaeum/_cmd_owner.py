@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def apply_owner_set(knowledge_root: Path, name: str, aliases: list[str] | None) -> int:
@@ -85,7 +86,7 @@ def cmd_owner(args: argparse.Namespace) -> int:
         print("usage: athenaeum owner set --name NAME [--alias ALIAS ...]", file=sys.stderr)
         return 2
     knowledge_root = _resolve_knowledge_root(args)
-    if not (knowledge_root / "wiki").is_dir():
+    if not local.probe(knowledge_root / "wiki").is_dir:
         print(
             f"error: no wiki directory at {knowledge_root / 'wiki'}; "
             f"run 'athenaeum init --path {knowledge_root}' first.",

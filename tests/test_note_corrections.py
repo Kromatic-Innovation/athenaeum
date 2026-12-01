@@ -990,3 +990,169 @@ class TestSectionCliOutputNeverLeaksText:
         apply_out = capsys.readouterr().out
         assert "Enrichment" not in apply_out
         assert "wrong person" not in apply_out
+
+
+class _RacingFiles:
+    """The files view of a directory, with a concurrent writer that acts just before
+    each ``put`` -- after ``apply_batch`` has read, before it writes."""
+
+    def __init__(self, files, before_put) -> None:
+        self._files = files
+        self._before_put = before_put
+
+    def put(self, name, data, **kwargs):
+        self._before_put(name)
+        return self._files.put(name, data, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._files, name)
+
+
+def _race_on_put(monkeypatch: pytest.MonkeyPatch, before_put) -> None:
+    from athenaeum import note_corrections
+
+    real = note_corrections.dir_view
+
+    class _View:
+        def __init__(self, root) -> None:
+            self._view = real(root)
+            self.files = _RacingFiles(self._view.files, before_put)
+
+        def __getattr__(self, name):
+            return getattr(self._view, name)
+
+    monkeypatch.setattr(note_corrections, "dir_view", _View)
+
+
+def _bump(page: Path, name_line: str, extra: str) -> None:
+    page.write_text(
+        page.read_text(encoding="utf-8").replace(name_line, f"{name_line}{extra}\n", 1),
+        encoding="utf-8",
+    )
+
+
+class TestStorageConflicts:
+    """Every page is written only at the version that was read. A page another writer
+    changed in between is read again and the batch re-planned; pages that never settle
+    raise ``ConflictError`` and the ledger is not written."""
+
+    def test_a_concurrent_edit_to_the_target_is_merged(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki = workspace / "wiki"
+        target = wiki / f"{TARGET_UID}-jordan.md"
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                _bump(target, "name: Jordan\n", "nickname: JJ")
+
+        _race_on_put(monkeypatch, other_writer)
+        batch_path = _write_batch(
+            workspace,
+            "b-race-target",
+            [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
+        )
+        outcome = apply_batch(wiki, load_batch(batch_path))
+        assert [r.disposition for r in outcome.results] == ["moved"]
+        target_text = target.read_text(encoding="utf-8")
+        assert "nickname: JJ" in target_text  # the concurrent edit survived
+        assert target_text.count("Jamie also closed the Beta deal.") == 1
+        source_text = (wiki / f"{SOURCE_UID}-jamie.md").read_text(encoding="utf-8")
+        assert "Beta deal" not in source_text
+        assert previously_applied(wiki, "b-race-target")
+
+    def test_a_target_already_written_is_not_written_twice(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki = workspace / "wiki"
+        source = wiki / f"{SOURCE_UID}-jamie.md"
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if name == source.name and not raced:
+                raced.append(name)
+                _bump(source, "name: Jamie\n", "nickname: J")
+
+        _race_on_put(monkeypatch, other_writer)
+        batch_path = _write_batch(
+            workspace,
+            "b-race-source",
+            [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
+        )
+        outcome = apply_batch(wiki, load_batch(batch_path))
+        assert [r.disposition for r in outcome.results] == ["moved"]
+        target_text = (wiki / f"{TARGET_UID}-jordan.md").read_text(encoding="utf-8")
+        assert target_text.count("Jamie also closed the Beta deal.") == 1
+        source_text = source.read_text(encoding="utf-8")
+        assert "nickname: J" in source_text  # the concurrent edit survived
+        assert "Beta deal" not in source_text
+
+    def test_pages_that_never_settle_raise_and_write_no_ledger(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import ConflictError
+
+        wiki = workspace / "wiki"
+        target = wiki / f"{TARGET_UID}-jordan.md"
+        source = wiki / f"{SOURCE_UID}-jamie.md"
+        source_before = source.read_text(encoding="utf-8")
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            count.append(name)
+            _bump(target, "name: Jordan\n", f"edit_{len(count)}: x")
+
+        _race_on_put(monkeypatch, other_writer)
+        batch_path = _write_batch(
+            workspace,
+            "b-race-never",
+            [{"bullet_id": BID_3, "action": "move", "target_uid": TARGET_UID}],
+        )
+        with pytest.raises(ConflictError):
+            apply_batch(wiki, load_batch(batch_path))
+        assert len(count) == 5
+        assert source.read_text(encoding="utf-8") == source_before
+        assert "Beta deal" not in target.read_text(encoding="utf-8")
+        assert not previously_applied(wiki, "b-race-never")
+
+    @pytest.mark.parametrize(
+        ("bullet", "text"),
+        [(BID_3, "Jamie also closed the Beta deal."), (BID_2, "Someone else entirely")],
+        ids=["cited", "uncited"],
+    )
+    def test_a_retry_after_a_half_applied_batch_moves_the_bullet_once(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, bullet: str, text: str
+    ) -> None:
+        from athenaeum.storage import ConflictError
+
+        wiki = workspace / "wiki"
+        source = wiki / f"{SOURCE_UID}-jamie.md"
+        target = wiki / f"{TARGET_UID}-jordan.md"
+        quiet: list[bool] = []
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if name == source.name and not quiet:
+                count.append(name)
+                _bump(source, "name: Jamie\n", f"edit_{len(count)}: x")
+
+        _race_on_put(monkeypatch, other_writer)
+        batch_path = _write_batch(
+            workspace,
+            "b-half-applied",
+            [{"bullet_id": bullet, "action": "move", "target_uid": TARGET_UID}],
+        )
+        with pytest.raises(ConflictError):
+            apply_batch(wiki, load_batch(batch_path))
+        assert target.read_text(encoding="utf-8").count(text) == 1  # landed
+        assert text in source.read_text(encoding="utf-8")  # source still has it
+        assert not previously_applied(wiki, "b-half-applied")
+
+        quiet.append(True)  # the source writer has stopped
+        outcome = apply_batch(wiki, load_batch(batch_path))
+        assert [r.disposition for r in outcome.results] == ["moved"]
+        assert target.read_text(encoding="utf-8").count(text) == 1
+        assert text not in source.read_text(encoding="utf-8")
+        assert previously_applied(wiki, "b-half-applied")

@@ -224,6 +224,55 @@ class TestMechanicalBackfill:
 # --- AC4: pages with no frontmatter ----------------------------------------
 
 
+class TestApplyConflict:
+    """A page edited between the read and the write is re-planned, never overwritten."""
+
+    @staticmethod
+    def _edit_after_first_read(
+        monkeypatch: pytest.MonkeyPatch, path: Path, replacement: str
+    ) -> list[int]:
+        from athenaeum import memory_class_backfill as mod
+
+        real = mod._read_versioned
+        reads: list[int] = []
+
+        def read(target: Path) -> tuple[str, str] | None:
+            loaded = real(target)
+            reads.append(1)
+            if len(reads) == 1:
+                path.write_text(replacement, encoding="utf-8")  # lands after the read
+            return loaded
+
+        monkeypatch.setattr(mod, "_read_versioned", read)
+        return reads
+
+    def test_concurrent_edit_is_kept_and_the_class_still_applied(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
+        report = build_backfill_report(wiki)
+        edited = "---\nuid: '1'\ntype: person\nname: A\nnote: kept\n---\nBody text.\n"
+        reads = self._edit_after_first_read(monkeypatch, path, edited)
+
+        assert apply_backfill(report) == 1
+
+        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+        assert meta.get("note") == "kept"
+        assert meta.get("memory_class") == "entity"
+        assert len(reads) == 2
+
+    def test_a_class_that_appeared_meanwhile_is_not_overwritten(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
+        report = build_backfill_report(wiki)
+        edited = "---\nuid: '1'\ntype: person\nname: A\nmemory_class: decision\n---\nBody text.\n"
+        self._edit_after_first_read(monkeypatch, path, edited)
+
+        assert apply_backfill(report) == 0
+        assert path.read_text(encoding="utf-8") == edited
+
+
 class TestFrontmatterlessPages:
     def test_skipped_counted_and_left_untouched(self, wiki: Path) -> None:
         bare = wiki / "bare.md"

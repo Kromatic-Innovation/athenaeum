@@ -2110,7 +2110,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="repair_debt_counters",
         anchor="cache",
         path="repair_debt_counters.json",
-        private=False,
+        private=True,
         owners=(
             "unfold.py:REPAIR_DEBT_COUNTERS_NAME",
         ),
