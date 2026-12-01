@@ -18,10 +18,10 @@ Layering: L4. Imports the store seam only.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path, PurePosixPath
 
-from athenaeum.store import ARTIFACT_REGISTRY, list_tracked_files
+from athenaeum.storage import HistoryError, repository
+from athenaeum.store import ARTIFACT_REGISTRY
 
 __all__ = ["find_tracked_machine_local", "machine_local_file_names"]
 
@@ -39,15 +39,18 @@ def machine_local_file_names() -> frozenset[str]:
 def find_tracked_machine_local(repo: Path) -> tuple[str, ...]:
     """Tracked paths of *repo* that the registry says are machine-local, sorted.
 
-    Raises ``subprocess.CalledProcessError`` when *repo* is not a git repository.
+    Raises :class:`athenaeum.storage.HistoryError` when *repo* is not a git repository.
     """
     names = machine_local_file_names()
-    return tuple(p for p in list_tracked_files(repo) if PurePosixPath(p).name in names)
+    handle = repository(repo)
+    if handle is None:
+        raise HistoryError(f"{repo} is not a git repository")
+    return tuple(p for p in handle.tracked_paths() if PurePosixPath(p).name in names)
 
 
 def check_repo(repo: Path) -> tuple[tuple[str, ...], str]:
     """``(paths, error)``: the findings, or ``((), error-class-name)`` when git failed."""
     try:
         return find_tracked_machine_local(repo), ""
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except (HistoryError, OSError) as exc:
         return (), type(exc).__name__

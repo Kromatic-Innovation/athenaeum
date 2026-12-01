@@ -15,7 +15,7 @@ import yaml
 
 from athenaeum import librarian, sync_filing_checks, sync_integrate
 from athenaeum.models import render_frontmatter
-from athenaeum.store import PushResult
+from athenaeum.storage import PushResult, Repository, repository
 from athenaeum.store_decisions import load_queue, queue_path
 from athenaeum.sync_filing_checks import (
     CHECK_HELD_ELSEWHERE,
@@ -131,16 +131,17 @@ def test_after_a_rejected_push_the_tip_is_the_one_the_second_integrate_fetched(
     h: TwoCloneHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.second.commit("wiki/jordan.md", JORDAN + "x\n")
-    real_push = sync_integrate.push_branch
+    real_push = Repository.push
     raced: list[str] = []
 
-    def racing_push(repo: Path, branch: str, remote: str = "origin") -> PushResult:
+    def racing_push(self: Repository, **kwargs: Any) -> PushResult:
         if not raced:  # another writer wins between the fetch and the push
             raced.append(h.first.commit("wiki/acme.md", ACME + "y\n"))
-            assert real_push(h.first.root, "main").ok
-        return real_push(repo, branch, remote)
+            rival = repository(h.first.root, branch="main")
+            assert rival is not None and real_push(rival).ok
+        return real_push(self, **kwargs)
 
-    monkeypatch.setattr(sync_integrate, "push_branch", racing_push)
+    monkeypatch.setattr(Repository, "push", racing_push)
     outcome = push_after_compile(h.second.root, "main", SETTINGS)
     assert outcome.ok and outcome.attempts == 2
     assert outcome.remote_before == raced[0]

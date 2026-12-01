@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """What this install's last fetch and last real push to each location did.
 
-Layering: L2 (imports :mod:`athenaeum.atomic_io`, L0, :mod:`athenaeum.config`,
-L2, and :mod:`athenaeum.store`, L1, for ``now_iso``).
+Layering: L2 (imports :mod:`athenaeum.config`, L2, :mod:`athenaeum.clock` for
+``now_iso`` and :mod:`athenaeum.storage.local`, tier 0).
 
 Design: ``docs/design/federation-store-access.md`` §9 ("The check") and §12
 slice S5.
@@ -20,14 +20,13 @@ evidence is logged at debug level and changes nothing about the sync.
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -41,16 +40,16 @@ MAX_REASON_LENGTH = 500
 
 def location_key(repo: Path) -> str:
     """The key an entry is stored under: the repository's resolved path."""
-    return str(Path(repo).resolve())
+    return str(local.probe(repo).resolved)
 
 
 def load_evidence(cache_dir: Path | None = None) -> dict[str, dict[str, Any]]:
     """``{repo path: {"remote", "fetch", "push"}}``; missing or corrupt reads as empty."""
-    path = resolve_cache_dir(cache_dir) / STATE_NAME
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        stored = local.state("store_access_evidence", cache_dir=resolve_cache_dir(cache_dir)).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return {}
+    data = None if stored is None else stored.value
     if not isinstance(data, dict):
         return {}
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
@@ -77,8 +76,8 @@ def _record(repo: Path, remote: str, kind: str, ok: bool, reason: str) -> None:
             "at": now_iso(),
             "reason": (reason or "")[:MAX_REASON_LENGTH],
         }
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(entries, indent=2, sort_keys=True) + "\n"
-        atomic_write_text(cache_dir / STATE_NAME, text)
+        local.state("store_access_evidence", cache_dir=cache_dir).put(
+            entries, expect=local.ANY, indent=2, trailing_newline=True
+        )
     except Exception as exc:  # noqa: BLE001 - evidence must never affect a sync
         log.debug("store access evidence: not recorded (%s)", type(exc).__name__)
