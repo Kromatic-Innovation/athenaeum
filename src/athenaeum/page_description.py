@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, local, read_file, write_file
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -299,7 +299,7 @@ def discover_wiki_pages(wiki_root: Path) -> list[Path]:
 
 def _read(path: Path) -> str | None:
     try:
-        data = read_file(path)
+        data = dir_view(path.parent).pages.read(path.name)
         if data is None:
             raise FileNotFoundError(f"no such page: {path}")
         # Text-mode read, as ``Path.read_text`` did: universal newlines.
@@ -587,7 +587,7 @@ def apply_description_backfill(report: DescriptionReport) -> int:
         updated = insert_description(text, outcome.description or "")
         if updated is None or updated == text:
             continue
-        write_file(outcome.path, updated.encode("utf-8"))
+        dir_view(outcome.path.parent).pages.put(outcome.path.name, updated.encode("utf-8"))
         changed += 1
     return changed
 

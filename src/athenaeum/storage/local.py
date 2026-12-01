@@ -154,6 +154,7 @@ __all__ = [
     "lock",
     "log_handler",
     "package_mtime",
+    "physical_normalize",
     "probe",
     "read_config",
     "register_kind",
@@ -2407,6 +2408,19 @@ def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
         ino=None if st is None else st.st_ino,
         listable=can_list,
     )
+
+
+def physical_normalize(path: Path | str) -> Path:
+    """*path* with ``..`` collapsed, only where the kernel agrees the collapse is the same place.
+
+    ``a/link/..`` is refused with :class:`LocalRefusal`, never collapsed to ``a``: a check
+    that collapsed it textually and a writer that followed the link would name two places
+    (athenaeum#3505). Both parents of a ``..`` path must exist to be compared.
+    """
+    try:
+        return Path(paths.physical_normalize(path))
+    except paths.PathRefused as exc:
+        raise LocalRefusal(f"{os.fspath(path)!r}: '..' cannot be resolved ({exc})") from exc
 
 
 def resource(package: str, name: str) -> bytes:

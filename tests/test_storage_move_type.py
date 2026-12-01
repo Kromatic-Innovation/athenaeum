@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -232,7 +234,7 @@ class TestApply:
     ) -> None:
         digests = (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb)))
         calls = {"n": 0}
-        pages = type(dir_view(kb).pages)
+        pages = type(dir_view(kb).files)
         real = pages.put
 
         def flaky(self: Any, name: str, data: bytes, **kwargs: Any) -> Any:
@@ -246,6 +248,51 @@ class TestApply:
         with pytest.raises(OSError):
             storage_move.apply_move(plan, _cfg(kb), kb)
         assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
+
+    def test_a_write_landing_during_the_move_is_not_lost(
+        self, kb: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A writer edits loaf.md after the move read it and before the move removes it.
+        files = type(dir_view(kb).files)
+        real = files.put
+
+        def put_then_concurrent_write(self: Any, name: str, data: bytes, **kwargs: Any) -> Any:
+            out = real(self, name, data, **kwargs)
+            if name == "loaf.md":
+                (kb / "wiki" / "loaf.md").write_text("concurrent edit\n")
+            return out
+
+        monkeypatch.setattr(files, "put", put_then_concurrent_write)
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        record = storage_move.apply_move(plan, _cfg(kb), kb)
+        assert record.skipped == ("loaf.md",)
+        assert record.moved == ("soup.md",)
+        assert (kb / "wiki" / "loaf.md").read_text() == "concurrent edit\n"
+        assert not (_recipes(kb) / "loaf.md").exists()
+        assert (_recipes(kb) / "soup.md").is_file()
+        assert not (kb / "wiki" / "soup.md").exists()
+        assert storage_move.MoveRecord.from_json(record.to_json()) == record
+
+    def test_a_symlinked_page_is_still_moved(self, kb: Path) -> None:
+        wiki = kb / "wiki"
+        (wiki / "real.txt").write_bytes((wiki / "soup.md").read_bytes())
+        (wiki / "soup.md").unlink()
+        (wiki / "soup.md").symlink_to("real.txt")
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        record = storage_move.apply_move(plan, _cfg(kb), kb)
+        assert "soup.md" in record.moved
+        assert (_recipes(kb) / "soup.md").is_file() and not (wiki / "soup.md").exists()
+
+    def test_a_moved_page_keeps_its_mode_and_modified_time(self, kb: Path) -> None:
+        source = kb / "wiki" / "loaf.md"
+        source.chmod(0o640)
+        os.utime(source, (1_600_000_000, 1_600_000_123))
+        before = source.stat()
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        storage_move.apply_move(plan, _cfg(kb), kb)
+        after = (_recipes(kb) / "loaf.md").stat()
+        assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode) == 0o640
+        assert after.st_mtime_ns == before.st_mtime_ns
 
     def test_page_appearing_on_the_target_after_the_plan_is_never_overwritten(
         self, kb: Path
