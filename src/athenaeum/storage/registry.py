@@ -2010,6 +2010,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="view-privacy-audit",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind view_privacy_audit (athenaeum#3522): what screening "
+        "each directory-view write would have done, until athenaeum#3225 applies it",
+        face="local",
+        kind="view_privacy_audit",
+        anchor="cache",
+        path="view-privacy-audit.jsonl",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
         name="erasure-key",
         persistence_class="operational",
         operational_scope="machine-local",
