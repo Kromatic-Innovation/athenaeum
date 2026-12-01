@@ -8,7 +8,8 @@ differs from ``origin/develop`` in any file other than:
 * a ``src/athenaeum/<module>.py`` named in ``tests/storage_wave/done/<lane>.txt``
   that ``tests/storage_wave/module_lanes.csv`` assigns to the lane;
 * a test file ``tests/storage_wave/owners.csv`` assigns to the lane;
-* the done file itself.
+* the done file itself;
+* the shrink-only allowlists in ``SHARED_ALLOWLISTS`` (a lane deletes the line for what it fixed).
 
 A done file that names a module ``module_lanes.csv`` gives to another lane, or
 to no lane, grants nothing and fails the check (athenaeum#3481): a lane cannot
@@ -47,6 +48,20 @@ import storage_wave_owners as owners  # noqa: E402
 
 DONE_DIR = owners.WAVE_DIR / "done"
 
+#: The one file a lane is most tempted to regenerate; the scope failure names the way out.
+FROZEN_FILE = "tests/storage_wave/frozen_signatures.txt"
+FROZEN_GUIDANCE = (
+    "do not regenerate it: it is frozen until athenaeum#3225. Keep the signature (put new "
+    "arguments on a private helper) and remove the new cross-lane import"
+)
+
+#: Shrink-only allowlists any lane may edit (it deletes the line for what it fixed):
+#: ``test_invariants.py`` and ``test_seam_monkeypatch_lint.py`` read them (athenaeum#3602).
+SHARED_ALLOWLISTS = (
+    "tests/storage_wave/oserror_swallow_allowlist.txt",
+    "tests/storage_wave/seam_monkeypatch_allowlist.txt",
+)
+
 
 def read_done(lane: str, done_dir: Path = DONE_DIR) -> list[str]:
     path = done_dir / f"{lane}.txt"
@@ -77,7 +92,7 @@ def allowed_files(
     owner_rows: dict[str, str],
     module_lanes: dict[str, str],
 ) -> set[str]:
-    allowed = {f"tests/storage_wave/done/{lane}.txt"}
+    allowed = {f"tests/storage_wave/done/{lane}.txt", *SHARED_ALLOWLISTS}
     foreign = {name for name, _owner in foreign_done_modules(lane, done_modules, module_lanes)}
     for name in done_modules:
         if name in foreign:
@@ -210,7 +225,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     bad = [p for p in offending_files(changed, allowed) if p not in unassigned]
     for path in bad:
-        print(f"outside lane {args.lane}: {path}", file=sys.stderr)
+        hint = f" -- {FROZEN_GUIDANCE}" if path == FROZEN_FILE else ""
+        print(f"outside lane {args.lane}: {path}{hint}", file=sys.stderr)
     return 1 if bad or unassigned or foreign else 0
 
 
