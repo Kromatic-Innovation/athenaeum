@@ -204,7 +204,11 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "changed since the last ingest; --full recompiles. When a compile ran, the "
         "one-line JSON summary carries phase_durations: each librarian phase the "
         "run reached, with wall_s and cpu_s (process-wide CPU seconds), in run "
-        "order, including a run stopped early by its deadline.",
+        "order, including a run stopped early by its deadline. The summary's "
+        "new_or_changed counts compile intake only: raw files not yet in the ingest "
+        "stamp, leaving out raw/answers/ (decision-answer records, applied in place "
+        "and never compiled) and any directory listed in librarian.non_intake_sources; "
+        "a second run with no new compile intake reports 0.",
     )
     ingest_parser.add_argument(
         "--path",

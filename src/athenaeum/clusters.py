@@ -322,10 +322,33 @@ def _resolve_embeddings(
     return embeddings, sources
 
 
+@dataclass
+class PairReuse:
+    """Pairwise-comparison results carried over from an earlier run (athenaeum#3399).
+
+    ``unchanged`` holds the ids of pages whose vector is the one a previous run
+    compared against every other page it then held; ``edges`` holds that run's
+    above-threshold pairs, ``{(id_a, id_b): cosine}`` with ``id_a < id_b``. A pair
+    of two unchanged pages is therefore already decided -- an edge when listed, a
+    non-edge otherwise -- and only pairs with at least one other page are compared.
+    The caller owns the validity of ``unchanged`` (same vector, same threshold).
+
+    After :func:`cluster_auto_memory_files` returns, ``result_edges`` holds this
+    run's complete edge set (to persist for the next run) and ``comparisons`` the
+    number of cosine calls the pairwise pass made.
+    """
+
+    unchanged: frozenset[str] = frozenset()
+    edges: dict[tuple[str, str], float] = field(default_factory=dict)
+    result_edges: dict[tuple[str, str], float] = field(default_factory=dict)
+    comparisons: int = 0
+
+
 def _build_adjacency(
     file_ids: Sequence[str],
     embeddings: dict[str, list[float]],
     threshold: float,
+    reuse: PairReuse | None = None,
 ) -> tuple[list[set[int]], dict[tuple[int, int], float]]:
     """Return the threshold adjacency AND the weight of every surviving edge.
 
@@ -336,24 +359,61 @@ def _build_adjacency(
     into complete-linkage cliques WITHOUT a second ``O(n^2)`` cosine pass.
     Pairs below the threshold are absent from both structures (they never form
     an edge and never merge two members into one cluster).
+
+    Issue athenaeum#3399: with *reuse*, a pair of two ``reuse.unchanged`` ids is not
+    compared; its edge (or absence of one) is taken from ``reuse.edges``. Every
+    other pair is compared, so the cost is ``changed x n`` instead of ``n^2``. The
+    result is identical to a full pass: same edges, same similarities, and the
+    adjacency is assembled in sorted edge order either way.
     """
     n = len(file_ids)
-    adj: list[set[int]] = [set() for _ in range(n)]
-    edge_sim: dict[tuple[int, int], float] = {}
     vecs = [embeddings.get(fid) for fid in file_ids]
-    for i in range(n):
-        vi = vecs[i]
-        if vi is None:
-            continue
-        for j in range(i + 1, n):
-            vj = vecs[j]
-            if vj is None:
+    if reuse is None:
+        edge_sim: dict[tuple[int, int], float] = {}
+        for i in range(n):
+            vi = vecs[i]
+            if vi is None:
                 continue
-            sim = cosine(vi, vj)
-            if sim >= threshold:
-                adj[i].add(j)
-                adj[j].add(i)
-                edge_sim[(i, j)] = sim
+            for j in range(i + 1, n):
+                vj = vecs[j]
+                if vj is None:
+                    continue
+                sim = cosine(vi, vj)
+                if sim >= threshold:
+                    edge_sim[(i, j)] = sim
+    else:
+        index = {fid: i for i, fid in enumerate(file_ids)}
+        fresh = [i for i, fid in enumerate(file_ids) if fid not in reuse.unchanged]
+        fresh_set = set(fresh)
+        edge_sim = {}
+        for (a, b), sim in reuse.edges.items():
+            ia, ib = index.get(a), index.get(b)
+            if ia is None or ib is None or ia in fresh_set or ib in fresh_set:
+                continue
+            edge_sim[(ia, ib) if ia < ib else (ib, ia)] = sim
+        for i in fresh:
+            vi = vecs[i]
+            if vi is None:
+                continue
+            for j in range(n):
+                vj = vecs[j]
+                # A pair of two fresh pages is compared once, from its lower index.
+                if vj is None or j == i or (j in fresh_set and j < i):
+                    continue
+                reuse.comparisons += 1
+                sim = cosine(vi, vj)
+                if sim >= threshold:
+                    edge_sim[(i, j) if i < j else (j, i)] = sim
+        edge_sim = dict(sorted(edge_sim.items()))
+    if reuse is not None:
+        reuse.result_edges = {
+            (min(file_ids[i], file_ids[j]), max(file_ids[i], file_ids[j])): sim
+            for (i, j), sim in edge_sim.items()
+        }
+    adj: list[set[int]] = [set() for _ in range(n)]
+    for i, j in edge_sim:
+        adj[i].add(j)
+        adj[j].add(i)
     return adj, edge_sim
 
 
@@ -487,10 +547,28 @@ def _complete_linkage(
     return [sorted(members[cid]) for cid in sorted(active)]
 
 
+def _pair_sim(
+    a: int,
+    b: int,
+    va: Sequence[float],
+    vb: Sequence[float],
+    edge_sim: dict[tuple[int, int], float] | None,
+) -> float:
+    """Cosine of two members, read from the adjacency pass when it recorded it
+    (every pair inside a complete-linkage cluster), computed otherwise. Same value
+    either way; reading it saves re-comparing pages an incremental run reused."""
+    if edge_sim is not None:
+        known = edge_sim.get((a, b) if a < b else (b, a))
+        if known is not None:
+            return known
+    return cosine(va, vb)
+
+
 def _mean_intra_similarity(
     indices: Sequence[int],
     file_ids: Sequence[str],
     embeddings: dict[str, list[float]],
+    edge_sim: dict[tuple[int, int], float] | None = None,
 ) -> float:
     """Mean pairwise cosine among cluster members; 1.0 for singletons."""
     if len(indices) <= 1:
@@ -506,7 +584,7 @@ def _mean_intra_similarity(
             vj = vecs[j]
             if vj is None:
                 continue
-            total += cosine(vi, vj)
+            total += _pair_sim(indices[i], indices[j], vi, vj, edge_sim)
             pairs += 1
     return total / pairs if pairs else 1.0
 
@@ -515,6 +593,7 @@ def _min_intra_similarity(
     indices: Sequence[int],
     file_ids: Sequence[str],
     embeddings: dict[str, list[float]],
+    edge_sim: dict[tuple[int, int], float] | None = None,
 ) -> float:
     """Minimum pairwise cosine among cluster members; 1.0 for singletons.
 
@@ -544,7 +623,7 @@ def _min_intra_similarity(
             vj = vecs[j]
             if vj is None:
                 continue
-            lowest = min(lowest, cosine(vi, vj))
+            lowest = min(lowest, _pair_sim(indices[i], indices[j], vi, vj, edge_sim))
             pairs += 1
     return lowest if pairs else 1.0
 
@@ -587,6 +666,7 @@ def cluster_auto_memory_files(
     embeddings: dict[str, list[float]] | None = None,
     embedder_sources: dict[str, str] | None = None,
     out_embedder_counts: dict[str, int] | None = None,
+    pair_reuse: PairReuse | None = None,
 ) -> list[Cluster]:
     """Group auto-memory files into near-duplicate clusters.
 
@@ -651,6 +731,11 @@ def cluster_auto_memory_files(
             nothing counted it). ``None`` (the default) skips the out-param
             write entirely — every pre-athenaeum#1279 caller is unaffected.
 
+        pair_reuse: Optional :class:`PairReuse` (issue athenaeum#3399): comparison
+            results from an earlier run for pages whose vector has not changed.
+            Only pairs involving another page are compared; the clusters are
+            identical to a run without it. ``None`` compares every pair.
+
     Returns:
         A list of :class:`Cluster` records. Empty input → empty list.
         Singletons are returned as size-1 clusters unchanged.
@@ -673,7 +758,7 @@ def cluster_auto_memory_files(
     # unique; avoids Path equality surprises across tempdirs).
     file_ids: list[str] = [str(am.path) for am in files]
 
-    adj, edge_sim = _build_adjacency(file_ids, embeddings, threshold)
+    adj, edge_sim = _build_adjacency(file_ids, embeddings, threshold, pair_reuse)
     # Single-linkage first — cheaply scopes complete-linkage refinement to each
     # connected component (two members in different components share no
     # ``>= threshold`` edge, so they can never land in one clique). Issue athenaeum#681:
@@ -725,8 +810,8 @@ def cluster_auto_memory_files(
         member_ids = [file_ids[i] for i in component]
         cluster_embedder = _cluster_embedder_identity(member_ids, embedder_sources)
 
-        centroid = _mean_intra_similarity(component, file_ids, embeddings)
-        min_pairwise = _min_intra_similarity(component, file_ids, embeddings)
+        centroid = _mean_intra_similarity(component, file_ids, embeddings, edge_sim)
+        min_pairwise = _min_intra_similarity(component, file_ids, embeddings, edge_sim)
         if len(component) == 1:
             rationale = f"singleton; scope={members[0].origin_scope}"
         else:
