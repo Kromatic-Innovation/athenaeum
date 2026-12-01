@@ -58,6 +58,7 @@ from pathlib import PurePath
 __all__ = [
     "PathRefused",
     "SymlinkRefused",
+    "DirectoryReplaced",
     "chase_leaf",
     "follow_leaf",
     "identity",
@@ -99,6 +100,10 @@ except ImportError:  # pragma: no cover
 
 class PathRefused(ValueError):
     """The name is malformed or would leave the root (an escape, never a missing file)."""
+
+
+class DirectoryReplaced(PathRefused):
+    """The directory named is not the one the caller pinned: another took its name."""
 
 
 class SymlinkRefused(PathRefused):
@@ -444,7 +449,11 @@ def open_dir_beneath(
 
 
 def remove_empty_dirs_under(
-    root_fd: int, chain: Sequence[str], *, last_only: bool = False
+    root_fd: int,
+    chain: Sequence[str],
+    *,
+    last_only: bool = False,
+    expect_identity: tuple[int, int] | None = None,
 ) -> list[str]:
     """Remove the nested empty directories *chain* beneath *root_fd*, deepest first.
 
@@ -462,6 +471,10 @@ def remove_empty_dirs_under(
     is already gone, returns ``[]``; a final directory that is not empty (or is
     not a directory, a symlink included: ``rmdir`` never follows) raises the
     :class:`OSError` ``rmdir`` raised, for the caller to word.
+
+    *expect_identity* (``last_only`` only) is the ``(st_dev, st_ino)`` the final
+    directory was pinned with: a different directory under that name (renamed
+    away and recreated) raises :class:`DirectoryReplaced` and nothing is removed.
     """
     for name in chain:
         if name in ("", ".", "..") or "/" in name or "\x00" in name:
@@ -480,6 +493,13 @@ def remove_empty_dirs_under(
                 break
             stack.append(_Frame(fd, False, True))
         if last_only:
+            if expect_identity is not None:
+                try:
+                    seen = os.stat(chain[-1], dir_fd=stack[-1].fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return []
+                if (seen.st_dev, seen.st_ino) != expect_identity:
+                    raise DirectoryReplaced(f"{chain[-1]!r} is not the directory that was pinned")
             try:
                 os.rmdir(chain[-1], dir_fd=stack[-1].fd)
             except FileNotFoundError:

@@ -770,3 +770,25 @@ def test_key_for_logs_a_path_a_mount_accepts_but_a_key_cannot_hold(
     with caplog.at_level("WARNING", logger=files_mod.__name__):
         assert backend.key_for("raw/back\\slash.txt") is None
     assert "not addressable" in caplog.text
+
+
+def test_stat_asks_for_the_stored_spelling_of_the_leaf(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kills the mutant that reports the caller's spelling in ``Meta.key`` (athenaeum#3513).
+
+    Linux cannot reach two spellings of one file, so the request for the stored
+    spelling is pinned here and the folding volume run is in ``test_leases.py``.
+    """
+    backend.put(PAGE, b"x", expect=None)
+    seen: list[bool] = []
+    real = backend._resolve
+
+    def spy(*args: object, **kw: object) -> tuple[int, str]:
+        seen.append(bool(kw["stored_name"]))
+        return real(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(backend, "_resolve", spy)
+    meta = backend.stat(PAGE)
+    assert meta is not None and meta.key == PAGE
+    assert seen == [True]
