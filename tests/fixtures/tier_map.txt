@@ -315,7 +315,6 @@ storage.backends.git 3 storage
 storage.backends.gitexec 3 storage
 storage.backends.memory 0 foundation
 storage.conformance 3 storage
-storage.declaration 3 storage
 storage.facade 3 storage
 storage.intake_roots 3 storage
 storage.lease 3 storage

@@ -3,65 +3,48 @@
 
 The authorizer reads a store's ``_store/access.yaml`` while it decides a call, so
 the read must not re-enter the directory view's gate or write an access-audit row.
-Only the authorizer and routing may import the reader.
+``storage.local.read_store_declaration`` opens the file directly; only
+``store_access.load_store_declaration`` (which the authorizer's rights table calls)
+uses it.
 """
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
 import pytest
 
 import athenaeum
-from athenaeum import storage
-from athenaeum.store_access import StoreDeclarationInvalid, load_store_declaration
+from athenaeum.storage import local
+from athenaeum.store_access import (
+    DECLARATION_RELPATH,
+    StoreDeclarationInvalid,
+    load_store_declaration,
+)
 
 SRC = Path(athenaeum.__file__).parent
-ALLOWED = {SRC / "storage" / "authz.py", SRC / "storage" / "routing.py"}
-READER = "athenaeum.storage.declaration"
+ALLOWED = {SRC / "store_access.py", SRC / "storage" / "local.py"}
 
 
-def _imports_reader(tree: ast.AST) -> bool:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if module == READER or (
-                module == "athenaeum.storage" and any(a.name == "declaration" for a in node.names)
-            ):
-                return True
-            if node.level and module.split(".")[0] == "declaration":
-                return True
-        elif isinstance(node, ast.Import) and any(a.name == READER for a in node.names):
-            return True
-    return False
-
-
-def test_only_the_authorizer_and_routing_import_the_reader() -> None:
-    importers = {
+def test_only_the_declaration_loader_uses_the_reader() -> None:
+    users = {
         path
         for path in SRC.rglob("*.py")
-        if path.name != "declaration.py"
-        and _imports_reader(ast.parse(path.read_text(encoding="utf-8")))
+        if "read_store_declaration" in path.read_text(encoding="utf-8")
     }
-    assert importers <= ALLOWED, sorted(str(p) for p in importers - ALLOWED)
-    assert SRC / "storage" / "routing.py" in importers
-
-
-def test_the_public_door_is_exported_from_the_package() -> None:
-    assert "read_store_declaration" in storage.__all__
-    assert storage.read_store_declaration is not None
+    assert users <= ALLOWED, sorted(str(p) for p in users - ALLOWED)
+    assert SRC / "store_access.py" in users
 
 
 def test_absent_declaration_is_none(tmp_path: Path) -> None:
-    assert storage.read_store_declaration(tmp_path) is None
+    assert local.read_store_declaration(tmp_path, DECLARATION_RELPATH) is None
     assert load_store_declaration(tmp_path) is None
 
 
 def test_present_declaration_text_is_returned(tmp_path: Path) -> None:
     (tmp_path / "_store").mkdir()
     (tmp_path / "_store" / "access.yaml").write_text("version: 1\n", encoding="utf-8")
-    assert storage.read_store_declaration(tmp_path) == "version: 1\n"
+    assert local.read_store_declaration(tmp_path, DECLARATION_RELPATH) == "version: 1\n"
 
 
 def test_undecodable_declaration_is_invalid_not_an_exception(tmp_path: Path) -> None:

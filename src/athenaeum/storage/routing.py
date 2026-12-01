@@ -2062,20 +2062,6 @@ def read_only_surface_roots(
     }
 
 
-def read_store_declaration(surface_root: Path) -> str | None:
-    """The text of *surface_root*'s ``_store/access.yaml``, or ``None`` when absent.
-
-    The one public door to the ungated declaration reader
-    (:mod:`athenaeum.storage.declaration`, athenaeum#3269): the authorizer reads a
-    declaration while it is deciding a call, so the read must not pass through the
-    directory view's gate or write an access-audit row. Raises :class:`OSError` or
-    :class:`UnicodeDecodeError` when the file cannot be read or decoded.
-    """
-    from athenaeum.storage.declaration import read_declaration_text
-
-    return read_declaration_text(surface_root)
-
-
 def declared_compile_refusal(
     surface: str, config: dict[str, Any] | None, knowledge_root: Path
 ) -> str | None:

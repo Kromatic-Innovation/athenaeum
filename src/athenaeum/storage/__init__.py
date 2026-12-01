@@ -203,7 +203,6 @@ __all__ = [
     "intake_roots_status",
     "record_intake_roots",
     "read_file",
-    "read_store_declaration",
     "remove_file",
     "write_file",
 ]
