@@ -69,6 +69,7 @@ from athenaeum.clusters import (
     _indexed_id_for,
 )
 from athenaeum.models import AutoMemoryFile
+from athenaeum.storage import local
 from athenaeum.vecmath import cosine
 
 log = logging.getLogger(__name__)
@@ -100,10 +101,10 @@ def _relpath_for(path: Path, extra_roots: Sequence[Path]) -> str:
     writes, so a changed file's relpath keys into the prior report's
     ``member_paths``. Works for a removed file (pure path arithmetic; no stat).
     """
-    ampath = path.resolve()
+    ampath = local.probe(path).resolved
     for root in extra_roots:
         try:
-            return ampath.relative_to(root.resolve()).as_posix()
+            return ampath.relative_to(local.probe(root).resolved).as_posix()
         except ValueError:
             continue
     return str(path)

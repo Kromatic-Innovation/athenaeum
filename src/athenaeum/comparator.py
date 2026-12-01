@@ -201,7 +201,7 @@ from athenaeum.models import (
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
-from athenaeum.runlock import RunLock
+from athenaeum.storage import RunLock, read_file
 from athenaeum.verdicts import (
     VERDICT_VALUES,
     Basis,
@@ -337,7 +337,12 @@ def page_from_path(path: Path) -> ComparatorPage:
     -- the same durable identity handle the ledger keys pairs on.
     """
     p = Path(path)
-    return page_from_text(page_id_for_path(p), p.read_text(encoding="utf-8"))
+    raw = read_file(p)
+    if raw is None:
+        raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(p)!r}")
+    # Universal newlines, as ``Path.read_text`` returned the text.
+    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return page_from_text(page_id_for_path(p), text)
 
 
 def _declared_relationship_facts(page: ComparatorPage) -> DeclaredRelationshipFacts:

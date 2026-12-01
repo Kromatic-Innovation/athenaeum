@@ -48,7 +48,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from athenaeum.clock import now_iso
-from athenaeum.store import append_line_durable
+from athenaeum.storage import AccessDenied, BackendKeyError, append_file, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -556,10 +556,10 @@ def build_merge_provenance_record(
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    :func:`athenaeum.storage.append_file` — one ``O_APPEND`` write and an fsync, a new
+    file ``0644``, as the shared ``append_line_durable`` it replaces made it (design note
+    §2.4 / §6.2)."""
+    append_file(path, line.encode("utf-8"))
 
 
 def record_merge_provenance(
@@ -590,7 +590,8 @@ def record_merge_provenance(
     pre-athenaeum#2072 caller is unaffected.
 
     Called from :func:`athenaeum.pending_merges.resolve_merge` on a
-    successful ``approve`` (both write kinds). Never raises — a provenance
+    successful ``approve`` (both write kinds). Never raises on an I/O failure, but a storage
+    refusal (``LocalRefusal``, ``AccessDenied``, ``BackendKeyError``) propagates — a provenance
     write must not block the merge whose file-level side effects have
     already happened by the time this runs; failures are logged and
     swallowed, mirroring the spend ledger's crash-safety discipline.
@@ -630,6 +631,9 @@ def record_merge_provenance(
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        # A storage refusal is a decision, not an I/O failure: it is never swallowed.
+        raise
     except Exception as exc:  # noqa: BLE001 — ledger write must never break a merge
         log.debug(
             "merge provenance ledger write skipped (%s): %s", type(exc).__name__, exc
@@ -655,10 +659,13 @@ def read_merge_provenance(
         if provenance_path is not None
         else default_merge_provenance_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
+        raw = read_file(target)
+        if raw is None:
+            return []
+        raw_text = raw.decode("utf-8")
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        raise
     except OSError:
         return []
     records: list[dict[str, Any]] = []

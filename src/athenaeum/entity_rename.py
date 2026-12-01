@@ -41,7 +41,7 @@ a renamed page as the regression guard for this invariant.
 Layering: L4 domain/pipeline (same tier as :mod:`athenaeum.pending_merges`,
 :mod:`athenaeum.retire_pages`, :mod:`athenaeum.storage_migrate` — all of
 which this module is a sibling of). Imports :mod:`athenaeum.models` (L1),
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.store` (L1),
+:mod:`athenaeum.storage` (the page and ledger writes),
 :mod:`athenaeum.entity_index_cache` (L2), and :mod:`athenaeum.pending_merges`
 (L4, same-layer — same-layer imports are allowed; see
 ``tests/test_layer_boundary.py`` and :mod:`athenaeum.retire_pages`'s own
@@ -57,14 +57,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.entity_index_cache import locate_entity_page
 from athenaeum.models import parse_frontmatter, render_frontmatter, slugify
-from athenaeum.storage import require_writable_paths
-from athenaeum.store import append_line_durable
+from athenaeum.storage import (
+    ANY,
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    append_file,
+    dir_view,
+    local,
+    read_file,
+    require_writable_paths,
+)
 
 log = logging.getLogger(__name__)
+
+#: How many times :func:`apply_rename` re-plans against a fresh read of the page when a
+#: concurrent writer changes it between the preview and the write.
+_RENAME_ATTEMPTS = 5
 
 #: Default provenance ledger filename, sibling to
 #: :data:`athenaeum.provenance.MERGE_PROVENANCE_FILENAME` but its own file —
@@ -99,6 +111,10 @@ class RenamePreview:
     new_page_path: Path | None = None
     aliases_to_add: list[str] = field(default_factory=list)
     rewritten_text: str = ""
+    # The storage version of the page that ``rewritten_text`` was planned from. Set by
+    # :func:`build_rename_preview` and not a constructor field (the signature is frozen):
+    # :func:`apply_rename` writes only over that version. ``None`` for a hand-built preview.
+    _source_version = None
 
 
 @dataclass
@@ -171,7 +187,15 @@ def build_rename_preview(
         )
 
     try:
-        text = page_path.read_text(encoding="utf-8")
+        # Version first, then the bytes: a change in between makes the write refuse.
+        page_meta = _page_meta(page_path)
+        raw = read_file(page_path)
+        if raw is None:
+            raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(page_path)!r}")
+        # Universal newlines, as ``Path.read_text`` returned the text.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        raise
     except OSError as exc:
         return RenamePreview(
             uid=uid,
@@ -201,12 +225,7 @@ def build_rename_preview(
             noop=True,
         )
 
-    from athenaeum.pending_merges import _add_aliases_to_frontmatter
-
-    new_meta = dict(meta)
-    new_meta["name"] = new_name
-    aliases_to_add = [old_name] if old_name else []
-    new_meta = _add_aliases_to_frontmatter(new_meta, aliases_to_add)
+    aliases_to_add, rewritten_text = _rewrite_page(meta, body, old_name, new_name)
 
     old_slug = slugify(page_path.stem)
     new_slug = old_slug
@@ -216,7 +235,7 @@ def build_rename_preview(
         if candidate_slug and candidate_slug != old_slug:
             new_slug = candidate_slug
             candidate_path = page_path.with_name(f"{new_slug}.md")
-            if candidate_path.exists() and candidate_path != page_path:
+            if local.probe(candidate_path).exists and candidate_path != page_path:
                 return RenamePreview(
                     uid=uid,
                     page_path=page_path,
@@ -229,9 +248,7 @@ def build_rename_preview(
                 )
             new_page_path = candidate_path
 
-    rewritten_text = render_frontmatter(new_meta) + body
-
-    return RenamePreview(
+    preview = RenamePreview(
         uid=uid,
         page_path=page_path,
         old_name=old_name,
@@ -244,6 +261,94 @@ def build_rename_preview(
         aliases_to_add=aliases_to_add,
         rewritten_text=rewritten_text,
     )
+    preview._source_version = None if page_meta is None else page_meta.version
+    return preview
+
+
+def _page_meta(path: Path) -> Any:
+    """Version, size and time of the page at *path*, or ``None`` when there is none."""
+    return dir_view(path.parent).pages.meta(path.name)
+
+
+def _rewrite_page(
+    meta: dict[str, Any], body: str, old_name: str, new_name: str
+) -> tuple[list[str], str]:
+    """``(aliases to add, rewritten page text)`` for renaming a page from *old_name*."""
+    from athenaeum.pending_merges import _add_aliases_to_frontmatter
+
+    new_meta = dict(meta)
+    new_meta["name"] = new_name
+    aliases_to_add = [old_name] if old_name else []
+    new_meta = _add_aliases_to_frontmatter(new_meta, aliases_to_add)
+    return aliases_to_add, render_frontmatter(new_meta) + body
+
+
+def _replan(preview: RenamePreview, path: Path) -> tuple[str, str | None] | None:
+    """Re-plan the rename against a fresh read of *path*: ``(text, version)``.
+
+    ``None`` when the page is gone. The version is taken before the bytes. A page that
+    already carries the new name is written as it is (another writer made the rename).
+    """
+    page_meta = _page_meta(path)
+    raw = read_file(path)
+    if raw is None or page_meta is None:
+        return None
+    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    meta, body = parse_frontmatter(text)
+    if not isinstance(meta, dict) or not meta:
+        raise ConflictError(f"{path.name} lost its frontmatter while it was being renamed")
+    old_name = str(meta.get("name", "") or "").strip()
+    if old_name == preview.new_name:
+        return text, page_meta.version
+    preview.aliases_to_add, fresh = _rewrite_page(meta, body, old_name, preview.new_name)
+    preview.old_name = old_name
+    return fresh, page_meta.version
+
+
+def _write_renamed_page(preview: RenamePreview, new_page_path: Path) -> None:
+    """Land the renamed page, then remove the old path when the rename moved it.
+
+    The write is conditional on the version the plan was read from; when another writer
+    changed the page, the rename is re-planned against what is there now, at most
+    :data:`_RENAME_ATTEMPTS` times, then :class:`ConflictError`. A hand-built preview has
+    no base version and writes unconditionally, as before.
+    """
+    old = dir_view(preview.page_path.parent).pages
+    new = dir_view(new_page_path.parent).pages
+    moved = new_page_path != preview.page_path
+    text = preview.rewritten_text
+    base = preview._source_version
+    created: str | None = None  # version of the page this call created at the new path
+    for _attempt in range(_RENAME_ATTEMPTS):
+        try:
+            if not moved:
+                old.put(
+                    preview.page_path.name,
+                    text.encode("utf-8"),
+                    expect=ANY if base is None else base,
+                )
+                return
+            if created is None:
+                created = new.put(
+                    new_page_path.name,
+                    text.encode("utf-8"),
+                    expect=ANY if base is None else None,
+                )
+            else:
+                created = new.put(new_page_path.name, text.encode("utf-8"), expect=created)
+            old.delete(preview.page_path.name, expect=ANY if base is None else base)
+            return
+        except ConflictError:
+            if moved and created is None:
+                # The create-only write refused: the target appeared since the preview.
+                raise
+            fresh = _replan(preview, preview.page_path)
+            if fresh is None:
+                if moved:
+                    return  # the old path is already gone: nothing is left to remove
+                raise
+            text, base = fresh
+    raise ConflictError(f"{preview.page_path} kept changing under the rename")
 
 
 def apply_rename(
@@ -255,6 +360,10 @@ def apply_rename(
     provenance_path: Path | None = None,
 ) -> RenameApplyResult:
     """Write *preview*'s plan: frontmatter, optional reslug + wikilink rewrite, provenance.
+
+    Raises :class:`~athenaeum.storage.ConflictError` when the page keeps changing under
+    the write (five re-plans against a fresh read) or the ``--reslug`` target appeared
+    since the preview, before anything was written over it.
 
     Raises ``ValueError`` if *preview* carries an error or is a no-op —
     callers must check :attr:`RenamePreview.error` / :attr:`RenamePreview.noop`
@@ -277,9 +386,7 @@ def apply_rename(
     require_writable_paths(
         [new_page_path, preview.page_path], wiki_root.parent, op="entity rename"
     )
-    atomic_write_text(new_page_path, preview.rewritten_text)
-    if new_page_path != preview.page_path and preview.page_path.is_file():
-        preview.page_path.unlink()
+    _write_renamed_page(preview, new_page_path)
 
     links_rewritten = 0
     link_details: list[dict[str, str]] = []
@@ -337,10 +444,10 @@ def record_rename_provenance(
     """Append one rename-provenance record (who, when, reason, old -> new). Best-effort.
 
     Mirrors :func:`athenaeum.provenance.record_merge_provenance`'s
-    discipline exactly: never raises — a provenance write must not block a
+    discipline exactly: never raises on an I/O failure — a provenance write must not block a
     rename whose file-level side effects have already happened by the time
-    this runs. Failures are logged and swallowed. Returns ``True`` when a
-    record was written.
+    this runs. Failures are logged and swallowed; a storage refusal propagates. Returns
+    ``True`` when a record was written.
     """
     try:
         record: dict[str, Any] = {
@@ -363,8 +470,11 @@ def record_rename_provenance(
             else default_rename_provenance_path(wiki_root)
         )
         line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
-        append_line_durable(target, line)
+        append_file(target, line)
         return True
+    except (local.LocalRefusal, AccessDenied, BackendKeyError):
+        # A storage refusal is a decision, not an I/O failure: it is never swallowed.
+        raise
     except Exception as exc:  # noqa: BLE001 — ledger write must never break a rename
         log.debug("rename provenance ledger write skipped (%s): %s", type(exc).__name__, exc)
         return False
@@ -379,10 +489,11 @@ def read_rename_provenance(
         if provenance_path is not None
         else default_rename_provenance_path(wiki_root)
     )
-    if not target.is_file():
+    raw = read_file(target)
+    if raw is None:
         return []
     records: list[dict[str, Any]] = []
-    for line in target.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue

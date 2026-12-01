@@ -143,7 +143,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
-import os
 import sqlite3
 import struct
 import time
@@ -197,9 +196,16 @@ from athenaeum.models import (
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.runlock import RunLock
 from athenaeum.search import embed_texts
-from athenaeum.storage import is_merge_eligible, load_config
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    RunLock,
+    dir_view,
+    is_merge_eligible,
+    load_config,
+    local,
+)
 from athenaeum.store_boundary import locator_for, same_surface
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME, queue_coordinate_batch
@@ -327,19 +333,18 @@ def _page_embed_key(text: str, embedder_id: str, chunk_chars: int) -> str:
 
 def _quarantine_embed_cache(cache_dir: Path) -> None:
     """Move an unreadable cache file aside so the next open starts a fresh one."""
-    src = cache_dir / WIKI_EMBED_CACHE_NAME
-    try:
-        os.replace(src, src.with_name(WIKI_EMBED_CACHE_NAME + ".corrupt"))
-    except OSError:
-        with contextlib.suppress(OSError):
-            src.unlink()
+    # ``wiki_dedupe_embeddings`` is the kind whose file is ``WIKI_EMBED_CACHE_NAME``: it is
+    # renamed to ``<name>.corrupt`` (replacing an older one), or removed when it cannot be.
+    with contextlib.suppress(OSError):
+        local.sqlite_set_aside("wiki_dedupe_embeddings", cache_dir=cache_dir)
 
 
 def _open_embed_cache(cache_dir: Path, *, _retry: bool = True) -> sqlite3.Connection | None:
     conn: sqlite3.Connection | None = None
     try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(cache_dir / WIKI_EMBED_CACHE_NAME, timeout=30)
+        conn = local.sqlite(
+            "wiki_dedupe_embeddings", cache_dir=cache_dir, busy_timeout_ms=30_000
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS page_vec_v2 "
             "(root TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, "
@@ -462,19 +467,29 @@ def discover_wiki_dedupe_candidates(
 
     Returns records sorted by filename for deterministic ordering.
     """
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return []
 
     min_body_chars = resolve_wiki_dedupe_min_body_chars(config)
 
+    view = dir_view(wiki_root)
     candidates: list[AutoMemoryFile] = []
-    for path in sorted(wiki_root.glob("*.md")):
+    names = sorted(found.key.name for found in view.files.list(recursive=False, pattern="*.md"))
+    for name in names:
+        path = wiki_root / name
         if path.name.startswith("_"):
             continue
         if path.name.startswith("auto-"):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            raw = view.pages.read(name)
+            if raw is None:
+                continue
+            # Universal newlines, as ``Path.read_text`` returned the text.
+            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (local.LocalRefusal, AccessDenied, BackendKeyError):
+            # The candidates found decide merge proposals: a refusal is not "skip".
+            raise
         except (OSError, UnicodeDecodeError):
             continue
         meta, body = parse_frontmatter(text)
@@ -615,7 +630,7 @@ def _resolve_wiki_embeddings(
     cached: dict[str, list[float]] = {}
     # Rows are scoped to this wiki root, so two knowledge roots sharing one
     # cache dir neither read nor evict each other's entries.
-    scope = str(files[0].path.parent.resolve())
+    scope = str(local.probe(files[0].path.parent).resolved)
     if conn is not None:
         try:
             for path, key, blob in conn.execute(
@@ -805,7 +820,8 @@ def _split_rejected_pairs(
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
         try:
-            relpath = am.path.resolve().relative_to(wiki_root.resolve()).as_posix()
+            wiki_resolved = local.probe(wiki_root).resolved
+            relpath = local.probe(am.path).resolved.relative_to(wiki_resolved).as_posix()
         except ValueError:
             relpath = am.path.name
         by_relpath[relpath] = am
@@ -1077,7 +1093,7 @@ def propose_wiki_page_merges(
     """
     resolved_config = config if config is not None else load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return []
 
     if not resolve_comparator_enabled(resolved_config):
@@ -1093,7 +1109,8 @@ def propose_wiki_page_merges(
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
         try:
-            relpath = am.path.resolve().relative_to(wiki_root.resolve()).as_posix()
+            wiki_resolved = local.probe(wiki_root).resolved
+            relpath = local.probe(am.path).resolved.relative_to(wiki_resolved).as_posix()
         except ValueError:
             relpath = am.path.name
         by_relpath[relpath] = am
@@ -1363,7 +1380,8 @@ def propose_wiki_page_merges(
                     break
                 pairs_examined += 1
 
-                path_a, path_b = am_a.path.resolve(), am_b.path.resolve()
+                path_a = local.probe(am_a.path).resolved
+                path_b = local.probe(am_b.path).resolved
                 sources = [str(path_a), str(path_b)]
                 # Issue athenaeum#2080 AC3: this pair's embedding cosine,
                 # recorded on every decided result. ``None`` only when
@@ -1496,9 +1514,9 @@ def propose_wiki_page_merges(
                         t1_screen is None
                         or t1_pair_proposal_id(sources, t1_target) not in t1_known_rejects
                     )
-                    and not (
+                    and not local.probe(
                         wiki_root / FOLD_EVIDENCE_DIRNAME / f"{record['pair']}.md"
-                    ).exists()
+                    ).exists
                 )
                 if fresh_unenacted_duplicate and not below_floor:
                     # Floor now passes (lowered, or the pair's cosine rose): the
