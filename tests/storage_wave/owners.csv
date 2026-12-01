@@ -387,6 +387,7 @@ wx-shared,tests/test_import_budget.py
 wx-shared,tests/test_import_graph_acyclic.py
 wl1-wl3-librarian,tests/test_import_memory_healthy_run_2736.py
 wb10-merge-dedupe,tests/test_incremental_compile_cost_3399.py
+wb10-merge-dedupe,tests/test_incremental_pair_reuse_3399.py
 wb16-search-index,tests/test_index_rebuild_marker.py
 wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
