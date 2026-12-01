@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import local
+from athenaeum.storage import ANY, local
 
 log = logging.getLogger(__name__)
 
@@ -85,11 +85,13 @@ def load_state(cache_dir: Path) -> PushFailureState:
     fail-open contract.
     """
     fresh: PushFailureState = {"consecutive": 0, "last_reason": ""}
-    path = cache_dir / STATE_NAME
     try:
-        data = json.loads(local.export(path).read().decode("utf-8"))
-    except (OSError, ValueError):
+        stored = local.state("push_failure_state", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return fresh
+    if stored is None:
+        return fresh
+    data = stored.value
     if not isinstance(data, dict):
         return fresh
     consecutive = data.get("consecutive")
@@ -110,12 +112,11 @@ def write_state(cache_dir: Path, *, consecutive: int, last_reason: str) -> None:
     against the run's ACTUAL most recent outcome, never a stale streak from
     before an intervening success.
     """
-    path = cache_dir / STATE_NAME
     payload = {
         "updated": now_iso(),
         "consecutive": consecutive,
         "last_reason": _truncate(last_reason),
     }
-    # ``private=True``: a new file is ``0600`` and an existing one keeps its mode, as the
-    # atomic temp-file writer this replaces did (the ``push_failure_state`` kind is public).
-    local.export(path).write(json.dumps(payload, indent=2, sort_keys=True) + "\n", private=True)
+    local.state("push_failure_state", cache_dir=cache_dir).put(
+        payload, expect=ANY, indent=2, sort_keys=True, trailing_newline=True
+    )

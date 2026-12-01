@@ -3060,3 +3060,34 @@ class TestStorageSeamBehaviour:
 
         stamp = push_metrics._get_git_sha(Path("/nonexistent"))
         assert stamp == importlib.metadata.version("athenaeum")
+
+
+class TestNewLedgerFileMode:
+    def test_a_new_push_ledger_file_is_0644_whatever_the_umask(self, tmp_path: Path) -> None:
+        old = os.umask(0o002)
+        try:
+            record = push_metrics.build_push_record(
+                session_id="s1",
+                query="q",
+                backend="fts5",
+                hits=[("f.md", {"uid": "u1"}, push_metrics.estimate_tokens("b"))],
+            )
+            assert push_metrics.record_push(record, cache_dir=tmp_path) is True
+            ref = push_metrics.ReferenceResult(
+                session_id="s1", ts="2026-01-01T00:00:00Z", pushed_ids=["u1"], referenced_ids=[]
+            )
+            assert push_metrics.record_reference_result(ref, cache_dir=tmp_path) is True
+        finally:
+            os.umask(old)
+        for name in (push_metrics.PUSH_RECORDS_FILENAME, push_metrics.REFERENCE_RECORDS_FILENAME):
+            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o644
+
+    def test_the_spend_ledger_probe_creates_0644_under_umask_002(self, tmp_path: Path) -> None:
+        from athenaeum import drain
+
+        old = os.umask(0o002)
+        try:
+            assert drain._ledger_writable(tmp_path / "x" / "spend.jsonl") is True
+        finally:
+            os.umask(old)
+        assert stat.S_IMODE((tmp_path / "x" / "spend.jsonl").stat().st_mode) == 0o644
