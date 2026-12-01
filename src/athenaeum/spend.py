@@ -136,7 +136,7 @@ from athenaeum.config import (
     SpendLimit,
     resolve_cache_dir,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import BackendError, dir_view, local
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (models imports nothing here)
     from athenaeum.models import TokenUsage
@@ -300,7 +300,7 @@ def default_cache_dir() -> Path:
     under the same cache dir the rest of athenaeum honours, instead of ignoring
     ``ATHENAEUM_CACHE_DIR``.
     """
-    return resolve_cache_dir().resolve()
+    return local.probe(resolve_cache_dir()).resolved
 
 
 def default_ledger_path(cache_dir: Path | None = None) -> Path:
@@ -334,9 +334,23 @@ def _has_migrated_content(path: Path) -> bool:
     that reason.
     """
     try:
-        return path.is_file() and path.stat().st_size > 0
-    except OSError:
+        stamp = dir_view(path.parent).files.stamp(path.name)
+    except (OSError, BackendError, local.LocalRefusal):
         return False
+    return stamp is not None and stamp.size > 0
+
+
+def _ledger_kind_for(path: Path) -> str:
+    """The registered cache ledger kind whose file is named like *path*."""
+    for name, registered in local.kinds().items():
+        if (
+            registered.anchor == "cache"
+            and registered.shape == "file"
+            and "ledger" in registered.apis
+            and registered.relpath == path.name
+        ):
+            return name
+    raise local.LocalRefusal(f"no registered ledger kind for {path.name!r}")
 
 
 def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
@@ -391,14 +405,18 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
     if not _has_migrated_content(legacy_path):
         return
     claim_path = legacy_path.with_name(legacy_path.name + ".migrating")
+    files = dir_view(legacy_path.parent).files
     try:
-        os.rename(legacy_path, claim_path)
-    except OSError:
+        files.move(legacy_path.name, claim_path.name, overwrite=True)
+    except (OSError, BackendError, local.LocalRefusal):
         # Lost the race to another process, or nothing left to claim.
         return
     try:
-        text = claim_path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
+        claimed = files.read(claim_path.name)
+        if claimed is None:
+            raise FileNotFoundError(f"{claim_path} vanished after it was claimed")
+        text = claimed.decode("utf-8", errors="replace")
+    except (OSError, BackendError, local.LocalRefusal) as exc:
         # Nothing has been appended yet, so the claim can be handed back
         # intact and a later call will retry it. Renaming it back is what
         # keeps a transient read error from stranding the records under a
@@ -412,8 +430,8 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
             legacy_path,
         )
         try:
-            os.rename(claim_path, legacy_path)
-        except OSError as undo_exc:
+            files.move(claim_path.name, legacy_path.name, overwrite=True)
+        except (OSError, BackendError, local.LocalRefusal) as undo_exc:
             log.warning(
                 "could not return the claimed legacy ledger %s to %s "
                 "(%s: %s) — its records are intact at %s and need moving by hand",
@@ -425,12 +443,13 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
             )
         return
     try:
+        destination = local.ledger(_ledger_kind_for(new_path), cache_dir=new_path.parent)
         for line in text.splitlines():
             line = line.strip()
             if not line:
                 continue
-            append_line_durable(new_path, (line + "\n").encode("utf-8"))
-    except OSError as exc:
+            destination.append_line(line + "\n")
+    except (OSError, local.LocalRefusal) as exc:
         # A partial append has already happened, so the claim CANNOT be
         # handed back — a retry would duplicate the lines already written.
         # Leave it where it is, intact and named, and say so loudly. This
@@ -450,8 +469,8 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
         )
         return
     try:
-        claim_path.unlink()
-    except OSError as exc:
+        files.delete(claim_path.name)
+    except (OSError, BackendError, local.LocalRefusal) as exc:
         log.warning(
             "migrated %s into %s but could not remove the claimed legacy "
             "file %s (%s: %s)",
@@ -743,10 +762,10 @@ def build_record(
 
 def _append_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
+    the local ledger face, the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    local.ledger("spend_ledger", override=path).append_line(line)
 
 
 def record_spend(
@@ -1033,22 +1052,18 @@ def read_ledger(
     lower, exclusive upper); records with an unparseable ts are dropped when a
     bound is given.
     """
-    if not ledger_path.exists():
-        return []
     records: list[dict[str, Any]] = []
     try:
-        raw_bytes = ledger_path.read_bytes()
-    except OSError:
+        raw_text = local.ledger("spend_ledger", override=ledger_path).read_all()
+    except (OSError, local.LocalRefusal):
         return []
-    try:
-        raw_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
+    if "\ufffd" in raw_text:
         # Same tolerance as a torn line: keep what decodes, drop what cannot
         # be read, warn once. A ledger problem must never crash the ceiling
         # check that reads it (issue athenaeum#3372: that check now runs on
-        # every default install).
-        _warn_undecodable_ledger_once(ledger_path, exc.reason)
-        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        # every default install). The local face hands back text with each
+        # undecodable byte replaced by U+FFFD, which is how it is told apart.
+        _warn_undecodable_ledger_once(ledger_path, "invalid byte sequence")
     for line in raw_text.splitlines():
         line = line.strip()
         if not line:
@@ -2315,10 +2330,10 @@ def _append_reservation_record(
 ) -> bool:
     path = reservation_ledger_path(wiki_root, cache_dir=cache_dir)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
-    except OSError as exc:
+        local.ledger("batch_reservations", cache_dir=path.parent).append_line(
+            json.dumps(record, sort_keys=True) + "\n"
+        )
+    except (OSError, local.LocalRefusal) as exc:
         log.warning(
             "could not append a batch-spend %s record for %s (%s: %s) — the "
             "ceiling check will be blind to this commitment (issue athenaeum#1147)",
@@ -2458,10 +2473,8 @@ def read_reservation_ledger(
     """
     path = reservation_ledger_path(wiki_root, cache_dir=cache_dir)
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
+        text = local.ledger("batch_reservations", cache_dir=path.parent).read_all()
+    except (OSError, local.LocalRefusal) as exc:
         log.warning("batch-reservation ledger unreadable (%s) — reading empty", exc)
         return []
     out: list[dict[str, Any]] = []
@@ -2707,10 +2720,9 @@ def ceiling_backtest(
     day_sub_tokens: dict[str, float] = {}
     day_api_usd: dict[str, float] = {}
 
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix="athenaeum-ceiling-backtest-") as tmp:
-        replay_path = Path(tmp) / "replay.jsonl"
+    with local.temp(prefix="athenaeum-ceiling-backtest-") as scratch:
+        replay_path = scratch.path / "replay.jsonl"
+        replay = local.ledger("spend_ledger", override=replay_path)
 
         for ts, record in dated:
             usage = _ReplayUsage(record)
@@ -2751,8 +2763,7 @@ def ceiling_backtest(
             else:
                 day_api_usd[day_key] = day_api_usd.get(day_key, 0.0) + usage.estimated_cost_usd
 
-            with replay_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
+            replay.append_line(json.dumps(record) + "\n")
 
     knobs: dict[str, Any] = {}
     day_scoped = {
