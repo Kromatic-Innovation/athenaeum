@@ -76,8 +76,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -89,14 +87,18 @@ from athenaeum.config import (
     resolve_receipt_signing_public_key_openssh,
     resolve_receipt_signing_public_key_ref,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.transcript_receipts import (
     DEFAULT_SEALER,
+    RECEIPTS_DIRNAME,
     LockNotHeld,
     Sealer,
     SealRecord,
+    append_ledger_bytes,
     ledger_dir,
+    list_ledger_names,
     partition_path,
+    read_ledger_bytes,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - annotation-only
@@ -404,14 +406,14 @@ class OnePasswordServiceAccountKeyProvider:
                 "1Password service-account credential and cannot read the "
                 "receipt signing key"
             )
-        binary = shutil.which(self.op_binary, path=env.get("PATH"))
+        binary = local.which(self.op_binary, path=env.get("PATH"), executable=True)
         if binary is None:
             raise KeyUnavailable(
                 f"the {self.op_binary!r} CLI is not on PATH; cannot read the "
                 "receipt signing key"
             )
         try:
-            proc = subprocess.run(  # fixed argv, never a shell
+            proc = local.run(  # fixed argv, never a shell
                 [binary, "read", reference],
                 capture_output=True,
                 check=False,
@@ -422,7 +424,7 @@ class OnePasswordServiceAccountKeyProvider:
                 env={**env, **OP_NON_INTERACTIVE_ENV},
                 timeout=OP_READ_TIMEOUT_SECONDS,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, local.SubprocessError) as exc:
             raise KeyUnavailable(f"could not run {self.op_binary!r}: {exc}") from exc
         if proc.returncode != 0:
             # stderr may name the vault/item but never the secret value.
@@ -532,6 +534,23 @@ def seals_partition_path(wiki_root: Path, month: str) -> Path:
     return seals_dir(wiki_root) / f"{month}.jsonl"
 
 
+def _seals_dirname() -> str:
+    """The seal directory's name relative to the wiki root (a ledger file name)."""
+    return f"{RECEIPTS_DIRNAME}/{SEALS_DIRNAME}"
+
+
+def _seals_name(month: str) -> str:
+    return f"{_seals_dirname()}/{month}.jsonl"
+
+
+def _anchors_dirname() -> str:
+    return f"{_seals_dirname()}/{ANCHORS_DIRNAME}"
+
+
+def _anchors_name(month: str) -> str:
+    return f"{_anchors_dirname()}/{month}.jsonl"
+
+
 @dataclass(frozen=True)
 class StoredSeal:
     """One persisted seal: a partition month, a line range, and the signature."""
@@ -571,19 +590,17 @@ class StoredSeal:
         return SealRecord(sealer=SIGNING_SEALER_NAME, detail=self.to_dict())
 
 
-def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
     """Every parseable JSON object in *path*; a torn trailing line is skipped.
 
     Same tolerance rule as every other append-only reader in this codebase
     (see :func:`athenaeum.store.append_line_durable`'s docstring for why a
     torn TRAILING line is the only corruption shape possible).
     """
-    if not path.is_file():
+    data = read_ledger_bytes(wiki_root, name)
+    if data is None:
         return []
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
+    raw = data.decode("utf-8")
     out: list[dict[str, Any]] = []
     for line in raw.splitlines():
         line = line.strip()
@@ -600,20 +617,19 @@ def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
 
 def iter_stored_seals(wiki_root: Path, month: str | None = None) -> list[StoredSeal]:
     """Persisted seals, for one *month* or across every month."""
-    d = seals_dir(wiki_root)
-    if not d.is_dir():
-        return []
-    paths = [seals_partition_path(wiki_root, month)] if month else sorted(d.glob("*.jsonl"))
+    names = (
+        [_seals_name(month)] if month else list_ledger_names(wiki_root, _seals_dirname())
+    )
     out: list[StoredSeal] = []
-    for path in paths:
-        out.extend(StoredSeal.from_dict(r) for r in _read_jsonl_tolerant(path))
+    for name in names:
+        out.extend(StoredSeal.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, name))
     return out
 
 
 def append_stored_seal(wiki_root: Path, seal: StoredSeal) -> Path:
     path = seals_partition_path(wiki_root, seal.month)
     line = json.dumps(seal.to_dict(), separators=(",", ":")) + "\n"
-    append_line_durable(path, line.encode("utf-8"))
+    append_ledger_bytes(wiki_root, _seals_name(seal.month), line.encode("utf-8"))
     return path
 
 
@@ -769,13 +785,12 @@ def read_range(partition: Path, start_line: int, end_line: int) -> list[str] | N
     ``None`` when the partition is missing or the range runs past its end —
     both of which mean "cannot verify", never "verified".
     """
-    if start_line < 1 or end_line < start_line or not partition.is_file():
+    if start_line < 1 or end_line < start_line:
         return None
-    try:
-        text = partition.read_text(encoding="utf-8")
-    except OSError:
+    data = read_ledger_bytes(_wiki_root_for(partition), f"{partition.parent.name}/{partition.name}")
+    if data is None:
         return None
-    lines = text.splitlines()
+    lines = data.decode("utf-8").splitlines()
     if end_line > len(lines):
         return None
     return lines[start_line - 1 : end_line]
@@ -865,19 +880,16 @@ class VerifyReport:
 
 
 def _months(wiki_root: Path) -> list[str]:
-    d = ledger_dir(wiki_root)
-    if not d.is_dir():
-        return []
-    return sorted(p.stem for p in d.glob("*.jsonl"))
+    return sorted(
+        Path(name).stem for name in list_ledger_names(wiki_root, RECEIPTS_DIRNAME)
+    )
 
 
-def _physical_line_count(path: Path) -> int:
-    if not path.is_file():
+def _physical_line_count(wiki_root: Path, month: str) -> int:
+    data = read_ledger_bytes(wiki_root, f"{RECEIPTS_DIRNAME}/{month}.jsonl")
+    if data is None:
         return 0
-    try:
-        return len(path.read_text(encoding="utf-8").splitlines())
-    except OSError:
-        return 0
+    return len(data.decode("utf-8").splitlines())
 
 
 def _sealed_line_numbers(seals: list[StoredSeal]) -> set[int]:
@@ -889,7 +901,7 @@ def _sealed_line_numbers(seals: list[StoredSeal]) -> set[int]:
 
 def unsealed_ranges(wiki_root: Path, month: str) -> list[RangeRef]:
     """Contiguous runs of *month*'s lines no stored seal covers."""
-    total = _physical_line_count(partition_path(wiki_root, month))
+    total = _physical_line_count(wiki_root, month)
     covered = _sealed_line_numbers(iter_stored_seals(wiki_root, month))
     out: list[RangeRef] = []
     start: int | None = None
@@ -1066,13 +1078,12 @@ class StoredAnchor:
 
 def iter_stored_anchors(wiki_root: Path, month: str | None = None) -> list[StoredAnchor]:
     """Persisted anchor records, for one *month* or across every month."""
-    d = anchors_dir(wiki_root)
-    if not d.is_dir():
-        return []
-    paths = [anchors_partition_path(wiki_root, month)] if month else sorted(d.glob("*.jsonl"))
+    names = (
+        [_anchors_name(month)] if month else list_ledger_names(wiki_root, _anchors_dirname())
+    )
     out: list[StoredAnchor] = []
-    for path in paths:
-        out.extend(StoredAnchor.from_dict(r) for r in _read_jsonl_tolerant(path))
+    for name in names:
+        out.extend(StoredAnchor.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, name))
     return out
 
 
@@ -1081,7 +1092,7 @@ def append_stored_anchor(wiki_root: Path, record: StoredAnchor, *, lock: Any) ->
     require_lock(lock)
     path = anchors_partition_path(wiki_root, record.month)
     line = json.dumps(record.to_dict(), separators=(",", ":")) + "\n"
-    append_line_durable(path, line.encode("utf-8"))
+    append_ledger_bytes(wiki_root, _anchors_name(record.month), line.encode("utf-8"))
     return path
 
 
