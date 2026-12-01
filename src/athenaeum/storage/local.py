@@ -157,6 +157,7 @@ __all__ = [
     "physical_normalize",
     "probe",
     "read_config",
+    "read_store_declaration",
     "register_kind",
     "register_store_location",
     "resource",
@@ -830,6 +831,24 @@ def _refuse_dir_in_store(label: str, dir_fd: int) -> None:
             os.close(store_fd)
         if inside:
             raise _store_refusal(label)
+
+
+def read_store_declaration(surface_root: Path | str, relpath: str) -> str | None:
+    """The text of the store declaration at ``<surface_root>/<relpath>``, or ``None`` if absent.
+
+    The ungated reader the authorizer's own rights lookup needs (athenaeum#3269): it
+    opens the file directly, so it never passes through the directory view's gate
+    and writes no access-audit row. Only
+    :func:`athenaeum.store_access.load_store_declaration` calls it
+    (``tests/storage/test_declaration_reader.py`` pins that); every other reader of
+    store content goes through ``storage.dir_view`` or the facade. A dangling symlink
+    counts as present, so reading it raises. Raises :class:`OSError` or
+    :class:`UnicodeDecodeError` when the file cannot be read or decoded.
+    """
+    path = Path(surface_root) / relpath
+    if not os.path.lexists(path):
+        return None
+    return path.read_text(encoding="utf-8")
 
 
 def _open_parent(path: Path) -> int:

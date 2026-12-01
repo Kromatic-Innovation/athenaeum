@@ -811,8 +811,21 @@ def test_the_scan_covers_the_tree_and_skips_only_storage() -> None:
 
 
 def test_the_scan_finds_hits_in_a_known_offender() -> None:
-    """Control: a tree that is never red proves nothing."""
-    assert scan_tree()["librarian"], "librarian.py touches files and git; the scan must see it"
+    """Control: a scan that is never red proves nothing.
+
+    The offender is synthetic, so the control does not depend on which wave lanes have
+    landed (it used to name ``librarian``, which the librarian lane, athenaeum#3272, cleans).
+    The tree scan must still visit every module it reports on.
+    """
+    offender = (
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "def f(p: Path) -> str:\n"
+        "    subprocess.run(['git', 'status'])\n"
+        "    return p.read_text()\n"
+    )
+    assert scan_source(offender), "a module that touches files and git must be a lint hit"
+    assert set(scan_tree()) == set(modules()), "the tree scan must report on every module"
 
 
 def test_hit_summary_adds_up() -> None:
