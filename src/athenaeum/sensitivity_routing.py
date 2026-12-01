@@ -195,6 +195,7 @@ the full disposition.
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -202,7 +203,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_sensitivity_routing
 from athenaeum.models import is_page_authorized, parse_frontmatter, render_frontmatter
 from athenaeum.sensitivity import (
@@ -219,6 +219,8 @@ from athenaeum.storage import (
     StorageTargetError,
     apply_to_targets,
     available_adapters,
+    dir_view,
+    local,
     note_discard,
     route_for,
     route_for_sensitivity_class,
@@ -448,19 +450,34 @@ def screen_raw_for_compile(
 _MAX_ID_PROBES = 64
 
 
+def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
+    """Write one vault record atomically through the storage seam (parents are created).
+
+    The name and the ``(path, text)`` call shape are a cross-lane test seam
+    (tests/test_storage_multi_target.py replaces this function on this module to
+    inject a failing target) and must not change until
+    Kromatic-Innovation/athenaeum#3225. The annotation is deliberately
+    ``PathLike``, so this function is not in the frozen-signature list; that does
+    not make it free to change.
+    """
+    target = Path(path)
+    dir_view(target.parent).pages.put(target.name, text.encode("utf-8"))
+
+
 def _collision_free_record_id(record_id: str, *, value: str, vault: Path) -> str:
     """The first deterministic id from *record_id* whose record is absent or holds *value*."""
     candidate = record_id
+    records = dir_view(vault).pages
     for n in range(_MAX_ID_PROBES):
         if n:
             candidate = uuid.uuid5(_RECORD_ID_NAMESPACE, f"{record_id}|{n}").hex
-        path = vault / f"{candidate}.md"
-        if not path.exists():
-            return candidate
         try:
-            _meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+            raw = records.read(f"{candidate}.md")
         except OSError:
             return candidate
+        if raw is None:
+            return candidate
+        _meta, body = parse_frontmatter(raw.decode("utf-8"))
         if _value_from_vault_body(body) == value:
             return candidate
     raise SensitivityRoutingError(
@@ -522,7 +539,6 @@ def _route_one_field(
     )
 
     def _write(name: str) -> None:
-        vaults[name].mkdir(parents=True, exist_ok=True)
         atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
 
     try:
@@ -859,7 +875,6 @@ def _route_one(
     vaults = dict(_vault_targets_for_class(sensitivity_class, config, knowledge_root))
 
     def _write(name: str) -> None:
-        vaults[name].mkdir(parents=True, exist_ok=True)
         atomic_write_text(vaults[name] / f"{record_id}.md", rendered)
 
     try:
@@ -1198,8 +1213,10 @@ def resolve_sensitive_record(
             return None
         vault_root = targets[0][1]
 
-        vault_root_resolved = vault_root.resolve()
-        record_path = (vault_root / f"{wanted_record_id}.md").resolve()
+        record_name = f"{wanted_record_id}.md"
+        vault_root_resolved = local.probe(vault_root).resolved
+        record_probe = local.probe(vault_root / record_name)
+        record_path = record_probe.resolved
         # Defense-in-depth: the charset check above already rules out any
         # segment that could escape `vault_root`, but this containment check
         # (the same `Path.is_relative_to` idiom `mcp_server.py`'s raw-write
@@ -1207,13 +1224,16 @@ def resolve_sensitive_record(
         # charset is ever loosened without this check being revisited.
         if not record_path.is_relative_to(vault_root_resolved):
             return None
-        if not record_path.is_file():
+        if not record_probe.is_file:
             return None
 
         try:
-            text = record_path.read_text(encoding="utf-8")
+            raw = dir_view(vault_root).pages.read(record_name)
         except OSError:
             return None
+        if raw is None:
+            return None
+        text = raw.decode("utf-8")
 
         record_meta, body = parse_frontmatter(text)
         if not record_meta.get(SENSITIVITY_ROUTED_FLAG):

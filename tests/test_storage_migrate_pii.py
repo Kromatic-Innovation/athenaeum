@@ -2643,3 +2643,44 @@ class TestMigratePiiCliAllowlist:
         assert "real1@corp.example" not in one_text
         two_text = (root / "wiki" / "two.md").read_text(encoding="utf-8")
         assert "real2@corp.example" not in two_text
+
+
+class TestPathPatternParity:
+    """``iter_glob_pages`` and ``iter_entity_pages`` keep the rules of ``Path.glob``."""
+
+    @pytest.fixture
+    def wiki(self, tmp_path: Path) -> Path:
+        root = tmp_path / "wiki"
+        for name in (
+            "a.md",
+            "_x_archive.md",
+            ".hidden.md",
+            "sub/b.md",
+            "sub/deep/c.md",
+            "sub/_y_archive.md",
+            "t.txt",
+            "_schema/s.md",
+        ):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("x", encoding="utf-8")
+        (root / "dir.md").mkdir()
+        return root
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["*.md", "_*_archive.md", "**/*.md", "sub/*.md", "*", "**/*", "sub/**/*.md", "a.md"],
+    )
+    def test_glob_pages_match_path_glob(self, wiki: Path, pattern: str) -> None:
+        expected = sorted(p for p in wiki.glob(pattern) if p.is_file())
+        assert list(iter_glob_pages(wiki, pattern)) == expected
+
+    def test_entity_pages_are_the_top_level_non_underscore_markdown(self, wiki: Path) -> None:
+        expected = sorted(
+            p for p in wiki.glob("*.md") if p.is_file() and not p.name.startswith("_")
+        )
+        assert list(iter_entity_pages(wiki)) == expected
+        assert [p.name for p in expected] == [".hidden.md", "a.md"]
+
+    def test_a_missing_wiki_root_yields_nothing(self, tmp_path: Path) -> None:
+        assert list(iter_entity_pages(tmp_path / "none")) == []
+        assert list(iter_glob_pages(tmp_path / "none", "*.md")) == []

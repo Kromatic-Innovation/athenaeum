@@ -79,7 +79,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum import pii_attribution
@@ -96,7 +96,32 @@ from athenaeum.pii import (
     name_field_pii_values,
 )
 from athenaeum.sensitivity import classify
-from athenaeum.storage import require_writable_paths, surface_root_for_class
+from athenaeum.storage import (
+    dir_view,
+    read_file,
+    require_writable_paths,
+    surface_root_for_class,
+)
+
+
+def _read_page_text(path: Path) -> str:
+    """The UTF-8 text of the page at *path*; ``FileNotFoundError`` when there is none."""
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return raw.decode("utf-8")
+
+
+def write_page_text(path: Path, text: str) -> None:
+    """Replace the file at *path* with *text* (atomic; parents are created).
+
+    A ``.md`` file whose name does not start with ``_`` is a page and goes through
+    the page door; any other name an operator may have given (an archive such as
+    ``_x_archive.md``) goes through the file door.
+    """
+    view = dir_view(path.parent)
+    is_page = path.name.endswith(".md") and not path.name.startswith("_")
+    (view.pages if is_page else view.files).put(path.name, text.encode("utf-8"))
 
 
 def _classified_values(
@@ -641,7 +666,7 @@ def plan_pii_migration(
     uid's contact record.
     """
     entries = coerce_pii_allowlist(allowlist)
-    text = page_path.read_text(encoding="utf-8")
+    text = _read_page_text(page_path)
     meta, body = parse_frontmatter(text)
     if not isinstance(meta, dict):
         meta = {}
@@ -746,10 +771,11 @@ def plan_pii_migration(
     # already refused in that configuration by the CLI's own safety gate
     # (_cmd_storage.py); dry-run simply previews a would-be-new record, same
     # as before this fix.
-    excluded_record_existed = is_pii_class_excluded(config) and excluded_page_path.is_file()
+    existing_raw = read_file(excluded_page_path) if is_pii_class_excluded(config) else None
+    excluded_record_existed = existing_raw is not None
     excluded_record_conflicts: tuple[ExcludedRecordConflict, ...] = ()
-    if excluded_record_existed:
-        existing_text = excluded_page_path.read_text(encoding="utf-8")
+    if existing_raw is not None:
+        existing_text = existing_raw.decode("utf-8")
         existing_meta, _existing_body = parse_frontmatter(existing_text)
         if not isinstance(existing_meta, dict):
             existing_meta = {}
@@ -904,7 +930,7 @@ def plan_name_email_rename(
     from athenaeum.pending_merges import _add_aliases_to_frontmatter
     from athenaeum.pii import NAME_FIELDS, derive_display_name_from_email
 
-    text = page_path.read_text(encoding="utf-8")
+    text = _read_page_text(page_path)
     meta, body = parse_frontmatter(text)
     if not isinstance(meta, dict):
         meta = {}
@@ -1029,7 +1055,6 @@ def apply_name_email_rename(
     :attr:`NameEmailRenamePlan.confident` first (the CLI/bulk driver never
     calls this on a deferred plan).
     """
-    from athenaeum.atomic_io import atomic_write_text
     from athenaeum.models import slugify
     from athenaeum.pending_merges import _rewrite_inbound_wikilinks
 
@@ -1043,12 +1068,11 @@ def apply_name_email_rename(
         wiki_root.parent,
         op="storage migration",
     )
-    plan.excluded_page_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(plan.excluded_page_path, plan.excluded_page_text or "")
+    write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
 
-    atomic_write_text(plan.new_page_path, plan.rewritten_page_text or "")
-    if plan.new_page_path != plan.page_path and plan.page_path.is_file():
-        plan.page_path.unlink()
+    write_page_text(plan.new_page_path, plan.rewritten_page_text or "")
+    if plan.new_page_path != plan.page_path:
+        dir_view(plan.page_path.parent).files.delete(plan.page_path.name)
 
     old_slug = slugify(plan.page_path.stem)
     return _rewrite_inbound_wikilinks(
@@ -1147,9 +1171,8 @@ def iter_entity_pages(wiki_root: Path) -> Iterator[Path]:
     Missing wiki root yields nothing (never raises) so bulk mode is safe against
     an unconfigured knowledge base.
     """
-    if not wiki_root.is_dir():
-        return
-    for path in sorted(wiki_root.glob("*.md")):
+    listed = dir_view(wiki_root).files.list(pattern="*.md", recursive=False)
+    for path in sorted(wiki_root / meta.key.name for meta in listed):
         if path.name.startswith("_"):
             continue
         yield path
@@ -1163,8 +1186,12 @@ def iter_glob_pages(wiki_root: Path, pattern: str) -> Iterator[Path]:
     ``--glob '_*_archive.md'``) names exactly the file(s) they mean. Directories
     matched by the pattern are skipped; only regular files are yielded.
     """
-    if not wiki_root.is_dir():
-        return
-    for path in sorted(wiki_root.glob(pattern)):
-        if path.is_file():
-            yield path
+    # ``Path.glob`` rules, not ``fnmatch``: ``*`` stays inside one directory and
+    # ``**`` spans any number of them, so list every file and match the names here.
+    listed = dir_view(wiki_root).files.list()
+    for path in sorted(
+        wiki_root / meta.key.name
+        for meta in listed
+        if PurePosixPath(meta.key.name).full_match(pattern)
+    ):
+        yield path

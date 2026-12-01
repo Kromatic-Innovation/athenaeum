@@ -58,7 +58,6 @@ from athenaeum._cli_shared import (
     _no_history_declared,
     _resolve_knowledge_root,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
     resolve_pii_hazard_classifier_interpreter,
@@ -100,7 +99,7 @@ from athenaeum.sensitivity_lint import (
     SensitivityMappingLintResult,
     lint_sensitivity_storage_mapping,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, local
 from athenaeum.storage_migrate import (
     NameEmailRenameReport,
     PiiMigrationPlan,
@@ -108,6 +107,7 @@ from athenaeum.storage_migrate import (
     iter_entity_pages,
     iter_glob_pages,
     plan_pii_migration,
+    write_page_text,
 )
 
 #: Exit code when ``lint-mapping`` finds a completeness gap (a sensitivity
@@ -660,9 +660,8 @@ def _apply_plan(
     function is never reached for a dry run either, by construction (both
     call sites below only call it under ``if args.apply``).
     """
-    plan.excluded_page_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(plan.excluded_page_path, plan.excluded_page_text or "")
-    atomic_write_text(plan.page_path, plan.rewritten_page_text or "")
+    write_page_text(plan.excluded_page_path, plan.excluded_page_text or "")
+    write_page_text(plan.page_path, plan.rewritten_page_text or "")
     if attribution_context is not None:
         for token, verdict in plan.attribution_verdicts.items():
             if verdict.disposition == pii_attribution.DISPOSITION_PASS:
@@ -938,7 +937,7 @@ def _print_skipped_allowlisted(skipped: tuple[PiiAllowlistEntry, ...]) -> None:
 def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     page_path: Path = args.page
-    if not page_path.is_file():
+    if not local.probe(page_path).is_file:
         print(f"error: page not found: {page_path}", file=sys.stderr)
         return 1
 

@@ -39,32 +39,30 @@ Layering: L4 domain module. Imports :mod:`athenaeum.storage`,
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    BackendKeyError,
+    HistoryError,
     PageLocator,
+    ReadOnlySurfaceError,
+    Repository,
     StorageAdapter,
     available_adapters,
+    dir_view,
+    local,
     open_store,
+    read_file,
+    repository,
     resolve_locator_surfaces,
     routed_storage_mapping,
-)
-from athenaeum.store import (
-    ReadOnlySurfaceError,
-    commit_repo,
-    repo_head,
-    repo_is_clean,
-    restore_repo,
 )
 from athenaeum.store_links import LinkViolation, scan_links_after_move
 
@@ -155,6 +153,14 @@ class ReadOnlyMoveRefused(MoveRefused, ReadOnlySurfaceError):
     both the move-type refusal and the named read-only error."""
 
 
+def _history(repo: Path, role: str) -> Repository:
+    """The history handle of the repository at *repo*, or :class:`MoveRefused`."""
+    handle = repository(repo)
+    if handle is None:
+        raise MoveRefused(f"the {role} repository {repo} is not a git repository")
+    return handle
+
+
 def _refuse_read_only_target(config: dict[str, Any] | None, target_name: str) -> None:
     adapter = available_adapters(config).get(target_name)
     if adapter is not None and adapter.read_only:
@@ -191,8 +197,9 @@ def validate_move_target(
             "to a surface recall cannot see is not supported"
         )
     root = adapter.resolve_root(knowledge_root)
-    wiki_root = (knowledge_root / "wiki").resolve()
-    if root.resolve() == wiki_root or wiki_root in root.resolve().parents:
+    wiki_root = local.probe(knowledge_root / "wiki").resolved
+    resolved_root = local.probe(root).resolved
+    if resolved_root == wiki_root or wiki_root in resolved_root.parents:
         raise MoveRefused(
             f"surface {target_name!r} lives inside wiki/, so it is not a separate store"
         )
@@ -204,7 +211,7 @@ def validate_move_target(
             "take before the move; put it under git first"
         )
     repo = store.surface_repo(target_name)
-    if repo is None or repo.resolve() == wiki_repo.resolve():
+    if repo is None or local.probe(repo).resolved == local.probe(wiki_repo).resolved:
         raise MoveRefused(
             f"surface {target_name!r} is not in its own git repository (root {root}); "
             "give it one (git init in the surface root) so the move has its own "
@@ -231,15 +238,18 @@ def plan_move(
         if "/" in key:  # a page already on an extra surface
             continue
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            raw = read_file(path)
+            if raw is None:
+                continue
+            meta, _ = parse_frontmatter(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         if not isinstance(meta, dict) or str(meta.get("type") or "").strip() != entity_type:
             continue
         moves.append(
             PlannedMove(uid=str(meta.get("uid") or ""), src=path, dst=target.root / path.name)
         )
-    collisions = tuple(m.dst for m in moves if m.dst.exists())
+    collisions = tuple(m.dst for m in moves if local.probe(m.dst).exists)
     violations: tuple[LinkViolation, ...] = ()
     if moves:
         violations = scan_links_after_move(
@@ -291,31 +301,42 @@ def apply_move(
     if not plan.moves:
         raise MoveRefused(f"no page of type {plan.entity_type!r} on the wiki surface to move")
     repos = {"wiki": plan.target.wiki_repo, "target": plan.target.repo}
+    histories = {role: _history(repo, role) for role, repo in repos.items()}
     label = f"athenaeum: snapshot before storage move-type {plan.entity_type} -> {plan.target_name}"
     before: dict[str, str] = {}
-    for role, repo in repos.items():
-        commit_repo(repo, label)
-        sha = repo_head(repo)
+    for role, history in histories.items():
+        history.snapshot(label)
+        sha = history.head()
         if sha is None:
-            raise MoveRefused(f"the {role} repository {repo} has no commit to restore to")
+            raise MoveRefused(f"the {role} repository {repos[role]} has no commit to restore to")
         before[role] = sha
     done = f"athenaeum: storage move-type {plan.entity_type} -> {plan.target_name}"
     after: dict[str, str] = {}
     try:
-        plan.target.root.mkdir(parents=True, exist_ok=True)
+        # One page at a time: written to the target (create-only, so a page that
+        # appeared there since the plan is never overwritten), then removed from
+        # the source. A failure part-way is undone by the restore below.
+        target_pages = dir_view(plan.target.root).pages
         for m in plan.moves:
-            shutil.move(str(m.src), str(m.dst))
-        for role, repo in repos.items():
-            commit_repo(repo, done)
-            head = repo_head(repo)
+            source_pages = dir_view(m.src.parent).pages
+            data = source_pages.read(m.src.name)
+            if data is None:
+                raise FileNotFoundError(2, "No such file or directory", str(m.src))
+            target_pages.put(m.dst.name, data, expect=None)
+            source_pages.delete(m.src.name)
+        for role, history in histories.items():
+            history.snapshot(done)
+            head = history.head()
             if head is None:
-                raise MoveRefused(f"the {role} repository {repo} has no HEAD after the commit")
+                raise MoveRefused(
+                    f"the {role} repository {repos[role]} has no HEAD after the commit"
+                )
             after[role] = head
     except BaseException:
         # Any failure (a move, a commit hook, identity or lock trouble) puts
         # BOTH repositories back at their snapshots; no record is written.
-        for role, repo in repos.items():
-            restore_repo(repo, before[role])
+        for role, history in histories.items():
+            history.restore(before[role])
         raise
     record = MoveRecord(
         record_id=f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}",
@@ -328,19 +349,24 @@ def apply_move(
         },
         moved=tuple(m.src.name for m in plan.moves),
     )
-    path = record_path(record.record_id, cache_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, record.to_json() + "\n")
+    local.area(MOVE_RECORD_DIR_NAME, cache_dir=cache_dir).put(
+        f"{record.record_id}.json", (record.to_json() + "\n").encode("utf-8")
+    )
     return record
 
 
 def load_record(ref: str, cache_dir: Path | None = None) -> MoveRecord:
     """Load a record by id (looked up in the cache dir) or by file path."""
     candidate = Path(ref).expanduser()
-    path = candidate if candidate.is_file() else record_path(ref, cache_dir)
+    named = local.probe(candidate).is_file
+    path = candidate if named else record_path(ref, cache_dir)
     try:
-        return MoveRecord.from_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError) as exc:
+        if named:
+            raw = local.export(candidate).read()
+        else:
+            raw = local.area(MOVE_RECORD_DIR_NAME, cache_dir=cache_dir).read(f"{ref}.json")
+        return MoveRecord.from_json(raw.decode("utf-8"))
+    except (OSError, ValueError, KeyError, local.LocalRefusal) as exc:
         raise MoveRefused(f"cannot read move record {ref!r} ({path}): {exc}") from exc
 
 
@@ -362,22 +388,25 @@ def undo_move(
     """
     if config is not None:
         _refuse_read_only_target(config, record.target_name)
-    repos = {role: (Path(info["repo"]), info) for role, info in record.repos.items()}
+    repos = {
+        role: (_history(Path(info["repo"]), role), Path(info["repo"]), info)
+        for role, info in record.repos.items()
+    }
     if not force:
-        for role, (repo, info) in repos.items():
-            if repo_head(repo) != info["after"]:
+        for role, (history, repo, info) in repos.items():
+            if history.head() != info["after"]:
                 raise MoveRefused(
                     f"the {role} repository {repo} has moved on since the apply "
                     f"(expected HEAD {info['after']}); undoing would discard later "
                     "commits. Re-run with --force to reset anyway."
                 )
-            if not repo_is_clean(repo):
+            if not history.is_clean():
                 raise MoveRefused(
                     f"the {role} repository {repo} has uncommitted changes; commit or "
                     "discard them, or re-run with --force to reset anyway."
                 )
     try:
-        for repo, info in repos.values():
-            restore_repo(repo, info["before"])
-    except subprocess.CalledProcessError as exc:
+        for history, _repo, info in repos.values():
+            history.restore(info["before"])
+    except HistoryError as exc:
         raise MoveRefused(f"restoring a repository failed: {exc}") from exc
