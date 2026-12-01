@@ -217,6 +217,7 @@ index_rebuild_marker.record_attempt_failed(cache_dir: Path, error: str) -> FullR
 index_rebuild_marker.record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker
 index_rebuild_marker.record_deferred(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker
 ingestion_gate.check_ingestion_gate(*, config: dict[str, Any] | None=None, cache_dir: Path | None=None) -> IngestionGateStatus
+init.check_copy_destination(dest: Path, knowledge_root: Path, *, what: str='templates') -> None
 init.copy_example_rules(dest: Path, *, force: bool=False) -> tuple[list[str], list[str]]
 init.copy_templates(dest: Path, *, force: bool=False) -> tuple[list[str], list[str]]
 init.init_knowledge_dir(path: Path, *, history: str='git') -> Path

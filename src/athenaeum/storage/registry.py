@@ -2005,7 +2005,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="push_failure_state",
         anchor="cache",
         path="push_failure_state.json",
-        private=False,
+        private=True,
         owners=(
             "push_state.py:STATE_NAME",
         ),

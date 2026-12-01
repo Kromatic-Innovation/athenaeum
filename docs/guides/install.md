@@ -61,6 +61,10 @@ person/company/project/concept/source into `<path>/templates/`) and
 installing them changes nothing until you promote one to `mode: live`).
 `--force` overwrites existing template/rule files at the destination.
 
+A git-backed knowledge directory runs athenaeum's own git commands without your git
+hooks or commit signing; `init` says so, and
+[Git hooks and commit signing](git-hooks-and-signing.md) explains how to turn them on.
+
 **Which provider a fresh root picks, and what `init` tells you.** On a
 *brand-new* knowledge directory, `init` prints which LLM provider the
 written `athenaeum.yaml` selected and what it draws on:
