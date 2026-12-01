@@ -2410,9 +2410,13 @@ class TestAllMcpToolWrappers:
 
     # --- the four WRITE wrappers: marshalling + error-to-string --------------
 
-    def test_remember_marshalling_and_error_to_string(self, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
-        cache.mkdir()
+    def test_remember_marshalling_and_error_to_string(
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        # The cache sits outside the knowledge root (``tmp_path``), as a deployment's
+        # does (athenaeum#3271): the local face refuses a machine-local kind, the kill
+        # switch included, inside a store location.
+        cache = tmp_path_factory.mktemp("cache")
         server = self._server(tmp_path, cache_dir=cache)
         # Argument marshalling: a valid call returns the "Saved to" confirmation.
         ok = self._call(server, "remember", lambda fn: fn("hi there", source="s"))
