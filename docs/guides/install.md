@@ -73,10 +73,11 @@ written `athenaeum.yaml` selected and what it draws on:
   binary already on `PATH` — the config selects `llm.provider: claude-cli`,
   and `init` says so: compiles run on your Claude Code plan's subscription
   login, so they draw on that plan's usage limits rather than a metered
-  API bill. For scale, measured on 0.28.0 (2026-11-20) and 0.29.0
-  (2026-11-21): compiling one note took about 2 to 3 model calls, 3,200 to
-  7,000 tokens (input plus output) and 18 to 50 seconds; three notes in one
-  run took 7 calls, 9,233 tokens and 50.8 seconds. The CLI reports no percentage of the plan's
+  API bill. For scale, measured on 0.28.0 (2026-11-20), 0.29.0
+  (2026-11-21) and 0.32.0 (2026-12-01): compiling one note took about 2 to 3
+  model calls, 2,800 to 7,000 tokens (input plus output) and 17 to 50
+  seconds; three notes in one run took 7 to 9 calls, 9,233 to 11,189 tokens
+  and 50.8 to 66.8 seconds. The CLI reports no percentage of the plan's
   limit, so the share of your plan this uses is not known. There is no
   separate first-run cap; the ordinary per-run caps apply: `athenaeum run`
   stops at 50 files or 800 API calls, and `athenaeum session-end` at 20 files

@@ -6686,6 +6686,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ATTRIBUTION_MODEL` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_ATTRIBUTION_THINKING` | `src/athenaeum/pii_attribution.py` |
 | `ATHENAEUM_BATCH_MODE` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/batch.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py` |
+| `ATHENAEUM_BIN` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_CLAIM_KIND_MAX_TOKENS` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLAIM_KIND_THINKING` | `src/athenaeum/claim_kind.py` |
 | `ATHENAEUM_CLASSIFY_MAX_TOKENS` | `src/athenaeum/memory_class_backfill.py`, `src/athenaeum/page_description.py`, `src/athenaeum/tiers.py` |
@@ -6718,6 +6719,10 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_MERGE_PATCH_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_PATCH_THINKING` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_NAME_RESOLUTION_CONFIRM_MAX_TOKENS` | `src/athenaeum/tiers.py` |
+| `ATHENAEUM_OP_JEV_KEY_PATH` | `src/athenaeum/claude_code_lifecycle.py` |
+| `ATHENAEUM_OP_KEY_PATH` | `src/athenaeum/claude_code_lifecycle.py` |
+| `ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT` | `src/athenaeum/claude_code_lifecycle.py` |
+| `ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
@@ -6726,6 +6731,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PUSH_FAILURE_ALERT_THRESHOLD` | `src/athenaeum/librarian.py` |
+| `ATHENAEUM_PYTHON` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_QUARANTINE_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_REASONING_T1_LLM_PROVIDER` | `src/athenaeum/provider.py` |
 | `ATHENAEUM_REASONING_T1_MAX_TOKENS` | `src/athenaeum/reasoning_tiers.py` |

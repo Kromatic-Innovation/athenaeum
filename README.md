@@ -81,6 +81,9 @@ run the `claude mcp add` line above; `init`, `doctor`, `run` and `session-end`
 do not register the server, so it stays `WARN` until you do. `hooks` stays
 a `WARN` because the per-turn recall hook is optional and the quick start does
 not wire it (see [Passive recall via hooks](docs/guides/sidecar.md)).
+The session-start, session-end and pre-compact hooks ship as the
+`athenaeum-claude-lifecycle` console script, with one subcommand per hook; the same
+guide lists them and the `settings.json` entries that register them.
 
 Once wired up, your agent can call many tools. The two you will use most are `remember`, to write an
 observation, and `recall`, to search the compiled wiki; the rest (reading a whole entity, listing
@@ -102,7 +105,7 @@ athenaeum status
 `athenaeum init` already chose the compile provider and printed it. If it
 found a logged-in `claude` CLI it selected `claude-cli`, and compiles use that
 login with no key (they draw on your Claude Code plan's usage limits; about
-3,200 to 7,000 tokens and 18 to 50 s per note, measured on 0.28.0 and 0.29.0 on 2026-11-20 and 2026-11-21, see [Install](docs/guides/install.md)).
+2,800 to 7,000 tokens and 17 to 50 s per note, measured on 0.28.0, 0.29.0 and 0.32.0 between 2026-11-20 and 2026-12-01, see [Install](docs/guides/install.md)).
 An Anthropic API key is the alternative: `export ANTHROPIC_API_KEY=...` before
 `athenaeum run` if `init` told you no login was found.
 

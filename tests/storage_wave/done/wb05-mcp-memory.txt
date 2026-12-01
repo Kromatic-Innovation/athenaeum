@@ -6,6 +6,7 @@ adapter_provenance
 auto_memory_prune
 claim_kind
 claude_code_adapter
+claude_code_lifecycle
 codex_adapter
 mcp_server
 memory_class_backfill

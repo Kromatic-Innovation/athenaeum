@@ -2310,6 +2310,26 @@ def _open_client(chromadb: Any, cache_dir: Path) -> Any:
     )
 
 
+def vector_index_count(cache_dir: str | Path) -> int | None:
+    """How many records the vector index under *cache_dir* holds (athenaeum#3361).
+
+    ``None`` when there is no vector index or it cannot be read (no ``chromadb``, no
+    ``wiki`` collection, a store another process is rewriting). Read-only; for the
+    Claude Code session-start freshness line, which only reports the number.
+    """
+    cache = Path(cache_dir)
+    if not _vector_dir_present(cache):
+        return None
+    try:
+        import chromadb
+
+        with _VECTOR_CLIENT_LOCK:
+            client = _open_client(chromadb, cache)
+            return int(client.get_collection(_VECTOR_COLLECTION).count())
+    except Exception:  # noqa: BLE001 - chromadb's exception classes move across releases
+        return None
+
+
 @contextlib.contextmanager
 def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
     """Hold a cross-process exclusive ``flock`` for a vector-collection write.
