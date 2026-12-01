@@ -40,6 +40,8 @@ from athenaeum.rules import (
     record_key_fingerprint,
     run_shape_rule_phase,
 )
+from athenaeum.storage import ConflictError
+from athenaeum.storage.wiki_dir import _Files
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -172,6 +174,9 @@ _LOG_NO_MATCH: dict = {"librarian": {"shape_rules": {"log_no_match": True}}}
 
 
 def _run(tmp_path: Path, config: dict | None = _LOG_NO_MATCH, **kwargs):
+    # A live emit/rollup/drop only counts once its raw file is retired, which needs history.
+    if not (tmp_path / ".git").exists():
+        _git_init(tmp_path)
     return run_shape_rule_phase(
         raw_root=tmp_path / "raw",
         wiki_root=tmp_path / "wiki",
@@ -543,6 +548,55 @@ class TestCompiledExemptManifest:
         # wipe must never resurrect a preserved source document into the wiki.
         mark_exempt(tmp_path, ["a/1.md"])
         assert (tmp_path / COMPILED_EXEMPT_FILENAME).is_file()
+
+
+class TestCompiledExemptManifestConflicts:
+    """``mark_exempt`` stores under compare-and-swap and plans again on a conflict."""
+
+    def test_a_manifest_changed_between_read_and_write_is_merged_not_clobbered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mark_exempt(tmp_path, ["a/1.md"])
+        manifest = tmp_path / COMPILED_EXEMPT_FILENAME
+        real_put = _Files.put
+        raced: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            if not raced:
+                raced.append(1)  # another process marks c/3.md after our read
+                manifest.write_text(
+                    json.dumps({"version": 1, "exempt": ["a/1.md", "c/3.md"]}) + "\n",
+                    encoding="utf-8",
+                )
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        assert mark_exempt(tmp_path, ["b/2.md"]) == {"a/1.md", "b/2.md", "c/3.md"}
+        assert load_exempt(tmp_path) == {"a/1.md", "b/2.md", "c/3.md"}
+
+    def test_a_manifest_that_never_settles_raises_after_five_attempts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mark_exempt(tmp_path, ["a/1.md"])
+        manifest = tmp_path / COMPILED_EXEMPT_FILENAME
+        real_put = _Files.put
+        attempts: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            attempts.append(1)
+            manifest.write_text(
+                json.dumps({"version": 1, "exempt": ["a/1.md", f"x/{len(attempts)}.md"]}) + "\n",
+                encoding="utf-8",
+            )
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        with pytest.raises(ConflictError):
+            mark_exempt(tmp_path, ["b/2.md"])
+        assert len(attempts) == 5
+        assert "b/2.md" not in load_exempt(tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1770,3 +1824,90 @@ class TestDispositionsRetentionDays:
         refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
         assert "s/old.jsonl" in refs
         assert "s/ancient.jsonl" not in refs
+
+
+class TestPruneConflicts:
+    """Both prunes rewrite the ledger under compare-and-swap (never over an append)."""
+
+    _NOW = datetime(2026, 8, 31, 0, 0, 0, tzinfo=timezone.utc)
+
+    def _racing(self, monkeypatch: pytest.MonkeyPatch, wiki_root: Path, *, always: bool):
+        """Make every ``put`` (or only the first) follow a concurrent append."""
+        real_put = _Files.put
+        attempts: list[int] = []
+        now = self._NOW
+
+        def racing_put(self, name, data, **kwargs):
+            attempts.append(1)
+            if always or len(attempts) == 1:
+                _seed_disposition_row(
+                    wiki_root,
+                    source_ref=f"s/raced-{len(attempts)}.jsonl",
+                    at=now,
+                    disposition="preserve",
+                )
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+        return attempts
+
+    def _seed(self, wiki_root: Path) -> None:
+        wiki_root.mkdir(parents=True, exist_ok=True)
+        _seed_disposition_row(
+            wiki_root, source_ref="s/old.jsonl", at=self._NOW - timedelta(days=31)
+        )
+        _seed_disposition_row(wiki_root, source_ref="s/nomatch.jsonl", at=self._NOW)
+
+    def test_age_prune_keeps_a_row_appended_between_read_and_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki_root = tmp_path / "wiki"
+        self._seed(wiki_root)
+        attempts = self._racing(monkeypatch, wiki_root, always=False)
+
+        assert prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW) == 1
+
+        assert len(attempts) == 2
+        refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
+        assert refs == {"s/nomatch.jsonl", "s/raced-1.jsonl"}
+
+    def test_age_prune_that_never_settles_leaves_the_ledger_and_returns_zero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki_root = tmp_path / "wiki"
+        self._seed(wiki_root)
+        attempts = self._racing(monkeypatch, wiki_root, always=True)
+
+        assert prune_shape_rule_dispositions(wiki_root, window_days=30, now=self._NOW) == 0
+
+        assert len(attempts) == 5
+        refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
+        assert "s/old.jsonl" in refs  # nothing was pruned
+
+    def test_positive_prune_keeps_a_row_appended_between_read_and_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki_root = tmp_path / "wiki"
+        self._seed(wiki_root)
+        attempts = self._racing(monkeypatch, wiki_root, always=False)
+
+        report = prune_shape_rule_dispositions_to_positive(wiki_root, apply=True)
+
+        assert report.applied is True and len(attempts) == 2
+        assert report.no_match_count == 2 and report.positive_count == 1
+        refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
+        assert refs == {"s/raced-1.jsonl"}
+
+    def test_positive_prune_that_never_settles_raises_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki_root = tmp_path / "wiki"
+        self._seed(wiki_root)
+        attempts = self._racing(monkeypatch, wiki_root, always=True)
+
+        with pytest.raises(ConflictError):
+            prune_shape_rule_dispositions_to_positive(wiki_root, apply=True)
+
+        assert len(attempts) == 5
+        refs = {row["source_ref"] for row in _disposition_rows(tmp_path)}
+        assert {"s/old.jsonl", "s/nomatch.jsonl"} <= refs

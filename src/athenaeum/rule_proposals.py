@@ -111,8 +111,8 @@ from typing import Any
 import yaml
 from pydantic import ValidationError as PydanticValidationError
 
+from athenaeum import storage
 from athenaeum._retry import with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_model,
@@ -124,7 +124,7 @@ from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
 from athenaeum.rules import ShapeRule, default_shape_rule_dispositions_path
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.tiers import _record_usage
 
 log = logging.getLogger(__name__)
@@ -176,12 +176,21 @@ def proposal_item_id(source: str, key_fingerprint: str) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy (and
-    every other per-module-ledger house-style copy) onto (design note §2.4 /
-    §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    """Append one line to *path* durably (``O_APPEND`` + fsync), through
+    :func:`athenaeum.storage.append_file`."""
+    storage.append_file(path, line.encode("utf-8"))
+
+
+_REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)
+
+
+def _read_text(path: Path) -> str | None:
+    """The UTF-8 text of the file at *path*; ``None`` when there is no such file.
+
+    A storage refusal propagates; any other ``OSError`` is the caller's to handle.
+    """
+    data = storage.read_file(path)
+    return None if data is None else data.decode("utf-8")
 
 
 def read_rule_proposals_ledger(
@@ -196,11 +205,13 @@ def read_rule_proposals_ledger(
     target = (
         ledger_path if ledger_path is not None else default_rule_proposals_ledger_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
+        raw_text = _read_text(target)
+    except _REFUSALS:
+        raise
     except OSError:
+        return []
+    if raw_text is None:
         return []
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
@@ -275,11 +286,13 @@ def _grouped_deferred_rows(
 
     path = default_shape_rule_dispositions_path(wiki_root)
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    if not path.is_file():
-        return grouped
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
+    except _REFUSALS:
+        raise
     except OSError:
+        return grouped
+    if text is None:
         return grouped
     for line in text.splitlines():
         line = line.strip()
@@ -358,11 +371,13 @@ def _read_exemplar_record(raw_root: Path, source_ref: str) -> dict[str, Any] | N
     case, not an error) or its content cannot be parsed into a record.
     """
     path = Path(raw_root) / source_ref
-    if not path.is_file():
-        return None
     try:
-        content = path.read_text(encoding="utf-8")
+        content = _read_text(path)
+    except _REFUSALS:
+        raise
     except (OSError, UnicodeDecodeError):
+        return None
+    if content is None:
         return None
     fmt = path.suffix.lower().lstrip(".")
     if fmt == "jsonl":
@@ -943,16 +958,26 @@ def approve_rule_proposal(
         note=f"Approved from proposal {proposal_id}.",
     )
 
-    rules_dir = knowledge_root / "rules"
-    rules_dir.mkdir(parents=True, exist_ok=True)
     stem = str(proposal.get("rule_name") or rule.name)
-    target = rules_dir / f"{stem}.yaml"
-    if target.exists():
+    files = storage.dir_view(knowledge_root).files
+    rule_name = f"rules/{stem}.yaml"
+    try:
+        # Create-only: an existing file is a ConflictError, never clobbered.
+        files.put(rule_name, final_yaml.encode("utf-8"), expect=None)
+    except storage.ConflictError:
         # Name collision (e.g. an operator already hand-authored a file with
         # this stem) -- never clobber; disambiguate by the proposal id,
         # which is unique by construction.
-        target = rules_dir / f"{stem}-{proposal_id}.yaml"
-    atomic_write_text(target, final_yaml)
+        rule_name = f"rules/{stem}-{proposal_id}.yaml"
+        try:
+            files.put(rule_name, final_yaml.encode("utf-8"), expect=None)
+        except storage.ConflictError:
+            # A retry after a crash between this write and the ledger append finds its
+            # own file: byte-identical means it is already written; anything else is a
+            # real conflict.
+            if files.read(rule_name) != final_yaml.encode("utf-8"):
+                raise
+    target = knowledge_root / rule_name
 
     record = {
         "v": RULE_PROPOSALS_LEDGER_VERSION,
@@ -964,7 +989,7 @@ def approve_rule_proposal(
         # explicitly so the budget instrumentation reads one field name
         # across every decision type.
         "answered_at": _now_iso(now),
-        "rule_path": str(target.relative_to(knowledge_root)),
+        "rule_path": rule_name,
         "note": note,
     }
     ledger_target = (

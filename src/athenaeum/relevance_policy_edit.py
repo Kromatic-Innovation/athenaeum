@@ -48,7 +48,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.relevance_policy import (
     POLICY_FILENAME,
@@ -58,10 +58,15 @@ from athenaeum.relevance_policy import (
     parse_relevance_policy,
     policy_vocabulary,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 
 #: Schema version stamped on every audit / proposal record.
 LEDGER_VERSION = 1
+
+#: Re-plan budget for a policy file that changes between the read and the write.
+_EDIT_ATTEMPTS = 5
+
+_REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)
 
 #: Sidecars under ``wiki_root``.
 AUDIT_FILENAME = "_relevance_policy_audit.jsonl"
@@ -91,8 +96,12 @@ def proposals_path(wiki_root: Path) -> Path:
     return Path(wiki_root) / PROPOSALS_FILENAME
 
 
-def _policy_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / "_schema" / POLICY_FILENAME
+_POLICY_NAME = f"_schema/{POLICY_FILENAME}"
+
+
+def _append_record(path: Path, record: dict[str, Any]) -> None:
+    """Append one JSON line to the ledger at *path* (``O_APPEND`` + ``fsync``)."""
+    storage.append_file(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
 
 
 RuleKey = tuple[str, "str | None", "str | None", "str | None", "str | None"]
@@ -231,20 +240,27 @@ def _append_row(existing: str | None, row: str, *, with_store: bool = False) -> 
 
 def _plan_edit(
     wiki_root: Path, key: RuleKey
-) -> tuple[RelevancePolicy, RelevancePolicy | None, str]:
-    """``(before, after, new_text)``; ``after`` is ``None`` for a no-op.
+) -> tuple[RelevancePolicy, RelevancePolicy | None, str, str | None]:
+    """``(before, after, new_text, version)``; ``after`` is ``None`` for a no-op.
+
+    *version* is the policy file's version, read BEFORE its text (``None`` when the
+    file is absent): storing *new_text* with ``expect=version`` fails when the file
+    was replaced after the plan was made.
 
     Validates the rule by parsing the candidate text with the loader's own
     vocabulary and checking it round-trips (old rules unchanged, new rule
     last). Raises :class:`RelevancePolicyError` on any invalid input,
     including a policy file that is already invalid.
     """
+    files = storage.dir_view(wiki_root).files
+    found = files.meta(_POLICY_NAME)
+    version = None if found is None else found.version
     before = load_relevance_policy(wiki_root)
     old_keys = _keys(before)
     if old_keys and old_keys[-1] == key:
-        return before, None, ""
-    path = _policy_path(wiki_root)
-    existing = path.read_text(encoding="utf-8") if path.is_file() else None
+        return before, None, "", version
+    data = files.read(_POLICY_NAME)
+    existing = None if data is None else data.decode("utf-8")
     if key[4] is not None:
         problem = _stray_cell_error(existing)
         if problem:
@@ -254,7 +270,7 @@ def _plan_edit(
     after = parse_relevance_policy(new_text, valid_types, valid_tags)
     if _keys(after) != [*old_keys, key]:  # pragma: no cover - defensive round-trip check
         raise RelevancePolicyError("rule did not round-trip through the policy loader")
-    return before, after, new_text
+    return before, after, new_text, version
 
 
 def validate_rule(
@@ -320,10 +336,27 @@ def apply_rule_edit(
     """
     wiki_root = Path(wiki_root)
     key = normalize_rule(verdict, type_, tag, subject, store)
-    before, after, new_text = _plan_edit(wiki_root, key)
+    before, after, new_text, version = _plan_edit(wiki_root, key)
     if after is None:
         return EditResult(False, _rule_dict(key), _snapshot(before), _snapshot(before), before)
-    atomic_write_text(_policy_path(wiki_root), new_text)
+    files = storage.dir_view(wiki_root).files
+    for _attempt in range(_EDIT_ATTEMPTS):
+        try:
+            files.put(_POLICY_NAME, new_text.encode("utf-8"), expect=version)
+        except storage.ConflictError:
+            # The policy changed since it was read: plan the rule again from what is there now.
+            before, after, new_text, version = _plan_edit(wiki_root, key)
+            if after is None:
+                return EditResult(
+                    False, _rule_dict(key), _snapshot(before), _snapshot(before), before
+                )
+            continue
+        break
+    else:
+        raise storage.ConflictError(
+            f"relevance policy under {wiki_root} kept changing; "
+            f"gave up after {_EDIT_ATTEMPTS} attempts"
+        )
     record = {
         "v": LEDGER_VERSION,
         "kind": "edit",
@@ -334,9 +367,7 @@ def apply_rule_edit(
         "after": _snapshot(after),
         "proposal_id": proposal_id,
     }
-    append_line_durable(
-        audit_path(wiki_root), (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    )
+    _append_record(audit_path(wiki_root), record)
     return EditResult(True, _rule_dict(key), _snapshot(before), _snapshot(after), after)
 
 
@@ -366,10 +397,7 @@ def record_override(
             "rule_number": drop.rule.number,
             "rule_line": drop.rule.line,
         }
-        append_line_durable(
-            audit_path(wiki_root),
-            (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"),
-        )
+        _append_record(audit_path(wiki_root), record)
     return len(overrides)
 
 
@@ -397,10 +425,7 @@ def record_removal_override(
             "rule_number": rule.number,
             "rule_line": rule.line,
         }
-        append_line_durable(
-            audit_path(wiki_root),
-            (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"),
-        )
+        _append_record(audit_path(wiki_root), record)
     return len(overrides)
 
 
@@ -419,12 +444,15 @@ def read_audit(wiki_root: Path) -> list[dict[str, Any]]:
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
     try:
-        text = path.read_text(encoding="utf-8")
+        data = storage.read_file(path)
+    except _REFUSALS:
+        raise
     except OSError:
         return []
+    if data is None:
+        return []
+    text = data.decode("utf-8")
     out: list[dict[str, Any]] = []
     for line in text.splitlines():
         line = line.strip()
@@ -501,9 +529,7 @@ def file_rule_edit_proposal(
         "rule_key": list(key),
         "rationale": rationale,
     }
-    append_line_durable(
-        proposals_path(wiki_root), (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    )
+    _append_record(proposals_path(wiki_root), record)
     return record, True
 
 
@@ -548,7 +574,7 @@ def resolve_rule_edit_proposal(
             "answered_at": now_iso(now),
             "note": note,
         }
-        append_line_durable(ledger, (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8"))
+        _append_record(ledger, rec)
 
     if not approve:
         _record(REJECT_KIND)

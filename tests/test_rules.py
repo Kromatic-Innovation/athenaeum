@@ -1116,6 +1116,32 @@ class TestEmitDisposition:
         assert raw_path.exists()
 
 
+class TestEmitRetireRefused:
+    def test_a_refused_retirement_is_tallied_and_the_batch_is_not_rewritten(
+        self, tmp_path: Path
+    ) -> None:
+        # No git repository: the store is not versioned, so the retirement is refused.
+        _write_rule(tmp_path / "rules", "r1.yaml", _rule_dict(disposition="emit", mode="live"))
+        raw_path = _write_raw_jsonl(
+            tmp_path / "raw", "delivery-monitor", "20260806T140211Z-9f3ac1d2.jsonl", _record()
+        )
+        summaries = [
+            run_shape_rule_phase(
+                raw_root=tmp_path / "raw",
+                wiki_root=tmp_path / "wiki",
+                knowledge_root=tmp_path,
+                config=None,
+            )
+            for _ in range(2)
+        ]
+
+        assert raw_path.exists()
+        assert all(s["dispositions"].get("emit-retire-refused") == 1 for s in summaries)
+        assert "emit" not in summaries[0]["dispositions"]
+        batches = sorted((tmp_path / "raw" / "delivery-monitor").glob("*.jsonl"))
+        assert len(batches) == 2  # the raw record plus ONE correction batch
+
+
 # ---------------------------------------------------------------------------
 # AC7: `fallthrough` routes the record to the reasoning tiers.
 # ---------------------------------------------------------------------------
@@ -1176,6 +1202,7 @@ class TestFallthroughDisposition:
 
 class TestVolumeBound:
     def test_max_records_per_run_bounds_files_evaluated(self, tmp_path: Path) -> None:
+        _git_init(tmp_path)  # an emit counts once its raw file is retired, which needs history
         _write_rule(tmp_path / "rules", "r1.yaml", _rule_dict())
         for i in range(5):
             _write_raw_jsonl(
@@ -1467,6 +1494,7 @@ class TestPhaseWiring:
     def test_shape_rule_phase_makes_zero_llm_calls(self, tmp_path: Path) -> None:
         from athenaeum.librarian import _run_shape_rule_phase
 
+        _git_init(tmp_path)  # an emit counts once its raw file is retired, which needs history
         rule = _rule_dict(mode="live")
         _write_rule(tmp_path / "rules", "r1.yaml", rule)
         _write_raw_jsonl(
