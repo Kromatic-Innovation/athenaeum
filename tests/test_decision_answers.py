@@ -2918,3 +2918,110 @@ class TestLoadDecisionAnswerEdgeCases:
     def test_render_rejects_empty_verdict(self) -> None:
         with pytest.raises(ValueError):
             render_decision_answer(decision_id="x", decision_type="question", verdict="")
+
+
+# ---------------------------------------------------------------------------
+# Storage wave (athenaeum#3260): every read-modify-write re-plans on conflict
+# ---------------------------------------------------------------------------
+
+
+def _race_once(monkeypatch: pytest.MonkeyPatch, target: Path, mutate) -> list[int]:
+    """Make the first ``decision_answers._write_text`` to *target* lose a race.
+
+    *mutate* runs just before that write (a concurrent writer), so the version the
+    caller read is stale. The returned list counts the writes to *target*.
+    """
+    import athenaeum.decision_answers as da
+
+    real = da._write_text
+    calls: list[int] = []
+
+    def racing(path: Path, text: str, **kwargs: object) -> str:
+        if path == target:
+            calls.append(1)
+            if len(calls) == 1:
+                mutate()
+        return real(path, text, **kwargs)
+
+    monkeypatch.setattr(da, "_write_text", racing)
+    return calls
+
+
+class TestStorageConflicts:
+    def test_answer_file_name_collision_takes_the_next_counter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import datetime as real_datetime
+
+        import athenaeum.decision_answers as da
+
+        class _Frozen(real_datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[no-untyped-def]
+                return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+        monkeypatch.setattr(da, "datetime", _Frozen)
+        raw_root = tmp_path / "raw"
+        kwargs = dict(decision_id="abc123", decision_type="question", verdict="yes")
+        first = write_decision_answer(raw_root, **kwargs)
+        second = write_decision_answer(raw_root, **kwargs)
+        assert second.name == first.name.replace(".md", "-1.md")
+        assert first.read_text(encoding="utf-8") != ""
+        assert second.exists() and first != second
+
+    def test_attached_observation_replans_against_the_changed_page(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.decision_answers as da
+        import athenaeum.schemas as schemas
+
+        monkeypatch.setattr(schemas, "validate_wiki_meta", lambda meta: None)
+        page = tmp_path / "page.md"
+        page.write_text("---\nname: Page\n---\nBody.\n", encoding="utf-8")
+
+        def concurrent_writer() -> None:
+            page.write_text("---\nname: Page\n---\nBody.\nAdded meanwhile.\n", encoding="utf-8")
+
+        calls = _race_once(monkeypatch, page, concurrent_writer)
+        da._attach_short_name_observation(page, observation="Parked fact.", decision_id="d1")
+
+        assert len(calls) == 2
+        text = page.read_text(encoding="utf-8")
+        assert "Added meanwhile." in text  # the concurrent edit was not overwritten
+        assert "Parked fact." in text  # and the observation landed on top of it
+
+    def test_coordinate_answer_replans_the_pair_against_the_changed_page(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.runlock import RunLock
+        from tests.test_coordinate_scope_sameness import (
+            _same_subject_verdict,
+            _seed_same_subject_scope_pending,
+        )
+
+        with RunLock(tmp_path) as lock:
+            path_a, path_b, id_a, id_b, pair_key, pq = _seed_same_subject_scope_pending(
+                tmp_path, scope_a="one scope", scope_b="another scope"
+            )
+            raw_root = tmp_path / "raw"
+            write_decision_answer(
+                raw_root,
+                wiki_root=tmp_path,
+                decision_id=pq.id,
+                decision_type="coordinate",
+                verdict=_same_subject_verdict(pair_key, id_a, id_b),
+            )
+
+            def concurrent_writer() -> None:
+                path_a.write_text(
+                    path_a.read_text(encoding="utf-8") + "\nAdded meanwhile.\n", encoding="utf-8"
+                )
+
+            calls = _race_once(monkeypatch, path_a, concurrent_writer)
+            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=None)
+
+        assert report.applied == 1
+        assert len(calls) == 2
+        meta_a, body_a = parse_frontmatter(path_a.read_text(encoding="utf-8"))
+        assert "Added meanwhile." in body_a  # the concurrent edit survived
+        assert meta_a.get("subject") == "alice"  # and the coordinate landed on the fresh text
