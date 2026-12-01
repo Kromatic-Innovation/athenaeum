@@ -846,8 +846,8 @@ def _ambient_test_caller() -> Iterator[None]:
     request principal with no vault grant is refused a vault read, so a test that
     runs as one would fail on a read it has no interest in. A test that checks the
     no-caller path clears it with ``acting_as(None)``; a test that checks a
-    refusal names a non-owner caller itself (see ``non_owner_caller`` in
-    ``tests/non_owner_caller.py``).
+    refusal names a non-owner caller itself, with ``acting_as`` (pinned by
+    ``tests/test_ambient_caller_is_owner.py``).
     """
     from athenaeum.request_context import RequestContext, acting_as
 

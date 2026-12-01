@@ -128,7 +128,7 @@ from athenaeum.storage import (
     is_recallable,
     load_config,
     local,
-    open_store,
+    open_facade,
     resolve_locator_surfaces,
     storage_policy_configured,
     surface_read_permitted,
@@ -4305,7 +4305,7 @@ def create_server(
     # live store. Held on the server object below so it outlives this call.
     _knowledge_root = wiki_root.parent
     _store_config = config if config is not None else load_config(_knowledge_root)
-    _server_store = open_store(
+    _server_store = open_facade(
         _store_config,
         _knowledge_root,
         vault_read_allowed=caller_vault_read_check(

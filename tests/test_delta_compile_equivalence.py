@@ -516,6 +516,11 @@ def test_chain_transitive_repartition(
     golden = tmp_path / "chain-golden"
     _write_chain_base(golden, _CHAIN_B)
     _build_index(golden)
+    # Read the vectors BEFORE the compile: it opens a store on ``golden`` (the content
+    # reader's facade, athenaeum#3486), and this fixture keeps its cache inside that
+    # root, which a store refuses to share with a machine-local kind. A real cache
+    # never lives inside the store.
+    _assert_chain_cosines(golden)
     _compile(golden, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     # Sanity: under complete-linkage (athenaeum#681) the chain is NOT one cluster — the
@@ -523,8 +528,8 @@ def test_chain_transitive_repartition(
     # (A~C=-0.06 forbids a clique spanning all three), plus the docker singleton.
     # Check the similarity shape the cliques below are derived from FIRST, so a
     # change in what gets embedded reports itself as a moved cosine rather than
-    # as an unexplained membership diff (athenaeum#1649).
-    _assert_chain_cosines(golden)
+    # as an unexplained membership diff (athenaeum#1649). Checked above, before the
+    # compile.
     gmem = _cluster_membership(golden)
     gmem_sorted = sorted(sorted(m) for m in gmem.values())
     assert gmem_sorted == [

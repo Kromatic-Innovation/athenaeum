@@ -115,12 +115,12 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
         return run_entry(go)
 
 
-def corrections(root: Path, config: dict[str, Any], guard: Guard, content_reader) -> str | None:
+def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     """Apply a corrections batch dropped in the raw tree."""
     _import_pipeline()
     from athenaeum.corrections import run_correction_phase
     from athenaeum.request_context import acting_as
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     def go() -> None:
         with acting_as(_caller()):
@@ -128,7 +128,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard, content_reader
                 raw_root=root / RAW,
                 wiki_root=root / WIKI,
                 knowledge_root=root,
-                index=load_entity_index(root / WIKI, reader=content_reader),
+                index=load_entity_index(root / WIKI, reader=content_reader_for(root, config)),
                 config=config,
                 escalate_one=lambda *_: False,
             )
