@@ -43,7 +43,7 @@ Subject/Digest/When table):
 No run lock is taken by THAT step (the design's lock rule: the hook path
 and SessionEnd both record anchors lock-free). Nothing under ``wiki/`` is
 written by it — every receipt-partition read is a plain
-``Path.read_text`` and the digest is computed purely in memory. The
+read through the directory view and the digest is computed purely in memory. The
 nightly step below is the one that writes, and it requires the lock.
 
 **The 10 second budget.** :func:`run_session_end_anchor` takes a
@@ -67,14 +67,14 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+
+from athenaeum.storage import BackendError, dir_view, local, read_file
 
 #: SessionEnd anchor step's total wall-clock budget, in seconds (issue
 #: athenaeum#2156). The step takes no run lock, so this bound is the ONLY
@@ -101,6 +101,22 @@ __all__ = [
 ]
 
 
+#: What reading a ledger file can raise short of a bug: the old ``OSError`` plus the
+#: storage refusals for a name or location it will not read.
+_LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendError)
+
+
+def _read_ledger_text(wiki_root: Path, path: Path) -> str | None:
+    """The text of the ledger file *path* under *wiki_root*; ``None`` when unreadable or absent."""
+    try:
+        raw = dir_view(wiki_root).files.read(Path(path).relative_to(wiki_root).as_posix())
+    except _LEDGER_READ_ERRORS:
+        return None
+    if raw is None:
+        return None
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _spawn_detached_head_anchor(ledger_dir: Path) -> None:
     """Spawn a fully detached ``promptwitness anchor`` process anchoring
     the current chain head (issue athenaeum#2156). Mirrors
@@ -113,12 +129,9 @@ def _spawn_detached_head_anchor(ledger_dir: Path) -> None:
     would have computed itself. It is NOT safe to delegate a receipts
     subject this way — see :func:`run_session_end_anchor`'s docstring.
     """
-    subprocess.Popen(
+    local.spawn(
         [sys.executable, "-m", "promptwitness.cli", "anchor", "--dir", str(ledger_dir)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        detach=True,
     )
 
 
@@ -334,10 +347,10 @@ def run_session_end_anchor(
         if _adapter_timeout(deadline, monotonic, sequential_calls=n_calendars) is None:
             break
         partition = receipt_sealers.partition_path(wiki_root, month)
-        try:
-            lines = partition.read_text(encoding="utf-8").splitlines()
-        except OSError:
+        text = _read_ledger_text(wiki_root, partition)
+        if text is None:
             continue
+        lines = text.splitlines()
         if not lines:
             continue
         digest = "sha256:{}".format(receipt_sealers.lines_digest(lines))
@@ -593,31 +606,31 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
     re-run mirrors nothing new.
     """
     from athenaeum.receipt_sealers import require_lock
-    from athenaeum.store import append_line_durable
     from promptwitness import ledger as pw_ledger
 
     require_lock(lock)
 
     existing: dict[str, set[tuple[str, int]]] = {}
-    mirror_dir = witness_anchors_dir(wiki_root)
-    if mirror_dir.is_dir():
-        for path in sorted(mirror_dir.glob("*.jsonl")):
-            seen: set[tuple[str, int]] = set()
+    try:
+        mirrored = dir_view(wiki_root).files.list(
+            f"{WITNESS_ANCHORS_DIRNAME}/", recursive=False, pattern="*.jsonl"
+        )
+    except _LEDGER_READ_ERRORS:
+        mirrored = []
+    for meta in sorted(mirrored, key=lambda m: m.key.name):
+        seen: set[tuple[str, int]] = set()
+        raw_text = _read_ledger_text(wiki_root, Path(wiki_root) / meta.key.name) or ""
+        for raw_line in raw_text.splitlines():
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
             try:
-                raw_text = path.read_text(encoding="utf-8")
-            except OSError:
-                raw_text = ""
-            for raw_line in raw_text.splitlines():
-                raw_line = raw_line.strip()
-                if not raw_line:
-                    continue
-                try:
-                    record = json.loads(raw_line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(record, dict):
-                    seen.add((str(record.get("ledger_id", "")), int(record.get("seq", -1))))
-            existing[path.stem] = seen
+                record = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                seen.add((str(record.get("ledger_id", "")), int(record.get("seq", -1))))
+        existing[PurePosixPath(meta.key.name).stem] = seen
 
     written = 0
     for line in pw_ledger.iter_lines(ledger_dir):
@@ -631,8 +644,9 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
             continue
         record = _mirror_record(line, [dict(raw_att)])
         path = witness_anchors_partition_path(wiki_root, month)
-        append_line_durable(
-            path, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+        dir_view(wiki_root).files.append(
+            path.relative_to(wiki_root).as_posix(),
+            (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
         )
         existing.setdefault(month, set()).add((line.ledger_id, line.seq))
         _copy_proof(ledger_dir, wiki_root, raw_att.get("proof_path"))
@@ -655,13 +669,13 @@ def _copy_proof(ledger_dir: Path, wiki_root: Path, proof_path: Any) -> None:
     if not isinstance(proof_path, str) or not proof_path:
         return
     src = Path(ledger_dir) / proof_path
-    if not src.is_file():
-        return
-    dest_dir = witness_anchor_proofs_dir(wiki_root)
+    dest = witness_anchor_proofs_dir(wiki_root) / Path(proof_path).name
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest_dir / Path(proof_path).name)
-    except OSError:
+        data = read_file(src)
+        if data is None:
+            return
+        dir_view(wiki_root).files.put(dest.relative_to(wiki_root).as_posix(), data, mode=0o644)
+    except _LEDGER_READ_ERRORS:
         return
 
 
@@ -834,10 +848,10 @@ def run_nightly_anchor(
 
     for month in receipt_sealers.iter_months(wiki_root):
         partition = receipt_sealers.partition_path(wiki_root, month)
-        try:
-            lines = partition.read_text(encoding="utf-8").splitlines()
-        except OSError:
+        text = _read_ledger_text(wiki_root, partition)
+        if text is None:
             continue
+        lines = text.splitlines()
         if not lines:
             continue
         digest = receipt_sealers.partition_digest(lines)

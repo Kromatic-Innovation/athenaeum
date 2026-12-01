@@ -75,6 +75,7 @@ from athenaeum.page_recompile_plan import (
     read_page_recompile_ledger,
     split_disposition,
 )
+from athenaeum.storage import dir_view
 
 log = logging.getLogger(__name__)
 
@@ -242,6 +243,11 @@ def _ledger_target(wiki_root: Path, ledger_path: Path | None) -> Path:
     )
 
 
+def _ledger_present(target: Path) -> bool:
+    """Whether the ledger file exists (a regular file; a directory there is not one)."""
+    return dir_view(target.parent).files.meta(target.name) is not None
+
+
 def queue_plan_for_approval(
     wiki_root: Path,
     *,
@@ -349,7 +355,7 @@ def plans_awaiting_approval(
     measured ``0``.
     """
     target = _ledger_target(wiki_root, ledger_path)
-    if not target.exists():
+    if not _ledger_present(target):
         return None
     return len(list_pending_page_recompile_plans(wiki_root, ledger_path=ledger_path))
 
@@ -428,7 +434,7 @@ def applied_last_7_days(
     than treated as today.
     """
     target = _ledger_target(wiki_root, ledger_path)
-    if not target.exists():
+    if not _ledger_present(target):
         return None
     today = now or date.today()
     cutoff = today.toordinal() - 6

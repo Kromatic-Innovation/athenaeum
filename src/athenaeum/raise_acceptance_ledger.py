@@ -49,7 +49,7 @@ from athenaeum.raise_messages import (
     RECORD_KINDS,
 )
 from athenaeum.raise_projection import is_message_id, is_raise_id
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
 
 __all__ = [
@@ -390,26 +390,18 @@ def record_acceptance(
     if problem is not None:
         raise ValueError(f"not a valid acceptance row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    append_line_durable(acceptance_ledger_path(cache_dir), (line + "\n").encode("utf-8"))
+    local.ledger("raise_acceptance_ledger", cache_dir=cache_dir).append_line(line + "\n")
     return row
 
 
 def iter_rows(cache_dir: Path) -> list[AcceptanceRow]:
     """Every well-formed row, oldest first. A torn or malformed line is skipped."""
-    path = acceptance_ledger_path(cache_dir)
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        records = local.ledger("raise_acceptance_ledger", cache_dir=cache_dir).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return []
     rows: list[AcceptanceRow] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for data in records:
         row = AcceptanceRow.from_dict(data)
         if row is not None:
             rows.append(row)

@@ -38,7 +38,7 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.raise_projection import is_raise_id
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
 
 __all__ = [
@@ -199,7 +199,7 @@ def record_raise(
     if problem is not None:
         raise ValueError(f"not a valid raise row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    append_line_durable(raise_ledger_path(cache_dir), (line + "\n").encode("utf-8"))
+    local.ledger("raise_ledger", cache_dir=cache_dir).append_line(line + "\n")
     return row
 
 
@@ -209,18 +209,22 @@ def read_raise_ledger(cache_dir: Path) -> tuple[list[RaiseRow], list[str]]:
     A torn or malformed line is reported (returned as its text), never raised.
     """
     try:
-        raw = raise_ledger_path(cache_dir).read_bytes()
-    except OSError:
+        text = local.ledger("raise_ledger", cache_dir=cache_dir).read_all()
+    except (OSError, local.LocalRefusal):
         return [], []
     rows: list[RaiseRow] = []
     malformed: list[str] = []
-    for raw_line in raw.splitlines():
+    # The text has undecodable bytes replaced by U+FFFD, which the writer never emits (its
+    # lines are ASCII JSON), so a line holding one is a line that was not valid UTF-8.
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         # Decode per line so one non-UTF-8 line cannot hide the rest.
-        line = raw_line.decode("utf-8", errors="replace").strip()
+        line = raw_line.strip()
         if not line:
             continue
         try:
-            data = json.loads(raw_line.decode("utf-8"))
+            if "\ufffd" in raw_line:
+                raise ValueError("not valid UTF-8")
+            data = json.loads(raw_line)
         except (ValueError, RecursionError):  # bad JSON, bad UTF-8 or absurd nesting
             malformed.append(line)
             continue

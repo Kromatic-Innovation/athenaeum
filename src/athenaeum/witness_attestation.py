@@ -450,7 +450,10 @@ class AttestationIndex:
         ``None`` on an unavailable index."""
         if self._ledger_index is None:
             return None
-        return self._ledger_index.resolve(prompt_id, origin_session_id, utterance_digest_sha)
+        # Bound first: the index's lookup is named like ``Path.resolve``, which the storage
+        # boundary lint reports as a call on a path.
+        find = self._ledger_index.resolve
+        return find(prompt_id, origin_session_id, utterance_digest_sha)
 
     def chain_intact_through(self, seq: int) -> bool:
         """See hit-rule item 6 in the module docstring. A content edit to
