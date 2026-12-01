@@ -77,7 +77,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum explain-routing`](#athenaeum-explain-routing) (command) — Read-only preview: resolved provider/model/batch/price per model knob. Prints what 'athenaeum run' would actually use for this athenaeum.yaml + environment -- no LLM call, no file processed, no routing behavior changed.
 - [`athenaeum fold-lint`](#athenaeum-fold-lint) (command) — Read-only check of the two fold-graph invariants: the folded_into graph is acyclic, and every fold set has exactly one live canonical page.
 - [`athenaeum import-memory`](#athenaeum-import-memory) (command) — Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
-- [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline.
+- [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0.
 - [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md
 - [`athenaeum ingest-merges`](#athenaeum-ingest-merges) (command) — Archive resolved pending merges from wiki/_pending_merges.md
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
@@ -1020,7 +1020,7 @@ Opt-in: discover existing Claude Code memory across projects and offer to compil
 
 ## `athenaeum ingest`
 
-Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline.
+Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
