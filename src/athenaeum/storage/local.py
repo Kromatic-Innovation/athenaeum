@@ -511,7 +511,8 @@ register_kind(
     "import_memory_state", private=True, relpath="import_memory_state.json", apis=("state",)
 )
 # Private: its writer (``atomic_write_text`` via mkstemp) created the file ``0600``, and
-# file modes never loosen (Kromatic-Innovation/athenaeum#3579, epic #3221).
+# file modes never loosen (Kromatic-Innovation/athenaeum#3579,
+# epic Kromatic-Innovation/athenaeum#3221).
 register_kind(
     "repair_debt_counters", private=True, relpath="repair_debt_counters.json", apis=("state",)
 )
