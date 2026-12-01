@@ -37,6 +37,7 @@ from athenaeum.dimensions import (
     NullMeans,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import wiki_dir
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SUPERSESSION_LEDGER_NAME,
@@ -1132,13 +1133,41 @@ class TestEnactSupersessionRaises:
         def _boom(*args: object, **kwargs: object) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(supersession_mod, "atomic_write_text", _boom)
+        monkeypatch.setattr(wiki_dir._Pages, "put", _boom)
         with pytest.raises(SupersessionNotEnactable):
             enact_supersession(
                 decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
             )
         # And no ledger record was appended for a write that never landed.
         assert read_supersession_records(tmp_path) == []
+
+    def test_a_page_edited_during_the_enact_is_re_planned_not_overwritten(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        winner, loser = _golden_pair()
+        decision = _decide(winner, loser, wiki_root=tmp_path)
+        loser_file = tmp_path / "loser.md"
+        loser_file.write_text(render_frontmatter({"name": "loser-page"}) + "body\n")
+        real_put = wiki_dir._Pages.put
+        calls = {"n": 0}
+
+        def _racing_put(self: Any, name: str, data: bytes, **kwargs: Any) -> str:
+            calls["n"] += 1
+            if calls["n"] == 1:  # another writer lands between our read and our put
+                loser_file.write_text(
+                    render_frontmatter({"name": "loser-page", "tag": "kept"}) + "body\n"
+                )
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(wiki_dir._Pages, "put", _racing_put)
+        enact_supersession(
+            decision, loser_path=loser_file, winner_id=decision.winner_id, wiki_root=tmp_path
+        )
+        meta, _ = parse_frontmatter(loser_file.read_text())
+        assert calls["n"] == 2
+        assert meta["tag"] == "kept"
+        assert meta["superseded_by"] == decision.winner_id
+        assert len(read_supersession_records(tmp_path)) == 1
 
     def test_raises_when_located_passages_empty(self, tmp_path: Path) -> None:
         broken = SupersessionDecision(

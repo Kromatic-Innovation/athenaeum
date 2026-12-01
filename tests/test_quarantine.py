@@ -137,7 +137,7 @@ class TestQuarantineFile:
         def _boom(*args, **kwargs):
             raise OSError("simulated disk-full mid-move")
 
-        monkeypatch.setattr("athenaeum.store.FilesystemStore.move", _boom)
+        monkeypatch.setattr("athenaeum.storage.wiki_dir._Files.move", _boom)
 
         with pytest.raises(OSError, match="simulated disk-full"):
             quarantine_file(
@@ -163,6 +163,34 @@ class TestQuarantineFile:
 # ---------------------------------------------------------------------------
 # read_quarantine_ledger — tolerant reader
 # ---------------------------------------------------------------------------
+
+
+class TestMoveWithoutACommonDirectory:
+    def test_quarantine_and_release_work_when_the_roots_share_no_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Roots that meet only at ``/`` cannot share one view: the move is a create-only
+        put at the destination and a delete of the source, in both directions."""
+        from athenaeum import quarantine
+
+        raw_root, wiki_root, raw = _make_tree(tmp_path)
+        monkeypatch.setattr(quarantine._ViewOps, "_common", lambda self: None)
+
+        record = quarantine_file(
+            raw,
+            wiki_root=wiki_root,
+            raw_root=raw_root,
+            bound="bytes",
+            detail="d",
+            violations=2,
+        )
+        assert not raw.path.exists()
+        held = wiki_root / record["quarantine_path"]
+        assert held.read_text(encoding="utf-8") == "Some content.\n"
+
+        release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+        assert raw.path.read_text(encoding="utf-8") == "Some content.\n"
+        assert not held.exists()
 
 
 class TestReadQuarantineLedger:

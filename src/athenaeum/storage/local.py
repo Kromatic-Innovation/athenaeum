@@ -492,14 +492,12 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("push_failure_state", "push_failure_state.json"),
     ("zero_yield_state", "zero_yield_state.json"),
     ("recovery_yield_state", "recovery_yield_state.json"),
-    ("full_rebuild_marker", "full-rebuild-required.json"),
     ("full_compile_stamp", "full-compile-stamp.json"),
     ("ingest_manifest", "ingest-manifest.json"),
     ("reasoning_trigger_stamp", "reasoning-trigger-stamp.json"),
     ("fts5_manifest", "fts5-manifest.json"),
     ("vector_manifest", "vector-manifest.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
-    ("repair_debt_counters", "repair_debt_counters.json"),
     ("store_access_evidence", "store_access_evidence.json"),
 )
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
@@ -510,6 +508,18 @@ register_kind(
 # Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
 register_kind(
     "import_memory_state", private=True, relpath="import_memory_state.json", apis=("state",)
+)
+# Private: its writer (``atomic_write_text`` via mkstemp) created the file ``0600``, and
+# file modes never loosen (Kromatic-Innovation/athenaeum#3579,
+# epic Kromatic-Innovation/athenaeum#3221).
+register_kind(
+    "repair_debt_counters", private=True, relpath="repair_debt_counters.json", apis=("state",)
+)
+# Private: its writer (``atomic_write_text`` via mkstemp) created the file ``0600``, and
+# file modes never loosen (Kromatic-Innovation/athenaeum#3262,
+# epic Kromatic-Innovation/athenaeum#3221).
+register_kind(
+    "full_rebuild_marker", private=True, relpath="full-rebuild-required.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
@@ -2454,15 +2464,25 @@ def _allocated(entry: os.DirEntry[str]) -> int:
     return total
 
 
-def dir_info(name: str, *, cache_dir: Path | str | None = None) -> DirInfo:
+def dir_info(
+    name: str, *, cache_dir: Path | str | None = None, child: str | None = None
+) -> DirInfo:
     """Describe the directory kind *name* without creating anything.
 
     Children are listed by name, with the bytes allocated to each (a directory's is the
     sum of what is below it; links are not followed). A missing directory is
     ``DirInfo(False, True, ())``.
+
+    With *child*, the listing is of ``<kind dir>/<child>`` instead: one plain name (no
+    path parts, no leading dot), and a link in its place is refused, so the listing can
+    never leave the kind's directory. A missing *child* reads as a missing directory.
     """
     k = _need(name, "handoff", shape="dir", what="dir_info")
     path = _locate(k, cache_dir)
+    if child is not None:
+        path = path / _check_name(child)
+        if path.is_symlink():
+            raise KindError(f"child {child!r} of kind {name!r} is a link; it is not followed")
     try:
         with os.scandir(path) as it:
             children = tuple(

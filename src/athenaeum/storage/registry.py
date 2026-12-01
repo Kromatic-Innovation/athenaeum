@@ -2050,7 +2050,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="full_rebuild_marker",
         anchor="cache",
         path="full-rebuild-required.json",
-        private=False,
+        private=True,
         owners=(
             "index_rebuild_marker.py:MARKER_NAME",
         ),
@@ -2110,7 +2110,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         kind="repair_debt_counters",
         anchor="cache",
         path="repair_debt_counters.json",
-        private=False,
+        private=True,
         owners=(
             "unfold.py:REPAIR_DEBT_COUNTERS_NAME",
         ),

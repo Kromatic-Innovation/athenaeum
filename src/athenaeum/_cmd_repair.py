@@ -36,10 +36,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
     from athenaeum.repair import RepairReport
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -202,8 +203,8 @@ def cmd_repair(args: argparse.Namespace) -> int:
     if getattr(args, "fold_targets", False):
         return _cmd_repair_fold_targets(args)
 
-    wiki_root = (args.wiki_root or Path("~/knowledge/wiki")).expanduser().resolve()
-    if not wiki_root.is_dir():
+    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -286,11 +287,13 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     auto_memory_root = knowledge_root / "raw" / "auto-memory"
-    if not auto_memory_root.is_dir():
+    if not local.probe(auto_memory_root).is_dir:
         print(f"Auto-memory root not found: {auto_memory_root}", file=sys.stderr)
         return 1
 
-    projects_root = args.projects_root.expanduser().resolve() if args.projects_root else None
+    projects_root = (
+        local.probe(args.projects_root.expanduser()).resolved if args.projects_root else None
+    )
     cfg = load_config(knowledge_root)
     asserter = resolve_owner_asserter(cfg)
 
@@ -369,11 +372,11 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
     contacts_root = (
-        args.contacts_root.expanduser().resolve()
+        local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
         else contacts_surface_root(knowledge_root, cfg)
     )
-    if not contacts_root.is_dir():
+    if not local.probe(contacts_root).is_dir:
         print(f"Contacts root not found: {contacts_root}", file=sys.stderr)
         return 1
 
@@ -428,8 +431,8 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
     """
     from athenaeum.fold_target_repair import repair_dangling_fold_targets
 
-    wiki_root = (args.wiki_root or Path("~/knowledge/wiki")).expanduser().resolve()
-    if not wiki_root.is_dir():
+    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -510,7 +513,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
     contacts_root = (
-        args.contacts_root.expanduser().resolve()
+        local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
         else resolve_contacts_root(knowledge_root, cfg)
     )
@@ -522,10 +525,10 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    if contacts_root.resolve() == (knowledge_root / "wiki").resolve():
+    if local.probe(contacts_root).resolved == local.probe(knowledge_root / "wiki").resolved:
         print("Refusing: the contacts root is the wiki root.", file=sys.stderr)
         return 1
-    if not contacts_root.is_dir():
+    if not local.probe(contacts_root).is_dir:
         print(f"Contacts root not found: {contacts_root}", file=sys.stderr)
         return 1
 

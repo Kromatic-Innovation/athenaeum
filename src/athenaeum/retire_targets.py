@@ -76,7 +76,12 @@ from athenaeum import pii
 from athenaeum.contact_index_cache import invalidate_with_key_source
 from athenaeum.contact_record_fold import resolve_contacts_root
 from athenaeum.contact_record_repair import plan_contact_record_repair
-from athenaeum.decay_sweep import _git, archive_via_two_commit_git_rm
+from athenaeum.decay_sweep import (
+    _READ_ERRORS,
+    _read_text,
+    _repository_at,
+    archive_via_two_commit_git_rm,
+)
 from athenaeum.erasure import key_source_from_config
 from athenaeum.models import parse_frontmatter
 from athenaeum.off_corpus import (
@@ -94,13 +99,17 @@ from athenaeum.retire_pages import (
     build_retire_report,
 )
 from athenaeum.storage import (
+    BackendKeyError,
+    HistoryError,
     StorageAdapter,
     StorageConfigError,
+    StoreKey,
     available_adapters,
     configured_routes,
+    dir_view,
+    local,
     target_root,
 )
-from athenaeum.store import StoreKey
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +123,10 @@ STORES = (STORE_PAGE, STORE_CONTACT, STORE_OFF_CORPUS)
 #: content. Underscore-prefixed, so :func:`_off_corpus_uid_map` never reads it
 #: as a record.
 OFF_CORPUS_RETIREMENT_LEDGER = "_retirements.jsonl"
+
+#: Characters of a commit id shown as an origin commit (what ``git log --format=%h`` shows
+#: for a repository of ordinary size).
+_ABBREV = 7
 
 ACCESS_OK = "ok"
 ACCESS_HIDDEN = "hidden"
@@ -218,11 +231,11 @@ def _surface_of(
     path: Path, config: dict[str, Any] | None, knowledge_root: Path
 ) -> tuple[StorageAdapter, Path] | None:
     """The configured surface whose root most closely contains *path*."""
-    resolved = Path(path).resolve()
+    resolved = local.probe(path).resolved
     best: tuple[StorageAdapter, Path] | None = None
     for adapter in available_adapters(config).values():
         try:
-            root = adapter.resolve_root(knowledge_root).resolve()
+            root = local.probe(adapter.resolve_root(knowledge_root)).resolved
         except Exception:  # noqa: BLE001 - an unresolvable surface holds nothing
             continue
         if resolved == root or root in resolved.parents:
@@ -285,8 +298,8 @@ def target_access(
 
 def _frontmatter_uid(path: Path) -> str | None:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _READ_ERRORS:
         return None
     meta, _body = parse_frontmatter(text)
     uid = meta.get("uid") if isinstance(meta, dict) else None
@@ -296,9 +309,11 @@ def _frontmatter_uid(path: Path) -> str | None:
 def wiki_uid_map(wiki_root: Path) -> dict[str, list[Path]]:
     """``{uid: [page, ...]}`` over ``wiki/*.md`` (underscore files skipped)."""
     out: dict[str, list[Path]] = {}
-    if not wiki_root.is_dir():
+    view = dir_view(wiki_root)
+    if not view.present():
         return out
-    for path in sorted(wiki_root.glob("*.md")):
+    for found in view.files.list("", recursive=False, pattern="*.md"):
+        path = wiki_root / found.key.name
         if path.name.startswith("_"):
             continue
         uid = _frontmatter_uid(path)
@@ -314,10 +329,14 @@ def _off_corpus_uid_map(root: Path | None) -> dict[str, list[Path]]:
     store declaration) is operational, not a record.
     """
     out: dict[str, list[Path]] = {}
-    if root is None or not root.is_dir():
+    if root is None:
         return out
-    for path in sorted(root.rglob("*.md")):
-        rel = path.relative_to(root)
+    view = dir_view(root)
+    if not view.present():
+        return out
+    for found in view.files.list("", pattern="*.md"):
+        rel = Path(found.key.name)
+        path = root / rel
         if any(part.startswith("_") for part in rel.parts):
             continue
         uid = _frontmatter_uid(path)
@@ -353,7 +372,7 @@ class _Stores:
         self.off_corpus = self._visible(_off_corpus_uid_map(self.off_corpus_root))
 
     def access(self, path: Path) -> tuple[str, str | None]:
-        key = Path(path).resolve()
+        key = local.probe(path).resolved
         if key not in self._access:
             self._access[key] = target_access(key, self.knowledge_root, self.config)
         return self._access[key]
@@ -369,12 +388,12 @@ class _Stores:
     def contact_records(self, uid: str) -> list[Path]:
         if self.contact_index is None or self.contacts_hidden:
             return []
-        return [p for p in self.contact_index.all_by_uid(uid) if p.exists()]
+        return [p for p in self.contact_index.all_by_uid(uid) if local.probe(p).exists]
 
     def contact_records_ignoring_access(self, uid: str) -> list[Path]:
         if self.contact_index is None:
             return []
-        return [p for p in self.contact_index.all_by_uid(uid) if p.exists()]
+        return [p for p in self.contact_index.all_by_uid(uid) if local.probe(p).exists]
 
 
 # ---------------------------------------------------------------------------
@@ -464,18 +483,19 @@ def _refusals(
 
 def _not_git_tracked(paths: list[Path], knowledge_root: Path) -> str | None:
     """Why *paths* cannot get a git provenance snapshot, else ``None``."""
-    kr = knowledge_root.resolve()
-    if not (kr / ".git").exists():
+    kr = local.probe(knowledge_root).resolved
+    repo = _repository_at(kr)
+    if repo is None:
         return "the knowledge root is not a git repository, and recovery is git-only"
     for path in paths:
         try:
-            rel = str(Path(path).resolve().relative_to(kr))
+            rel = str(local.probe(path).resolved.relative_to(kr))
         except ValueError:
             return (
                 "the contacts surface lies outside the knowledge root's git "
                 "repository, so no provenance snapshot can be taken"
             )
-        if _git(kr, "check-ignore", "-q", "--", rel).returncode == 0:
+        if repo.is_ignored(rel):
             return (
                 "the contacts surface is ignored by git, so no provenance "
                 "snapshot can be taken"
@@ -570,18 +590,19 @@ def _record_values(meta: dict[str, Any]) -> list[str]:
 
 
 def _origin_commit(path: Path, knowledge_root: Path) -> str | None:
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     try:
-        rel = str(Path(path).resolve().relative_to(kr))
+        rel = str(local.probe(path).resolved.relative_to(kr))
     except ValueError:
         return None
-    if not (kr / ".git").exists():
+    repo = _repository_at(kr)
+    if repo is None:
         return None
-    out = _git(kr, "log", "--diff-filter=A", "--format=%h", "--", rel)
-    if out.returncode != 0:
+    try:
+        first = repo.first_commit(rel)
+    except HistoryError:
         return None
-    lines = [line for line in out.stdout.splitlines() if line.strip()]
-    return lines[-1].strip() if lines else None
+    return first[:_ABBREV] if first else None
 
 
 def plan_pageless_retirement(
@@ -607,7 +628,7 @@ def plan_pageless_retirement(
     repair = plan_contact_record_repair(knowledge_root, stores.contacts_root)
     index = stores.contact_index
     for uid, paths in repair.pageless_records:
-        live_paths = [p for p in paths if p.exists()]
+        live_paths = [p for p in paths if local.probe(p).exists]
         if not live_paths:
             continue
         target = RetireTarget(uid=uid, store=STORE_CONTACT, paths=live_paths)
@@ -768,17 +789,20 @@ def _erase_secondary_targets(
     for name in names:
         try:
             root = target_root(name, config, knowledge_root)
-            if not root.exists():
+            held = local.probe(root)
+            if not held.exists:
                 continue
-            if not root.is_dir():
+            if not held.is_dir:
                 raise NotADirectoryError(root.name)
-            for path in sorted(root.rglob("*")):
-                if path.suffix not in (".md", ".json") or not path.is_file():
+            view = dir_view(root)
+            for found in view.files.list(""):
+                path = root / found.key.name
+                if path.suffix not in (".md", ".json"):
                     continue
                 if path.stem in uids or _frontmatter_uid(path) in uids:
-                    path.unlink()
+                    view.files.delete(found.key.name)
                     report.secondary_erased += 1
-        except (OSError, StorageConfigError) as exc:
+        except (OSError, StorageConfigError, local.LocalRefusal, BackendKeyError) as exc:
             report.errors.append(
                 f"target {name!r}: erase failed, target not reachable ({type(exc).__name__}); "
                 "re-run to complete it"
@@ -805,10 +829,10 @@ def _apply_contacts(
             f"contact records: erasure key source refused, nothing retired: {exc}"
         )
         return
-    kr = knowledge_root.resolve()
+    kr = local.probe(knowledge_root).resolved
     contacts_root = resolve_contacts_root(knowledge_root, config)
     paths = [p for t in targets for p in t.paths]
-    rel_paths = [str(Path(p).resolve().relative_to(kr)) for p in paths]
+    rel_paths = [str(local.probe(p).resolved.relative_to(kr)) for p in paths]
     uids = ", ".join(t.uid for t in targets)
     forced = (
         "\n\nForced: --force-retire retired the only contact records of a live page."
@@ -859,7 +883,7 @@ def _apply_off_corpus(
         report.errors.append("off-corpus store is not enabled - nothing erased")
         return
     for target in targets:
-        rel = str(target.paths[0].resolve().relative_to(root.resolve()))
+        rel = str(local.probe(target.paths[0]).resolved.relative_to(local.probe(root).resolved))
         try:
             erase_off_corpus_record(config, knowledge_root, cache_dir, rel)
         except (OSError, OffCorpusConfigError) as exc:

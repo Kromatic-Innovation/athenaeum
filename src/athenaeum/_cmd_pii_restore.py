@@ -43,7 +43,7 @@ from athenaeum._cli_shared import (
 )
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_pii_restore_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -106,19 +106,20 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         build_restore_plan,
         render_report,
     )
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
     knowledge_root = _resolve_knowledge_root(args, attr="knowledge_root")
     if _no_history_declared(knowledge_root, "pii-restore"):
         return 0
-    wiki_root = (args.wiki_root or (knowledge_root / "wiki")).expanduser().resolve()
-    if not wiki_root.is_dir():
+    wiki_probe = local.probe((args.wiki_root or (knowledge_root / "wiki")).expanduser())
+    wiki_root = wiki_probe.resolved
+    if not wiki_probe.is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
     config = load_config(knowledge_root)
     contacts_root = (
-        args.contacts_root.expanduser().resolve()
+        local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
         else contacts_surface_root(knowledge_root, config)
     )

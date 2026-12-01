@@ -37,18 +37,20 @@ argument or page text this module exists to keep out.
 :func:`athenaeum.store.append_line_durable`'s ``0644`` — because this file
 sits immediately downstream of a verified identity and a content digest;
 every other append-only ledger in this package is operational telemetry with
-no such adjacency. A separate ``os.open`` call, not a reuse of that shared
-helper, is what makes the narrower mode a property of this module rather
-than a shared default every other ledger would also have to carry.
+no such adjacency. The ``audit_log`` kind of :mod:`athenaeum.storage.local` is
+registered private, which is what makes the narrower mode a property of this
+module's ledger rather than a shared default every other ledger would also have
+to carry.
 
-**Concurrency.** Appending is a single ``os.open(O_APPEND|O_CREAT)`` +
-``os.write`` of one already-newline-terminated JSON line, mirroring
-``append_line_durable``'s own reasoning: a single ``write(2)`` call to an
+**Concurrency.** Appending is a single ``O_APPEND`` write of one
+already-newline-terminated JSON line (``local.ledger(...).append_line``),
+mirroring ``append_line_durable``'s own reasoning: a single ``write(2)`` call to an
 ``O_APPEND`` file descriptor is what local POSIX filesystems serialize
 against other writers (thread or process), so two callers racing this
 function can interleave lines but never interleave WITHIN a line.
 
-Layering: L1 — stdlib-only (``hashlib``/``json``/``os``/``pathlib``) plus one
+Layering: L1 — stdlib-only (``hashlib``/``json``/``pathlib``), the tier-zero
+:mod:`athenaeum.storage.local`, plus one
 L1 import (:func:`athenaeum.store.now_iso`, the package's one UTC-ISO
 renderer); no L2-or-above import, so both :mod:`athenaeum.mcp_server` and
 :mod:`athenaeum.mcp_auth` (L5) can depend on it without reaching through
@@ -59,10 +61,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from athenaeum.storage import local
 
 #: Default filename for the audit log, under the resolved cache directory.
 AUDIT_LOG_FILENAME = "remote-audit.jsonl"
@@ -70,9 +73,6 @@ AUDIT_LOG_FILENAME = "remote-audit.jsonl"
 #: The three outcomes a record's ``outcome`` field may carry (issue
 #: athenaeum#2603's acceptance criterion names exactly these three words).
 VALID_OUTCOMES: frozenset[str] = frozenset({"ok", "refused", "error"})
-
-#: File mode the audit log is created with. Never group/world readable.
-_AUDIT_LOG_MODE = 0o600
 
 
 def default_audit_log_path(cache_dir: Path) -> Path:
@@ -168,24 +168,14 @@ def extract_page_uids(result: Any) -> list[str]:
 def append_audit_record(path: Path, record: Mapping[str, Any]) -> None:
     """Append one JSON line to *path*, creating it (mode 0600) if needed.
 
-    A SEPARATE implementation of the ``O_APPEND``/``fsync`` primitive
-    :func:`athenaeum.store.append_line_durable` already provides — not a
-    call to that shared helper — because this file must never be created at
-    that helper's ``0644``. ``os.chmod`` runs on every call (not only at
-    creation) so a pre-existing file left over at a wider mode by an older
-    build is narrowed the next time anything appends to it, at the cost of a
-    harmless redundant syscall on every other call.
+    The ``audit_log`` kind of :mod:`athenaeum.storage.local` is private, so
+    the file is created ``0600`` and the mode is re-applied on every append: a
+    file left at a wider mode by an older build is narrowed the next time
+    anything appends to it. *path* is the operator's override of the kind's
+    default location (athenaeum#3257).
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, _AUDIT_LOG_MODE)
-    try:
-        os.fchmod(fd, _AUDIT_LOG_MODE)
-        os.write(fd, line)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    line = json.dumps(record, sort_keys=True) + "\n"
+    local.ledger("audit_log", override=path).append_line(line)
 
 
 def build_audit_record(

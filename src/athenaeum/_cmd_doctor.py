@@ -79,8 +79,9 @@ def add_doctor_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     from athenaeum import doctor
+    from athenaeum.storage import local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     results = doctor.run_checks(
         knowledge_root,
         cache_dir=args.cache_dir,

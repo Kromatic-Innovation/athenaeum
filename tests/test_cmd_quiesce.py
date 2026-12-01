@@ -17,6 +17,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.quiesce import quiesce_path
+from athenaeum.storage import local
 
 
 class TestSetMode:
@@ -244,7 +245,7 @@ class TestReleaseMode:
         # sides, since it's the caller's OWN sentinel) and recommending
         # --holder/--force, neither of which can fix a filesystem error.
         #
-        # Monkeypatching `Path.unlink` rather than chmod-ing a directory: a
+        # Monkeypatching the marker's `delete` rather than chmod-ing a directory: a
         # container often runs with enough privilege that a read-only
         # directory does not actually deny the unlink, which would make a
         # permissions-based test silently vacuous.
@@ -263,10 +264,10 @@ class TestReleaseMode:
         )
         capsys.readouterr()
 
-        def _raise_eacces(self: Path, *a: object, **k: object) -> None:
+        def _raise_eacces(self: object, *a: object, **k: object) -> None:
             raise PermissionError(13, "Permission denied")
 
-        monkeypatch.setattr(Path, "unlink", _raise_eacces)
+        monkeypatch.setattr(local.Text, "delete", _raise_eacces)
 
         rc = main(
             [

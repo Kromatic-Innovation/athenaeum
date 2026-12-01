@@ -1,0 +1,12 @@
+# Storage wave lane wb09-retire-erasure: modules with zero storage-boundary hits (athenaeum#3255).
+_cmd_decay
+_cmd_quarantine
+_cmd_retire
+decay_bucket
+decay_sweep
+erasure
+live_session_guard
+quarantine
+retire
+retire_pages
+retire_targets

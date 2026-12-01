@@ -156,3 +156,96 @@ def test_without_an_owner_the_same_fact_lands_in_the_drop_ledger(
     assert "terse bullet-point" in rows[0].excerpt
     # Nothing compiled onto any page.
     assert not [p for p in (knowledge / "wiki").glob("*.md") if not p.name.startswith("_")]
+
+
+def _race_on_owner_page(monkeypatch: pytest.MonkeyPatch, race: Any, times: int) -> None:
+    """Run *race* before each of the first *times* page writes, after the read."""
+    import athenaeum.owner_page as module
+
+    real_dir_view = module.dir_view
+    left = [times]
+
+    class _Files:
+        def __init__(self, real: Any) -> None:
+            self._real = real
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._real, name)
+
+        def put(self, name: str, data: bytes, **kw: Any) -> str:
+            if left[0] > 0:
+                left[0] -= 1
+                race()
+            return self._real.put(name, data, **kw)
+
+    def racing(root: Any, **kw: Any) -> Any:
+        view = real_dir_view(root, **kw)
+
+        class _View:
+            files = _Files(view.files)
+            pages = view.pages
+
+            def ensure_dir(self, *a: Any) -> bool:
+                return view.ensure_dir(*a)
+
+        return _View()
+
+    monkeypatch.setattr(module, "dir_view", racing)
+
+
+def test_alias_update_replans_when_the_page_changes_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.owner_page import set_owner
+
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    first = set_owner(knowledge, OWNER_NAME)
+    page = first.page_path
+
+    def race() -> None:
+        meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
+        meta["aliases"] = ["Added Meanwhile"]
+        from athenaeum.models import render_frontmatter
+
+        page.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
+
+    _race_on_owner_page(monkeypatch, race, times=1)
+    second = set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
+
+    meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert second.page_aliases_added == ["Rye Quill"]
+    assert meta["aliases"] == ["Added Meanwhile", "Rye Quill"]  # nothing was replayed over it
+
+
+def test_a_page_created_under_the_lookup_is_updated_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import owner_page
+
+    knowledge = tmp_path / "knowledge"
+    knowledge.mkdir()
+    real_find = owner_page._find_page
+    calls = [0]
+
+    def find_then_appear(wiki_root: Path, uid: str) -> Path | None:
+        calls[0] += 1
+        found = real_find(wiki_root, uid)
+        if calls[0] == 1:
+            # Another run creates the page just after this one found none.
+            other = owner_page.WikiEntity(
+                uid=uid, type="person", name=OWNER_NAME, access="personal", body="# Riley\n"
+            )
+            (wiki_root / other.filename).write_text(other.render(), encoding="utf-8")
+        return found
+
+    monkeypatch.setattr(owner_page, "_find_page", find_then_appear)
+    # Pin the uid so both runs agree on the page name.
+    monkeypatch.setattr(owner_page, "generate_uid", lambda: "aabbccdd")
+    result = owner_page.set_owner(knowledge, OWNER_NAME, ["Rye Quill"])
+
+    assert result.page_created is False
+    assert result.page_aliases_added == ["Rye Quill"]
+    pages = [p for p in (knowledge / "wiki").glob("*.md")]
+    assert len(pages) == 1
+    assert "# Riley" in pages[0].read_text(encoding="utf-8")

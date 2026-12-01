@@ -2476,3 +2476,364 @@ def test_resolve_by_id_success_returns_structured_fields(pending_path: Path) -> 
     # athenaeum#2460: the legacy block/error aliases were removed.
     assert "block" not in result
     assert "error" not in result
+
+
+# ---------------------------------------------------------------------------
+# Storage wave (athenaeum#3260): every read-modify-write re-plans on conflict
+# ---------------------------------------------------------------------------
+
+
+def _race_once(monkeypatch: pytest.MonkeyPatch, module: object, target: Path, mutate) -> list[int]:
+    """Make the first ``module._write_text`` to *target* lose a race.
+
+    *mutate* runs just before that write, standing in for a concurrent writer, so
+    the version the caller read is stale and the write conflicts. Returns a list
+    that counts the writes to *target* (the second one is the re-planned write).
+    """
+    real = module._write_text  # type: ignore[attr-defined]
+    calls: list[int] = []
+
+    def racing(path: Path, text: str, **kwargs: object) -> str:
+        if path == target:
+            calls.append(1)
+            if len(calls) == 1:
+                mutate()
+        return real(path, text, **kwargs)
+
+    monkeypatch.setattr(module, "_write_text", racing)
+    return calls
+
+
+class TestStorageConflicts:
+    def test_raise_pending_question_replans_against_the_changed_file(
+        self, pending_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        pending_path.write_text("# Pending Questions\n\n" + _block(entity="First"))
+
+        def concurrent_writer() -> None:
+            pending_path.write_text(
+                pending_path.read_text() + "\n---\n\n" + _block(entity="Raced In")
+            )
+
+        calls = _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
+        result = answers_mod.raise_pending_question(pending_path, "Agent question?", "ctx")
+
+        assert result["ok"] is True
+        assert len(calls) == 2
+        text = pending_path.read_text()
+        # Neither the existing block, the raced-in block nor the new one was lost.
+        assert "First" in text and "Raced In" in text and "Agent question?" in text
+        ids = [pq.id for pq in parse_pending_questions(pending_path)]
+        assert len(ids) == len(set(ids)) == 3
+
+    def test_raise_pending_question_gives_up_loudly_when_the_file_never_settles(
+        self, pending_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+        from athenaeum import storage
+
+        pending_path.write_text("# Pending Questions\n\n" + _block())
+
+        def always_conflicts(path: Path, text: str, **kwargs: object) -> str:
+            raise storage.ConflictError("always")
+
+        monkeypatch.setattr(answers_mod, "_write_text", always_conflicts)
+        with pytest.raises(storage.ConflictError):
+            answers_mod.raise_pending_question(pending_path, "Q?", "ctx")
+
+    def test_resolve_by_id_replans_against_the_changed_file(
+        self, pending_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        pending_path.write_text("# Pending Questions\n\n" + _block())
+        qid = list_unanswered(pending_path)[0]["id"]
+
+        def concurrent_writer() -> None:
+            pending_path.write_text(
+                pending_path.read_text() + "\n---\n\n" + _block(entity="Raced In")
+            )
+
+        calls = _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
+        result = answers_mod.resolve_by_id(pending_path, qid, "Series B.")
+
+        assert result["ok"] is True
+        assert len(calls) == 2
+        text = pending_path.read_text()
+        assert "Raced In" in text  # the concurrent block survived
+        assert "- [x]" in text and "Series B." in text  # and the answer landed
+
+    def test_resolve_by_id_reports_a_question_answered_by_the_racing_writer(
+        self, pending_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        pending_path.write_text("# Pending Questions\n\n" + _block())
+        qid = list_unanswered(pending_path)[0]["id"]
+
+        def concurrent_writer() -> None:
+            pending_path.write_text(
+                "# Pending Questions\n\n" + _block(checkbox="[x]", answer="Someone else.")
+            )
+
+        _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
+        result = answers_mod.resolve_by_id(pending_path, qid, "Mine.")
+        assert result["ok"] is False
+        assert result["error_code"] == "already_answered"
+        assert "Someone else." in pending_path.read_text()
+        assert "Mine." not in pending_path.read_text()
+
+    def test_ingest_replans_the_primary_rewrite_and_keeps_a_block_raised_meanwhile(
+        self, pending_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        pending_path.write_text(
+            "# Pending Questions\n\n"
+            + _block(checkbox="[x]", answer="Series B.")
+            + "\n---\n\n"
+            + _block(entity="Still Open", source="elsewhere.md")
+        )
+
+        def concurrent_writer() -> None:
+            pending_path.write_text(
+                pending_path.read_text() + "\n---\n\n" + _block(entity="Raced In")
+            )
+
+        calls = _race_once(monkeypatch, answers_mod, pending_path, concurrent_writer)
+        assert ingest_answers(pending_path, raw_root) == 1
+
+        assert len(calls) == 2
+        text = pending_path.read_text()
+        assert "Still Open" in text and "Raced In" in text
+        assert "Acme Corp" not in text  # the answered block was archived, not kept
+        assert "Acme Corp" in (pending_path.parent / "_pending_questions_archive.md").read_text()
+
+    def test_ingest_replans_the_archive_append(
+        self, pending_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        archive = pending_path.parent / "_pending_questions_archive.md"
+        archive.write_text("# Answered Questions\n\nolder entry\n")
+        pending_path.write_text(
+            "# Pending Questions\n\n" + _block(checkbox="[x]", answer="Series B.")
+        )
+
+        def concurrent_writer() -> None:
+            archive.write_text("# Answered Questions\n\nraced-in entry\n\nolder entry\n")
+
+        calls = _race_once(monkeypatch, answers_mod, archive, concurrent_writer)
+        assert ingest_answers(pending_path, raw_root) == 1
+
+        assert len(calls) == 2
+        text = archive.read_text()
+        assert "raced-in entry" in text and "older entry" in text and "Acme Corp" in text
+
+    def test_answer_note_name_collision_takes_the_next_counter(self, tmp_path: Path) -> None:
+        import athenaeum.answers as answers_mod
+
+        answers_dir = tmp_path / "raw" / "answers"
+        first = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "one")
+        second = answers_mod._write_new_answer_note(answers_dir, "20260101T000000Z", "acme", "two")
+        assert (first, second) == (
+            "20260101T000000Z-acme.md",
+            "20260101T000000Z-acme-1.md",
+        )
+        assert (answers_dir / first).read_text() == "one"
+        assert (answers_dir / second).read_text() == "two"
+
+    def test_reingest_note_race_reuses_the_note_the_winner_wrote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+        from athenaeum import storage
+
+        raw_root = tmp_path / "raw"
+        raw_root.mkdir()
+        pq = PendingQuestion(
+            id="abcdef0123456789",
+            entity="x",
+            source="",
+            question="q",
+            conflict_type="classification_failed",
+            description="d",
+            created_at="2026-01-01",
+            answered=True,
+            answer_lines=["Apply it."],
+            raw_block="",
+            observation="The retained statement.",
+        )
+        real_dir_view = storage.dir_view
+        winner = raw_root / answers_mod._REINGEST_DIR / "20260102T000000Z-abcdef01.md"
+
+        class RacingFiles:
+            """Lets another run create the note between our listing and our put."""
+
+            def __init__(self, files: object) -> None:
+                self._files = files
+                self._listed = 0
+
+            def list(self, *args: object, **kwargs: object) -> object:
+                self._listed += 1
+                found = self._files.list(*args, **kwargs)  # type: ignore[attr-defined]
+                if self._listed == 1:
+                    winner.parent.mkdir(parents=True, exist_ok=True)
+                    winner.write_text("winner's note", encoding="utf-8")
+                return found
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._files, name)
+
+        class RacingView:
+            def __init__(self, view: object) -> None:
+                self.files = RacingFiles(view.files)  # type: ignore[attr-defined]
+
+        monkeypatch.setattr(
+            answers_mod.storage,
+            "dir_view",
+            lambda root, **kw: (
+                RacingView(real_dir_view(root, **kw))
+                if Path(root) == raw_root / answers_mod._REINGEST_DIR
+                else real_dir_view(root, **kw)
+            ),
+        )
+        outcome, detail = answers_mod._apply_reingest_answer(
+            pq,
+            raw_root,
+            [raw_root],
+            resolved_at="2026-01-02T00:00:00Z",
+            filename_ts="20260102T000000Z",
+        )
+        assert outcome == "reingested"
+        assert winner.name in detail
+        assert winner.read_text(encoding="utf-8") == "winner's note"
+        assert len(list(winner.parent.glob("*.md"))) == 1
+
+    def test_source_annotation_replans_against_the_changed_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        member = tmp_path / "raw" / "auto-memory" / "scope" / "feedback_a.md"
+        member.parent.mkdir(parents=True)
+        member.write_text("---\ntype: feedback\n---\nBody one.\n", encoding="utf-8")
+        pq = PendingQuestion(
+            id="aaaaaaaaaaaa",
+            entity="x",
+            source="auto-memory/scope/feedback_a.md",
+            question="q",
+            conflict_type="principled",
+            description="d",
+            created_at="2026-01-01",
+            answered=True,
+            answer_lines=["Keep the newer fact."],
+            raw_block="",
+        )
+
+        def concurrent_writer() -> None:
+            member.write_text(
+                "---\ntype: feedback\n---\nBody one.\nAdded meanwhile.\n", encoding="utf-8"
+            )
+
+        calls = _race_once(monkeypatch, answers_mod, member, concurrent_writer)
+        edited = answers_mod._writeback_source(pq, [tmp_path / "raw"])
+
+        assert edited == 1
+        assert len(calls) == 2
+        text = member.read_text(encoding="utf-8")
+        assert "Added meanwhile." in text  # the concurrent edit was not overwritten
+        assert "Keep the newer fact." in text  # and the annotation landed on top of it
+
+
+class TestFreetextWritebackConflicts:
+    """The LLM-proposed edit is re-proposed against the fresh text after a lost race."""
+
+    @staticmethod
+    def _proposer(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        import athenaeum.resolutions as resolutions_mod
+
+        seen_bodies: list[str] = []
+
+        def propose(ruling, sources, passages, client, config=None, usage=None):  # type: ignore[no-untyped-def]
+            (path, body), = sources
+            seen_bodies.append(body)
+            return {path: body.rstrip("\n") + "\nProposed edit.\n"}
+
+        monkeypatch.setattr(resolutions_mod, "propose_freetext_source_edits", propose)
+        return seen_bodies
+
+    def test_compiled_page_edit_is_reproposed_against_the_changed_page(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        page = tmp_path / "page.md"
+        page.write_text("---\nname: Page\n---\nBody.\n", encoding="utf-8")
+        seen = self._proposer(monkeypatch)
+        pq = PendingQuestion(
+            id="bbbbbbbbbbbb",
+            entity="x",
+            source="s",
+            question="q",
+            conflict_type="principled",
+            description="d",
+            created_at="2026-01-01",
+            answered=True,
+            answer_lines=["Use the newer one."],
+            raw_block="",
+            conflicting_claims="claim one | claim two",
+        )
+
+        def concurrent_writer() -> None:
+            page.write_text("---\nname: Page\n---\nBody.\nAdded meanwhile.\n", encoding="utf-8")
+
+        calls = _race_once(monkeypatch, answers_mod, page, concurrent_writer)
+        edited = answers_mod._writeback_compiled_page(
+            pq, page, "Use the newer one.", client=object(), config=None, usage=None  # type: ignore[arg-type]
+        )
+
+        assert edited == 1
+        assert len(calls) == 2
+        assert len(seen) == 2
+        assert "Added meanwhile." in seen[1] and "Added meanwhile." not in seen[0]
+        assert "Added meanwhile." in page.read_text(encoding="utf-8")
+        assert "Proposed edit." in page.read_text(encoding="utf-8")
+
+    def test_source_edit_is_reproposed_against_the_changed_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.answers as answers_mod
+
+        member = tmp_path / "raw" / "auto-memory" / "scope" / "feedback_a.md"
+        member.parent.mkdir(parents=True)
+        member.write_text("---\ntype: feedback\n---\nBody one.\n", encoding="utf-8")
+        seen = self._proposer(monkeypatch)
+        pq = PendingQuestion(
+            id="cccccccccccc",
+            entity="x",
+            source="auto-memory/scope/feedback_a.md",
+            question="q",
+            conflict_type="principled",
+            description="d",
+            created_at="2026-01-01",
+            answered=True,
+            answer_lines=["Keep the newer fact."],
+            raw_block="",
+        )
+
+        def concurrent_writer() -> None:
+            member.write_text(
+                "---\ntype: feedback\n---\nBody one.\nAdded meanwhile.\n", encoding="utf-8"
+            )
+
+        calls = _race_once(monkeypatch, answers_mod, member, concurrent_writer)
+        edited = answers_mod._writeback_source(pq, [tmp_path / "raw"], client=object())  # type: ignore[arg-type]
+
+        assert edited == 1
+        assert len(calls) == 2
+        assert len(seen) == 2 and "Added meanwhile." in seen[1]
+        text = member.read_text(encoding="utf-8")
+        assert "Added meanwhile." in text and "Proposed edit." in text

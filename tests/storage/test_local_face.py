@@ -1099,14 +1099,14 @@ CATALOG = {
     "zero_yield_state": ("zero_yield_state.json", False, "state"),
     "recovery_yield_state": ("recovery_yield_state.json", False, "state"),
     "import_memory_state": ("import_memory_state.json", True, "state"),
-    "full_rebuild_marker": ("full-rebuild-required.json", False, "state"),
+    "full_rebuild_marker": ("full-rebuild-required.json", True, "state"),
     "full_compile_stamp": ("full-compile-stamp.json", False, "state"),
     "ingest_manifest": ("ingest-manifest.json", False, "state"),
     "reasoning_trigger_stamp": ("reasoning-trigger-stamp.json", False, "state"),
     "fts5_manifest": ("fts5-manifest.json", False, "state"),
     "vector_manifest": ("vector-manifest.json", False, "state"),
     "spend_limit_notice": ("spend-limit-notice.json", False, "state"),
-    "repair_debt_counters": ("repair_debt_counters.json", False, "state"),
+    "repair_debt_counters": ("repair_debt_counters.json", True, "state"),
     "store_access_evidence": ("store_access_evidence.json", False, "state"),
     "body_email_index": ("registry-body-emails.json", True, "state"),
 }
@@ -1185,10 +1185,42 @@ def test_witness_hook_errors_is_written_private(cache):
     assert mode(cache / "witness_hook_errors.jsonl") == 0o600
 
 
+def test_repair_debt_counters_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
+    # Its pre-storage writer (atomic_write_text via mkstemp) created the file 0600;
+    # routing it through local.state must not loosen that (Kromatic-Innovation/athenaeum#3579).
+    name = "repair_debt_counters"
+    path = cache / "repair_debt_counters.json"
+    local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
+    assert mode(path) == 0o600
+    local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
+    assert mode(path) == 0o600
+    path.unlink()
+    path.write_text("{}")
+    os.chmod(path, 0o644)
+    local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
+    assert mode(path) == 0o600
+
+
 def test_import_memory_state_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
     # Its pre-storage writer (atomic_write_text) created the file 0600 (athenaeum#3253).
     name = "import_memory_state"
     path = cache / "import_memory_state.json"
+    local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
+    assert mode(path) == 0o600
+    local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
+    assert mode(path) == 0o600
+    path.unlink()
+    path.write_text("{}")
+    os.chmod(path, 0o644)
+    local.state(name, cache_dir=cache).put({"v": 3}, expect=local.ANY)
+    assert mode(path) == 0o600
+
+
+def test_full_rebuild_marker_is_0600_after_write_overwrite_and_from_a_loose_file(cache):
+    # Its pre-storage writer (atomic_write_text via mkstemp) created the file 0600
+    # (Kromatic-Innovation/athenaeum#3262).
+    name = "full_rebuild_marker"
+    path = cache / "full-rebuild-required.json"
     local.state(name, cache_dir=cache).put({"v": 1}, expect=None)
     assert mode(path) == 0o600
     local.state(name, cache_dir=cache).put({"v": 2}, expect=local.ANY)
@@ -2231,6 +2263,53 @@ def test_dir_info_creates_nothing(cache):
     assert local.dir_info("wiki_vectors", cache_dir=cache).empty is True
     with pytest.raises(local.KindError):
         local.dir_info("wiki_index", cache_dir=cache)
+
+
+def test_dir_info_child_lists_one_level_down_with_allocated_bytes(cache):
+    seg = cache / "wiki-vectors" / "seg1"
+    seg.mkdir(parents=True)
+    (seg / "data_level0.bin").write_bytes(b"x" * 8192)
+    (seg / "link_lists.bin").write_bytes(b"y" * 10)
+    (cache / "wiki-vectors" / "top.bin").write_bytes(b"z" * 4096)
+    info = local.dir_info("wiki_vectors", cache_dir=cache, child="seg1")
+    assert (info.exists, info.empty) == (True, False)
+    assert [(c.name, c.is_dir) for c in info.children] == [
+        ("data_level0.bin", False),
+        ("link_lists.bin", False),
+    ]
+    by_name = {c.name: c.allocated_bytes for c in info.children}
+    assert by_name["data_level0.bin"] >= 8192
+    assert by_name["link_lists.bin"] == (seg / "link_lists.bin").stat().st_blocks * 512
+    # the unscoped listing is unchanged
+    assert [c.name for c in local.dir_info("wiki_vectors", cache_dir=cache).children] == [
+        "seg1",
+        "top.bin",
+    ]
+
+
+def test_dir_info_child_missing_or_not_a_directory_reads_as_absent(cache):
+    (cache / "wiki-vectors").mkdir(parents=True)
+    (cache / "wiki-vectors" / "f.bin").write_bytes(b"x")
+    for child in ("nope", "f.bin"):
+        info = local.dir_info("wiki_vectors", cache_dir=cache, child=child)
+        assert (info.exists, info.empty, info.children) == (False, True, ())
+
+
+@pytest.mark.parametrize("bad", ["..", "../x", "/etc", "a/b", ".hidden", "", "a\\b", "a\x00b"])
+def test_dir_info_child_refuses_a_name_that_is_not_plain(cache, bad):
+    (cache / "wiki-vectors").mkdir(parents=True)
+    with pytest.raises(local.KindError):
+        local.dir_info("wiki_vectors", cache_dir=cache, child=bad)
+
+
+def test_dir_info_child_refuses_a_link_out_of_the_kind_dir(cache, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.bin").write_bytes(b"s" * 100)
+    (cache / "wiki-vectors").mkdir(parents=True)
+    (cache / "wiki-vectors" / "esc").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(local.KindError):
+        local.dir_info("wiki_vectors", cache_dir=cache, child="esc")
 
 
 def test_handoff_rebuild_swaps_on_success_and_cleans_up_on_error(cache):

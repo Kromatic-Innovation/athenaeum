@@ -48,7 +48,20 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.prior_rulings import all_pairs_rejection_lapsed, load_prior_rulings, match_rulings
+from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.t1_census import T1_UNSCREENED_NAME_COLLISION, get_t1_census
+
+#: Storage failures that mean "this page could not be read" (the old ``OSError`` branches).
+_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_page_text(path: Path) -> str:
+    """The UTF-8 text of the page at *path*; raises like ``Path.read_text`` did on
+    anything unreadable (``OSError`` family, ``UnicodeDecodeError``)."""
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8")
 
 if TYPE_CHECKING:
     # Annotation-only (issue athenaeum#1627) — the real import (inside
@@ -159,12 +172,17 @@ def scan_name_collisions(wiki_root: Path) -> list[NameCollision]:
     sorted by ``(name, type)``.
     """
     groups: dict[tuple[str, str | None], list[CollisionPage]] = {}
-    for fpath in sorted(wiki_root.glob("*.md")):
-        if fpath.name.startswith("_"):
-            continue
+    view = dir_view(wiki_root)
+    names = sorted(
+        m.key.name
+        for m in view.pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith("_")
+    )
+    for page_name in names:
+        fpath = wiki_root / page_name
         try:
-            text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(fpath)
+        except (*_READ_ERRORS, UnicodeDecodeError):
             continue
         meta, body = parse_frontmatter(text)
         if not meta:
@@ -244,8 +262,8 @@ def _page_frontmatter(page: CollisionPage) -> dict[str, object] | None:
     than silently indistinguishable from "genuinely has no frontmatter".
     """
     try:
-        text = page.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_page_text(page.path)
+    except (*_READ_ERRORS, UnicodeDecodeError):
         return None
     meta, _ = parse_frontmatter(text)
     return meta if isinstance(meta, dict) else {}
@@ -332,7 +350,7 @@ def _collision_pages_still_live(collision: NameCollision) -> bool:
     closes is the page vanishing from disk entirely between scan and
     write.
     """
-    return all(page.path.is_file() for page in collision.pages)
+    return all(local.probe(page.path).is_file for page in collision.pages)
 
 
 def _fold_target_matches_canonical(wiki_root: Path, canonical: CollisionPage) -> bool:
@@ -379,7 +397,7 @@ def _fold_target_matches_canonical(wiki_root: Path, canonical: CollisionPage) ->
     """
     target_path = wiki_root / f"{slugify(canonical.path.stem)}.md"
     try:
-        return target_path.resolve() == canonical.path.resolve()
+        return local.probe(target_path).resolved == local.probe(canonical.path).resolved
     except OSError:
         return False
 
@@ -732,8 +750,8 @@ def resolve_name_collisions(
         # canonical page IS the fold target, writing its own unchanged text
         # back is a content no-op; only the aliases: line changes.
         try:
-            draft_full_text = canonical.path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            draft_full_text = _read_page_text(canonical.path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
             draft_full_text = canonical.body
         # Issue athenaeum#1620: deliberately unscreened by T1. `verdict`
         # above is name IDENTITY — two-plus pages literally sharing a

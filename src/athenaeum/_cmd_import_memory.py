@@ -100,7 +100,7 @@ Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser``.
 
 Layering: L5. Imports :mod:`athenaeum._cli_shared` (run-lock),
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.config` (L2),
+:mod:`athenaeum.storage` (``local``, ``dir_view``), :mod:`athenaeum.config` (L2),
 :mod:`athenaeum.memory_discovery` (L1); :func:`_default_compile_batch` takes
 a function-local import of :mod:`athenaeum.librarian` (L4) and
 :func:`_cmd_import_memory` one of :mod:`athenaeum.provider` (L3), so neither
@@ -114,7 +114,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -128,7 +127,6 @@ from athenaeum._cli_shared import (
     _positive_int,
     _resolve_knowledge_root,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.memory_discovery import (
     CALLS_PER_FILE,
@@ -138,10 +136,10 @@ from athenaeum.memory_discovery import (
     discover_project_memories,
     estimate_cost,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import ANY, BackendKeyError, dir_view, load_config, local
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 #: Run cap (issue athenaeum#2316 ruling 3 — same cap as athenaeum#2307).
 #: Raised via ``--max-files``/``--max-calls``.
@@ -344,14 +342,14 @@ def check_provider_usable(provider: str) -> str | None:
         "Run `claude auth login`, then re-run athenaeum import-memory."
     )
     try:
-        proc = subprocess.run(
+        proc = local.run(
             [binary, "auth", "status"],
             capture_output=True,
             text=True,
             timeout=_LOGIN_PROBE_TIMEOUT,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, local.SubprocessError, local.LocalRefusal):
         return None
     if proc.returncode != 0:
         return fix
@@ -413,8 +411,20 @@ def _tally_classify_outcomes() -> Iterator[_ClassifyTally]:
 # ---------------------------------------------------------------------------
 
 
-def _state_path(cache_dir: Path) -> Path:
-    return Path(cache_dir) / STATE_FILENAME
+def _decode_text(data: bytes) -> str:
+    """*data* as ``Path.read_text(encoding="utf-8")`` returned it: universal newlines."""
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_text(path: Path) -> str:
+    """The text of the file at *path*; the directory holding it is the view's root, and a
+    file or directory it links to elsewhere (the auto-memory bridge) is allowed through,
+    as the plain read followed it. :class:`FileNotFoundError` when it is missing."""
+    files = dir_view(path.parent, external_roots=[local.probe(path).resolved.parent]).files
+    data = files.read(path.name)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return _decode_text(data)
 
 
 def load_state(cache_dir: Path) -> dict[str, Any]:
@@ -426,23 +436,22 @@ def load_state(cache_dir: Path) -> dict[str, Any]:
     compile the underlying pipeline will no-op on anyway (see the module
     docstring), never data loss.
     """
-    path = _state_path(cache_dir)
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
+        stored = local.state("import_memory_state", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
+        # Unreadable, not UTF-8, or not JSON: nothing imported yet.
         return {"version": 1, "imported": {}}
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
+    if stored is None:
         return {"version": 1, "imported": {}}
+    data = stored.value
     if not isinstance(data, dict) or not isinstance(data.get("imported"), dict):
         return {"version": 1, "imported": {}}
     return data
 
 
 def save_state(cache_dir: Path, state: dict[str, Any]) -> None:
-    atomic_write_text(
-        _state_path(cache_dir), json.dumps(state, indent=2, sort_keys=True) + "\n"
+    local.state("import_memory_state", cache_dir=cache_dir).put(
+        state, expect=ANY, indent=2, sort_keys=True, trailing_newline=True
     )
 
 
@@ -546,12 +555,21 @@ class _CompiledPages:
 
         self.refs: set[str] = set()
         self.paragraphs: set[str] = set()
-        for page in wiki_root.glob(f"{AUTO_WIKI_PREFIX}*.md"):
+        files = dir_view(wiki_root).files
+        try:
+            pages = files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
+        except (OSError, local.LocalRefusal, BackendKeyError):
+            pages = []
+        for page in pages:
             try:
-                if page.stat().st_mtime < since:
+                stamp = files.stamp(page.key.name)
+                if stamp is None or stamp.mtime_ns / 1e9 < since:
                     continue
-                text = page.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                data = files.read(page.key.name)
+                if data is None:
+                    continue
+                text = _decode_text(data)
+            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
             self.refs.update(_MEMBER_HEADER_RE.findall(text))
             self.paragraphs |= _canonical_paragraphs(text)
@@ -569,8 +587,8 @@ class _CompiledPages:
         from athenaeum.models import parse_frontmatter
 
         try:
-            _meta, body = parse_frontmatter(staged.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            _meta, body = parse_frontmatter(_read_text(staged))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             return False
         mine = _canonical_paragraphs(body)
         return bool(mine) and mine <= self.paragraphs
@@ -614,9 +632,8 @@ def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) 
     function (AC1/AC5).
 
     Restores the SOURCE's original ``mtime`` on the staged copy after the
-    write. :func:`athenaeum.atomic_io.atomic_write_text` always stamps a
-    fresh destination inode with "now" (same-dir temp + ``os.replace``),
-    which is right for its original pending-sidecar use but wrong here:
+    write. An atomic write always stamps a fresh destination inode with "now"
+    (same-dir temp + rename), which is right for a pending sidecar but wrong here:
     :func:`athenaeum.session_recovery.written_at_from_frontmatter`'s own
     docstring documents that the mtime fallback it feeds works only because
     "the symlink-bridged intake tree preserves" the native file's mtime —
@@ -631,9 +648,16 @@ def _stage_file(knowledge_root: Path, project: ProjectMemory, file: MemoryFile) 
     (which captured the pre-staging mtime) and re-stage forever.
     """
     dest = _staged_path(knowledge_root, project, file)
-    content = file.path.read_text(encoding="utf-8")
-    atomic_write_text(dest, content)
-    os.utime(dest, (file.mtime, file.mtime))
+    source = local.host_dir("claude_projects", root=file.path.parent).file(file.path.name)
+    content = _decode_text(source.read())
+    # The staged scope directory may be the symlink ``setup-symlinks.sh`` made to the
+    # project's memory directory, which the view then writes through.
+    view = dir_view(knowledge_root / "raw", external_roots=[file.path.parent])
+    view.files.put(
+        f"auto-memory/{project.scope}/{file.path.name}",
+        content.encode("utf-8"),
+        modified=file.mtime,
+    )
     return dest
 
 
@@ -929,7 +953,7 @@ def run_import(
         compiled: _CompiledPages | None = None
         for project, file in batch:
             staged = _staged_path(knowledge_root, project, file)
-            if staged.exists():
+            if local.probe(staged).exists:
                 reason = _relevance_refusal(staged, relevance_policy)
                 if reason is None:
                     if compiled is None:
@@ -1007,8 +1031,8 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    config = load_config(knowledge_root) if knowledge_root.is_dir() else None
+    local.ensure_cache_root(cache_dir)
+    config = load_config(knowledge_root) if local.probe(knowledge_root).is_dir else None
     provider = resolve_provider(config)
 
     discovered = discover_project_memories(args.projects_root)

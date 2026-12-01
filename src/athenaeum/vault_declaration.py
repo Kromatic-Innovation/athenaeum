@@ -40,6 +40,7 @@ from athenaeum.storage import (
     UndeclaredVaultDataError,
     available_adapters,
     configured_routes,
+    local,
     routes_yaml,
     undeclared_vault_mappings,
 )
@@ -99,8 +100,8 @@ def _record_meta(path: Path) -> dict[str, Any]:
 def _is_page_root(root: Path, knowledge_root: Path) -> bool:
     """True when *root* is the wiki tree or inside it: it holds pages, not records."""
     try:
-        wiki = (Path(knowledge_root) / "wiki").resolve()
-        resolved = root.resolve()
+        wiki = local.probe(Path(knowledge_root) / "wiki").resolved
+        resolved = local.probe(root).resolved
     except OSError:
         return False
     return resolved == wiki or wiki in resolved.parents
@@ -299,10 +300,11 @@ def scan_undeclared_fields(
             continue
         root = adapter.resolve_root(Path(knowledge_root))
         try:
-            resolved = root.resolve()
+            seen = local.probe(root)
         except OSError:
             continue
-        if resolved in roots_seen or not root.is_dir() or _is_page_root(root, knowledge_root):
+        resolved = seen.resolved
+        if resolved in roots_seen or not seen.is_dir or _is_page_root(root, knowledge_root):
             continue
         roots_seen.add(resolved)
         counts: dict[str, int] = {}

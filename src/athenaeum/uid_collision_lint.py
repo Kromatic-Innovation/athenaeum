@@ -31,7 +31,14 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.models import is_tombstone, parse_frontmatter
-from athenaeum.storage import PageLocator, load_config, resolve_locator_surfaces
+from athenaeum.storage import (
+    BackendKeyError,
+    PageLocator,
+    load_config,
+    local,
+    read_file,
+    resolve_locator_surfaces,
+)
 
 __all__ = [
     "UnknownSurface",
@@ -112,8 +119,11 @@ def scan_uid_collisions(
             continue
         scanned += 1
         try:
-            meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            raw = read_file(path)
+            if raw is None:
+                continue
+            meta, _body = parse_frontmatter(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         if not isinstance(meta, dict):
             continue

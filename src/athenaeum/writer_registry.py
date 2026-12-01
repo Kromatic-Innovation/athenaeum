@@ -53,6 +53,7 @@ from typing import Any
 import yaml
 
 from athenaeum.models import ASSERTER_TYPES, asserter_identity_key
+from athenaeum.storage import read_file
 
 __all__ = [
     "LABELS_NOT_VERIFIES_SENTENCE",
@@ -205,10 +206,11 @@ def load_writer_registry(path: Path) -> WriterRegistry:
     unconfigured knowledge base labels no writers. A file that exists but is
     malformed raises :class:`WriterRegistryError`.
     """
-    if not path.is_file():
-        return WriterRegistry(version=SUPPORTED_REGISTRY_VERSION)
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = read_file(path)
+        if raw is None:
+            return WriterRegistry(version=SUPPORTED_REGISTRY_VERSION)
+        text = raw.decode("utf-8")
     except OSError as exc:
         raise WriterRegistryError(
             f"writer registry: could not read {path} ({exc})"

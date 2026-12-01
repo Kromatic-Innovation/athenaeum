@@ -78,6 +78,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.models import EntityIndex, RawFile
@@ -227,8 +228,11 @@ def page_uid(page_path: Path) -> str:
     what a reconstruction needs and no ``updated_uids`` entry carries it.
     """
     try:
-        meta, _ = parse_frontmatter(page_path.read_text(encoding="utf-8"))
-    except OSError:
+        raw = read_file(page_path)
+        if raw is None:
+            return ""
+        meta, _ = parse_frontmatter(raw.decode("utf-8"))
+    except (OSError, local.LocalRefusal, BackendKeyError):
         return ""
     if not isinstance(meta, dict):
         return ""
