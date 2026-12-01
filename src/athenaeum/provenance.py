@@ -48,7 +48,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from athenaeum.clock import now_iso
-from athenaeum.storage import AccessDenied, BackendKeyError, append_file, local, read_file
+from athenaeum.storage import BackendKeyError, append_file, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -562,6 +562,17 @@ def _append_jsonl_line(path: Path, line: str) -> None:
     append_file(path, line.encode("utf-8"))
 
 
+def _is_refusal(exc: BaseException) -> bool:
+    """Whether *exc* is a storage refusal, which is a decision and never an I/O failure.
+
+    ``AccessDenied`` is recognised by name: importing it would make this L1 module import
+    ``storage.authz``, which imports ``config``, which imports this module.
+    """
+    return isinstance(exc, (local.LocalRefusal, BackendKeyError)) or any(
+        cls.__name__ == "AccessDenied" for cls in type(exc).__mro__
+    )
+
+
 def record_merge_provenance(
     wiki_root: Path,
     *,
@@ -631,10 +642,12 @@ def record_merge_provenance(
         )
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
-    except (local.LocalRefusal, AccessDenied, BackendKeyError):
-        # A storage refusal is a decision, not an I/O failure: it is never swallowed.
-        raise
     except Exception as exc:  # noqa: BLE001 — ledger write must never break a merge
+        if _is_refusal(exc):
+            # A storage refusal is a decision, not an I/O failure: it is never swallowed.
+            raise
+        if _is_refusal(exc):
+            raise
         log.debug(
             "merge provenance ledger write skipped (%s): %s", type(exc).__name__, exc
         )
@@ -664,9 +677,9 @@ def read_merge_provenance(
         if raw is None:
             return []
         raw_text = raw.decode("utf-8")
-    except (local.LocalRefusal, AccessDenied, BackendKeyError):
-        raise
-    except OSError:
+    except OSError as exc:
+        if _is_refusal(exc):
+            raise
         return []
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
