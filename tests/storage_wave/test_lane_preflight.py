@@ -96,7 +96,9 @@ def test_e501_fails(lane: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_a_bare_issue_ref_fails(lane: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (lane / "NOTES.md").write_text("see #1234 for the reason\n")
+    (lane / "NOTES.md").write_text(
+        "see " + "#" + "1234 for the reason\n"
+    )  # built, so this file is clean
     _commit(lane)
     _push(lane)
     code, out = _run(lane, "lint", capsys)
