@@ -528,6 +528,7 @@ search.find_personal_page_by_exact_name(query: str, cache_dir: Path, wiki_root: 
 search.fts5_index_available(cache_dir: Path) -> bool
 search.query_fts5_index(query: str, cache_dir: str | Path, *, n: int=3, exclude: set[str] | None=None) -> list[tuple[str, str, float]]
 search.query_vector_index(query: str, cache_dir: str | Path, *, n: int=3, exclude: set[str] | None=None) -> list[tuple[str, str, float]]
+sensitivity_routing.atomic_write_text(path: Path, text: str) -> None
 sensitivity_routing.resolve_pointers_in_text(text: str, config: dict[str, Any] | None, knowledge_root: Path, *, caller_audience: set[str] | None=None, vault_read_allowed: Callable[[str], bool] | None=None) -> str
 sensitivity_routing.resolve_sensitive_record(sensitivity_class: str, record_id: str, config: dict[str, Any] | None, knowledge_root: Path, *, caller_audience: set[str] | None=None, vault_read_allowed: Callable[[str], bool] | None=None) -> str | None
 sensitivity_routing.route_sensitive_values(*, raw_ref: str, text: str, frontmatter: dict[str, Any] | None, config: dict[str, Any] | None, knowledge_root: Path, probe_collisions: bool=False) -> str
