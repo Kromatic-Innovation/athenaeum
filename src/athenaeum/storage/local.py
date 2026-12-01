@@ -248,6 +248,7 @@ class Kind:
     ] = "cache"
     overridable: bool = False
     override_env: str | None = None
+    create_mode: int | None = None
 
     @property
     def keyed(self) -> bool:
@@ -292,6 +293,7 @@ def register_kind(
     ] = "cache",
     overridable: bool = False,
     override_env: str | None = None,
+    create_mode: int | None = None,
 ) -> Kind:
     """Register a kind. Re-registering an identical kind is a no-op.
 
@@ -301,6 +303,10 @@ def register_kind(
     environment variable consulted when no explicit override is passed, and implies
     *overridable*. A relpath naming ``{key}`` in its last segment makes the accessor take
     ``key=``.
+
+    *create_mode* (ledger-style append kinds only, and never a private kind) is the exact
+    mode a NEW file is created with, independent of the umask; without it a new file is
+    ``0o666`` before the umask. An existing file's mode is left alone.
 
     Two kinds under one anchor may not equal, contain or sit inside one another, with
     two exceptions, stated once here: a *file* kind may sit inside a *directory* kind
@@ -317,6 +323,12 @@ def register_kind(
             raise KindError(f"kind {name!r}: override_env {override_env!r} is not a variable name")
     if overridable and (shape != "file" or anchor != "cache"):
         raise KindError(f"kind {name!r}: only cache file kinds may be overridable")
+    if create_mode is not None and (
+        private or shape != "file" or not 0 <= create_mode <= 0o777 or create_mode & 0o200 == 0
+    ):
+        raise KindError(
+            f"kind {name!r}: create_mode must be an owner-writable mode on a public file kind"
+        )
     if not name or not name.replace("_", "").isalnum():
         raise KindError(f"kind name {name!r} must be letters, digits and underscores")
     if shape not in ("file", "dir") or anchor not in _ANCHORS:
@@ -353,6 +365,7 @@ def register_kind(
         anchor=anchor,
         overridable=overridable,
         override_env=override_env,
+        create_mode=create_mode,
     )
     existing = _KINDS.get(name)
     if existing is not None and existing != new:
@@ -408,8 +421,23 @@ register_kind(
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
-register_kind("push_records", private=False, relpath="_push_records.jsonl", apis=("ledger",))
-register_kind("push_references", private=False, relpath="_push_references.jsonl", apis=("ledger",))
+# ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
+# ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
+# epic Kromatic-Innovation/athenaeum#3221).
+register_kind(
+    "push_records",
+    private=False,
+    relpath="_push_records.jsonl",
+    apis=("ledger",),
+    create_mode=0o644,
+)
+register_kind(
+    "push_references",
+    private=False,
+    relpath="_push_references.jsonl",
+    apis=("ledger",),
+    create_mode=0o644,
+)
 # ``overridable`` so the ``erasure.key_source.path`` an operator names is accepted
 # (athenaeum#3477); the file is still private, and ``_locate`` still refuses a path
 # inside a registered store location.
@@ -468,7 +496,9 @@ register_kind(
     private=False,
     relpath="spend.jsonl",
     apis=("ledger",),
+    overridable=True,
     override_env="ATHENAEUM_SPEND_LEDGER",
+    create_mode=0o644,
 )
 register_kind(
     "batch_reservations", private=False, relpath="batch_reservations.jsonl", apis=("ledger",)
@@ -489,7 +519,6 @@ register_kind(
 _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("pending_batches", "pending_batches.json"),
     ("decision_notify_state", "decision-notify-state.json"),
-    ("push_failure_state", "push_failure_state.json"),
     ("zero_yield_state", "zero_yield_state.json"),
     ("recovery_yield_state", "recovery_yield_state.json"),
     ("full_compile_stamp", "full-compile-stamp.json"),
@@ -520,6 +549,12 @@ register_kind(
 # epic Kromatic-Innovation/athenaeum#3221).
 register_kind(
     "full_rebuild_marker", private=True, relpath="full-rebuild-required.json", apis=("state",)
+)
+# Private: its writer (``push_state`` via ``atomic_write_text``/mkstemp) created the file
+# ``0600``, and file modes never loosen (Kromatic-Innovation/athenaeum#3264,
+# epic Kromatic-Innovation/athenaeum#3221).
+register_kind(
+    "push_failure_state", private=True, relpath="push_failure_state.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
@@ -1258,12 +1293,7 @@ class Ledger:
         """
         try:
             _prepare_file(self._k, self._path, self._anchor)
-            fd = _open_checked(
-                self._path,
-                os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-                _file_mode(self._k.private),
-                guard=_guard_label(self._k),
-            )
+            fd = _open_append(self._k, self._path)
             try:
                 if self._k.private:
                     os.fchmod(fd, _PRIVATE_FILE_MODE)
@@ -1274,15 +1304,29 @@ class Ledger:
         return True
 
 
+def _open_append(k: Kind, path: Path) -> int:
+    """Open *path* for append, creating it. A kind with ``create_mode`` gets a NEW file at
+    exactly that mode (an exclusive create, then ``fchmod``, so the umask cannot narrow
+    it); an existing file is opened as it is."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+    guard = _guard_label(k)
+    if k.create_mode is None:
+        return _open_checked(path, flags, _file_mode(k.private), guard=guard)
+    try:
+        fd = _open_checked(path, flags | os.O_EXCL, k.create_mode, guard=guard)
+    except FileExistsError:
+        return _open_checked(path, flags, k.create_mode, guard=guard)
+    os.fchmod(fd, k.create_mode)
+    return fd
+
+
 def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
     _append_bytes(k, path, anchor, line.encode("utf-8"))
 
 
 def _append_bytes(k: Kind, path: Path, anchor: Path, payload: bytes) -> None:
     _prepare_file(k, path, anchor)
-    fd = _open_checked(
-        path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k)
-    )
+    fd = _open_append(k, path)
     try:
         if k.private:
             os.fchmod(fd, _PRIVATE_FILE_MODE)
