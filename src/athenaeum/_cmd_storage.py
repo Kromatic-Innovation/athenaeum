@@ -475,7 +475,7 @@ def _cmd_storage_privacy_audit(args: argparse.Namespace) -> int:
     """Print the view privacy audit ledger grouped (athenaeum#3522). Read-only."""
     import json
 
-    from athenaeum.storage.wiki_dir import (
+    from athenaeum.storage import (
         privacy_audit_report,
         privacy_audit_rows,
         render_privacy_audit_report,
