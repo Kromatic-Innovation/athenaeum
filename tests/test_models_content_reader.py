@@ -297,3 +297,89 @@ def test_a_dot_prefixed_file_at_the_top_of_wiki_is_not_a_page(tmp_path: Path) ->
     (root / "wiki" / ".#a.md").symlink_to(root / "wiki" / "nowhere")
     index = load_entity_index(root / "wiki", reader=store.content_reader())
     assert index.lookup("Alice") is not None
+
+
+# -- D2: a symlinked auto-memory scope (athenaeum#3486, settled by athenaeum#3543) -------------
+
+
+def _linked_scope(tmp_path: Path) -> tuple[Path, Path]:
+    """``raw/auto-memory/proj`` linked to a folder outside the knowledge directory."""
+    root = tmp_path / "knowledge"
+    (root / "raw" / "auto-memory").mkdir(parents=True)
+    (root / "wiki").mkdir()
+    outside = tmp_path / "outside" / "memory"
+    outside.mkdir(parents=True)
+    (outside / "feedback_note.md").write_bytes(b"remembered")
+    (root / "raw" / "auto-memory" / "proj").symlink_to(outside, target_is_directory=True)
+    return root, outside
+
+
+def _intake_config(*declared: tuple[str, Path]) -> dict[str, Any]:
+    return {
+        "recall": {"extra_intake_roots": ["raw/auto-memory"]},
+        "storage": {
+            "history": "none",
+            "intake_roots": [{"link": link, "target": str(t)} for link, t in declared],
+        },
+    }
+
+
+def test_a_declared_symlinked_scope_is_read_through_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery finds the linked scope's memories and the store reads them; no local read."""
+    from athenaeum.intake import discover_auto_memory_files
+
+    root, outside = _linked_scope(tmp_path)
+    config = _intake_config(("raw/auto-memory/proj", outside))
+    store = open_store(config, root, cache_dir=tmp_path / "cache")
+    calls: list[str] = []
+    real_read = local.Export.read
+
+    def spy(self: Any, *a: Any, **k: Any) -> Any:
+        calls.append("read")
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(local.Export, "read", spy)
+    reader = store.content_reader()
+    # The listing follows a scope link only into the projects directory it is given.
+    found = discover_auto_memory_files(root, config, projects_root=outside.parent, reader=reader)
+    assert [(f.origin_scope, f.path.name) for f in found] == [("proj", "feedback_note.md")]
+    assert found[0].content == "remembered"
+    # Both spellings of the file (through the link, and the outside folder) are the
+    # same store record, read through the store.
+    for path in (
+        root / "raw" / "auto-memory" / "proj" / "feedback_note.md",
+        outside / "feedback_note.md",
+    ):
+        am = AutoMemoryFile(path=path, origin_scope="proj", memory_type="feedback", reader=reader)
+        assert am.content == "remembered"
+    assert calls == []
+
+
+def test_an_undeclared_symlinked_scope_is_refused_and_never_read_locally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no declaration the store refuses both spellings; nothing falls back to a local read."""
+    from athenaeum.storage import BackendKeyError
+
+    root, outside = _linked_scope(tmp_path)
+    store = open_store(_intake_config(), root, cache_dir=tmp_path / "cache")
+    calls: list[str] = []
+    monkeypatch.setattr(local.Export, "read", lambda *a, **k: calls.append("read"))
+    reader = store.content_reader()
+    through_link = root / "raw" / "auto-memory" / "proj" / "feedback_note.md"
+    am = AutoMemoryFile(
+        path=through_link, origin_scope="proj", memory_type="feedback", reader=reader
+    )
+    with pytest.raises(BackendKeyError, match="not a declared intake root"):
+        _ = am.content
+    am = AutoMemoryFile(
+        path=outside / "feedback_note.md",
+        origin_scope="proj",
+        memory_type="feedback",
+        reader=reader,
+    )
+    with pytest.raises(UnclassifiedPathError):
+        _ = am.content
+    assert calls == []

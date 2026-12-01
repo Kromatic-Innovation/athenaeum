@@ -4322,7 +4322,7 @@ def _classify_source(src: str, *, base: Path | None = None) -> _SourceStatus:
     fail-open malformed-tombstone handling this delegates to.
 
     ``base`` resolves a RELATIVE *src* the same way
-    :func:`athenaeum.models.is_page_authorized_at` does (joined to ``base``;
+    :func:`athenaeum.storage.is_page_authorized_at` does (joined to ``base``;
     an absolute ``src`` is used as-is) — a source is not guaranteed to be
     stored as an absolute path (the module docstring's convention is the
     common case, not an enforced invariant), so resolving only against the
