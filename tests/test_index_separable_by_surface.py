@@ -24,10 +24,12 @@ from athenaeum.search import (
     _VECTOR_MANIFEST,
     FTS5Backend,
     VectorBackend,
+    _prune_manifest_surface,
     list_surface_derived_data,
     remove_surface_derived_data,
     surface_of,
 )
+from athenaeum.storage import local
 
 
 def _page(root: Path, rel: str, name: str, body: str) -> None:
@@ -335,3 +337,76 @@ def test_vector_remove_surface_raises_and_keeps_manifest_when_open_fails(
     with pytest.raises(RuntimeError, match="not removed"):
         VectorBackend().remove_surface(cache, "notes")
     assert (cache / _VECTOR_MANIFEST).read_text() == manifest
+
+
+# ---------------------------------------------------------------------------
+# Pruning a manifest is a read-modify-write (athenaeum#3262)
+# ---------------------------------------------------------------------------
+
+
+def _manifest_with(cache: Path, hashes: dict[str, str]) -> Path:
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / _FTS5_MANIFEST
+    path.write_text(json.dumps({"version": 3, "hashes": hashes}), encoding="utf-8")
+    return path
+
+
+def test_prune_manifest_surface_replans_when_the_manifest_changes_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    path = _manifest_with(cache, {"a.md": "1", "notes/b.md": "2", "shared/c.md": "3"})
+    real_put = local.State.put
+    puts: list[object] = []
+
+    def put(self: local.State, value: object, **kw: object) -> str:
+        puts.append(value)
+        if len(puts) == 1:
+            # Another build adds a page after this prune read the manifest.
+            _manifest_with(cache, {"a.md": "1", "notes/b.md": "2", "shared/c.md": "3", "d.md": "4"})
+        return real_put(self, value, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(local.State, "put", put)
+    _prune_manifest_surface(path, "notes")
+    kept = json.loads(path.read_text(encoding="utf-8"))["hashes"]
+    # The newcomer survived: the stale plan was not replayed over it.
+    assert kept == {"a.md": "1", "shared/c.md": "3", "d.md": "4"}
+    assert len(puts) == 2
+
+
+def test_prune_manifest_surface_gives_up_after_bounded_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.search import _MANIFEST_ATTEMPTS
+
+    path = _manifest_with(tmp_path / "cache", {"notes/b.md": "2"})
+    calls: list[object] = []
+
+    def always_conflict(self: local.State, value: object, **kw: object) -> str:
+        calls.append(value)
+        raise local.VersionConflict("changed again")
+
+    monkeypatch.setattr(local.State, "put", always_conflict)
+    with pytest.raises(local.VersionConflict):
+        _prune_manifest_surface(path, "notes")
+    assert len(calls) == _MANIFEST_ATTEMPTS
+    assert json.loads(path.read_text(encoding="utf-8"))["hashes"] == {"notes/b.md": "2"}
+
+
+def test_prune_manifest_surface_leaves_an_unreadable_manifest_alone(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    path = cache / _FTS5_MANIFEST
+    path.write_text("{not json", encoding="utf-8")
+    _prune_manifest_surface(path, "notes")
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_manifest_write_in_a_store_location_is_refused_not_swallowed(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    local.register_store_location(cache)
+    try:
+        with pytest.raises(local.LocalRefusal):
+            FTS5Backend().build_index(tmp_path / "wiki", cache)
+    finally:
+        local._reset_store_locations()

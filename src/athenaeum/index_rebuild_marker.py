@@ -28,20 +28,27 @@ index it describes. Writes are atomic, and reads are tolerant: a missing or
 corrupt file reads as "no marker", because the marker is advisory. The index
 manifest stays the source of truth for whether the index is usable.
 
-Layering: L2 leaf. Imports :mod:`athenaeum.atomic_io` and
+Every update is a read-modify-write on the ``full_rebuild_marker`` state kind
+(athenaeum#3262): it reads the marker and its version, plans the new marker from
+what it read, and stores it only if the version still matches. When another
+process changed the marker in between, the update re-reads and plans again, up to
+:data:`_ATTEMPTS` times, so a concurrent deferral or attempt is never replayed over
+and lost.
+
+Layering: L2 leaf. Imports :mod:`athenaeum.storage` (lazily resolved) and
 :mod:`athenaeum.clock` only. Callers resolve the cache dir and pass it in.
 """
 
 from __future__ import annotations
 
-import json
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
+from athenaeum.storage import ANY, local
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +60,9 @@ MARKER_NAME = "full-rebuild-required.json"
 FAILURE_WARN_THRESHOLD = 3
 
 _FORMAT_VERSION = 1
+
+#: Planning attempts an update makes before it gives up on a marker that keeps changing.
+_ATTEMPTS = 8
 
 
 @dataclass(frozen=True)
@@ -85,16 +95,11 @@ def marker_path(cache_dir: Path) -> Path:
     return cache_dir / MARKER_NAME
 
 
-def read_marker(cache_dir: Path) -> FullRebuildMarker | None:
-    """The marker under ``cache_dir``, or ``None`` if absent or unreadable."""
-    path = marker_path(cache_dir)
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        log.warning("ignoring unreadable full-rebuild marker at %s: %s", path, exc)
-        return None
+def _state(cache_dir: Path) -> local.State:
+    return local.state("full_rebuild_marker", cache_dir=cache_dir)
+
+
+def _from_payload(payload: Any, path: Path) -> FullRebuildMarker | None:
     if not isinstance(payload, dict):
         return None
     try:
@@ -115,14 +120,60 @@ def read_marker(cache_dir: Path) -> FullRebuildMarker | None:
         return None
 
 
+def read_marker(cache_dir: Path) -> FullRebuildMarker | None:
+    """The marker under ``cache_dir``, or ``None`` if absent or unreadable."""
+    path = marker_path(cache_dir)
+    try:
+        found = _state(cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.warning("ignoring unreadable full-rebuild marker at %s: %s", path, exc)
+        return None
+    if found is None:
+        return None
+    return _from_payload(found.value, path)
+
+
 def _opt_str(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _write(cache_dir: Path, marker: FullRebuildMarker) -> None:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    payload = {"format_version": _FORMAT_VERSION, **asdict(marker)}
-    atomic_write_text(marker_path(cache_dir), json.dumps(payload, indent=2) + "\n")
+def _update(
+    cache_dir: Path,
+    plan: Callable[[FullRebuildMarker | None], FullRebuildMarker | None],
+) -> FullRebuildMarker | None:
+    """Read the marker, plan its successor with *plan*, and store it if nothing changed.
+
+    *plan* gets the marker as just read (``None`` when absent or unreadable) and
+    returns the marker to store, or ``None`` to store nothing. A marker that changed
+    since it was read makes the store fail on its version; the update then reads again
+    and plans again from what is there now, never replaying the stale plan.
+    """
+    state = _state(cache_dir)
+    path = marker_path(cache_dir)
+    for _ in range(_ATTEMPTS):
+        expect: Any
+        try:
+            found = state.get()
+        except (OSError, ValueError) as exc:
+            # A marker that cannot be read has no version to compare. The marker is
+            # advisory and a corrupt one reads as "no marker", so it is replaced.
+            log.warning("replacing unreadable full-rebuild marker at %s: %s", path, exc)
+            existing, expect = None, ANY
+        else:
+            existing = None if found is None else _from_payload(found.value, path)
+            expect = None if found is None else found.version
+        marker = plan(existing)
+        if marker is None:
+            return None
+        payload = {"format_version": _FORMAT_VERSION, **asdict(marker)}
+        try:
+            state.put(payload, expect=expect, indent=2, sort_keys=False, trailing_newline=True)
+        except local.VersionConflict:
+            continue
+        return marker
+    raise local.VersionConflict(
+        f"full-rebuild marker at {path} kept changing; gave up after {_ATTEMPTS} attempts"
+    )
 
 
 def record_deferred(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker:
@@ -132,25 +183,27 @@ def record_deferred(cache_dir: Path, *, reason: str, backend: str) -> FullRebuil
     that. The reason and backend are refreshed each time, since the blocker
     the session end saw is the current one.
     """
-    now = now_iso()
-    existing = read_marker(cache_dir)
-    if existing is None:
-        marker = FullRebuildMarker(
-            reason=reason,
-            backend=backend,
-            first_recorded_at=now,
-            last_deferred_at=now,
-            deferrals=1,
-        )
-    else:
-        marker = _replace(
+
+    def plan(existing: FullRebuildMarker | None) -> FullRebuildMarker:
+        now = now_iso()
+        if existing is None:
+            return FullRebuildMarker(
+                reason=reason,
+                backend=backend,
+                first_recorded_at=now,
+                last_deferred_at=now,
+                deferrals=1,
+            )
+        return _replace(
             existing,
             reason=reason,
             backend=backend,
             last_deferred_at=now,
             deferrals=existing.deferrals + 1,
         )
-    _write(cache_dir, marker)
+
+    marker = _update(cache_dir, plan)
+    assert marker is not None
     return marker
 
 
@@ -162,17 +215,17 @@ def record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> Ful
     attempt is still marked in progress, that attempt never finished and
     never recorded an outcome, so it was killed: it counts as a failure.
     """
-    now = now_iso()
-    existing = read_marker(cache_dir)
-    if existing is None:
-        marker = FullRebuildMarker(
-            reason=reason,
-            backend=backend,
-            first_recorded_at=now,
-            attempts=1,
-            attempt_started_at=now,
-        )
-    else:
+
+    def plan(existing: FullRebuildMarker | None) -> FullRebuildMarker:
+        now = now_iso()
+        if existing is None:
+            return FullRebuildMarker(
+                reason=reason,
+                backend=backend,
+                first_recorded_at=now,
+                attempts=1,
+                attempt_started_at=now,
+            )
         failures = existing.consecutive_failures
         last_failure_at = existing.last_failure_at
         last_failure = existing.last_failure
@@ -183,7 +236,7 @@ def record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> Ful
                 "the attempt started at "
                 f"{existing.attempt_started_at} never finished (killed or timed out)"
             )
-        marker = _replace(
+        return _replace(
             existing,
             reason=reason or existing.reason,
             backend=backend or existing.backend,
@@ -193,32 +246,34 @@ def record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> Ful
             last_failure_at=last_failure_at,
             last_failure=last_failure,
         )
-    _write(cache_dir, marker)
+
+    marker = _update(cache_dir, plan)
+    assert marker is not None
     return marker
 
 
 def record_attempt_failed(cache_dir: Path, error: str) -> FullRebuildMarker | None:
     """Record that the running attempt raised ``error``."""
-    existing = read_marker(cache_dir)
-    if existing is None:
-        return None
-    marker = _replace(
-        existing,
-        consecutive_failures=existing.consecutive_failures + 1,
-        attempt_started_at=None,
-        last_failure_at=now_iso(),
-        last_failure=error,
-    )
-    _write(cache_dir, marker)
-    return marker
+
+    def plan(existing: FullRebuildMarker | None) -> FullRebuildMarker | None:
+        if existing is None:
+            return None
+        return _replace(
+            existing,
+            consecutive_failures=existing.consecutive_failures + 1,
+            attempt_started_at=None,
+            last_failure_at=now_iso(),
+            last_failure=error,
+        )
+
+    return _update(cache_dir, plan)
 
 
 def clear(cache_dir: Path) -> bool:
     """Delete the marker. Returns True if there was one to delete."""
-    try:
-        marker_path(cache_dir).unlink()
-    except FileNotFoundError:
+    if not local.probe(marker_path(cache_dir)).exists:
         return False
+    _state(cache_dir).delete()
     return True
 
 
