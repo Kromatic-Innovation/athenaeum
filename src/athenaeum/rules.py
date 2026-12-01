@@ -97,8 +97,6 @@ import hashlib
 import json
 import logging
 import re
-import shutil
-import subprocess
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -110,7 +108,6 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
@@ -130,19 +127,43 @@ from athenaeum.models import (
 )
 from athenaeum.provenance import parse_source
 from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    HistoryError,
     StorageConfigError,
-    available_adapters,
-    load_config,
-    open_store,
-    resolve_store_for_class,
-)
-from athenaeum.store import (
     Store,
     StoreConflictError,
     StoreKey,
-    append_line_durable,
+    append_file,
+    available_adapters,
+    dir_view,
+    has_repository,
+    load_config,
+    local,
     note_no_restore_point,
+    open_store,
+    read_file,
+    remove_file,
+    repository,
+    resolve_store_for_class,
 )
+
+#: Storage refusals: never swallowed by a handler that catches ``OSError``.
+_REFUSALS = (AccessDenied, local.LocalRefusal, BackendKeyError)
+
+#: Re-plan budget for a ledger that changes between the read and the write.
+_REWRITE_ATTEMPTS = 5
+
+
+def _exists(path: Path) -> bool:
+    return local.probe(path).exists
+
+
+def _read_text(path: Path) -> str | None:
+    """The UTF-8 text of the file at *path*; ``None`` when there is no such file."""
+    data = read_file(path)
+    return None if data is None else data.decode("utf-8")
 
 log = logging.getLogger(__name__)
 
@@ -839,14 +860,15 @@ def load_rules(knowledge_root: Path) -> tuple[list[ShapeRule], list[RuleLoadErro
     Returns `(rules, errors)`, both sorted by filename (deterministic
     first-match-wins order for :func:`run_shape_rule_phase`).
     """
-    rules_dir = knowledge_root / "rules"
+    files = dir_view(knowledge_root).files
     rules: list[ShapeRule] = []
     errors: list[RuleLoadError] = []
-    if not rules_dir.is_dir():
-        return rules, errors
-    for path in sorted(rules_dir.glob("*.yaml")):
+    for meta in files.list("rules/", recursive=False, pattern="*.yaml"):
+        path = knowledge_root / meta.key.name
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = yaml.safe_load(_read_text(path))
+        except _REFUSALS:
+            raise
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             log.error("shape-rules: MALFORMED rule %s SKIPPED -- %s", path, exc)
             errors.append(RuleLoadError(path=path, reason=str(exc)))
@@ -961,12 +983,6 @@ def build_correction_record(
     return out
 
 
-def _git(knowledge_root: Path, *args: str) -> "subprocess.CompletedProcess[bytes]":
-    return subprocess.run(
-        ["git", *args], cwd=knowledge_root, capture_output=True, check=False
-    )
-
-
 def write_correction_batch(
     *, raw_root: Path, source: str, submitter: str, records: list[dict[str, Any]]
 ) -> Path:
@@ -979,9 +995,8 @@ def write_correction_batch(
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uuid8 = uuid.uuid4().hex[:8]
-    target_dir = raw_root / source
-    target_dir.mkdir(parents=True, exist_ok=True)
-    out_path = target_dir / f"{timestamp}-{uuid8}.jsonl"
+    out_name = f"{source}/{timestamp}-{uuid8}.jsonl"
+    out_path = raw_root / out_name
     envelope = {
         "record": "batch",
         "schema_version": 1,
@@ -991,8 +1006,29 @@ def write_correction_batch(
     }
     lines = [json.dumps(envelope, sort_keys=True)]
     lines.extend(json.dumps(r, sort_keys=True) for r in records)
-    atomic_write_text(out_path, "\n".join(lines) + "\n")
+    # Create-only: the name is unique by construction and must never replace a batch.
+    dir_view(raw_root).files.put(out_name, ("\n".join(lines) + "\n").encode("utf-8"), expect=None)
     return out_path
+
+
+def _written_batch(raw_root: Path, source: str, corr_record: dict[str, Any]) -> Path | None:
+    """The batch under ``raw/<source>/`` that already carries *corr_record*'s
+    ``correction_id``, or ``None``: a retry after a refused retirement must not write the
+    same correction again."""
+    wanted = corr_record.get("correction_id")
+    if not wanted:
+        return None
+    files = dir_view(raw_root).files
+    for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl"):
+        try:
+            data = files.read(meta.key.name)
+        except _REFUSALS:
+            raise
+        except OSError:
+            continue
+        if data is not None and f'"correction_id": "{wanted}"'.encode() in data:
+            return raw_root / meta.key.name
+    return None
 
 
 def retire_compiled_raw_file(
@@ -1101,7 +1137,11 @@ def preserved_log_source_pointer(
     absolute, routed one, with no new field needed.
     """
     try:
-        rel = preserved_path.resolve().relative_to(knowledge_root.resolve()).as_posix()
+        rel = (
+            local.probe(preserved_path)
+            .resolved.relative_to(local.probe(knowledge_root).resolved)
+            .as_posix()
+        )
     except (ValueError, OSError):
         rel = preserved_path.as_posix()
     locator = {"jsonl": "L1", "md": "frontmatter"}.get(fmt, "")
@@ -1136,69 +1176,67 @@ def preserve_raw_file(
     (the caller then falls through and leaves the raw file untouched — never
     a half-move, and never a silent loss).
     """
-    if not raw_path.exists():
+    if not _exists(raw_path):
         return None
+    files = dir_view(knowledge_root).files
     dest_dir = knowledge_root / preserved_dir / source
-    dest = dest_dir / raw_path.name
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
+        rel_src = local.probe(raw_path).resolved.relative_to(
+            local.probe(knowledge_root).resolved
+        ).as_posix()
+    except ValueError:
         log.warning(
-            "shape-rules: %s could not create preserved-log area %s — "
-            "leaving %s in raw intake",
-            rule_tag,
-            dest_dir,
-            raw_path.name,
-        )
-        return None
-    # A same-named log from an earlier run must never be clobbered: the whole
-    # contract is that a preserved artifact SURVIVES. Suffix instead.
-    if dest.exists():
-        stem, suffix = raw_path.stem, raw_path.suffix
-        for n in range(1, 1000):
-            candidate = dest_dir / f"{stem}-{n}{suffix}"
-            if not candidate.exists():
-                dest = candidate
-                break
-        else:
-            log.warning(
-                "shape-rules: %s found no free filename for %s under %s — "
-                "leaving it in raw intake",
-                rule_tag,
-                raw_path.name,
-                dest_dir,
-            )
-            return None
-    if (knowledge_root / ".git").is_dir():
-        try:
-            rel_src = str(raw_path.resolve().relative_to(knowledge_root.resolve()))
-            rel_dst = str(dest.resolve().relative_to(knowledge_root.resolve()))
-        except (ValueError, OSError):
-            rel_src, rel_dst = str(raw_path), str(dest)
-        # `git add` first: an intake file may be untracked, and `git mv` on an
-        # untracked path fails. Staging makes the move recoverable from history
-        # exactly like a retirement is.
-        _git(knowledge_root, "add", "--", rel_src)
-        moved = _git(knowledge_root, "mv", "-f", "--", rel_src, rel_dst)
-        if moved.returncode == 0:
-            _git(
-                knowledge_root,
-                "commit",
-                "-m",
-                f"shape-rules: {rel_src} preserved as a source document "
-                f"by {rule_tag} -> {rel_dst}",
-            )
-            return dest
-    try:
-        shutil.move(str(raw_path), str(dest))
-        return dest
-    except OSError:
-        log.warning(
-            "shape-rules: %s failed to move %s into the preserved-log area",
+            "shape-rules: %s found %s outside the knowledge root -- "
+            "leaving it in raw intake",
             rule_tag,
             raw_path,
         )
         return None
+    # A same-named log from an earlier run must never be clobbered: the whole
+    # contract is that a preserved artifact SURVIVES. Suffix instead.
+    stem, suffix = raw_path.stem, raw_path.suffix
+    names = [raw_path.name, *(f"{stem}-{n}{suffix}" for n in range(1, 1000))]
+    repo = repository(knowledge_root) if has_repository(knowledge_root) else None
+    for name in names:
+        rel_dst = f"{preserved_dir}/{source}/{name}"
+        dest = dest_dir / name
+        try:
+            if files.meta(rel_dst) is not None:
+                continue
+            if repo is not None:
+                # `git mv` stages an untracked source first, so the move is recoverable
+                # from history exactly like a retirement is.
+                try:
+                    repo.move_path(
+                        knowledge_root / rel_src,
+                        dest,
+                        f"shape-rules: {rel_src} preserved as a source document "
+                        f"by {rule_tag} -> {rel_dst}",
+                    )
+                    return dest
+                except HistoryError:
+                    pass  # git refused: fall back to a plain move below
+            files.move(rel_src, rel_dst)  # a destination that appeared meanwhile is refused
+            return dest
+        except ConflictError:
+            continue  # taken since the check: try the next suffix
+        except _REFUSALS:
+            raise
+        except OSError:
+            log.warning(
+                "shape-rules: %s failed to move %s into the preserved-log area",
+                rule_tag,
+                raw_path,
+            )
+            return None
+    log.warning(
+        "shape-rules: %s found no free filename for %s under %s — "
+        "leaving it in raw intake",
+        rule_tag,
+        raw_path.name,
+        dest_dir,
+    )
+    return None
 
 
 class PreserveViaStoreOutcome(NamedTuple):
@@ -1231,13 +1269,14 @@ def _store_object_matches(store: Store, key: StoreKey, data: bytes) -> bool:
 
 
 def _unlink_quietly(path: Path) -> bool:
-    """``Path.unlink()``, returning ``False`` instead of raising on
-    ``OSError`` -- the non-versioned-store removal step
+    """Remove the file, returning ``False`` instead of raising on
+    ``OSError`` (or when there was no file) -- the non-versioned-store removal step
     :func:`preserve_raw_file_via_store` uses, where a failed removal is a
     reportable (`preserve-orphaned-source`), not fatal, outcome."""
     try:
-        path.unlink()
-        return True
+        return remove_file(path)
+    except _REFUSALS:
+        raise
     except OSError:
         return False
 
@@ -1328,7 +1367,7 @@ def preserve_raw_file_via_store(
       tallies `preserve-orphaned-source` rather than `preserve` in that case
       — never a false terminal success.
     """
-    if not raw_path.exists():
+    if not _exists(raw_path):
         return PreserveViaStoreOutcome(dest_path=None, freshly_written=False, orphaned=False)
     dest_key = StoreKey(surface=adapter_name, key=f"{source}/{raw_path.name}")
     local_path_for = store.capabilities.local_path_for
@@ -1339,7 +1378,9 @@ def preserve_raw_file_via_store(
             "adapter (issue athenaeum#1132)"
         )
     dest_path = local_path_for(dest_key)
-    data = raw_path.read_bytes()
+    data = read_file(raw_path)
+    if data is None:  # removed since the check above
+        return PreserveViaStoreOutcome(dest_path=None, freshly_written=False, orphaned=False)
     freshly_written = True
     try:
         store.put(dest_key, data, expect=None)  # may raise; caller handles fail-closed
@@ -1413,7 +1454,7 @@ def _retire_raw_file(
     injectable for tests; defaults to a
     :class:`~athenaeum.store.FilesystemStore` over *knowledge_root*.
     """
-    if not raw_path.exists():
+    if not _exists(raw_path):
         return True
     store = store if store is not None else open_store(load_config(knowledge_root), knowledge_root)
     if store.capabilities.declares_no_history:
@@ -1428,32 +1469,25 @@ def _retire_raw_file(
         )
         return False
     try:
-        rel = str(raw_path.resolve().relative_to(knowledge_root.resolve()))
+        rel = str(local.probe(raw_path).resolved.relative_to(local.probe(knowledge_root).resolved))
     except ValueError:
         rel = str(raw_path)
-    _git(knowledge_root, "add", "--", rel)
-    staged = _git(knowledge_root, "diff", "--cached", "--quiet")
-    if staged.returncode != 0:
-        _git(
-            knowledge_root,
-            "commit",
-            "-m",
-            f"shape-rules: raw-intake provenance snapshot {snapshot_reason} ({rel})",
+    repo = repository(knowledge_root)
+    try:
+        if repo is None:
+            raise HistoryError(f"{knowledge_root} is not inside a git repository")
+        repo.commit_paths(
+            [raw_path], f"shape-rules: raw-intake provenance snapshot {snapshot_reason} ({rel})"
         )
-    rm_result = _git(knowledge_root, "rm", "--quiet", "-f", "--", rel)
-    if rm_result.returncode != 0:
+        repo.remove_paths([raw_path], f"shape-rules: {rel} {retire_reason}")
+    except (HistoryError, ValueError) as exc:  # ValueError: a path outside the repository
         log.warning(
             "shape-rules: git rm failed for %s — refusing to retire (no "
-            "unlink fallback)",
+            "unlink fallback): %s",
             raw_path,
+            exc,
         )
         return False
-    _git(
-        knowledge_root,
-        "commit",
-        "-m",
-        f"shape-rules: {rel} {retire_reason}",
-    )
     return True
 
 
@@ -1470,10 +1504,8 @@ def default_shape_rules_ledger_path(wiki_root: Path) -> Path:
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    :func:`athenaeum.storage.append_file`."""
+    append_file(path, line.encode("utf-8"))
 
 
 def append_shape_rules_ledger(wiki_root: Path, record: dict[str, Any]) -> None:
@@ -1659,11 +1691,13 @@ def _load_existing_disposition_keys(
     """
     keys: set[tuple[str, str, str, str | None, str]] = set()
     path = default_shape_rule_dispositions_path(wiki_root)
-    if not path.is_file():
-        return keys
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
+    except _REFUSALS:
+        raise
     except OSError:
+        return keys
+    if text is None:
         return keys
     for line in text.splitlines():
         line = line.strip()
@@ -1730,53 +1764,73 @@ def prune_shape_rule_dispositions(
     own tolerance: a malformed timestamp is a reason to leave a row alone,
     never a license to silently delete it.
 
-    Returns the number of rows dropped. Rewrites the file atomically
-    (:func:`athenaeum.atomic_io.atomic_write_text`) ONLY when at least one
-    row was actually dropped -- an unchanged ledger is left byte-identical
-    rather than churned every run.
+    Returns the number of rows dropped. Rewrites the file atomically, under
+    compare-and-swap, ONLY when at least one row was actually dropped -- an
+    unchanged ledger is left byte-identical rather than churned every run.
+    A ledger that changed between the read and the write is read and pruned
+    again, up to :data:`_REWRITE_ATTEMPTS` times; if it never settles the
+    ledger is left as it is and ``0`` is returned (this function never raises
+    on contention: retention is retried on the next run).
     """
     path = default_shape_rule_dispositions_path(wiki_root)
-    if not path.is_file():
-        return 0
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return 0
+    files = dir_view(path.parent).files
     resolved_now = now or datetime.now(timezone.utc)
     if resolved_now.tzinfo is None:
         resolved_now = resolved_now.replace(tzinfo=timezone.utc)
     cutoff = resolved_now - timedelta(days=window_days)
 
-    kept_lines: list[str] = []
-    dropped = 0
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
+    for _attempt in range(_REWRITE_ATTEMPTS):
+        # The version is read BEFORE the text: a ledger replaced or appended to in
+        # between makes the write below conflict, and the prune is planned again
+        # from a fresh read (never replayed from the stale text).
         try:
-            row = json.loads(stripped)
-        except json.JSONDecodeError:
-            kept_lines.append(stripped)
-            continue
-        at_raw = row.get("at") if isinstance(row, dict) else None
-        at: datetime | None = None
-        if isinstance(at_raw, str):
+            found = files.meta(path.name)
+            data = None if found is None else files.read(path.name)
+        except _REFUSALS:
+            raise
+        except OSError:
+            return 0
+        if found is None or data is None:
+            return 0
+        kept_lines: list[str] = []
+        dropped = 0
+        for line in data.decode("utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
             try:
-                at = datetime.strptime(at_raw, "%Y-%m-%dT%H:%M:%SZ").replace(
-                    tzinfo=timezone.utc
-                )
-            except ValueError:
-                at = None
-        if at is not None and at < cutoff:
-            dropped += 1
-            continue
-        kept_lines.append(stripped)
+                row = json.loads(stripped)
+            except json.JSONDecodeError:
+                kept_lines.append(stripped)
+                continue
+            at_raw = row.get("at") if isinstance(row, dict) else None
+            at: datetime | None = None
+            if isinstance(at_raw, str):
+                try:
+                    at = datetime.strptime(at_raw, "%Y-%m-%dT%H:%M:%SZ").replace(
+                        tzinfo=timezone.utc
+                    )
+                except ValueError:
+                    at = None
+            if at is not None and at < cutoff:
+                dropped += 1
+                continue
+            kept_lines.append(stripped)
 
-    if dropped == 0:
-        return 0
-    new_text = "".join(f"{line}\n" for line in kept_lines)
-    atomic_write_text(path, new_text)
-    return dropped
+        if dropped == 0:
+            return 0
+        new_text = "".join(f"{line}\n" for line in kept_lines)
+        try:
+            files.put(path.name, new_text.encode("utf-8"), expect=found.version)
+        except ConflictError:
+            continue
+        return dropped
+    log.warning(
+        "shape-rules: %s kept changing under the retention prune; left unpruned this run "
+        "(it is retried on the next run)",
+        path,
+    )
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1921,9 +1975,11 @@ def prune_shape_rule_dispositions_to_positive(
 
     Dry-run by default (`apply=False`): reads the ledger and returns a
     :class:`DispositionPruneReport` with no write. `apply=True` writes
-    atomically (:func:`athenaeum.atomic_io.atomic_write_text`) -- the file
-    on disk is always either the complete pre-prune content or the complete
-    post-prune content, never torn by an interrupted write.
+    atomically, under compare-and-swap -- the file on disk is always either the
+    complete pre-prune content or the complete post-prune content, never torn by
+    an interrupted write. A ledger that changed between the read and the write is
+    read and pruned again (guard included), up to :data:`_REWRITE_ATTEMPTS` times,
+    then :class:`~athenaeum.storage.ConflictError` is raised and nothing is written.
 
     **The guard (AC4 made mechanical).** A row this function drops is gone
     from the live tree (though always recoverable from git history -- AC3;
@@ -1947,64 +2003,80 @@ def prune_shape_rule_dispositions_to_positive(
     ledger is left byte-identical rather than churned.
     """
     path = default_shape_rule_dispositions_path(wiki_root)
-    if not path.is_file():
-        return DispositionPruneReport(
-            total_records=0,
-            histogram={},
-            malformed_lines=0,
-            no_match_count=0,
-            positive_count=0,
-            current_bytes=0,
-            projected_bytes=0,
-            rows_dropped=0,
+    files = dir_view(path.parent).files
+    for _attempt in range(_REWRITE_ATTEMPTS):
+        # The version is read BEFORE the text: a ledger replaced or appended to in
+        # between makes the write below conflict, and the whole prune (guard
+        # included) is planned again from a fresh read.
+        found = files.meta(path.name)
+        data = None if found is None else files.read(path.name)
+        if found is None or data is None:
+            return DispositionPruneReport(
+                total_records=0,
+                histogram={},
+                malformed_lines=0,
+                no_match_count=0,
+                positive_count=0,
+                current_bytes=0,
+                projected_bytes=0,
+                rows_dropped=0,
+                applied=False,
+            )
+        text = data.decode("utf-8")
+        current_bytes = len(data)
+
+        kept_lines, histogram, malformed, no_match_count = _classify_disposition_ledger_text(
+            text
+        )
+        total_records = sum(histogram.values()) + malformed + no_match_count
+        positive_count = total_records - no_match_count
+        new_text = "".join(f"{line}\n" for line in kept_lines)
+        projected_bytes = len(new_text.encode("utf-8"))
+
+        # The guard: re-classify the constructed output independently rather
+        # than trusting the scan pass's own bookkeeping (see docstring).
+        verify_kept, _verify_hist, _verify_malformed, verify_no_match = (
+            _classify_disposition_ledger_text(new_text)
+        )
+        if len(verify_kept) != positive_count or verify_no_match != 0:
+            raise DispositionPruneMismatchError(
+                f"prune guard: re-parse of the constructed output reports "
+                f"{len(verify_kept)} surviving row(s) and {verify_no_match} "
+                f"no-match row(s); expected {positive_count} and 0. Refusing "
+                f"to write {path} -- nothing was written."
+            )
+
+        report = DispositionPruneReport(
+            total_records=total_records,
+            histogram=histogram,
+            malformed_lines=malformed,
+            no_match_count=no_match_count,
+            positive_count=positive_count,
+            current_bytes=current_bytes,
+            projected_bytes=projected_bytes,
+            rows_dropped=no_match_count,
             applied=False,
         )
-    text = path.read_text(encoding="utf-8")
-    current_bytes = len(text.encode("utf-8"))
-
-    kept_lines, histogram, malformed, no_match_count = _classify_disposition_ledger_text(text)
-    total_records = sum(histogram.values()) + malformed + no_match_count
-    positive_count = total_records - no_match_count
-    new_text = "".join(f"{line}\n" for line in kept_lines)
-    projected_bytes = len(new_text.encode("utf-8"))
-
-    # The guard: re-classify the constructed output independently rather
-    # than trusting the scan pass's own bookkeeping (see docstring).
-    verify_kept, _verify_hist, _verify_malformed, verify_no_match = (
-        _classify_disposition_ledger_text(new_text)
-    )
-    if len(verify_kept) != positive_count or verify_no_match != 0:
-        raise DispositionPruneMismatchError(
-            f"prune guard: re-parse of the constructed output reports "
-            f"{len(verify_kept)} surviving row(s) and {verify_no_match} "
-            f"no-match row(s); expected {positive_count} and 0. Refusing "
-            f"to write {path} -- nothing was written."
+        if not apply or no_match_count == 0:
+            return report
+        try:
+            files.put(path.name, new_text.encode("utf-8"), expect=found.version)
+        except ConflictError:
+            continue
+        return DispositionPruneReport(
+            total_records=report.total_records,
+            histogram=report.histogram,
+            malformed_lines=report.malformed_lines,
+            no_match_count=report.no_match_count,
+            positive_count=report.positive_count,
+            current_bytes=report.current_bytes,
+            projected_bytes=report.projected_bytes,
+            rows_dropped=report.rows_dropped,
+            applied=True,
         )
-
-    report = DispositionPruneReport(
-        total_records=total_records,
-        histogram=histogram,
-        malformed_lines=malformed,
-        no_match_count=no_match_count,
-        positive_count=positive_count,
-        current_bytes=current_bytes,
-        projected_bytes=projected_bytes,
-        rows_dropped=no_match_count,
-        applied=False,
-    )
-    if not apply or no_match_count == 0:
-        return report
-    atomic_write_text(path, new_text)
-    return DispositionPruneReport(
-        total_records=report.total_records,
-        histogram=report.histogram,
-        malformed_lines=report.malformed_lines,
-        no_match_count=report.no_match_count,
-        positive_count=report.positive_count,
-        current_bytes=report.current_bytes,
-        projected_bytes=report.projected_bytes,
-        rows_dropped=report.rows_dropped,
-        applied=True,
+    raise ConflictError(
+        f"{path} kept changing under the prune; gave up after {_REWRITE_ATTEMPTS} attempts "
+        "-- nothing was written"
     )
 
 
@@ -2307,7 +2379,11 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-drop", raw=raw, record=record)
                 continue
-            drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag)
+            if not drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+                _tally(
+                    rule_tag, matched_rule.mode, "drop-retire-refused", raw=raw, record=record
+                )
+                continue
             _tally(rule_tag, matched_rule.mode, "drop", raw=raw, record=record)
             log.info(
                 "shape-rules: %s dropped %s as information-free "
@@ -2324,7 +2400,20 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-retain", raw=raw, record=record)
                 continue
-            mark_exempt(knowledge_root, [raw.ref])
+            try:
+                mark_exempt(knowledge_root, [raw.ref])
+            except ConflictError as exc:
+                log.warning(
+                    "shape-rules: %s could not mark %s compiled-exempt (%s) -- "
+                    "retained again on the next run",
+                    rule_tag,
+                    raw.ref,
+                    exc,
+                )
+                _tally(
+                    rule_tag, matched_rule.mode, "retain-deferred", raw=raw, record=record
+                )
+                continue
             _tally(rule_tag, matched_rule.mode, "retain", raw=raw, record=record)
             log.info(
                 "shape-rules: %s retained %s as a preserved source document "
@@ -2599,13 +2688,17 @@ def run_shape_rule_phase(
             _tally(rule_tag, matched_rule.mode, "observed-emit", raw=raw, record=record)
             continue
 
-        batch_path = write_correction_batch(
+        # A batch an earlier run wrote for this correction (its raw file could not be
+        # retired) is not written again.
+        batch_path = _written_batch(raw_root, raw.source, corr_record) or write_correction_batch(
             raw_root=raw_root,
             source=raw.source,
             submitter=f"shape-rule:{rule_tag}",
             records=[corr_record],
         )
-        retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag)
+        if not retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+            _tally(rule_tag, matched_rule.mode, "emit-retire-refused", raw=raw, record=record)
+            continue
         _tally(rule_tag, matched_rule.mode, "emit", raw=raw, record=record)
         log.info(
             "shape-rules: %s compiled %s into correction batch %s",
@@ -2648,14 +2741,28 @@ def run_shape_rule_phase(
         corr_record["note"] = (
             f"rollup of {len(members)} record(s) by shape rule {rule_tag}"
         )
-        batch_path = write_correction_batch(
-            raw_root=raw_root,
-            source=first_raw.source,
-            submitter=f"shape-rule:{rule_tag}",
-            records=[corr_record],
+        batch_path = _written_batch(raw_root, first_raw.source, corr_record) or (
+            write_correction_batch(
+                raw_root=raw_root,
+                source=first_raw.source,
+                submitter=f"shape-rule:{rule_tag}",
+                records=[corr_record],
+            )
         )
+        refused = 0
         for _rule, _rec, member_raw in members:
-            retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag)
+            if not retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag):
+                refused += 1
+        if refused:
+            summary["rollup_retire_refused"] = summary.get("rollup_retire_refused", 0) + refused
+            log.warning(
+                "shape-rules: %s rollup batch %s written but %d member file(s) could not be "
+                "retired -- left in raw intake",
+                rule_tag,
+                batch_path,
+                refused,
+            )
+            continue
         summary["rollups_written"] += 1
         log.info(
             "shape-rules: %s rolled %d record(s) up into correction batch %s",

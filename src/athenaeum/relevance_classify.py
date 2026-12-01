@@ -39,7 +39,6 @@ Never affects ranking.
 
 from __future__ import annotations
 
-import importlib.resources
 import json
 import logging
 import re
@@ -47,6 +46,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.config import DEFAULT_REASONING_T2_MODEL, resolve_model
 from athenaeum.intake_decision import (
@@ -70,6 +70,7 @@ from athenaeum.relevance_policy import (
     policy_categories,
     raw_is_explicit_remember,
 )
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -78,10 +79,7 @@ _ESCALATE_MAX_TOKENS = 4096
 
 
 def _load_escalate_system() -> str:
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "relevance_escalate_system.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "relevance_escalate_system.md").decode("utf-8")
 
 
 #: System prompt of the reasoning-tier category call. Registered in
@@ -357,8 +355,9 @@ def gate_update_actions(
         decision = None
         if action.kind == "update" and action.existing_uid:
             path = index.get_by_uid(action.existing_uid)
-            if path is not None and path.exists():
-                meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+            page = None if path is None else storage.read_file(path)
+            if page is not None:
+                meta, _ = parse_frontmatter(page.decode("utf-8"))
                 type_, tags, uid = declared_facts({**meta, "uid": action.existing_uid})
                 decision = decide(
                     Description(type_, tuple(tags), uid, explicit=explicit),

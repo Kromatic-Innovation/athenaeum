@@ -90,10 +90,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -215,13 +215,15 @@ def load_field_constraints(wiki_root: Path) -> tuple[FieldConstraint, ...]:
     every check/guard function below fast-returns on an empty tuple before
     examining a single page.
     """
-    path = wiki_root / "_schema" / FIELD_CONSTRAINTS_FILENAME
-    if not path.exists():
-        return ()
     try:
-        text = path.read_text(encoding="utf-8")
+        data = storage.dir_view(wiki_root).schema.read(FIELD_CONSTRAINTS_FILENAME)
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
     except OSError:
         return ()
+    if data is None:
+        return ()
+    text = data.decode("utf-8")
 
     constraints: list[FieldConstraint] = []
     for row in _iter_table_rows(text):
@@ -430,9 +432,8 @@ def guard_entity_field_constraints(
     if not violations:
         return True, ()
 
-    rejected_dir = wiki_root / FIELD_CONSTRAINT_REJECTED_DIR_NAME
-    rejected_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(rejected_dir / filename, rendered)
+    files = storage.dir_view(wiki_root).files
+    files.put(f"{FIELD_CONSTRAINT_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
 
     for v in violations:
         record = {
@@ -446,8 +447,8 @@ def guard_entity_field_constraints(
             "name": v.name,
             "source": source,
         }
-        append_line_durable(
-            wiki_root / FIELD_CONSTRAINT_LEDGER_NAME,
+        files.append(
+            FIELD_CONSTRAINT_LEDGER_NAME,
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
         )
     log.warning(

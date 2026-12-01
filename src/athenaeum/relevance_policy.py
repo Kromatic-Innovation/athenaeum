@@ -94,6 +94,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.intake_decision import (
     CAPTURE_DROP,
     CONFIDENCE_HIGH,
@@ -104,6 +105,7 @@ from athenaeum.intake_decision import (
 )
 from athenaeum.models import load_schema_list, parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
+from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
 
 #: Filename under ``wiki/_schema/``.
@@ -379,11 +381,10 @@ def load_relevance_policy(
     A missing file returns the empty policy (``present=False``) — a complete
     no-op. A present-but-invalid file raises :class:`RelevancePolicyError`.
     """
-    schema_dir = wiki_root / "_schema"
-    path = schema_dir / POLICY_FILENAME
-    if not path.is_file():
+    data = storage.dir_view(wiki_root).schema.read(POLICY_FILENAME)
+    if data is None:
         return RelevancePolicy()
-    text = path.read_text(encoding="utf-8")
+    text = data.decode("utf-8")
     valid_types, valid_tags = policy_vocabulary(wiki_root)
     return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
 
@@ -391,13 +392,15 @@ def load_relevance_policy(
 def policy_hash_token(wiki_root: Path) -> str | None:
     """Run-summary token: 8-hex rules hash, ``invalid``, or ``None`` when no file.
 
-    Never raises. ``None`` keeps a deployment with no policy file
+    Never raises, except for a storage refusal. ``None`` keeps a deployment with no policy file
     byte-identical in its run summary.
     """
     try:
         policy = load_relevance_policy(wiki_root)
     except RelevancePolicyError:
         return "invalid"
+    except _REFUSALS:
+        raise
     except OSError:
         return None
     return policy.canonical_hash()[:8] if policy.present else None
@@ -700,8 +703,13 @@ def filter_relevance_never(
     refused: list[tuple[Any, RelevanceGateResult]] = []
     for am in files:
         try:
-            text = am.path.read_text(encoding="utf-8")
+            data = storage.read_file(am.path)
+            text = None if data is None else data.decode("utf-8")
+        except _REFUSALS:
+            raise
         except (OSError, UnicodeDecodeError):
+            text = None
+        if text is None:
             kept.append(am)
             continue
         gate = gate_raw_content(policy, text)
@@ -743,6 +751,33 @@ class NeverMatch:
         }
 
 
+_REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)
+
+
+def _top_level_pages(wiki_root: Path) -> list[tuple[str, str]]:
+    """``(file name, text)`` of each top-level ``wiki/*.md`` page, sorted by name.
+
+    The ``_``-prefixed queue, index and archive files are not pages, and a page that
+    cannot be read or decoded is left out. A storage refusal propagates.
+    """
+    pages = storage.dir_view(wiki_root).pages
+    found: list[tuple[str, str]] = []
+    for meta in pages.list(hidden=True):
+        name = meta.key.name
+        if "/" in name:
+            continue
+        try:
+            data = pages.read(name)
+            text = None if data is None else data.decode("utf-8")
+        except _REFUSALS:
+            raise
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text is not None:
+            found.append((name, text))
+    return found
+
+
 def report_never_matches(policy: RelevancePolicy, wiki_root: Path) -> list[NeverMatch]:
     """Existing wiki pages whose LAST matching rule is a ``never`` rule.
 
@@ -754,14 +789,12 @@ def report_never_matches(policy: RelevancePolicy, wiki_root: Path) -> list[Never
     not listed. A ``never`` rule applies forward only, so this is the operator's
     list of what it would have covered; nothing is changed.
     """
-    if not policy.rules or not wiki_root.is_dir():
+    if not policy.rules:
         return []
     out: list[NeverMatch] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    for name, text in _top_level_pages(wiki_root):
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+            meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):
             continue
         if not isinstance(meta, dict):
@@ -769,7 +802,7 @@ def report_never_matches(policy: RelevancePolicy, wiki_root: Path) -> list[Never
         type_, tags, uid = declared_facts(meta)
         decision = decide(Description(type_, tuple(tags), uid), policy)
         if decision.capture == CAPTURE_DROP and decision.rule is not None:
-            out.append(NeverMatch(path.name, decision.rule, type_, tuple(tags), uid))
+            out.append(NeverMatch(name, decision.rule, type_, tuple(tags), uid))
     return out
 
 
@@ -810,14 +843,12 @@ def report_always_matches(policy: RelevancePolicy, wiki_root: Path) -> list[Alwa
     page scan, so an operator sees how many live pages each ``always`` rule
     protects from retirement.
     """
-    if not policy.rules or not wiki_root.is_dir():
+    if not policy.rules:
         return []
     out: list[AlwaysMatch] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_"):
-            continue
+    for name, text in _top_level_pages(wiki_root):
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+            meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):
             continue
         if not isinstance(meta, dict):
@@ -825,5 +856,5 @@ def report_always_matches(policy: RelevancePolicy, wiki_root: Path) -> list[Alwa
         rule = protecting_rule(policy, meta)
         if rule is not None:
             type_, tags, uid = declared_facts(meta)
-            out.append(AlwaysMatch(path.name, rule, type_, tuple(tags), uid))
+            out.append(AlwaysMatch(name, rule, type_, tuple(tags), uid))
     return out
