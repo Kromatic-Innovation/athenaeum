@@ -967,12 +967,14 @@ def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
     Whether *path* is under the cache root is decided by file identity, not by
     comparing spellings (athenaeum#3513). A path the kernel cannot resolve takes the
     narrower anchor, its own parent: nothing above the file is ever created for it.
+    So does one the check cannot examine (an ancestor it may not search raises
+    ``PermissionError``): the narrower anchor fails toward creating less.
     """
     if not k.overridable:
         return cache_root(cache_dir)
     try:
         inside = is_within(path, cache_root(cache_dir))
-    except LocalRefusal:
+    except (LocalRefusal, OSError):
         inside = False
     return cache_root(cache_dir) if inside else path.parent
 

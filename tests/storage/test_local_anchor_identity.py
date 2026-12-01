@@ -54,6 +54,23 @@ def test_an_unresolvable_override_anchors_at_its_own_parent(
     assert local._anchor(_overridable(), path, real_cache) == path.parent
 
 
+def test_an_override_under_an_unsearchable_directory_anchors_at_its_own_parent(
+    tmp_path: Path, real_cache: Path
+) -> None:
+    """A path the identity check cannot examine (``PermissionError`` on an ancestor) takes
+    the narrower anchor instead of raising out of ``_anchor``."""
+    locked = tmp_path / "locked"
+    (locked / "inner").mkdir(parents=True)
+    path = locked / "inner" / "k.json"
+    os.chmod(locked, 0)
+    try:
+        if os.access(locked / "inner", os.F_OK):
+            pytest.skip("running with privileges that ignore directory permissions")
+        assert local._anchor(_overridable(), path, real_cache) == path.parent
+    finally:
+        os.chmod(locked, stat.S_IRWXU)
+
+
 def test_a_case_alias_of_the_cache_anchors_at_the_cache(tmp_path: Path, real_cache: Path) -> None:
     require("case_folding_volume")
     path = tmp_path / "CACHE" / "k.json"
