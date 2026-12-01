@@ -1717,7 +1717,6 @@ def process_correction_record(
     dry_run_pages: DryRunPageOverlay | None = None,
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
-    batch_touches: "dict[Path, list[Any]] | None" = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity (the tier-0 applier);
     see :func:`_process_correction_record` for the full contract. Never raises for a
@@ -1735,7 +1734,6 @@ def process_correction_record(
         dry_run_pages=dry_run_pages,
         ratified_source=ratified_source,
         attribution_context=attribution_context,
-        batch_touches=batch_touches,
         replans=_REPLAN_ATTEMPTS,
     )
 
@@ -2949,8 +2947,11 @@ def process_batch_file(
                 )
             )
             continue
+        # Calls the private applier directly: `batch_touches` is batch-internal
+        # state, and `process_correction_record`'s signature is frozen
+        # (tests/storage_wave/test_frozen_signatures.py).
         results.append(
-            process_correction_record(
+            _process_correction_record(
                 raw_record,
                 envelope,
                 index=index,
@@ -2959,6 +2960,8 @@ def process_batch_file(
                 config=config,
                 dry_run=dry_run,
                 dry_run_pages=dry_run_pages,
+                ratified_source=None,
+                replans=_REPLAN_ATTEMPTS,
                 # Never under dry_run, even when a caller shared a
                 # pre-built context across several batch files (Seer
                 # finding, athenaeum#2210 PR review): calling the seam at
