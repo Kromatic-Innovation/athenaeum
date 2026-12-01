@@ -1809,6 +1809,32 @@ class Repository:
         dirty = {entry[3:] for entry in entries}
         return [rel for rel in existing if rel in dirty]
 
+    def status(
+        self, paths: Collection[str | os.PathLike[str]], *, timeout: float | None = None
+    ) -> list[tuple[str, str]]:
+        """``(code, path)`` for each changed file under *paths* (repository-relative).
+
+        *code* is the two-letter ``git status --porcelain=v1`` code (``??`` for an
+        untracked file); a directory in *paths* reports every changed file below it,
+        untracked files one by one. A path that does not exist is skipped. Read-only:
+        git runs with ``GIT_OPTIONAL_LOCKS=0``, so the status read never refreshes the
+        index on disk. *timeout* bounds the git call (:class:`~.gitexec.GitTimeoutError`).
+        """
+        self._ask("history.read")
+        existing = [rel for rel in self._rels(paths) if os.path.lexists(self.root / rel)]
+        if not existing:
+            return []
+        out = run_git(
+            self.root,
+            *_STATUS_ARGV,
+            "--",
+            *map(_literal, existing),
+            text=True,
+            env={"GIT_OPTIONAL_LOCKS": "0"},
+            timeout=timeout,
+        ).stdout
+        return [(entry[:2], entry[3:]) for entry in out.split("\0") if entry]
+
     def tracked_paths(self, prefix: str = "") -> list[str]:
         """Sorted paths git tracks now, under *prefix* when given.
 

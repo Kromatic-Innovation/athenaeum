@@ -866,6 +866,7 @@ _OPERATIONS: dict[str, list[tuple[str, tuple[Any, ...]]]] = {
         ("current_branch", ()),
         ("is_clean", ()),
         ("uncommitted", ([],)),
+        ("status", ([],)),
         ("tracked_paths", ()),
         ("is_ignored", ("x",)),
         ("is_ancestor", ("a", "b")),

@@ -209,6 +209,7 @@ wb05-mcp-memory,tests/test_claim_kind.py
 wb05-mcp-memory,tests/test_claim_kind_intake_wiring.py
 wb06-answers,tests/test_classification_failed_reingest_2705.py
 wb05-mcp-memory,tests/test_claude_code_adapter.py
+wb05-mcp-memory,tests/test_claude_code_lifecycle.py
 wx-shared,tests/test_claude_code_plugin.py
 wx-shared,tests/test_claude_code_readme_hook_count.py
 wx-shared,tests/test_claude_entry_paths_plumbing.py
