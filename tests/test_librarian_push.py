@@ -200,6 +200,37 @@ class TestGitPushUnit:
         assert captured == [("backup", "develop", True)]
 
 
+class TestGitPushContainedAndTimeouts:
+    """Review findings on the storage conversion (athenaeum#3272)."""
+
+    def test_a_root_inside_another_repository_is_not_pushed(
+        self, push_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.librarian import git_push
+
+        captured: list[tuple[str, str | None, bool]] = []
+        _fake_push(monkeypatch, captured, ok=True)
+        inner = push_root / "nested-kb"
+        inner.mkdir()
+        assert git_push(inner) is False
+        assert captured == []  # the containing repository was never touched
+
+    def test_a_git_timeout_is_a_non_fatal_failure(
+        self, push_root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum import storage
+        from athenaeum.librarian import git_push
+        from athenaeum.storage.backends import git as storage_git
+
+        def boom(*a: Any, **k: Any) -> Any:
+            raise storage.HistoryError("git push timed out")
+
+        monkeypatch.setattr(storage_git, "_push_guarded", boom)
+        caplog.set_level("WARNING", logger="athenaeum")
+        assert git_push(push_root, track_failure_streak=False) is False
+        assert any("athenaeum-push-failed" in r.message for r in caplog.records)
+
+
 # ---------------------------------------------------------------------------
 # git_push() — cross-run failure-streak state (issue athenaeum#1229 part 4)
 #

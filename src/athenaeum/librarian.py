@@ -998,7 +998,7 @@ def _maybe_pull_before_run(
         else set()
     )
     if (
-        _storage.repository(knowledge_root) is not None
+        _own_repository(knowledge_root) is not None
         and _resolved(knowledge_root) not in integrated
     ):
         git_pull(
@@ -1151,6 +1151,19 @@ def _report_sync(
     reminted += report.push.reminted if report.push else 0
     if reminted:
         surface_sync.record((plan.label,), "uid-reminted", "ok", str(reminted))
+
+
+def _own_repository(knowledge_root: Path, remote: str = "origin") -> Any:
+    """The repository whose top level IS *knowledge_root*, else ``None``.
+
+    ``storage.repository`` walks up to a containing repository; a knowledge root with no
+    repository of its own inside someone else's checkout must be skipped, never synced
+    (the old code required a ``.git`` in the root itself).
+    """
+    top = _storage.repository_root(knowledge_root)
+    if top is None or _resolved(top) != _resolved(knowledge_root):
+        return None
+    return _storage.repository(knowledge_root, remote=remote)
 
 
 def _resolved(path: Path) -> Path:
@@ -1419,21 +1432,32 @@ def git_push(
     forever for the SAME reason was previously invisible, not that a single
     failure needs to become an error.
     """
-    repo = _storage.repository(knowledge_root, remote=remote)
+    repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
         log.warning("No git repository at %s — skipping git push", knowledge_root)
         return False
 
-    result = repo.push(branch=branch, upstream=True)
     _push_cache_dir = _resolve_cache_dir(None)
-    record_push(knowledge_root, remote, result.ok, result.detail)
-    if not result.ok:
-        reason = result.detail.strip() or f"exit {result.returncode}"
+    try:
+        result = repo.push(branch=branch, upstream=True)
+        failure: str | None = None if result.ok else (result.detail.strip() or None)
+    except _storage.HistoryError as exc:  # a timeout or a git that would not run
+        result = None
+        failure = f"{type(exc).__name__}: {exc}"
+    record_push(
+        knowledge_root,
+        remote,
+        result.ok if result else False,
+        result.detail if result else (failure or ""),
+    )
+    if result is None or not result.ok:
+        returncode = result.returncode if result is not None else -1
+        reason = failure or f"exit {returncode}"
         _report_push_failure(
             remote,
             branch,
             reason,
-            returncode=result.returncode,
+            returncode=returncode,
             track_failure_streak=track_failure_streak,
         )
         return False
@@ -1475,12 +1499,24 @@ def git_pull(
     upstream for the current branch. Passing an explicit branch makes the
     refspec deterministic.
     """
-    repo = _storage.repository(knowledge_root, remote=remote)
+    repo = _own_repository(knowledge_root, remote=remote)
     if repo is None:
         log.warning("No git repository at %s — skipping git pull", knowledge_root)
         return False
 
-    result = repo.pull(ff_only=True, autostash=True, branch=branch)
+    try:
+        result = repo.pull(ff_only=True, autostash=True, branch=branch)
+    except _storage.HistoryError as exc:  # a timeout or a git that would not run
+        record_fetch(knowledge_root, remote, False)
+        log.warning(
+            "athenaeum-pull-failed: git pull %s%s raised %s (run proceeds against "
+            "local tree): %s",
+            remote,
+            f" {branch}" if branch else "",
+            type(exc).__name__,
+            exc,
+        )
+        return False
     record_fetch(knowledge_root, remote, result.ok)
     if not result.ok:
         # Non-fatal: surface the failure with a distinct log line so an
