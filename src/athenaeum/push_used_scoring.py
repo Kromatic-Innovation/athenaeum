@@ -86,6 +86,7 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
+from athenaeum.storage import local
 
 #: Schema version stamped on the sample worksheet, the label file, and the
 #: score report written by this module. Independent of
@@ -389,10 +390,9 @@ def write_sample_worksheet(pages: Sequence[SampledPage], *, output_path: Path) -
     ``changed_work`` start ``null``, ready for a human labeller to fill in
     and hand to :func:`load_labels`.
     """
-    from athenaeum.atomic_io import atomic_write_text
-
     lines = [json.dumps(page.to_dict(), sort_keys=True) for page in pages]
-    atomic_write_text(output_path, "\n".join(lines) + ("\n" if lines else ""))
+    # ``private=True``: a new file is ``0600`` and an existing one keeps its mode.
+    local.export(output_path).write("\n".join(lines) + ("\n" if lines else ""), private=True)
     return output_path
 
 
@@ -485,7 +485,7 @@ def load_labels(path: Path) -> list[PushPageLabel]:
     against a worksheet someone forgot to finish.
     """
     labels: list[PushPageLabel] = []
-    text = path.read_text(encoding="utf-8")
+    text = local.export(path).read().decode("utf-8")
     for line_no, line in enumerate(text.splitlines(), start=1):
         line = line.strip()
         if not line:
@@ -769,7 +769,8 @@ def write_score_report(report: ScoreReport, *, output_path: Path) -> Path:
     :func:`default_score_output_path` for the one default this module
     computes.
     """
-    from athenaeum.atomic_io import atomic_write_text
-
-    atomic_write_text(output_path, json.dumps(report.to_dict(), indent=2, sort_keys=False) + "\n")
+    # ``private=True``: a new file is ``0600`` and an existing one keeps its mode.
+    local.export(output_path).write(
+        json.dumps(report.to_dict(), indent=2, sort_keys=False) + "\n", private=True
+    )
     return output_path

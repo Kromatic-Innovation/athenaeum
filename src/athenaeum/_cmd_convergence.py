@@ -25,12 +25,14 @@ from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import load_config
+from athenaeum.storage import local as _local_storage
 
 
 def cmd_convergence(args: argparse.Namespace) -> int:
     from athenaeum.convergence import compute_convergence_report
 
-    knowledge_root = (args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser().resolve()
+    chosen = (args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser()
+    knowledge_root = _local_storage.probe(chosen).resolved
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
 

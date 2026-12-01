@@ -41,6 +41,7 @@ from athenaeum.config import (
 )
 from athenaeum.dimensions import MEMORY_CLASS, SCOPE, coordinate_value
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.verdicts import list_by_verdict
 
 log = logging.getLogger(__name__)
@@ -127,18 +128,21 @@ def _meta_for_page_id(
     from athenaeum.verdicts import page_id_for_path
 
     found: dict[str, Any] | None = None
-    if wiki_root.is_dir():
-        for candidate in sorted(wiki_root.rglob("*.md")):
-            if candidate.name.startswith("_"):
-                continue
-            if page_id_for_path(candidate) == page_id:
-                try:
-                    text = candidate.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    break
-                meta, _ = parse_frontmatter(text)
-                found = meta or {}
+    # ``hidden=True``: every ``.md`` whose own file name does not start with ``_``.
+    listed = dir_view(wiki_root).pages.list(hidden=True)
+    for candidate in sorted(wiki_root / entry.key.name for entry in listed):
+        if page_id_for_path(candidate) != page_id:
+            continue
+        try:
+            raw = read_file(candidate)
+            if raw is None:
                 break
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
+            break
+        meta, _ = parse_frontmatter(text)
+        found = meta or {}
+        break
     cache[page_id] = found
     return found
 

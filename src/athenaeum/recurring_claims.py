@@ -54,6 +54,7 @@ from athenaeum.fingerprint import normalize_side
 from athenaeum.merge import _parse_one_source
 from athenaeum.models import is_inactive_memory, parse_frontmatter
 from athenaeum.search import _iter_wiki_entries
+from athenaeum.storage import BackendKeyError, local, read_file
 from athenaeum.vecmath import cosine
 
 # Injected embedding provider: maps a list of texts to a list of vectors, or
@@ -174,8 +175,11 @@ def extract_claim_occurrences(wiki_root: Path) -> list[Occurrence]:
     occurrences: list[Occurrence] = []
     for _fname, path in _iter_wiki_entries(wiki_root):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = read_file(path)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, body = parse_frontmatter(text)
         if not isinstance(meta, dict):
