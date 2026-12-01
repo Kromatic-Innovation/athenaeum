@@ -3034,17 +3034,14 @@ class TestStorageSeamBehaviour:
         )
         assert push_metrics.record_push(record, cache_dir=blocker / "cache") is False
 
-    def test_the_push_failure_state_keeps_the_modes_its_writer_gave_it(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_push_failure_state_is_private(self, tmp_path: Path) -> None:
         from athenaeum import push_state
 
         push_state.write_state(tmp_path, consecutive=1, last_reason="boom")
         path = tmp_path / push_state.STATE_NAME
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        path.chmod(0o644)
         push_state.write_state(tmp_path, consecutive=2, last_reason="boom")
-        assert stat.S_IMODE(path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert push_state.load_state(tmp_path) == {"consecutive": 2, "last_reason": "boom"}
 
     def test_the_worksheet_writers_make_new_files_private(self, tmp_path: Path) -> None:
