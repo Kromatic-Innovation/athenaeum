@@ -386,7 +386,7 @@ def test_build_viewer_data_raises_on_nonzero_contract_exit(tmp_path: Path, monke
     def _fake_run(argv, **kwargs):
         return subprocess_mod.CompletedProcess(argv, returncode=2, stdout="", stderr="boom")
 
-    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    monkeypatch.setattr(_cmd_viewer.local, "run", _fake_run)
     with pytest.raises(_cmd_viewer.ViewerContractError, match="boom"):
         _cmd_viewer.build_viewer_data(session_id="s1", path=tmp_path, cache_dir=tmp_path)
 
@@ -400,7 +400,7 @@ def test_build_viewer_data_raises_on_non_json_line(tmp_path: Path, monkeypatch) 
     def _fake_run(argv, **kwargs):
         return subprocess_mod.CompletedProcess(argv, returncode=0, stdout="not json\n", stderr="")
 
-    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    monkeypatch.setattr(_cmd_viewer.local, "run", _fake_run)
     with pytest.raises(_cmd_viewer.ViewerContractError, match="non-JSON"):
         _cmd_viewer.build_viewer_data(session_id="s1", path=tmp_path, cache_dir=tmp_path)
 
@@ -429,7 +429,7 @@ def _fake_run_tail_and_liveness(liveness_payload: dict):
 
 def test_build_viewer_data_surfaces_a_stale_server(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
-        _cmd_viewer.subprocess,
+        _cmd_viewer.local,
         "run",
         _fake_run_tail_and_liveness(
             {
@@ -458,7 +458,7 @@ def test_build_viewer_data_matching_versions_reports_current_not_stale(
     """The counter-example: equal versions must never surface as stale on
     the viewer payload either."""
     monkeypatch.setattr(
-        _cmd_viewer.subprocess,
+        _cmd_viewer.local,
         "run",
         _fake_run_tail_and_liveness(
             {
@@ -492,7 +492,7 @@ def test_build_viewer_data_liveness_failure_fails_open_not_raise(
             )
         return subprocess_mod.CompletedProcess(argv, returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    monkeypatch.setattr(_cmd_viewer.local, "run", _fake_run)
 
     payload = _cmd_viewer.build_viewer_data(
         session_id="s1", path=tmp_path / "knowledge", cache_dir=tmp_path / "cache"
@@ -743,7 +743,7 @@ def test_data_json_returns_502_on_contract_failure(tmp_path: Path, monkeypatch) 
             argv, returncode=1, stdout="", stderr="ledger unreadable"
         )
 
-    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    monkeypatch.setattr(_cmd_viewer.local, "run", _fake_run)
 
     server = _cmd_viewer.make_server(session_id="s1", path=tmp_path, cache_dir=tmp_path, port=0)
     with _RunningServer(server) as running:
@@ -928,7 +928,7 @@ def test_viewer_json_ledger_failure_exits_nonzero_with_empty_stdout(
             argv, returncode=1, stdout='{"partial": ', stderr="ledger unreadable"
         )
 
-    monkeypatch.setattr(_cmd_viewer.subprocess, "run", _fake_run)
+    monkeypatch.setattr(_cmd_viewer.local, "run", _fake_run)
     rc, out, err = _run_json_cmd(knowledge, cache_dir, capsys)
     assert rc != 0
     assert out == ""

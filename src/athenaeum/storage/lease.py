@@ -135,6 +135,19 @@ def lease_key(name: str) -> Key:
     return Key(JOURNAL, f"{LEASE_PREFIX}{name}")
 
 
+def canonical_name(backend: Backend, name: str) -> str:
+    """*name* as the lease object stores it, or *name* when no such object exists yet.
+
+    On a case-folding volume ``Run`` and ``run`` are one file; the backend reports the
+    spelling it stores in ``Meta.key``, so the process-wide hold table and the lease
+    record agree on one name per file.
+    """
+    meta = backend.stat(lease_key(name))
+    if meta is not None and meta.key.name.startswith(LEASE_PREFIX):
+        return meta.key.name[len(LEASE_PREFIX) :]
+    return name
+
+
 def with_journal(layout: Any, directory: str = _FILES_JOURNAL_DIRECTORY) -> dict[str, Any]:
     """*layout* plus the ``journal`` namespace (a files location needs it for leases)."""
     merged = dict(layout)
@@ -663,6 +676,7 @@ def _acquire_once(
     holder: str | None,
     renew: bool,
 ) -> LeaseHandle:
+    name = canonical_name(backend, name)
     table_key = (scope, name)
     with _TABLE_LOCK:
         existing = _TABLE.get(table_key)

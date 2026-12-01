@@ -82,7 +82,6 @@ from athenaeum import batch_state, spend
 from athenaeum import drops as drops_mod
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError, with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.authority import AuthorityManifest
 from athenaeum.compile_routing import (
     classify_route,
@@ -129,12 +128,16 @@ from athenaeum.schemas import validate_wiki_meta
 from athenaeum.self_resolving import flag_self_resolving_claims
 from athenaeum.sensitivity_routing import screen_raw_for_compile
 from athenaeum.storage import (
+    BackendError,
+    ReadOnlySurfaceError,
     content_reader_for,
+    dir_view,
     discarded_page_types,
+    local,
     note_vault_page,
     refuse_read_only_write,
+    remove_file,
 )
-from athenaeum.store import ReadOnlySurfaceError
 from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import (
     STATUS_APPLIED,
@@ -271,8 +274,10 @@ def _batch_collect_create_name_variant_candidates(
         if not _batch_is_create_name_variant(create_name, name):
             continue
         try:
-            text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(fpath)
+        except (OSError, UnicodeDecodeError, BackendError, local.LocalRefusal):
+            continue
+        if text is None:
             continue
         meta, body = parse_frontmatter(text)
         display_name = meta.get("name")
@@ -1144,6 +1149,12 @@ def _tier3_work_document(states: list["_FileState"]) -> dict[str, Any]:
     return {"version": WORK_DOC_VERSION, "files": files}
 
 
+def _read_page_text(path: Path) -> str | None:
+    """The page at *path* as text, or ``None`` when there is no such page."""
+    raw = dir_view(path.parent).pages.read(path.name)
+    return None if raw is None else raw.decode("utf-8")
+
+
 def _ref_records(
     raw_by_cid: dict[str, RawFile], model_by_cid: dict[str, str | None]
 ) -> dict[str, batch_state.RefRecord]:
@@ -1155,7 +1166,7 @@ def _ref_records(
     """
     records: dict[str, batch_state.RefRecord] = {}
     for custom_id, raw in raw_by_cid.items():
-        absolute = Path(raw.path).resolve()
+        absolute = local.probe(raw.path).resolved
         records[custom_id] = batch_state.RefRecord(
             ref=raw.ref,
             path=str(absolute),
@@ -2026,7 +2037,10 @@ def process_batch_run(
                     st.create_ids.append((cid, action))
                 elif action.kind == "update" and action.existing_uid:
                     existing_path = index.get_by_uid(action.existing_uid)
-                    if not existing_path or not existing_path.exists():
+                    existing_text = (
+                        _read_page_text(existing_path) if existing_path else None
+                    )
+                    if existing_path is None or existing_text is None:
                         log.warning(
                             "Could not find existing page for uid %s",
                             action.existing_uid,
@@ -2041,8 +2055,7 @@ def process_batch_run(
                         # implementation, not two.
                         st.sync_merges.append(action)
                         continue
-                    text = existing_path.read_text(encoding="utf-8")
-                    meta, existing_body = parse_frontmatter(text)
+                    meta, existing_body = parse_frontmatter(existing_text)
                     # Anchor safety (issue athenaeum#562 / audit M20): a body that would
                     # break the <existing_page> fence can't use the batched patch
                     # path — hand it to the synchronous merge, which routes it to
@@ -2295,7 +2308,7 @@ def process_batch_run(
             if st.retain_raw:
                 log.warning("  Retained (not deleted): %s", st.raw.path)
                 continue
-            st.raw.path.unlink()
+            remove_file(st.raw.path)
             log.info("  Deleted: %s", st.raw.path)
             continue
         try:
@@ -2459,14 +2472,14 @@ def process_batch_run(
                 new_entities.append(new_entity)
             for action in st.sync_merges:
                 existing_path = index.get_by_uid(action.existing_uid or "")
-                if not existing_path or not existing_path.exists():
+                page_text = _read_page_text(existing_path) if existing_path else None
+                if existing_path is None or page_text is None:
                     log.warning(
                         "Could not find existing page for uid %s",
                         action.existing_uid,
                     )
                     continue
-                text = existing_path.read_text(encoding="utf-8")
-                meta, existing_body = parse_frontmatter(text)
+                meta, existing_body = parse_frontmatter(page_text)
 
                 # Issue athenaeum#1182: page-size invariant, enforced BEFORE the
                 # merge prompt is built or any model call is made — mirrors
@@ -2627,7 +2640,7 @@ def process_batch_run(
                 ):
                     _link_refused = True
                     continue
-                atomic_write_text(path, content)
+                dir_view(path.parent).pages.put(path.name, content.encode("utf-8"))
                 if _update_idx < len(updated_uids):
                     _applied_updated_uids.append(str(updated_uids[_update_idx]).strip())
             # Issue athenaeum#1576: the same compile-time ``related:`` stamp
@@ -2709,7 +2722,9 @@ def process_batch_run(
                 ):
                     _link_refused = True
                     continue
-                atomic_write_text(_create_root / entity.filename, rendered)
+                dir_view(_create_root).pages.put(
+                    entity.filename, rendered.encode("utf-8")
+                )
                 if _create_vault is None:
                     index.register(entity, root=_create_root)
                 else:
@@ -2755,7 +2770,7 @@ def process_batch_run(
             elif _link_refused:
                 log.warning("  Retained (store-boundary link refused): %s", st.raw.path)
             else:
-                st.raw.path.unlink()
+                remove_file(st.raw.path)
                 log.info("  Deleted: %s", st.raw.path)
         except _BatchItemError as exc:
             log.error(
@@ -2900,7 +2915,7 @@ def _raw_file_from_record(
     on the absence of evidence.
     """
     path = Path(record.path)
-    if not path.is_file():
+    if dir_view(path.parent).files.stamp(path.name) is None:
         return None, "raw-missing"
     if record.content_hash and batch_state.content_hash(path) != record.content_hash:
         return None, "raw-mutated"
@@ -3066,7 +3081,8 @@ def _states_for_write_handle(
                 if action is None or not isinstance(page_path, str):
                     continue
                 page = Path(page_path)
-                if not page.is_file():
+                page_text = _read_page_text(page)
+                if page_text is None:
                     log.warning(
                         "collect: merge target %s is gone, dropping its result "
                         "(%s, batch %s)",
@@ -3079,9 +3095,7 @@ def _states_for_write_handle(
                 # the handle, so no YAML scalar has to survive a JSON round
                 # trip. The BODY is the stored one: the merge ops were anchored
                 # against it.
-                meta, _current_body = parse_frontmatter(
-                    page.read_text(encoding="utf-8")
-                )
+                meta, _current_body = parse_frontmatter(page_text)
                 if spec.get("needs_split") is True:
                     meta["needs_split"] = True
                 st.merge_ids.append(

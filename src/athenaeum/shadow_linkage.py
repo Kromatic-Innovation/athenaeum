@@ -51,7 +51,6 @@ in this issue). Never imported by either of them — a one-way edge, no cycle.
 from __future__ import annotations
 
 import hashlib
-import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,7 +64,7 @@ from athenaeum.clusters import (
     cluster_auto_memory_files,
     resolve_cluster_threshold,
 )
-from athenaeum.measurement_docs import append_measurement_section
+from athenaeum.measurement_docs import append_measurement_section, code_revision
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage import content_reader_for, load_config
 from athenaeum.wiki_dedupe import _resolve_wiki_embeddings, discover_wiki_dedupe_candidates
@@ -87,21 +86,8 @@ def _get_version() -> str:
 
 
 def _get_git_sha(repo_root: Path | None = None) -> str:
-    """Best-effort short git SHA of the running checkout. ``"unknown"`` if none."""
-    cwd = repo_root if repo_root is not None else Path(__file__).resolve().parents[2]
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        )
-        sha = out.stdout.strip()
-        return sha if sha else "unknown"
-    except Exception:  # noqa: BLE001 — best-effort, never break the measurement run
-        return "unknown"
+    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
+    return code_revision()
 
 
 def _size_distribution(sizes: Sequence[int]) -> dict[int, int]:

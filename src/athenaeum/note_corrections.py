@@ -124,9 +124,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
-from athenaeum.models import EntityIndex
+from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.page_decompose import (
     BULLET_RE,
     Definition,
@@ -139,8 +138,16 @@ from athenaeum.page_decompose import (
     parse_bullets,
     parse_definitions,
 )
-from athenaeum.storage import content_reader_for, load_entity_index
-from athenaeum.store import append_line_durable
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    content_reader_for,
+    dir_view,
+    load_entity_index,
+    local,
+    read_file,
+    write_file,
+)
 
 #: Filename this pass's ledger lives under, in the wiki root (issue athenaeum#1976).
 NOTE_CORRECTIONS_LEDGER_FILENAME = "_note_corrections_applied.jsonl"
@@ -267,7 +274,7 @@ def load_batch(path: Path) -> BatchEnvelope:
     ``drop`` (there is no section ``move``).
     """
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_text = local.export(path).read().decode("utf-8")
     except OSError as exc:
         raise NoteCorrectionError(f"reading batch failed: {exc}") from exc
     try:
@@ -536,23 +543,24 @@ def previously_applied(wiki_root: Path, batch_id: str) -> bool:
     (the one torn-write case :func:`athenaeum.store.append_line_durable`'s
     own docstring allows) never blocks a fresh batch.
     """
-    path = default_note_corrections_ledger_path(wiki_root)
-    if not path.exists():
-        return False
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    rec = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if rec.get("batch_id") == batch_id:
-                    return True
-    except OSError:
+        data = dir_view(wiki_root).files.read(NOTE_CORRECTIONS_LEDGER_FILENAME)
+    except (OSError, local.LocalRefusal, BackendKeyError, ConflictError):
         return False
+    if data is None:
+        return False
+    # Universal newlines, as the text-mode read this replaced split lines.
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            rec = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("batch_id") == batch_id:
+            return True
     return False
 
 
@@ -584,10 +592,46 @@ def build_ledger_record(outcome: CorrectionOutcome) -> dict[str, Any]:
     }
 
 
+def _read_text(path: Path) -> str:
+    """The page at *path* as text; a missing page is the ``FileNotFoundError`` it always was."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    return data.decode("utf-8")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the page at *path* with *text* through storage's atomic write."""
+    write_file(path, text.encode("utf-8"))
+
+
+#: A page that changed between its read and its write is read again and the edit
+#: planned afresh, this many times in all, before the batch is given up on.
+_REPLAN_ATTEMPTS = 5
+
+
+def _read_page_versioned(path: Path) -> tuple[dict[str, object], str, str]:
+    """``(meta, body, version)`` of the page at *path*. The version is read before the
+    bytes, so a write that names it never replaces a page that changed in between."""
+    files = dir_view(path.parent).files
+    page = files.meta(path.name)
+    data = files.read(path.name)
+    if page is None or data is None:
+        raise FileNotFoundError(f"no such page: {path}")
+    meta, body = parse_frontmatter(data.decode("utf-8"))
+    return meta, body, page.version
+
+
+def _put_if_unchanged(path: Path, text: str, version: str) -> None:
+    """Write *text* over the page at *path* only while it is still at *version*;
+    :class:`~athenaeum.storage.ConflictError` when another writer got there first."""
+    dir_view(path.parent).files.put(path.name, text.encode("utf-8"), expect=version)
+
+
 def append_note_corrections_ledger(wiki_root: Path, outcome: CorrectionOutcome) -> None:
     record = build_ledger_record(outcome)
-    path = default_note_corrections_ledger_path(wiki_root)
-    append_line_durable(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    line = json.dumps(record, sort_keys=True) + "\n"
+    dir_view(wiki_root).files.append(NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8"))
 
 
 # --- body arithmetic ---------------------------------------------------------
@@ -797,7 +841,7 @@ def dry_run_report(
     threshold_chars = resolve_page_size_threshold_chars(config)
     flag_bytes = resolve_page_flag_bytes(config)
     meta, body = _read_page(source_path)
-    text_before = source_path.read_text(encoding="utf-8")
+    text_before = _read_text(source_path)
     bytes_before = len(text_before.encode("utf-8"))
 
     if previously_applied(wiki_root, envelope.batch_id):
@@ -883,7 +927,10 @@ def apply_batch(
     """Apply *envelope*: every id resolves against one snapshot, every
     check passes, before any write (AC1/AC5). Raises
     :class:`NoteCorrectionError` on refusal — nothing is written, including
-    the ledger, when it raises.
+    the ledger, when it raises. Every page is written only if it is still the
+    version that was read; one that changed is read again and the batch
+    re-planned (5 attempts), and :class:`~athenaeum.storage.ConflictError`
+    is raised if the pages never settle.
     """
     idx = (
         index
@@ -912,7 +959,49 @@ def apply_batch(
     source_path = idx.get_by_uid(envelope.source_uid)
     if source_path is None:
         raise NoteCorrectionError(f"{envelope.source_uid}: no wiki page carries this uid")
-    meta, body = _read_page(source_path)
+    # Every write names the version it read. A page another writer changed in the
+    # meantime sends the batch back to a fresh read and a fresh plan; a target an
+    # earlier attempt already wrote is not written again.
+    landed: set[Path] = set()
+    for _ in range(_REPLAN_ATTEMPTS):
+        outcome = _plan_and_commit(wiki_root, envelope, idx, source_path, stamp, landed)
+        if outcome is not None:
+            append_note_corrections_ledger(wiki_root, outcome)
+            return outcome
+    raise ConflictError(
+        f"the pages of note-correction batch {envelope.batch_id} kept changing; "
+        f"{len(landed)} target page(s) were written before it gave up and the source "
+        "page was not"
+    )
+
+
+def _already_on_target(
+    target_body: str, raw: str, definition_text: str | None, transport_marker: str
+) -> bool:
+    """Whether a move of the bullet *raw* is already on the target body. An uncited
+    bullet carries a transport footnote naming its batch and bullet id; a cited one
+    carries its own definition, so it counts as moved when the target has the same
+    bullet text and that definition."""
+    if definition_text is None:
+        return transport_marker in target_body
+    bare = INLINE_MARKER_RE.sub("", raw).strip()
+    has_line = any(INLINE_MARKER_RE.sub("", ln).strip() == bare for ln in target_body.splitlines())
+    return has_line and any(
+        ln.endswith(f"]: {definition_text}") for ln in target_body.splitlines()
+    )
+
+
+def _plan_and_commit(
+    wiki_root: Path,
+    envelope: BatchEnvelope,
+    idx: EntityIndex,
+    source_path: Path,
+    stamp: str,
+    landed: set[Path],
+) -> CorrectionOutcome | None:
+    """One read-plan-commit pass of :func:`apply_batch`; ``None`` when a page changed
+    between its read and its write (the caller reads again and re-plans)."""
+    meta, body, source_version = _read_page_versioned(source_path)
     definitions = parse_definitions(body)
 
     resolution = _resolve(envelope, body, index=idx, source_path=source_path)
@@ -935,8 +1024,12 @@ def apply_batch(
     # applied batch — same shape as apply_report's own pre-pass in
     # page_decompose.py.
     target_cache: dict[Path, tuple[dict[str, object], str]] = {}
-    for target_path in set(resolution.move_targets.values()):
-        target_cache[target_path] = _read_page(target_path)
+    target_versions: dict[Path, str] = {}
+    original_bodies: dict[Path, str] = {}
+    for target_path in set(resolution.move_targets.values()) - landed:
+        t_meta, t_body, target_versions[target_path] = _read_page_versioned(target_path)
+        target_cache[target_path] = (t_meta, t_body)
+        original_bodies[target_path] = t_body
 
     invalid: list[str] = []
     for target_path, (t_meta, t_body) in target_cache.items():
@@ -970,9 +1063,24 @@ def apply_batch(
         ordinal = resolution.id_to_ordinal[rec.bullet_id]
         raw = raw_by_ordinal[ordinal]
         target_path = resolution.move_targets[rec.bullet_id]
+        if target_path in landed:
+            # An earlier attempt already wrote this move onto its target.
+            results.append(RecordResult(bullet_id=rec.bullet_id, disposition="moved"))
+            continue
         t_meta, t_body = target_cache[target_path]
 
         carried = _carry_footnote(raw, definitions)
+        # A move an earlier call wrote onto this target before it failed on the
+        # source is not written again (the ledger is only written on success).
+        marker = (
+            f"moved from {envelope.source_uid} by note-correction "
+            f"{envelope.batch_id}/{rec.bullet_id} on "
+        )
+        if _already_on_target(
+            original_bodies[target_path], raw, None if carried is None else carried[1], marker
+        ):
+            results.append(RecordResult(bullet_id=rec.bullet_id, disposition="moved"))
+            continue
         if carried is not None:
             _old_label, text = carried
             new_label = _next_numeric_label(t_body)
@@ -1000,9 +1108,21 @@ def apply_batch(
     # appended bullet and the unconditional write just below would
     # immediately clobber that with new_source_body, silently destroying
     # the moved line; the two refusals above are what make this loop safe.
-    for target_path, (t_meta, t_body) in target_cache.items():
-        atomic_write_text(target_path, _bump_and_render(dict(t_meta), t_body, stamp))
-    atomic_write_text(source_path, _bump_and_render(dict(meta), new_source_body, stamp))
+    try:
+        for target_path, (t_meta, t_body) in target_cache.items():
+            _put_if_unchanged(
+                target_path,
+                _bump_and_render(dict(t_meta), t_body, stamp),
+                target_versions[target_path],
+            )
+            landed.add(target_path)
+        _put_if_unchanged(
+            source_path,
+            _bump_and_render(dict(meta), new_source_body, stamp),
+            source_version,
+        )
+    except ConflictError:
+        return None
 
     outcome = CorrectionOutcome(
         batch_id=envelope.batch_id,
@@ -1012,5 +1132,4 @@ def apply_batch(
         body_chars_after=len(new_source_body),
         replay=False,
     )
-    append_note_corrections_ledger(wiki_root, outcome)
     return outcome

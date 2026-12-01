@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -76,11 +77,13 @@ from athenaeum.config import (
     resolve_extra_intake_roots,
     resolve_owner_asserter,
     resolve_storage_adapters,
+    resolve_storage_git_hooks_and_signing,
     resolve_storage_history,
     resolve_storage_mapping,
     resolve_storage_routes,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, paths
+from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
 from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
 
 # One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
@@ -331,6 +334,25 @@ BUILTIN_BACKING_STORES: tuple[str, ...] = ("markdown", "wiki-markdown")
 #: The ``backend`` values the storage facade can build a location from
 #: (athenaeum#3237); mixed values across locations are allowed.
 FACADE_BACKENDS: tuple[str, ...] = ("files", "git", "memory")
+
+
+def main_store_backend(config: dict[str, Any] | None) -> str | None:
+    """``storage.backend``: the backend of the main store, or ``None`` when unset.
+
+    ``memory`` (athenaeum#3517) makes the storage facade keep the knowledge root in a
+    :class:`~athenaeum.storage.backends.memory.MemoryBackend` and create nothing on
+    disk. ``files`` and ``git`` say nothing new: ``storage.history`` still decides
+    between them. Any other value is a :class:`StorageConfigError`.
+    """
+    storage_cfg = config.get("storage") if isinstance(config, dict) else None
+    raw = storage_cfg.get("backend") if isinstance(storage_cfg, dict) else None
+    if raw is None:
+        return None
+    if raw not in FACADE_BACKENDS:
+        raise StorageConfigError(
+            f"storage.backend must be one of {list(FACADE_BACKENDS)}, got {raw!r}"
+        )
+    return str(raw)
 
 
 @dataclass(frozen=True)
@@ -1749,10 +1771,15 @@ def vault_page_roots(config: dict[str, Any] | None, knowledge_root: Path) -> dic
 
 
 def vault_for_path(path: Path, config: dict[str, Any] | None, knowledge_root: Path) -> str | None:
-    """The vault *path* is under, when a page-type rule sends whole pages there (athenaeum#3174)."""
-    resolved = path.resolve()
+    """The vault *path* is under, when a page-type rule sends whole pages there (athenaeum#3174).
+
+    Decided by file identity (:func:`athenaeum.storage.paths.is_within_path`), so a
+    case alias or a symlinked spelling of a vault is the same vault. Fails closed:
+    a path the kernel cannot resolve is reported as under the first vault rather
+    than as under none, so a sensitive page is never treated as ordinary.
+    """
     for name, root in vault_page_roots(config, knowledge_root).items():
-        if root.resolve() in resolved.parents:
+        if _protected_within(path, root, proper=True):
             return name
     return None
 
@@ -1922,12 +1949,24 @@ def open_store(
     ``tests/test_open_store_sole_constructor.py`` fails the build if any other
     production module constructs a ``FilesystemStore`` directly.
     """
+    if main_store_backend(config) == "memory":
+        raise StorageConfigError(
+            "storage.backend is 'memory', which only the storage facade can open "
+            "(athenaeum.storage.facade.open_store)"
+        )
     roots: dict[str, Path] = {
         name: adapter.resolve_root(knowledge_root)
         for name, adapter in available_adapters(config).items()
     }
     if extra_roots:
         roots.update(extra_roots)
+    # athenaeum#3507: a store opened WITH a config records its hooks-and-signing setting
+    # against its own roots; one opened without (``config=None``) records nothing, so it
+    # cannot switch another store's setting off.
+    if config is not None:
+        enabled = resolve_storage_git_hooks_and_signing(config)
+        for git_root in (knowledge_root, *roots.values()):
+            set_repo_hooks_and_signing(git_root, enabled)
     non_purgeable = {
         name for name, adapter in available_adapters(config).items() if not adapter.purgeable
     }
@@ -2058,13 +2097,17 @@ def declared_compile_refusal(
 def declared_compile_refusal_of(
     path: Path, config: dict[str, Any] | None, knowledge_root: Path
 ) -> tuple[str, str] | None:
-    """``(surface, reason)`` when *path* lies on a surface the declaration refuses."""
+    """``(surface, reason)`` when *path* lies on a surface the declaration refuses.
+
+    Containment is decided by file identity, so a case alias of the surface is the
+    surface. Fails closed: a path the kernel cannot resolve is treated as lying on
+    every surface, so the surface's declaration is consulted and refuses it.
+    """
     if config is None:
         config = load_config(knowledge_root)
-    resolved = Path(path).resolve()
     for name, adapter in available_adapters(config).items():
-        root = adapter.resolve_root(knowledge_root).resolve()
-        if resolved == root or root in resolved.parents:
+        root = adapter.resolve_root(knowledge_root)
+        if _protected_within(path, root):
             reason = declared_compile_refusal(name, config, knowledge_root)
             if reason:
                 return name, reason
@@ -2074,13 +2117,17 @@ def declared_compile_refusal_of(
 def read_only_surface_of(
     path: Path, config: dict[str, Any] | None, knowledge_root: Path
 ) -> str | None:
-    """The read-only surface *path* lives on, else ``None``."""
+    """The read-only surface *path* lives on, else ``None``.
+
+    Containment is decided by file identity (:func:`athenaeum.storage.paths.is_within_path`),
+    so a case alias or a symlinked spelling of the surface is the surface. Fails
+    closed: a path the kernel cannot resolve is reported as on the first read-only
+    surface, never as on none, so a write guard cannot be bypassed by an
+    unresolvable spelling.
+    """
     roots = read_only_surface_roots(config, knowledge_root)
-    if not roots:
-        return None
-    resolved = Path(path).resolve()
     for name, root in roots.items():
-        if resolved == root or root in resolved.parents:
+        if _protected_within(path, root):
             return name
     return None
 
@@ -2215,8 +2262,24 @@ def as_indexed_surface(item: IndexedRoot) -> IndexedSurface:
     return item
 
 
+def _protected_within(path: Path | str, root: Path, *, proper: bool = False) -> bool:
+    """Whether *path* is *root* or inside it, by file identity, for a protection check.
+
+    Fails closed: a path the kernel cannot resolve (a symlink loop, ``..`` through a
+    missing directory) or a root that cannot be examined answers ``True``, because a
+    protection check must never answer "not protected" for a path it could not
+    judge. *proper* excludes *root* itself.
+    """
+    try:
+        if not paths.is_within_path(path, root):
+            return False
+        return not (proper and paths.is_within_path(root, path))
+    except (paths.PathRefused, OSError):
+        return True
+
+
 def _is_within(inner: Path, outer: Path) -> bool:
-    return inner == outer or outer in inner.parents
+    return _protected_within(inner, outer)
 
 
 #: Directory under ``raw/`` holding one raw-intake directory per store a single
@@ -2267,11 +2330,11 @@ def validate_indexed_surfaces(
                 "index -- rename one"
             )
         seen[entry.prefix] = entry.root
+    # Overlap is decided by file identity; a root the kernel cannot resolve counts as
+    # overlapping (the refusal side), never as clear (athenaeum#3513).
     for label, root in checked:
-        resolved = root.resolve()
         for ex_name, ex_root in non_indexed.items():
-            ex_resolved = ex_root.resolve()
-            if _is_within(resolved, ex_resolved) or _is_within(ex_resolved, resolved):
+            if _is_within(root, ex_root) or _is_within(ex_root, root):
                 raise IndexedSurfaceError(
                     f"indexed root {root} ({label!r}) overlaps the root of the "
                     f"non-indexed surface {ex_name!r} ({ex_root}): it equals, "
@@ -2283,9 +2346,9 @@ def validate_indexed_surfaces(
         # message waiting for a store is not something the member's assistant
         # recalls. Refuse a root that is, holds or sits inside it, however it
         # got on the list (a surface, or ``recall.extra_intake_roots``).
-        store_raw = (wiki_root.parent / "raw" / STORE_RAW_DIRNAME).resolve()
+        store_raw = wiki_root.parent / "raw" / STORE_RAW_DIRNAME
         for label, root in checked:
-            if _is_within(root.resolve(), store_raw) or _is_within(store_raw, root.resolve()):
+            if _is_within(root, store_raw) or _is_within(store_raw, root):
                 raise IndexedSurfaceError(
                     f"indexed root {root} ({label!r}) equals, contains, or sits inside "
                     f"{store_raw}, a store's raw intake: messages waiting for a store "
@@ -2303,14 +2366,13 @@ def gathered_surface_mounts(
     refusal: ``embedded: true``, outside ``wiki/``, present on disk. Run-start
     reporting uses this so it never reports a surface the gather does not refuse.
     """
-    wiki_resolved = (knowledge_root / "wiki").resolve()
+    wiki_root = knowledge_root / "wiki"
     out: dict[str, tuple[Path, str | None]] = {}
     for name, adapter in available_adapters(config).items():
         root = adapter.resolve_root(knowledge_root)
-        resolved = root.resolve()
         if not adapter.corpus_policy.embedded:
             continue
-        if resolved == wiki_resolved or wiki_resolved in resolved.parents:
+        if _protected_within(root, wiki_root):  # by identity; unresolvable counts as inside
             continue
         if root.is_dir():
             out[name] = (root, adapter.store_id)
@@ -2360,7 +2422,6 @@ def resolve_indexed_surfaces(
     if config is None:
         config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    wiki_resolved = wiki_root.resolve()
     indexed: list[IndexedSurface] = []
     non_indexed: dict[str, Path] = {}
     unmounted: set[Path] = set()
@@ -2368,7 +2429,7 @@ def resolve_indexed_surfaces(
     for name, adapter in available_adapters(config).items():
         root = adapter.resolve_root(knowledge_root)
         if adapter.corpus_policy.embedded:
-            if root.resolve() == wiki_resolved or wiki_resolved in root.resolve().parents:
+            if _protected_within(root, wiki_root):  # by identity; unresolvable counts as inside
                 # The default wiki surface, or a surface inside it: the wiki
                 # walk already scans these pages flat under bare names, so
                 # listing them again would index them twice.
@@ -2412,24 +2473,94 @@ def resolve_locator_surfaces(
 _RAW_INTAKE_FILENAME_RETRIES = 5
 
 
+def _intake_filename() -> str:
+    """A fresh UTC-timestamp + short-id ``.md`` raw-intake file name."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{timestamp}-{uuid.uuid4().hex[:8]}.md"
+
+
+def _facade_raw_target(target_dir: Path) -> tuple[Any, Ref] | None:
+    """The live facade that owns *target_dir* and the raw ``Ref`` of the directory, or ``None``.
+
+    Matched against the open stores' location roots (a memory store's token
+    included) by identity, so any spelling of the directory finds its store. ``None``
+    when no live facade owns the directory or it is not inside the ``raw`` namespace
+    of one.
+    """
+    # ``facade`` imports this module, and the import graph is pinned acyclic
+    # (tests/test_import_graph_acyclic.py), so it is looked up by name: a facade
+    # can only be live if its module has been imported.
+    facade_mod = sys.modules.get("athenaeum.storage.facade")
+    if facade_mod is None:
+        return None
+    probe_name = os.path.join(os.path.abspath(os.fspath(target_dir)), "probe.md")
+    owner = None
+    # Containment is decided by identity (``storage.paths``), as ``facade_for`` does, so a
+    # symlinked temp dir, a case alias or a ``..`` spelling of the directory all match.
+    for live in sorted(list(facade_mod._OPEN_FACADES), key=lambda f: f._serial, reverse=True):
+        for root, _name in live._tokens:
+            try:
+                names = facade_mod._paths.names_within(probe_name, [root])[0]
+            except facade_mod._paths.PathRefused:
+                continue
+            if names:
+                owner, probe_name = live, os.path.join(os.path.abspath(root), *names)
+                break
+        if owner is not None:
+            break
+    if owner is None:
+        return None
+    try:
+        # ``ref_for_path`` classifies files, so name a file under the directory.
+        probe = owner.ref_for_path(probe_name)
+    except ValueError:
+        return None
+    if probe.namespace != "raw":
+        return None
+    return owner, probe
+
+
 def write_raw_intake(target_dir: Path, content: str) -> Path:
     """Persist one raw-intake file atomically under *target_dir* (issue athenaeum#534, M13).
 
-    Mints a UTC-timestamp + short-id ``.md`` filename, creates the directory,
-    and writes via :func:`athenaeum.atomic_io.atomic_write_text` so an
-    interrupted ``remember()`` never leaves a truncated intake file for the next
-    compile to parse. Retries the (astronomically unlikely) filename collision.
-    Returns the written path. This keeps the L5 MCP presentation layer out of
-    the L0 filesystem: it validates + injects frontmatter, then delegates the
-    write here.
+    Mints a UTC-timestamp + short-id ``.md`` filename and writes it, retrying the
+    (astronomically unlikely) filename collision. Returns the written path. This
+    keeps the L5 MCP presentation layer out of the L0 filesystem: it validates +
+    injects frontmatter, then delegates the write here.
+
+    When *target_dir* is in the ``raw`` namespace of a store a live facade holds
+    (athenaeum#3247), the file is created through that facade's raw space, so a
+    memory-backed store is written in memory and never reaches the disk; the
+    files backend writes the same bytes, name and ``0600`` mode, atomically.
+    Otherwise (no store holds the directory) the directory is created and the file
+    written via :func:`athenaeum.atomic_io.atomic_write_text`, so an interrupted
+    ``remember()`` never leaves a truncated intake file for the next compile to parse.
     """
+    through = _facade_raw_target(target_dir)
+    if through is not None:
+        owner, probe = through
+        directory = probe.name.rpartition("/")[0]
+        prefix = f"{directory}/" if directory else ""
+        data = content.encode("utf-8")
+        from athenaeum.storage.backend import ConflictError  # the backend's "already exists"
+
+        for _ in range(_RAW_INTAKE_FILENAME_RETRIES):
+            name = _intake_filename()
+            try:
+                owner.raw.put(f"{prefix}{name}", data, expect=None, location=probe.location)
+            except ConflictError:
+                continue
+            return Path(os.path.abspath(os.fspath(target_dir))) / name
+        raise FileExistsError(
+            f"could not mint a unique raw-intake filename under {target_dir} "
+            f"after {_RAW_INTAKE_FILENAME_RETRIES} attempts"
+        )
+
     target_dir.mkdir(parents=True, exist_ok=True)
 
     filepath: Path | None = None
     for _ in range(_RAW_INTAKE_FILENAME_RETRIES):
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        short_id = uuid.uuid4().hex[:8]
-        candidate = target_dir / f"{timestamp}-{short_id}.md"
+        candidate = target_dir / _intake_filename()
         if not candidate.exists():
             filepath = candidate
             break

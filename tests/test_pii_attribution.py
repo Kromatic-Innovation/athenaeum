@@ -827,3 +827,169 @@ class TestScrubCompiledContactTokensEnforceMode:
         assert (
             pii.resolve_contact_records(context.contacts_root, "noreply@example.org") == []
         )
+
+
+class _CompetingWriter:
+    """A ``files`` door whose first ``put`` is preceded by another writer's change.
+
+    Wraps the directory view :func:`pii_attribution._file_at` hands back, so the
+    read-modify-write under test sees the file change between its read and its write.
+    """
+
+    def __init__(self, files: object, name: str, rewrite: object, *, always: bool = False) -> None:
+        self._files = files
+        self._name = name
+        self._rewrite = rewrite
+        self._always = always
+        self.puts = 0
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(self._files, attr)
+
+    def put(self, name: str, data: bytes, **kwargs: object) -> str:
+        self.puts += 1
+        if self._always or self.puts == 1:
+            current = self._files.read(self._name)  # type: ignore[attr-defined]
+            self._files.put(  # type: ignore[attr-defined]
+                self._name,
+                self._rewrite(current.decode("utf-8")).encode("utf-8"),  # type: ignore[operator]
+            )
+        return self._files.put(name, data, **kwargs)  # type: ignore[attr-defined]
+
+
+def _race(
+    monkeypatch: pytest.MonkeyPatch, rewrite: object, *, always: bool = False
+) -> list[_CompetingWriter]:
+    made: list[_CompetingWriter] = []
+    real = pii_attribution._file_at
+
+    def racing(path: Path) -> tuple[object, str]:
+        files, name = real(path)
+        wrapped = _CompetingWriter(files, name, rewrite, always=always)
+        made.append(wrapped)
+        return wrapped, name
+
+    monkeypatch.setattr(pii_attribution, "_file_at", racing)
+    return made
+
+
+def _suspect_verdict_for(context: pii_attribution.AttributionContext, check: str, uid: str):
+    return pii_attribution.AttributionVerdict(
+        disposition=pii_attribution.DISPOSITION_SUSPECT,
+        checks=(pii_attribution.CheckEvidence(check_id=check, uids=(uid,)),),
+        candidates=(uid,),
+        value_key=pii_attribution.value_key_for(context, "alex@example.org"),
+    )
+
+
+def _park(context: pii_attribution.AttributionContext, verdict: object, *, shadow: bool) -> Path:
+    return pii_attribution.park_suspect(
+        context,
+        "alex@example.org",
+        verdict,  # type: ignore[arg-type]
+        target_uid="uid-target",
+        target_name="Target",
+        writer=pii_attribution.WRITER_OBSERVED_CONTACT,
+        source_ref="raw/x.md",
+        shadow=shadow,
+    )
+
+
+class TestStorageConflicts:
+    """Read-modify-write on the contacts surface re-plans against a fresh read.
+
+    Kromatic-Innovation/athenaeum#3259.
+    """
+
+    def test_park_suspect_replans_when_the_file_changes_under_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = _context(tmp_path)
+        first = _suspect_verdict_for(context, pii_attribution.CHECK_D2_HELD_ELSEWHERE, "uid-a")
+        path = _park(context, first, shadow=True)
+        second = _suspect_verdict_for(context, pii_attribution.CHECK_C1_INLINE_ELSEWHERE, "uid-b")
+
+        # Another writer adds a carried-forward key to the file after our read.
+        made = _race(monkeypatch, lambda text: text.replace("shadow: true", "shadow: false"))
+        _park(context, second, shadow=True)
+
+        assert made[0].puts == 2  # the first put conflicted; the second held
+        text = path.read_text(encoding="utf-8")
+        # The merge was re-planned on the fresh content: the other writer's
+        # shadow ratchet and both checks survive, nothing was replayed stale.
+        assert "shadow: false" in text
+        assert pii_attribution.CHECK_D2_HELD_ELSEWHERE in text
+        assert pii_attribution.CHECK_C1_INLINE_ELSEWHERE in text
+
+    def test_park_suspect_gives_up_after_bounded_retries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import ConflictError
+
+        context = _context(tmp_path)
+        first = _suspect_verdict_for(context, pii_attribution.CHECK_D2_HELD_ELSEWHERE, "uid-a")
+        _park(context, first, shadow=True)
+        second = _suspect_verdict_for(context, pii_attribution.CHECK_C1_INLINE_ELSEWHERE, "uid-b")
+
+        made = _race(monkeypatch, lambda text: text + "\n", always=True)
+        with pytest.raises(ConflictError):
+            _park(context, second, shadow=True)
+        assert made[0].puts == pii_attribution._MAX_RMW_ATTEMPTS
+
+    def test_record_suspect_judgement_replans_when_the_file_changes_under_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = _context(tmp_path)
+        verdict = _suspect_verdict_for(context, pii_attribution.CHECK_D2_HELD_ELSEWHERE, "uid-a")
+        path = _park(context, verdict, shadow=True)
+        judgement = pii_attribution.AttributionJudgement(
+            verdict=pii_attribution.JUDGEMENT_OWN, score=0.6, model="m", prompt_sha256="s"
+        )
+
+        made = _race(monkeypatch, lambda text: text.replace("shadow: true", "shadow: false"))
+        result = pii_attribution.record_suspect_judgement(
+            context,
+            suspect_id=path.stem,
+            question_class=pii_attribution.QUESTION_CLASS_HELD_ELSEWHERE,
+            judgement=judgement,
+            calibrated_p=0.7,
+            threshold=0.99,
+        )
+
+        assert result == path
+        assert made[-1].puts == 2  # [0] was the existence check
+        text = path.read_text(encoding="utf-8")
+        assert "shadow: false" in text  # the other writer's change was kept
+        assert "judgement:" in text  # ours landed on top of it
+
+    def test_attribution_key_minting_yields_to_a_concurrent_minter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        contacts_root = tmp_path / "contacts"
+        rival = ("ab" * 32) + "\n"
+        real = pii_attribution._file_at
+
+        def racing(path: Path) -> tuple[object, str]:
+            files, name = real(path)
+
+            class Rival:
+                def __getattr__(self, attr: str) -> object:
+                    return getattr(files, attr)
+
+                def put(self, put_name: str, data: bytes, **kwargs: object) -> str:
+                    files.put(put_name, rival.encode("utf-8"), expect=None)
+                    return files.put(put_name, data, **kwargs)
+
+            return Rival(), name
+
+        monkeypatch.setattr(pii_attribution, "_file_at", racing)
+        key = pii_attribution._load_or_mint_value_key_secret(contacts_root)
+        assert key == bytes.fromhex("ab" * 32)  # the key on disk wins, ours is dropped
+        monkeypatch.undo()
+        assert pii_attribution._load_or_mint_value_key_secret(contacts_root) == key
+
+    def test_attribution_key_is_private(self, tmp_path: Path) -> None:
+        contacts_root = tmp_path / "contacts"
+        pii_attribution._load_or_mint_value_key_secret(contacts_root)
+        key_path = pii_attribution._attribution_key_path(contacts_root)
+        assert (key_path.stat().st_mode & 0o777) == 0o600

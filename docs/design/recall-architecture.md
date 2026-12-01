@@ -469,7 +469,9 @@ the store holds no record for the address, the walk falls back to
 `type: person` pages (athenaeum#2714). A company or meeting page that only
 mentions an address never resolves it.
 Body addresses come from `registry-body-emails.json`, a sidecar that
-`athenaeum registry` writes beside `registry.json` in the same build: it maps
+`athenaeum registry` writes in the same build, as a private (`0600`) file in the cache
+directory rather than beside `registry.json` (athenaeum#3477), so it is rebuilt on each
+machine: it maps
 a sha256 of the lowercased address to `[uid, filename]` pairs, so it stores
 no raw address and a query never scans page bodies. Each candidate page is
 re-read to confirm it still carries the address. One matching page resolves;

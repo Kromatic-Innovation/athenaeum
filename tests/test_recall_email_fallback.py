@@ -10,7 +10,7 @@ from pathlib import Path
 from athenaeum import pii
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.mcp_server import recall_search
-from athenaeum.registry import BODY_EMAIL_INDEX_NAME
+from athenaeum.storage import local, wiki_dir
 
 CONFIG: dict[str, object] = {
     "storage": {
@@ -72,7 +72,7 @@ def test_contact_store_hit_unchanged(tmp_path: Path) -> None:
 def test_registry_handle_only_hit(tmp_path: Path) -> None:
     _page(tmp_path, "aaaa0002", "Bea Gadget", extra="alt_emails:\n  - bea@example.org\n")
     _build(tmp_path)
-    (tmp_path / BODY_EMAIL_INDEX_NAME).unlink()  # prove it is the registry, not the sidecar
+    local.state("body_email_index").delete()  # prove it is the registry, not the sidecar
     payload = _recall(tmp_path, "bea@example.org")
     assert payload["resolved"] is True
     assert payload["uid"] == "aaaa0002"
@@ -128,7 +128,7 @@ def test_stale_sidecar_entry_is_reverified(tmp_path: Path) -> None:
 def test_sidecar_stores_no_raw_address(tmp_path: Path) -> None:
     _page(tmp_path, "aaaa0010", "Ivy Hidden", body="ivy@example.org")
     _build(tmp_path)
-    assert "ivy@example.org" not in (tmp_path / BODY_EMAIL_INDEX_NAME).read_text()
+    assert "ivy@example.org" not in json.dumps(local.state("body_email_index").get().value)
 
 
 def test_no_per_query_body_scan(tmp_path: Path, monkeypatch) -> None:
@@ -138,13 +138,24 @@ def test_no_per_query_body_scan(tmp_path: Path, monkeypatch) -> None:
     _build(tmp_path)
     read: set[str] = set()
     orig = Path.read_text
+    orig_files_read = wiki_dir._Files.read
 
     def spy(self: Path, *a: object, **k: object) -> str:
         if self.parent.name == "wiki":
             read.add(self.name)
         return orig(self, *a, **k)  # type: ignore[arg-type]
 
+    # A page body is read either with ``Path.read_text`` or through the storage
+    # facade's ``files.read`` (the seam the storage wave moves each call site to,
+    # one lane at a time), so spy both: this test must not care which one a given
+    # call site is on at the moment.
+    def spy_files_read(self: wiki_dir._Files, name: str, *a: object, **k: object) -> bytes | None:
+        if self._view.root.name == "wiki":
+            read.add(name)
+        return orig_files_read(self, name, *a, **k)  # type: ignore[arg-type]
+
     monkeypatch.setattr(Path, "read_text", spy)
+    monkeypatch.setattr(wiki_dir._Files, "read", spy_files_read)
     assert _recall(tmp_path, "p3@example.org", cache_dir=tmp_path / ".cache")["uid"] == "bbbb0003"
     assert read == {"bbbb0003-page.md"}
 

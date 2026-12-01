@@ -121,7 +121,11 @@ from athenaeum.config import (
     resolve_page_recompile_opening_max_pages_per_run,
     resolve_page_size_threshold_chars,
 )
-from athenaeum.page_recompile import RecompileCandidate, find_recompile_candidates
+from athenaeum.page_recompile import (
+    RecompileCandidate,
+    decode_page_text,
+    find_recompile_candidates,
+)
 from athenaeum.page_recompile_plan import (
     SCOPE_STRUCTURE_ONLY,
     invalid_plan_skip_reason,
@@ -134,6 +138,7 @@ from athenaeum.page_recompile_queue import (
     queue_plan_for_approval,
     rejected_page_skip_reason,
 )
+from athenaeum.storage import AccessDenied, read_file
 
 log = logging.getLogger(__name__)
 
@@ -337,7 +342,11 @@ def run_nightly_page_recompile(
     change a run's exit code.
     """
     from athenaeum.models import resolve_page_type
-    from athenaeum.page_recompile_apply import find_never_merge_rulings, write_apply
+    from athenaeum.page_recompile_apply import (
+        REASON_CONFLICT,
+        find_never_merge_rulings,
+        write_apply,
+    )
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.storage import content_reader_for, load_entity_index
 
@@ -578,6 +587,16 @@ def run_nightly_page_recompile(
                         "sections_merged": len(plan.merges),
                     }
                 )
+            elif outcome.reason.startswith(REASON_CONFLICT):
+                # The page set kept changing while the apply ran. That is transient, not
+                # a dead end for these bytes, so it is NOT recorded as a refusal (which
+                # would suppress the page until its next edit): the next run re-plans.
+                log.warning(
+                    "page-recompile: auto-apply of plan %s skipped: %s",
+                    result.plan_id,
+                    outcome.reason,
+                )
+                summary.errors.append(f"{candidate.uid}: auto-apply skipped: {outcome.reason}")
             else:
                 # Issue athenaeum#2580: a write-time refusal from
                 # `compute_apply`'s deeper validation can be a
@@ -705,7 +724,12 @@ def _read_meta_and_body(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     from athenaeum.models import parse_frontmatter
 
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = read_file(path)
+        if raw is None:
+            return None, None
+        text = decode_page_text(raw)
+    except AccessDenied:
+        raise
     except (OSError, UnicodeDecodeError):
         return None, None
     meta, body = parse_frontmatter(text)

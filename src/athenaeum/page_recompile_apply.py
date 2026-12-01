@@ -31,7 +31,7 @@ child.
 split followed.** Every sub-page's
 full rendered text, and the parent's full new text, are built in memory by
 :func:`compute_apply` before any file on disk is touched. New sub-pages are
-written first (each via :func:`athenaeum.atomic_io.atomic_write_text`,
+written first (each through the storage seam, a compare-and-swap ``put``,
 itself torn-write-safe); the parent is written LAST, only once every
 sub-page has landed.
 
@@ -159,7 +159,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_page_recompile_merge_near_duplicates,
@@ -187,6 +186,7 @@ from athenaeum.page_recompile import (
     SegmentResult,
     check_conservation,
     check_marker_resolution,
+    decode_page_text,
     segment_page,
 )
 from athenaeum.page_recompile_plan import (
@@ -236,15 +236,21 @@ from athenaeum.page_relations import (
 from athenaeum.pending_merges import _add_merge_rejected_with_to_frontmatter
 from athenaeum.screening import more_restrictive
 from athenaeum.storage import (
+    AccessDenied,
+    ConflictError,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
     content_reader_for,
+    dir_view,
     load_entity_index,
     note_vault_page,
     open_store,
+    read_file,
     refuse_read_only_write,
+    remove_file,
     resolve_locator_surfaces,
     vault_for_path,
+    write_file,
 )
 from athenaeum.store_links import admit_page_write
 
@@ -266,8 +272,83 @@ APPLY_KIND = "apply"
 JOURNAL_FILENAME = "_page_recompile_apply.journal.json"
 
 
-def _journal_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / JOURNAL_FILENAME
+#: How many times :func:`write_apply` re-reads, re-validates and re-computes a plan after a
+#: page it was about to write changed underneath it (a ``ConflictError`` from a
+#: compare-and-swap ``put``), before it gives up with ``reason`` ``conflict``.
+_MAX_APPLY_ATTEMPTS = 5
+
+#: ``ApplyOutcome.reason`` prefix when the page set kept changing for every attempt.
+REASON_CONFLICT = "conflict"
+
+
+def _read_page_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the page at *path*; the version is read BEFORE the bytes.
+
+    A write that is later made with ``expect=version`` is refused when anything replaced
+    the page after this call, whichever side of the content read the change landed on.
+    Raises :class:`FileNotFoundError` when there is no such file and
+    :class:`UnicodeDecodeError` when it is not UTF-8; a storage refusal propagates.
+    """
+    files = dir_view(path.parent).files
+    meta = files.meta(path.name)
+    raw = files.read(path.name)
+    if meta is None or raw is None:
+        raise FileNotFoundError(str(path))
+    return decode_page_text(raw), meta.version
+
+
+def _reread_page(path: Path) -> str:
+    """The page's text as it is on disk now (the post-write byte checks)."""
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(str(path))
+    return decode_page_text(raw)
+
+
+def _put_page(path: Path, text: str, *, expect: str | None) -> str:
+    """Write one page and return its new version. ``expect=None`` creates and refuses an
+    existing file; a version replaces only that version (``ConflictError`` otherwise).
+
+    The one place :func:`write_apply` writes a page, so a test can inject a failure here.
+    """
+    return write_file(path, text.encode("utf-8"), expect=expect)
+
+
+def _delete_page(path: Path, *, expect: str) -> bool:
+    """Remove a page this apply created, only while it is still the version it wrote."""
+    return dir_view(path.parent).files.delete(path.name, expect=expect)
+
+
+def _rollback_apply(
+    written: Sequence[tuple[Path, str]], restored: Sequence[tuple["TargetPageEdit", str]]
+) -> None:
+    """Undo the writes of one failed attempt, newest first.
+
+    A page is put back (or removed) only while it is still the version this apply wrote
+    there: one that changed since belongs to whoever changed it and is left alone. A
+    storage refusal is raised once the rest of the rollback has run.
+    """
+    refusal: AccessDenied | None = None
+    for target, version in reversed(restored):
+        try:
+            _put_page(target.path, target.pre_text, expect=version)
+        except ConflictError:
+            log.warning("page-recompile rollback: %s changed since it was written", target.path)
+        except AccessDenied as exc:
+            refusal = refusal or exc
+        except OSError:  # pragma: no cover - defensive
+            pass
+    for path, version in reversed(written):
+        try:
+            _delete_page(path, expect=version)
+        except ConflictError:
+            log.warning("page-recompile rollback: %s changed since it was written", path)
+        except AccessDenied as exc:
+            refusal = refusal or exc
+        except OSError:
+            pass
+    if refusal is not None:
+        raise refusal
 
 
 def _git_blob_id(content: bytes) -> str:
@@ -299,12 +380,16 @@ def _write_journal(
         "pre_content_hash": pre_content_hash,
         "new_paths": [str(p) for p in new_paths],
     }
-    atomic_write_text(_journal_path(wiki_root), json.dumps(payload, sort_keys=True) + "\n")
+    dir_view(wiki_root).files.put(
+        JOURNAL_FILENAME, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+    )
 
 
 def _remove_journal(wiki_root: Path) -> None:
     try:
-        _journal_path(wiki_root).unlink()
+        dir_view(wiki_root).files.delete(JOURNAL_FILENAME)
+    except AccessDenied:
+        raise
     except OSError:
         pass
 
@@ -323,12 +408,13 @@ def rollback_stale_journal(wiki_root: Path) -> dict[str, Any] | None:
     is still removed -- a journal this module cannot interpret must not
     block every future apply forever).
     """
-    path = _journal_path(wiki_root)
-    if not path.is_file():
+    journal = dir_view(wiki_root).files
+    journal_bytes = journal.read(JOURNAL_FILENAME)
+    if journal_bytes is None:
         return None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(decode_page_text(journal_bytes))
+    except json.JSONDecodeError:
         raw = None
     data = raw if isinstance(raw, dict) else None
 
@@ -338,9 +424,12 @@ def rollback_stale_journal(wiki_root: Path) -> dict[str, Any] | None:
         pre_hash = data.get("pre_content_hash")
         if isinstance(parent_path_str, str) and isinstance(pre_hash, str):
             try:
-                text = Path(parent_path_str).read_text(encoding="utf-8")
+                parent_bytes = read_file(Path(parent_path_str))
+            except AccessDenied:
+                raise
             except OSError:
-                text = None
+                parent_bytes = None
+            text = None if parent_bytes is None else decode_page_text(parent_bytes)
             if text is not None:
                 _, body = parse_frontmatter(text)
                 if page_content_hash(body) != pre_hash:
@@ -350,15 +439,16 @@ def rollback_stale_journal(wiki_root: Path) -> dict[str, Any] | None:
         for raw_path in data.get("new_paths", []):
             if not isinstance(raw_path, str):
                 continue
+            # A journal records no versions (the process that wrote it is gone), so a
+            # created page is removed unconditionally, as it always was.
             try:
-                Path(raw_path).unlink()
+                remove_file(Path(raw_path))
+            except AccessDenied:
+                raise
             except OSError:
                 pass
 
-    try:
-        path.unlink()
-    except OSError:
-        pass
+    _remove_journal(wiki_root)
     return data
 
 
@@ -1005,6 +1095,10 @@ class TargetPageEdit:
     #: ``librarian.page_size_threshold_chars`` and it was flagged
     #: ``needs_split`` (AC4). Never a refusal.
     needs_split_flagged: bool = False
+    #: The target's storage version, read BEFORE :attr:`pre_text`; :func:`write_apply`
+    #: writes the edit with ``expect=version`` so a concurrent change is a conflict, not a
+    #: lost update. ``None`` only for an edit built by hand.
+    version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1586,7 +1680,9 @@ def compute_apply(
             issues.append(PlanIssue("move-target-is-the-source-page", target_uid))
             continue
         try:
-            target_text = target_path.read_text(encoding="utf-8")
+            target_text, target_version = _read_page_versioned(target_path)
+        except AccessDenied:
+            raise
         except (OSError, UnicodeDecodeError):
             issues.append(PlanIssue("move-target-unreadable", target_uid))
             continue
@@ -1634,6 +1730,7 @@ def compute_apply(
             unit_ids=tuple(move_items[target_uid]),
             inserted_texts=built.inserted_texts,
             needs_split_flagged=over_threshold,
+            version=target_version,
         )
     if issues:
         return ComputedApply(issues=tuple(issues))
@@ -1885,19 +1982,19 @@ def compute_apply(
         edit = target_edits.get(move.target_uid)
         if edit is None:
             alias_path = index_map[move.target_uid]
-            alias_meta_raw, alias_body = parse_frontmatter(
-                alias_path.read_text(encoding="utf-8")
-            )
+            alias_text, alias_version = _read_page_versioned(alias_path)
+            alias_meta_raw, alias_body = parse_frontmatter(alias_text)
             alias_meta = dict(alias_meta_raw) if isinstance(alias_meta_raw, dict) else {}
             edit = TargetPageEdit(
                 uid=move.target_uid,
                 name=str(alias_meta.get("name") or move.target_uid),
                 path=alias_path,
-                pre_text=alias_path.read_text(encoding="utf-8"),
+                pre_text=alias_text,
                 text="",
                 pre_content_hash=page_content_hash(alias_body),
                 unit_ids=(),
                 inserted_texts=(),
+                version=alias_version,
             )
             base_meta, base_body = alias_meta, alias_body
         else:
@@ -2342,7 +2439,7 @@ def _archive_oversize_notices_for_applied_plan(
     if not name:
         return 0
     pending_path = wiki_root / "_pending_questions.md"
-    if not pending_path.exists():
+    if dir_view(wiki_root).files.meta("_pending_questions.md") is None:
         return 0
     from athenaeum.answers import parse_pending_questions
     from athenaeum.tiers import OVERSIZE_ESCALATION_CONFLICT_TYPES, archive_pending_blocks
@@ -2402,6 +2499,14 @@ def write_apply(
     agree are two arguments that can disagree, and the failure mode of
     disagreeing is applying a cross-page action under a verdict that
     authorised only the in-page restructure.
+
+    **Concurrent change.** The parent and every existing move target are written with
+    ``expect=<version read before the content>``. A page that changed between that read
+    and the write rolls the attempt back and the plan is re-read, re-checked against
+    its pinned content hash (a changed parent is then ``stale``) and re-computed, at
+    most :data:`_MAX_APPLY_ATTEMPTS` times. Then the result is ``ok=False`` with a
+    ``conflict`` reason and nothing written: this function never raises
+    :class:`~athenaeum.storage.ConflictError`.
     """
     rollback_stale_journal(wiki_root)
 
@@ -2426,158 +2531,180 @@ def write_apply(
                 uid=plan.uid,
             )
 
-    index = load_entity_index(
-        wiki_root,
-        resolve_locator_surfaces(wiki_root.parent, config),
-        reader=content_reader_for(wiki_root.parent, config),
-    )
-    page_path = index.get_by_uid(plan.uid)
-    if page_path is None:
-        return ApplyOutcome(
-            ok=False, reason=f"no page with uid {plan.uid}", plan_id=resolved_plan_id, uid=plan.uid
+    for attempt in range(_MAX_APPLY_ATTEMPTS):
+        index = load_entity_index(
+            wiki_root,
+            resolve_locator_surfaces(wiki_root.parent, config),
+            reader=content_reader_for(wiki_root.parent, config),
         )
-    try:
-        text = page_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        return ApplyOutcome(
-            ok=False, reason=f"unreadable page: {exc}", plan_id=resolved_plan_id, uid=plan.uid
-        )
-    page_meta, page_body = parse_frontmatter(text)
-    if not isinstance(page_meta, dict):
-        return ApplyOutcome(
-            ok=False,
-            reason="page frontmatter did not parse to a mapping",
-            plan_id=resolved_plan_id,
-            uid=plan.uid,
-        )
-
-    # AC1: a plan whose pinned content hash no longer matches is stale.
-    if page_content_hash(page_body) != plan.content_hash:
-        return ApplyOutcome(
-            ok=False,
-            reason="stale: the page's content has changed since this plan was made",
-            plan_id=resolved_plan_id,
-            uid=plan.uid,
-        )
-
-    segment = segment_page(page_body)
-    today = (now or date.today()).isoformat()
-    usage = TokenUsage()
-    computed = compute_apply(
-        plan=plan,
-        segment=segment,
-        page_meta=page_meta,
-        page_body=page_body,
-        page_text=text,
-        page_path=page_path,
-        wiki_root=wiki_root,
-        today=today,
-        config=config,
-        client=client,
-        usage=usage,
-        index=index,
-        plan_id=resolved_plan_id,
-        structure_only=verdict.strip().lower() == VERDICT_APPROVE_STRUCTURE_ONLY,
-    )
-    if not computed.ok:
-        return ApplyOutcome(
-            ok=False,
-            reason="plan rejected at apply time",
-            issues=computed.issues,
-            plan_id=resolved_plan_id,
-            uid=plan.uid,
-        )
-
-    assert computed.parent_path is not None  # ok implies this is set
-
-    # The Plan's write order, in one place: NEW pages first (sub-pages then
-    # standalone pages -- a pure addition either way), then every existing
-    # move target, then the parent LAST.
-    # athenaeum#2621: refuse the whole apply, before anything is written, if any
-    # page it would write (or rewrite) lives on a read-only surface.
-    for _path in (
-        [sp.path for sp in computed.sub_pages]
-        + [sp.path for sp in computed.standalone_pages]
-        + [t.path for t in computed.targets]
-        + [computed.parent_path]
-    ):
-        _ro_refusal = refuse_read_only_write(
-            _path, wiki_root.parent, config, op="page recompile"
-        )
-        if _ro_refusal is not None:
+        page_path = index.get_by_uid(plan.uid)
+        if page_path is None:
             return ApplyOutcome(
                 ok=False,
-                reason=f"{_ro_refusal}; nothing was written",
+                reason=f"no page with uid {plan.uid}",
+                plan_id=resolved_plan_id,
+                uid=plan.uid,
+            )
+        try:
+            # The version is read before the bytes: the parent is written with it below.
+            text, parent_version = _read_page_versioned(page_path)
+        except AccessDenied:
+            raise
+        except OSError as exc:
+            return ApplyOutcome(
+                ok=False, reason=f"unreadable page: {exc}", plan_id=resolved_plan_id, uid=plan.uid
+            )
+        page_meta, page_body = parse_frontmatter(text)
+        if not isinstance(page_meta, dict):
+            return ApplyOutcome(
+                ok=False,
+                reason="page frontmatter did not parse to a mapping",
                 plan_id=resolved_plan_id,
                 uid=plan.uid,
             )
 
-    # athenaeum#2619: refuse the whole apply, before anything is written, if any
-    # page it would write links to a page on a more private store.
-    for _path, _text in (
-        [(sp.path, sp.text) for sp in computed.sub_pages]
-        + [(sp.path, sp.text) for sp in computed.standalone_pages]
-        + [(t.path, t.text) for t in computed.targets]
-        + [(computed.parent_path, computed.parent_text)]
-    ):
-        if not admit_page_write(
-            wiki_root, _path, _text, index=index, config=config, source="page-recompile"
+        # AC1: a plan whose pinned content hash no longer matches is stale.
+        if page_content_hash(page_body) != plan.content_hash:
+            return ApplyOutcome(
+                ok=False,
+                reason="stale: the page's content has changed since this plan was made",
+                plan_id=resolved_plan_id,
+                uid=plan.uid,
+            )
+
+        segment = segment_page(page_body)
+        today = (now or date.today()).isoformat()
+        usage = TokenUsage()
+        computed = compute_apply(
+            plan=plan,
+            segment=segment,
+            page_meta=page_meta,
+            page_body=page_body,
+            page_text=text,
+            page_path=page_path,
+            wiki_root=wiki_root,
+            today=today,
+            config=config,
+            client=client,
+            usage=usage,
+            index=index,
+            plan_id=resolved_plan_id,
+            structure_only=verdict.strip().lower() == VERDICT_APPROVE_STRUCTURE_ONLY,
+        )
+        if not computed.ok:
+            return ApplyOutcome(
+                ok=False,
+                reason="plan rejected at apply time",
+                issues=computed.issues,
+                plan_id=resolved_plan_id,
+                uid=plan.uid,
+            )
+
+        assert computed.parent_path is not None  # ok implies this is set
+
+        # The Plan's write order, in one place: NEW pages first (sub-pages then
+        # standalone pages -- a pure addition either way), then every existing
+        # move target, then the parent LAST.
+        # athenaeum#2621: refuse the whole apply, before anything is written, if any
+        # page it would write (or rewrite) lives on a read-only surface.
+        for _path in (
+            [sp.path for sp in computed.sub_pages]
+            + [sp.path for sp in computed.standalone_pages]
+            + [t.path for t in computed.targets]
+            + [computed.parent_path]
         ):
+            _ro_refusal = refuse_read_only_write(
+                _path, wiki_root.parent, config, op="page recompile"
+            )
+            if _ro_refusal is not None:
+                return ApplyOutcome(
+                    ok=False,
+                    reason=f"{_ro_refusal}; nothing was written",
+                    plan_id=resolved_plan_id,
+                    uid=plan.uid,
+                )
+
+        # athenaeum#2619: refuse the whole apply, before anything is written, if any
+        # page it would write links to a page on a more private store.
+        for _path, _text in (
+            [(sp.path, sp.text) for sp in computed.sub_pages]
+            + [(sp.path, sp.text) for sp in computed.standalone_pages]
+            + [(t.path, t.text) for t in computed.targets]
+            + [(computed.parent_path, computed.parent_text)]
+        ):
+            if not admit_page_write(
+                wiki_root, _path, _text, index=index, config=config, source="page-recompile"
+            ):
+                return ApplyOutcome(
+                    ok=False,
+                    reason=(
+                        f"store-boundary: {_path.name} would link to a page on a more "
+                        "private store; nothing was written"
+                    ),
+                    plan_id=resolved_plan_id,
+                    uid=plan.uid,
+                )
+
+        new_paths = [sp.path for sp in computed.sub_pages] + [
+            sp.path for sp in computed.standalone_pages
+        ]
+        _write_journal(
+            wiki_root,
+            plan_id=resolved_plan_id,
+            uid=plan.uid,
+            parent_path=computed.parent_path,
+            pre_content_hash=plan.content_hash,
+            new_paths=new_paths,
+        )
+
+        # (path, version of what this apply wrote there): the rollback below removes or
+        # restores a page only while it is still that version.
+        written: list[tuple[Path, str]] = []
+        restored: list[tuple[TargetPageEdit, str]] = []
+        try:
+            # New pages are created (``expect=None``); every existing page is replaced
+            # only at the version it was read at, so a change since that read is a
+            # ``ConflictError`` here, never a silently lost update.
+            for sp in computed.sub_pages:
+                written.append((sp.path, _put_page(sp.path, sp.text, expect=None)))
+                note_vault_page(vault_for_path(sp.path, config, wiki_root.parent))
+            for standalone in computed.standalone_pages:
+                written.append(
+                    (standalone.path, _put_page(standalone.path, standalone.text, expect=None))
+                )
+                note_vault_page(vault_for_path(standalone.path, config, wiki_root.parent))
+            for target in computed.targets:
+                restored.append(
+                    (target, _put_page(target.path, target.text, expect=target.version))
+                )
+            _put_page(computed.parent_path, computed.parent_text, expect=parent_version)
+        except ConflictError:
+            # A page changed after this attempt read it. Undo what it wrote and re-plan
+            # against the fresh content (the loop re-reads, re-checks the pinned content
+            # hash and re-computes), up to the bound.
+            _rollback_apply(written, restored)
+            _remove_journal(wiki_root)
+            if attempt + 1 < _MAX_APPLY_ATTEMPTS:
+                continue
             return ApplyOutcome(
                 ok=False,
                 reason=(
-                    f"store-boundary: {_path.name} would link to a page on a more "
-                    "private store; nothing was written"
+                    f"{REASON_CONFLICT}: the page set kept changing during "
+                    f"{_MAX_APPLY_ATTEMPTS} attempts; nothing was written"
                 ),
                 plan_id=resolved_plan_id,
                 uid=plan.uid,
             )
-
-    new_paths = [sp.path for sp in computed.sub_pages] + [
-        sp.path for sp in computed.standalone_pages
-    ]
-    _write_journal(
-        wiki_root,
-        plan_id=resolved_plan_id,
-        uid=plan.uid,
-        parent_path=computed.parent_path,
-        pre_content_hash=plan.content_hash,
-        new_paths=new_paths,
-    )
-
-    written: list[Path] = []
-    restored: list[TargetPageEdit] = []
-    try:
-        for sp in computed.sub_pages:
-            atomic_write_text(sp.path, sp.text)
-            written.append(sp.path)
-            note_vault_page(vault_for_path(sp.path, config, wiki_root.parent))
-        for standalone in computed.standalone_pages:
-            atomic_write_text(standalone.path, standalone.text)
-            written.append(standalone.path)
-            note_vault_page(vault_for_path(standalone.path, config, wiki_root.parent))
-        for target in computed.targets:
-            atomic_write_text(target.path, target.text)
-            restored.append(target)
-        atomic_write_text(computed.parent_path, computed.parent_text)
-    except Exception:
-        # An existing target is NOT a pure addition, so unlinking is not the
-        # reversal: its own pre-image is already in hand
-        # (:attr:`TargetPageEdit.pre_text`), which is what makes a failure
-        # part-way through the target run recoverable in process rather than
-        # only through the journal.
-        for target in reversed(restored):
-            try:
-                atomic_write_text(target.path, target.pre_text)
-            except OSError:  # pragma: no cover - defensive
-                pass
-        for p in written:
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        _remove_journal(wiki_root)
-        raise
+        except Exception:
+            # An existing target is NOT a pure addition, so unlinking is not the
+            # reversal: its own pre-image is already in hand
+            # (:attr:`TargetPageEdit.pre_text`), which is what makes a failure
+            # part-way through the target run recoverable in process rather than
+            # only through the journal.
+            _rollback_apply(written, restored)
+            _remove_journal(wiki_root)
+            raise
+        break
 
     # AC6: the relation is set through page_relations.py's own writer, with
     # `via="attach"`, AFTER the parent has its final body -- `set_relation`
@@ -2608,7 +2735,7 @@ def write_apply(
         for pair_uid in (attachment.child_uid, attachment.parent_uid):
             pair_path = index.get_by_uid(pair_uid)
             if pair_path is not None:
-                pair_pre[pair_uid] = (pair_path, pair_path.read_text(encoding="utf-8"))
+                pair_pre[pair_uid] = (pair_path, _reread_page(pair_path))
         try:
             set_relation(
                 wiki_root,
@@ -2617,7 +2744,10 @@ def write_apply(
                 via=attachment.via,
                 config=config,
             )
-        except (RelationError, ValueError) as exc:
+        except (RelationError, ValueError, ConflictError) as exc:
+            # ConflictError: the relation writer's own bounded retry gave up on a page
+            # that kept changing. Like a refusal it leaves the pages this apply wrote in
+            # place, so it is reported as an attach issue, never raised past the ledger.
             attach_issues.append(
                 PlanIssue(
                     "attach-refused",
@@ -2627,7 +2757,7 @@ def write_apply(
             continue
         attached.append(attachment)
         for pair_uid, (pair_path, pre_text) in pair_pre.items():
-            _, post_body = parse_frontmatter(pair_path.read_text(encoding="utf-8"))
+            _, post_body = parse_frontmatter(_reread_page(pair_path))
             attach_pages.append(
                 {
                     "uid": pair_uid,
@@ -2684,7 +2814,8 @@ def write_apply(
             exc,
         )
         post_issues.append(PlanIssue("post-write-oversize-notice-archive-failed", plan.uid))
-    reread_parent = computed.parent_path.read_text(encoding="utf-8")
+    assert computed.parent_path is not None  # ok implies this is set
+    reread_parent = _reread_page(computed.parent_path)
     _, reread_parent_body = parse_frontmatter(reread_parent)
     if not computed.attachments and reread_parent != computed.parent_text:
         # Skipped when an attach ran: `set_relation` legitimately rewrote
@@ -2702,7 +2833,7 @@ def write_apply(
         post_issues.append(PlanIssue("post-write-dangling-marker", plan.uid))
 
     for sp in computed.sub_pages:
-        reread_text = sp.path.read_text(encoding="utf-8")
+        reread_text = _reread_page(sp.path)
         _, reread_body = parse_frontmatter(reread_text)
         if reread_text != sp.text:
             post_issues.append(PlanIssue("post-write-byte-mismatch", sp.uid))
@@ -2740,7 +2871,7 @@ def write_apply(
     # `target_post_hashes` below already applies to move targets.
     standalone_post_hashes: dict[str, str] = {}
     for standalone in computed.standalone_pages:
-        reread_text = standalone.path.read_text(encoding="utf-8")
+        reread_text = _reread_page(standalone.path)
         _, reread_body = parse_frontmatter(reread_text)
         standalone_post_hashes[standalone.uid] = page_content_hash(reread_body)
         if reread_text != standalone.text and standalone.uid not in shared_page_uids:
@@ -2756,7 +2887,7 @@ def write_apply(
         a.parent_uid for a in computed.attachments
     }
     for target in computed.targets:
-        reread_text = target.path.read_text(encoding="utf-8")
+        reread_text = _reread_page(target.path)
         _, reread_body = parse_frontmatter(reread_text)
         target_post_hashes[target.uid] = page_content_hash(reread_body)
         if target.uid not in attach_touched and reread_text != target.text:
@@ -2814,6 +2945,7 @@ __all__ = [
     "find_never_merge_rulings",
     "APPROVING_VERDICTS",
     "JOURNAL_FILENAME",
+    "REASON_CONFLICT",
     "AliasMove",
     "ApplyOutcome",
     "Attachment",

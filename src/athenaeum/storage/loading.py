@@ -39,6 +39,7 @@ from athenaeum.models import (
     parse_schema_list,
     underscore_segment_excluded,
 )
+from athenaeum.storage import paths
 
 __all__ = [
     "PageLocator",
@@ -161,7 +162,11 @@ class PageLocator:
     def surface_of(self, path: Path) -> str:
         """The surface name *path* lives on (``wiki`` unless under a surface root)."""
         for prefix, root in self.surfaces:
-            if root in path.parents:
+            try:
+                inside = paths.is_within_path(path, root) and path != root
+            except (paths.PathRefused, OSError):
+                continue  # not provably on this surface; the uid check falls back to wiki
+            if inside:
                 return prefix
         return self.WIKI_SURFACE
 

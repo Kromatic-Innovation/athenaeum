@@ -53,7 +53,7 @@ def _run_killed_put(root: Path) -> subprocess.CompletedProcess[str]:
         from athenaeum.storage.backend import Key
         from athenaeum.storage.backends import files
 
-        def die(src, dst):
+        def die(src, dst, dir_fd):
             os.kill(os.getpid(), signal.SIGKILL)
 
         files._replace = die
@@ -97,7 +97,7 @@ def test_a_failed_publish_removes_its_temp_file(
 ) -> None:
     backend.put(PAGE, b"OLD")
 
-    def boom(src: str, dst: str) -> None:
+    def boom(src: str, dst: str, dir_fd: int) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(files_mod, "_replace", boom)
@@ -118,9 +118,9 @@ def test_a_write_fsyncs_the_file_then_renames_then_fsyncs_the_directory(
         events.append(f"fsync-{kind}")
         real_fsync(fd)
 
-    def replace(src: str, dst: str) -> None:
+    def replace(src: str, dst: str, dir_fd: int) -> None:
         events.append("rename")
-        real_replace(src, dst)
+        real_replace(src, dst, dir_fd)
 
     backend.put(PAGE, b"warm the directories")
     events.clear()
@@ -156,9 +156,9 @@ def _thread_cas_race(backend: FilesBackend, key: Key, count: int = 6) -> list[st
 def _widen_the_check_to_publish_window(monkeypatch: pytest.MonkeyPatch) -> None:
     real = files_mod._replace
 
-    def slow_replace(src: str, dst: str) -> None:
+    def slow_replace(src: str, dst: str, dir_fd: int) -> None:
         time.sleep(0.05)
-        real(src, dst)
+        real(src, dst, dir_fd)
 
     monkeypatch.setattr(files_mod, "_replace", slow_replace)
 
@@ -191,9 +191,9 @@ def _process_race(root: Path, count: int, *, create_only: bool) -> list[str]:
         from athenaeum.storage.backends import files
 
         real = files._replace
-        def slow(src, dst):
+        def slow(src, dst, dir_fd):
             time.sleep(0.05)
-            real(src, dst)
+            real(src, dst, dir_fd)
         files._replace = slow
 
         be = files.FilesBackend({str(root)!r})
@@ -428,13 +428,13 @@ def test_a_listing_with_a_directory_prefix_walks_only_that_directory(
     for name in ("a/1.md", "a/2.md", "b/1.md", "c/d/1.md"):
         backend.put(Key("pages", name), b"x")
     scanned: list[str] = []
-    real = os.scandir
+    real = files_mod._scandir
 
-    def spy(path: str):  # type: ignore[no-untyped-def]
-        scanned.append(os.path.basename(path))
-        return real(path)
+    def spy(fd: int, display: str):
+        scanned.append(os.path.basename(display))
+        return real(fd, display)
 
-    monkeypatch.setattr(os, "scandir", spy)
+    monkeypatch.setattr(files_mod, "_scandir", spy)
     page = backend.list("pages", "a/")
     assert [m.key.name for m in page.items] == ["a/1.md", "a/2.md"]
     assert scanned == ["a"]
@@ -489,7 +489,8 @@ def test_importing_the_backends_pulls_in_no_other_athenaeum_module() -> None:
         "extra = sorted(m for m in sys.modules if m.startswith('athenaeum') and m not in {\n"
         "    'athenaeum', 'athenaeum.clock', 'athenaeum.storage', 'athenaeum.storage.backend',\n"
         "    'athenaeum.storage.backends', 'athenaeum.storage.backends.memory',\n"
-        "    'athenaeum.storage.backends.files', 'athenaeum.storage.conformance'})\n"
+        "    'athenaeum.storage.backends.files', 'athenaeum.storage.conformance',\n"
+        "    'athenaeum.storage.paths'})\n"
         "assert not extra, extra\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -740,7 +741,7 @@ def test_a_racy_listed_version_refuses_a_same_stat_rewrite(
         patch.setattr(
             FilesBackend,
             "_stat_regular",
-            staticmethod(lambda p: old if p == str(path) else real(p)),
+            lambda self, t: old if t.leaf == path.name else real(self, t),
         )
         with pytest.raises(ConflictError):
             backend.put(PAGE, b"stale", expect=listed)
@@ -769,3 +770,25 @@ def test_key_for_logs_a_path_a_mount_accepts_but_a_key_cannot_hold(
     with caplog.at_level("WARNING", logger=files_mod.__name__):
         assert backend.key_for("raw/back\\slash.txt") is None
     assert "not addressable" in caplog.text
+
+
+def test_stat_asks_for_the_stored_spelling_of_the_leaf(
+    backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kills the mutant that reports the caller's spelling in ``Meta.key`` (athenaeum#3513).
+
+    Linux cannot reach two spellings of one file, so the request for the stored
+    spelling is pinned here and the folding volume run is in ``test_leases.py``.
+    """
+    backend.put(PAGE, b"x", expect=None)
+    seen: list[bool] = []
+    real = backend._resolve
+
+    def spy(*args: object, **kw: object) -> tuple[int, str]:
+        seen.append(bool(kw["stored_name"]))
+        return real(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(backend, "_resolve", spy)
+    meta = backend.stat(PAGE)
+    assert meta is not None and meta.key == PAGE
+    assert seen == [True]

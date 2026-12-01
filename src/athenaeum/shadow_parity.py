@@ -106,9 +106,8 @@ from athenaeum.models import (
     estimate_prompt_tokens,
 )
 from athenaeum.provider import resolve_max_tokens
-from athenaeum.runlock import RunLock
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import ConflictError, RunLock, content_reader_for, dir_view, local
 from athenaeum.verdicts import VERDICT_VALUES
 
 if TYPE_CHECKING:
@@ -183,7 +182,7 @@ def load_parity_cases(path: Path, *, source: str = "") -> list[ParityCase]:
     explicitly only when loading from a path whose parent directory name
     would be misleading.
     """
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+    raw = yaml.safe_load(local.export(path).read().decode("utf-8")) or []
     resolved_source = source or path.parent.name
 
     cases: list[ParityCase] = []
@@ -241,7 +240,8 @@ def materialise_members(
     through the real intake frontmatter shape (``---\\n<k: v>\\n---\\n<body>\\n``)
     rather than the dataclass alone.
     """
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    scratch = dir_view(dest_dir)
+    scratch.ensure_dir()
     members: list[AutoMemoryFile] = []
     for spec in case.members:
         fm = spec.frontmatter
@@ -251,7 +251,7 @@ def materialise_members(
         fm_lines.append("---")
         body = spec.body.rstrip()
         path = dest_dir / spec.filename
-        path.write_text("\n".join(fm_lines) + "\n" + body + "\n", encoding="utf-8")
+        scratch.files.put(spec.filename, ("\n".join(fm_lines) + "\n" + body + "\n").encode("utf-8"))
         members.append(
             AutoMemoryFile(
                 path=path,
@@ -1182,7 +1182,7 @@ def run_shadow_parity(
     # lock, acquired here over `workdir` and held for the whole per-case
     # loop, mirrors merge_clusters_to_wiki's caller-held lock lifecycle --
     # see this function's own docstring.
-    workdir.mkdir(parents=True, exist_ok=True)
+    dir_view(workdir).ensure_dir()
     reader = content_reader_for(workdir)
     with RunLock(workdir) as lock:
         for case in cases:
@@ -1502,15 +1502,21 @@ def write_report(
     is returned unchanged when there is no collision.
     """
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    view = dir_view(out_dir)
+    view.ensure_dir()
     if filename is None:
         filename = f"shadow-parity-{report.generated[:10]}.md"
     name_path = Path(filename)
     stem, suffix = name_path.stem, name_path.suffix
-    path = out_dir / filename
+    data = render_report(report).encode("utf-8")
+    name = filename
     n = 2
-    while path.exists():
-        path = out_dir / f"{stem}-{n}{suffix}"
-        n += 1
-    path.write_text(render_report(report), encoding="utf-8")
-    return path
+    while True:
+        try:
+            # Create-only, so two runs can never write the same name: the loser of a
+            # race takes the next suffix. ``mode`` is what ``write_text`` created.
+            view.files.put(name, data, expect=None, mode=0o666)
+            return out_dir / name
+        except ConflictError:
+            name = f"{stem}-{n}{suffix}"
+            n += 1

@@ -172,7 +172,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import sys
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -182,7 +181,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.footnote_markers import parse_footnote_definitions
 from athenaeum.models import (
@@ -194,9 +192,13 @@ from athenaeum.models import (
     valid_until_expired,
 )
 from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    append_file,
     apply_to_targets,
     configured_routes,
     content_reader_for,
+    dir_view,
     inside_git_repository,
     load_entity_index,
     route_for,
@@ -207,9 +209,54 @@ from athenaeum.storage import (
     vault_page_roots,
     vault_route_for_page_type,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local
 
 log = logging.getLogger(__name__)
+
+#: What a storage read or write can refuse with besides ``OSError``.
+_STORAGE_ERRORS = (OSError, _local.LocalRefusal, BackendKeyError, ConflictError)
+
+
+def _present(path: Path) -> bool:
+    """True when *path* exists (a symlink is followed)."""
+    return _local.probe(path).exists
+
+
+def _is_directory(path: Path) -> bool:
+    return _local.probe(path).is_dir
+
+
+def _is_regular_file(path: Path) -> bool:
+    return _local.probe(path).is_file
+
+
+def _as_text(data: bytes) -> str:
+    """Decode as ``Path.read_text`` does: UTF-8 with universal newlines."""
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_page_text(path: Path) -> str:
+    """A page's text (a contact record or an entity page); ``FileNotFoundError`` when absent."""
+    path = Path(path)
+    data = dir_view(path.parent).pages.read(path.name)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return _as_text(data)
+
+
+def _write_page_text(path: Path, text: str) -> None:
+    """Replace a page atomically; the parent directory is created."""
+    path = Path(path)
+    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
+
+
+def _read_file_text(path: Path) -> str:
+    """A non-page file's text; ``FileNotFoundError`` when absent."""
+    path = Path(path)
+    data = dir_view(path.parent).files.read(path.name)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return _as_text(data)
 
 # ---------------------------------------------------------------------------
 # 1. Contacts surface (thin convenience over the athenaeum#429 adapter layer)
@@ -1567,9 +1614,13 @@ def scan_excluded_by_name(root: Path, exclude_names: Collection[str]) -> list[Pa
     why rather than the exclusion happening invisibly. Missing root or an
     empty *exclude_names* yields ``[]``.
     """
-    if not root.is_dir() or not exclude_names:
+    if not _is_directory(root) or not exclude_names:
         return []
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.name in exclude_names)
+    return sorted(
+        root / meta.key.name
+        for meta in dir_view(root).files.list()
+        if Path(meta.key.name).name in exclude_names
+    )
 
 
 def iter_corpus_files(
@@ -1603,23 +1654,21 @@ def iter_corpus_files(
     excluded — completeness over everything not named here is still the whole
     point of athenaeum#495.
     """
-    if not wiki_root.is_dir():
+    if not _is_directory(wiki_root):
         return []
     skip = set()
     for p in exclude:
         try:
-            skip.add(p.resolve())
+            skip.add(_local.probe(p).resolved)
         except OSError:  # pragma: no cover - defensive (unresolvable path)
             continue
     names_skip = set(exclude_names)
     out: list[Path] = []
-    for p in sorted(wiki_root.rglob("*")):
-        if not p.is_file():
-            continue
+    for p in sorted(wiki_root / meta.key.name for meta in dir_view(wiki_root).files.list()):
         if p.name in names_skip:
             continue
         try:
-            resolved = p.resolve()
+            resolved = _local.probe(p).resolved
         except OSError:  # pragma: no cover - defensive
             resolved = p
         if resolved in skip:
@@ -1652,8 +1701,8 @@ def scan_corpus_pii(
         wiki_root, exclude=exclude, exclude_names=exclude_names
     ):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_file_text(path)
+        except (*_STORAGE_ERRORS, UnicodeDecodeError):
             continue  # unreadable / binary asset — not a text PII finding
         emails = find_inline_emails(text)
         phones = find_inline_phones(text)
@@ -1791,11 +1840,11 @@ def load_pii_allowlist(path: Path) -> tuple[list[PiiAllowlistEntry], list[str]]:
     import yaml
 
     errors: list[str] = []
-    if not path.is_file():
+    if not _is_regular_file(path):
         return [], errors
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        raw = yaml.safe_load(_read_file_text(path))
+    except (yaml.YAMLError, *_STORAGE_ERRORS, UnicodeDecodeError) as exc:
         return [], [f"{path}: unreadable or malformed YAML -- {exc}"]
     if raw is None:
         return [], errors
@@ -2064,12 +2113,22 @@ def default_supersession_log_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / SUPERSESSION_LOG_FILENAME
 
 
-def _append_jsonl_line(path: Path, line: str) -> None:
-    """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+def _append_jsonl_line(path: Path, line: str, *, root: Path | None = None) -> None:
+    """Append one line to *path* durably (``O_APPEND`` + fsync).
+
+    A ledger inside the contacts surface *root* goes through that directory's
+    view; an arbitrary ``log_path`` goes through :func:`athenaeum.storage.append_file`.
+    """
+    data = line.encode("utf-8")
+    if root is not None:
+        try:
+            relative = Path(path).relative_to(root)
+        except ValueError:
+            pass
+        else:
+            dir_view(root).files.append(relative.as_posix(), data)
+            return
+    append_file(path, data)
 
 
 def build_observation_record(
@@ -2121,7 +2180,9 @@ def append_observation(
         if log_path is not None
         else default_observation_log_path(contacts_root)
     )
-    _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
+    _append_jsonl_line(
+        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+    )
     return Observation(
         obs_id=obs_id,
         identifier=identifier,
@@ -2166,7 +2227,9 @@ def append_supersession(
         if log_path is not None
         else default_supersession_log_path(contacts_root)
     )
-    _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
+    _append_jsonl_line(
+        target, json.dumps(record, separators=(",", ":")) + "\n", root=Path(contacts_root)
+    )
     return Supersession(
         retracts=record["retracts"], reason=record["reason"], at=record["at"]
     )
@@ -2180,11 +2243,11 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     :func:`athenaeum.provenance.read_merge_provenance`. Returns ``[]`` when
     the file does not exist.
     """
-    if not path.exists():
+    if not _present(path):
         return []
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError:
+        raw_text = _read_file_text(path)
+    except _STORAGE_ERRORS:
         return []
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
@@ -2833,9 +2896,9 @@ def iter_contact_records(contacts_root: Path) -> list[Path]:
     ``_``-prefixed JSONL ledgers are excluded by the ``*.md`` glob itself.
     """
     root = Path(contacts_root)
-    if not root.is_dir():
+    if not _is_directory(root):
         return []
-    return sorted(p for p in root.rglob("*.md") if p.is_file())
+    return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
 
 
 def _log_collision_summary(
@@ -3060,7 +3123,7 @@ class ExcludedRecordIndex:
         if not wanted:
             return []
         self._ensure_loaded()
-        return [p for p in self._by_uid.get(wanted, ()) if p.exists()]
+        return [p for p in self._by_uid.get(wanted, ()) if _present(p)]
 
     def uids(self) -> list[str]:
         """Every uid on the surface, in first-seen scan order."""
@@ -3223,9 +3286,9 @@ def uid_on_record(record_path: Path) -> str | None:
 
 def read_bounce_record(record_path: Path) -> dict[str, Any]:
     """Read an existing contact record's frontmatter, or ``{}`` if absent."""
-    if not record_path.exists():
+    if not _present(record_path):
         return {}
-    meta, _ = parse_frontmatter(record_path.read_text(encoding="utf-8"))
+    meta, _ = parse_frontmatter(_read_page_text(record_path))
     return meta if isinstance(meta, dict) else {}
 
 
@@ -3971,7 +4034,7 @@ def classify_contact_value(
     record_path = resolve_contact_record(contacts_root, identifier, index=index)
     if record_path is None:
         return None
-    existing_text = record_path.read_text(encoding="utf-8")
+    existing_text = _read_page_text(record_path)
     existing_meta, existing_body = parse_frontmatter(existing_text)
     merged = _merge_contact_classification(
         existing_meta if isinstance(existing_meta, dict) else {},
@@ -3982,7 +4045,7 @@ def classify_contact_value(
     )
     new_text = render_frontmatter(merged) + "\n" + existing_body
     if new_text != existing_text:
-        atomic_write_text(record_path, new_text)
+        _write_page_text(record_path, new_text)
     return record_path
 
 
@@ -4178,7 +4241,7 @@ def _ensure_field_lists_identifier(
     Writes only when the rendered bytes change, so a repeat call is a no-op
     (and leaves ``st_mtime_ns`` alone).
     """
-    text = record_path.read_text(encoding="utf-8")
+    text = _read_page_text(record_path)
     meta, body = parse_frontmatter(text)
     merged: dict[str, Any] = dict(meta) if isinstance(meta, dict) else {}
     raw = merged.get(field)
@@ -4189,7 +4252,7 @@ def _ensure_field_lists_identifier(
     merged[field] = [*values, identifier]
     new_text = render_frontmatter(merged) + "\n" + body
     if new_text != text:
-        atomic_write_text(record_path, new_text)
+        _write_page_text(record_path, new_text)
 
 
 def record_contact_value(
@@ -4344,8 +4407,8 @@ def record_contact_value(
         ) or default_uid_record_path(contacts_root, wanted_uid)
     existing_meta = read_bounce_record(target)
     existing_body = ""
-    if target.exists():
-        _, existing_body = parse_frontmatter(target.read_text(encoding="utf-8"))
+    if _present(target):
+        _, existing_body = parse_frontmatter(_read_page_text(target))
 
     minted = dict(existing_meta)
     minted["uid"] = wanted_uid
@@ -4370,9 +4433,9 @@ def record_contact_value(
         identifier, usage_class=usage_class, field=field
     )
     new_text = render_frontmatter(merged) + "\n" + body
-    if target.exists() and target.read_text(encoding="utf-8") == new_text:
+    if _present(target) and _read_page_text(target) == new_text:
         return ObservedContactWrite(outcome=OBSERVED_CONTACT_MINTED, path=target)
-    atomic_write_text(target, new_text)
+    _write_page_text(target, new_text)
     if index is not None:
         # Register AFTER the write so the re-read sees the minted
         # frontmatter — mirrors `mark_bounced`'s own ordering and reason.
@@ -4640,7 +4703,7 @@ def _stamp_placement_provenance(
     only when the rendered bytes change, which is what keeps a repeat
     placement byte-identical.
     """
-    text = record_path.read_text(encoding="utf-8")
+    text = _read_page_text(record_path)
     meta, body = parse_frontmatter(text)
     merged = _merge_field_source_entry(
         meta if isinstance(meta, dict) else {}, field, value, source
@@ -4655,7 +4718,7 @@ def _stamp_placement_provenance(
         )
     new_text = render_frontmatter(merged) + "\n" + body
     if new_text != text:
-        atomic_write_text(record_path, new_text)
+        _write_page_text(record_path, new_text)
 
 
 def _is_phone_value(value: str) -> bool:
@@ -5137,8 +5200,8 @@ def mark_bounced(
         )
     existing_meta = read_bounce_record(target)
     existing_body = ""
-    if target.exists():
-        _, existing_body = parse_frontmatter(target.read_text(encoding="utf-8"))
+    if _present(target):
+        _, existing_body = parse_frontmatter(_read_page_text(target))
 
     if identifiers_on_record(existing_meta):
         merged_meta = _merge_identifier_validity(
@@ -5165,7 +5228,7 @@ def mark_bounced(
         "bounce, issue athenaeum#765). A historical identifier: present, not "
         "deleted.\n"
     )
-    atomic_write_text(target, render_frontmatter(merged_meta) + "\n" + body)
+    _write_page_text(target, render_frontmatter(merged_meta) + "\n" + body)
     if index is not None:
         # Register AFTER the write, so the re-read sees the merged frontmatter
         # — this is both the mint case (a record the index had never seen) and
@@ -5287,8 +5350,8 @@ def fold_orphaned_bounce_marks(
             person_meta.get("uid")
             or pair.person_record.relative_to(Path(contacts_root))
         )
-        _, body = parse_frontmatter(pair.bounce_record.read_text(encoding="utf-8"))
-        atomic_write_text(pair.bounce_record, render_frontmatter(stamped) + "\n" + body)
+        _, body = parse_frontmatter(_read_page_text(pair.bounce_record))
+        _write_page_text(pair.bounce_record, render_frontmatter(stamped) + "\n" + body)
 
     return BounceFoldReport(folded=orphaned, dry_run=False)
 
@@ -5333,7 +5396,7 @@ def default_record_retirement_log_path(contacts_root: Path) -> Path:
 def _retired_path_for(record_path: Path) -> Path:
     candidate = record_path.with_name(record_path.name + RETIRED_RECORD_SUFFIX)
     n = 1
-    while candidate.exists():
+    while _present(candidate):
         candidate = record_path.with_name(f"{record_path.name}.{n}{RETIRED_RECORD_SUFFIX}")
         n += 1
     return candidate
@@ -5361,7 +5424,7 @@ def retire_contact_record(
     """Retire one contact record: rename it out of every read, stamp it, log it.
 
     The record is renamed to ``<name>.md`` + :data:`RETIRED_RECORD_SUFFIX` in
-    the same directory (``os.replace``, so its mode and bytes carry over), then
+    the same directory (a move, so its mode and bytes carry over), then
     stamped with :data:`RETIRED_AT_FIELD` and :data:`RETIRED_REASON_FIELD`
     (plus :data:`FOLDED_INTO_FIELD` — see below), then logged to
     :data:`RECORD_RETIREMENT_LOG_FILENAME` with both paths, the uid, the
@@ -5386,18 +5449,18 @@ def retire_contact_record(
     """
     root = Path(contacts_root)
     src = Path(record_path)
-    meta, body = parse_frontmatter(src.read_text(encoding="utf-8"))
+    meta, body = parse_frontmatter(_read_page_text(src))
     meta = meta if isinstance(meta, dict) else {}
     when = at if at is not None else now_iso()
     target = _retired_path_for(src)
-    os.replace(src, target)
+    dir_view(src.parent).files.move(src.name, target.name)
     stamped = dict(meta)
     if folded_into is not None:
         stamped[FOLDED_INTO_FIELD] = str(folded_into)
     stamped[RETIRED_AT_FIELD] = when
     stamped[RETIRED_REASON_FIELD] = reason
     new_text = render_frontmatter(stamped) + "\n" + body
-    atomic_write_text(target, new_text)
+    dir_view(target.parent).files.put(target.name, new_text.encode("utf-8"))
 
     def _rel(path: Path | None) -> str | None:
         if path is None:
@@ -5422,6 +5485,7 @@ def retire_contact_record(
     _append_jsonl_line(
         default_record_retirement_log_path(root),
         json.dumps(row, separators=(",", ":")) + "\n",
+        root=root,
     )
     return RecordRetirement(
         record=src,
@@ -6022,7 +6086,7 @@ def _entity_read_from_indexes(
     if page_path is None:
         return None
 
-    frontmatter, body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+    frontmatter, body = parse_frontmatter(_read_page_text(page_path))
 
     record_path = contact_records.get(str(uid).strip()) if str(uid).strip() else None
     record_meta = read_bounce_record(record_path) if record_path is not None else {}
@@ -6206,7 +6270,7 @@ def record_placement(
             page_path = vault_page_path(knowledge_root, config, subject)
         if page_path is None:
             return unplaceable
-        frontmatter, _ = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+        frontmatter, _ = parse_frontmatter(_read_page_text(page_path))
         page_type = str(frontmatter.get("type") or "").strip()
         if not page_type:
             return unplaceable
@@ -6319,15 +6383,15 @@ def read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, A
     """
     existing_path = resolve_contact_record_for_uid(surface_root, uid)
     if existing_path is not None:
-        meta, body = parse_frontmatter(existing_path.read_text(encoding="utf-8"))
+        meta, body = parse_frontmatter(_read_page_text(existing_path))
         return existing_path, (meta if isinstance(meta, dict) else {}), body
 
     canonical_path = surface_root / f"{uid}.md"
     legacy_path = surface_root / f"{uid}.json"
-    if legacy_path.exists():
+    if _present(legacy_path):
         try:
-            legacy_raw = json.loads(legacy_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            legacy_raw = json.loads(_read_file_text(legacy_path))
+        except (*_STORAGE_ERRORS, ValueError):
             legacy_raw = None
         if isinstance(legacy_raw, dict):
             return canonical_path, legacy_raw, ""
@@ -6338,8 +6402,7 @@ def read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, A
 def write_surface_record(path: Path, record: dict[str, Any], *, body: str = "") -> None:
     """Write *record* to *path* in the markdown-frontmatter shape every writer on
     the excluded surface uses (athenaeum#872, moved from corrections)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, render_frontmatter(record) + "\n" + body)
+    _write_page_text(path, render_frontmatter(record) + "\n" + body)
 
 
 def _section_checked(section: str) -> str:
@@ -6383,8 +6446,8 @@ def _entity_page_type(knowledge_root: Path, config: dict[str, Any] | None, uid: 
     if page is None:
         return None
     try:
-        meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        meta, _ = parse_frontmatter(_read_page_text(page))
+    except (*_STORAGE_ERRORS, UnicodeDecodeError):
         return ""
     return str(meta.get("type") or "").strip()
 
@@ -6434,7 +6497,7 @@ def write_record_section(
     def _write_one(target: str) -> None:
         root = target_root(target, config, knowledge_root)
         path, meta, body = read_surface_record(root, subject)
-        if not path.exists() and target not in named:
+        if not _present(path) and target not in named:
             raise RecordSectionError(
                 f"no storage rule names target {target!r}; a record is not created there"
             )
@@ -6442,7 +6505,7 @@ def write_record_section(
         sections = dict(sections) if isinstance(sections, dict) else {}
         held = sections.get(name)
         held = dict(held) if isinstance(held, dict) else {}
-        if entry in held and held[entry] == payload and path.exists():
+        if entry in held and held[entry] == payload and _present(path):
             return
         held[entry] = payload
         sections[name] = held
@@ -6495,11 +6558,11 @@ def delete_record_section(
 
     def _delete_one(target: str) -> None:
         root = target_root(target, config, knowledge_root)
-        if not root.is_dir():
+        if not _is_directory(root):
             raise FileNotFoundError(f"target root of {target!r} is not reachable")
         path, meta, body = read_surface_record(root, subject)
         sections = meta.get(RECORD_SECTIONS_FIELD)
-        if not path.exists() or not isinstance(sections, dict) or name not in sections:
+        if not _present(path) or not isinstance(sections, dict) or name not in sections:
             return
         sections = dict(sections)
         held = sections[name]
@@ -6588,7 +6651,7 @@ def entity_read_by_uid(
         page_path = index.get_by_uid(subject) or vault_page_path(knowledge_root, config, subject)
         if page_path is None:
             return None
-        frontmatter, _ = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+        frontmatter, _ = parse_frontmatter(_read_page_text(page_path))
         surface = surface_class_for_page_class(str(frontmatter.get("type") or "").strip(), config)
         if include_excluded and vault_read_allowed is not None:
             vault = vault_for_path(page_path, config, knowledge_root)
@@ -6777,8 +6840,8 @@ def vault_page_path(
         if path is None:
             continue
         try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            meta, _ = parse_frontmatter(_read_page_text(path))
+        except (*_STORAGE_ERRORS, UnicodeDecodeError):
             continue
         if vault_route_for_page_type(str(meta.get("type") or ""), config) == vault:
             return path
@@ -6814,7 +6877,7 @@ def _vault_page_read(
             contact_record_path=None,
             withheld=True,
         )
-    frontmatter, body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+    frontmatter, body = parse_frontmatter(_read_page_text(page_path))
     return EntityRead(
         uid=uid,
         page_path=page_path,
@@ -7134,22 +7197,26 @@ def _require_readable_surface(contacts_root: Path, surface_class: str) -> None:
     fail-closed contract is about, and ``is_dir()`` returns ``True`` for it.
     """
     try:
-        if not contacts_root.is_dir():
-            raise ExcludedSurfaceUnavailable(
-                f"excluded surface for {surface_class!r} is not readable at "
-                f"{contacts_root} (no such directory). Refusing to report "
-                "'nothing recorded' for a store that was never read — a false "
-                "skip is recoverable, a false send is not."
-            )
-        next(iter(contacts_root.iterdir()), None)
-    except ExcludedSurfaceUnavailable:
-        raise
+        probed = _local.probe(contacts_root, listable=True)
     except OSError as exc:
         raise ExcludedSurfaceUnavailable(
             f"excluded surface for {surface_class!r} at {contacts_root} could "
             f"not be listed: {exc}. Refusing to report 'nothing recorded' for "
             "a store that was never read."
         ) from exc
+    if not probed.is_dir:
+        raise ExcludedSurfaceUnavailable(
+            f"excluded surface for {surface_class!r} is not readable at "
+            f"{contacts_root} (no such directory). Refusing to report "
+            "'nothing recorded' for a store that was never read — a false "
+            "skip is recoverable, a false send is not."
+        )
+    if not probed.listable:
+        raise ExcludedSurfaceUnavailable(
+            f"excluded surface for {surface_class!r} at {contacts_root} could "
+            "not be listed (permission denied or unreadable). Refusing to report "
+            "'nothing recorded' for a store that was never read."
+        )
 
 
 def _facts_for_identifier(

@@ -130,6 +130,28 @@ class TestConfigCheck:
         assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_IN_SYNC
         assert "config-ok" in capsys.readouterr().out
 
+    def test_missing_config_exits_undetermined_naming_the_file(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["--config-check", "--knowledge-root", str(tmp_path)]) == EXIT_UNDETERMINED
+        assert "cannot read config" in capsys.readouterr().err
+
+    def test_a_storage_refusal_is_reported_as_undetermined_not_raised(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from athenaeum.storage import local
+
+        def refuse(_root: object) -> str:
+            raise local.LocalRefusal("config is not readable here")
+
+        monkeypatch.setattr(local, "read_config", refuse)
+        assert main(["--config-check", "--knowledge-root", str(tmp_path)]) == EXIT_UNDETERMINED
+        err = capsys.readouterr().err
+        assert "cannot read config" in err and "refused" in err
+
     def test_refusing_removed_key_exits_30(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

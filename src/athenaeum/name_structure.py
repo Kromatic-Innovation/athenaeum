@@ -100,7 +100,20 @@ from athenaeum.config import (
 )
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import read_relations
+from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.t1_census import T1_UNSCREENED_NAME_STRUCTURE, get_t1_census
+
+#: Storage failures that mean "this page could not be read" (the old ``OSError`` branches).
+_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_page_text(path: Path) -> str:
+    """The UTF-8 text of the page at *path*; raises like ``Path.read_text`` did on
+    anything unreadable (``OSError`` family, ``UnicodeDecodeError``)."""
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8")
 
 if TYPE_CHECKING:
     from athenaeum.prior_rulings import PriorRuling
@@ -337,12 +350,16 @@ def _load_candidates(
     from athenaeum.storage import is_merge_eligible
 
     pages: list[_CandidatePage] = []
-    for path in sorted(wiki_root.glob("*.md")):
-        if path.name.startswith("_") or path.name.startswith("auto-"):
-            continue
+    names = sorted(
+        m.key.name
+        for m in dir_view(wiki_root).pages.list(hidden=True)
+        if "/" not in m.key.name and not m.key.name.startswith(("_", "auto-"))
+    )
+    for page_name in names:
+        path = wiki_root / page_name
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
             continue
         meta, body = parse_frontmatter(text)
         if not isinstance(meta, dict) or not meta:
@@ -451,7 +468,7 @@ def scan_qualified_name_splits(
     Deterministic ordering (by qualified path, then bare path) so a re-run
     over an unchanged corpus proposes in the same order.
     """
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return []
 
     pages = _load_candidates(wiki_root, config=config)
@@ -545,7 +562,10 @@ def fold_target_resolves(wiki_root: Path, bare_path: Path) -> bool:
     from athenaeum.models import slugify
 
     try:
-        return (wiki_root / f"{slugify(bare_path.stem)}.md").resolve() == bare_path.resolve()
+        return (
+            local.probe(wiki_root / f"{slugify(bare_path.stem)}.md").resolved
+            == local.probe(bare_path).resolved
+        )
     except OSError:  # pragma: no cover - defensive, mirrors name_collisions
         return False
 
@@ -867,8 +887,8 @@ def collect_create_name_variant_candidates(
         if not is_create_name_variant_of_matched_page(create_name, name):
             continue
         try:
-            text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_page_text(fpath)
+        except (*_READ_ERRORS, UnicodeDecodeError):
             continue
         meta, body = parse_frontmatter(text)
         display_name = meta.get("name")

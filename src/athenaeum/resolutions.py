@@ -8,9 +8,8 @@ proposes a winner using a 9-tier source-precedence taxonomy (canonical
 tier list: the ``SOURCE-PRECEDENCE TAXONOMY`` block of ``_RESOLVE_SYSTEM``
 below — keep this ``9-tier`` count in sync if the taxonomy changes. The
 golden ``tests/data/prompts/resolutions.resolve_system.txt`` is DERIVED,
-not hand-maintained: regenerate it via ``python -m athenaeum.prompt_registry
---write``; it stays pinned by
-``tests/test_prompt_goldens.py::test_prompt_matches_golden``. Also
+not hand-maintained: regenerate it via ``python scripts/regen_prompt_goldens.py``;
+it stays pinned by ``tests/test_prompt_goldens.py::test_prompt_matches_golden``. Also
 keep :data:`athenaeum.precedence.SOURCE_PRECEDENCE_TIERS` — the tier-0
 field-correction applier's deterministic, LLM-free mirror of this same
 taxonomy, issue athenaeum#797 — in sync, order AND per-tier membership,
@@ -72,8 +71,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.calibration import auto_apply_threshold_ledger_override_for
 from athenaeum.config import (
     _env_number,
@@ -983,11 +982,32 @@ def resolve_full_body_token_cap(config: dict[str, Any] | None = None) -> int:
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 
 
+def _page_door(path: Path) -> Any:
+    """The directory-view door for the file at *path*: pages for a page, files otherwise."""
+    view = storage.dir_view(path.parent)
+    if path.name.startswith("_") or not path.name.endswith(".md"):
+        return view.files
+    return view.pages
+
+
+def _page_text(path: Path) -> str | None:
+    """The file's text, or ``None`` when it is absent. Read errors propagate."""
+    raw = _page_door(path).read(path.name)
+    return None if raw is None else raw.decode("utf-8")
+
+
+#: Errors a best-effort member read or write treats as "could not": the plain OS
+#: errors the old direct calls raised, plus the storage refusals of a bad name.
+_MEMBER_IO_ERRORS = (OSError, storage.BackendKeyError, storage.local.LocalRefusal)
+
+
 def _read_member_meta(am: AutoMemoryFile) -> tuple[dict[str, Any] | None, str]:
     """Return ``(frontmatter_dict, body)`` for a member; tolerate read errors."""
     try:
-        text = am.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _page_text(am.path)
+    except (UnicodeDecodeError, *_MEMBER_IO_ERRORS):
+        return None, ""
+    if text is None:
         return None, ""
     meta, body = parse_frontmatter(text)
     return (meta or None), body
@@ -1012,24 +1032,29 @@ def _build_sibling_index(
     """
     sibling_index: dict[str, str] = {}
     try:
-        siblings = list(scope_dir.glob("*.md"))
-    except OSError:
+        siblings = [
+            scope_dir / m.key.name
+            for m in storage.dir_view(scope_dir).files.list("", recursive=False, pattern="*.md")
+        ]
+    except _MEMBER_IO_ERRORS:
         return sibling_index
     try:
-        exclude_resolved = exclude.resolve() if exclude is not None else None
+        exclude_resolved = storage.local.probe(exclude).resolved if exclude is not None else None
     except OSError:
         exclude_resolved = exclude
     for sib in siblings:
         if exclude is not None:
             try:
-                if sib.resolve() == exclude_resolved:
+                if storage.local.probe(sib).resolved == exclude_resolved:
                     continue
             except OSError:
                 if sib == exclude:
                     continue
         try:
-            text = sib.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _page_text(sib)
+        except (UnicodeDecodeError, *_MEMBER_IO_ERRORS):
+            continue
+        if text is None:
             continue
         meta, _ = parse_frontmatter(text)
         if not meta:
@@ -1097,8 +1122,10 @@ def _read_member_sources(am: AutoMemoryFile) -> tuple[str, dict[str, Any] | None
     still produce a proposal even if one member is missing on disk.
     """
     try:
-        text = am.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _page_text(am.path)
+    except (UnicodeDecodeError, *_MEMBER_IO_ERRORS):
+        return "unsourced", None
+    if text is None:
         return "unsourced", None
     meta, _ = parse_frontmatter(text)
     if not meta:
@@ -2529,6 +2556,10 @@ def flip_action(action: str) -> str | None:
     return _FLIP_ACTION.get(action)
 
 
+#: Bounded retries for the read-modify-write in :func:`_mark_member_frontmatter`.
+_MARK_ATTEMPTS = 5
+
+
 def _mark_member_frontmatter(path: Path, key: str, value: Any) -> bool:
     """Set ``key: value`` in a member file's YAML frontmatter, in place.
 
@@ -2539,40 +2570,63 @@ def _mark_member_frontmatter(path: Path, key: str, value: Any) -> bool:
     file or write error is logged and returns False — enactment must never
     crash the merge pass. Returns True when the file was (re)written.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        log.warning(
-            "resolutions: cannot mark %s=%r on %s — unreadable (%s)",
-            key,
-            value,
-            path,
-            exc,
-        )
-        return False
-    meta, body = parse_frontmatter(text)
-    meta = dict(meta) if meta else {}
-    meta[key] = value
-    rendered = render_frontmatter(meta) + body
-    try:
-        atomic_write_text(path, rendered)
-    except OSError as exc:
-        log.warning(
-            "resolutions: cannot mark %s=%r on %s — write failed (%s)",
-            key,
-            value,
-            path,
-            exc,
-        )
-        return False
-    return True
+    door = _page_door(path)
+    for _attempt in range(_MARK_ATTEMPTS):
+        # Re-plan on every attempt from a fresh read: a member edited since the
+        # last read is re-marked from its new content, never overwritten.
+        try:
+            found = door.meta(path.name)
+            raw = door.read(path.name) if found is not None else None
+            if found is None or raw is None:
+                raise FileNotFoundError(str(path))
+            text = raw.decode("utf-8")
+        except (UnicodeDecodeError, *_MEMBER_IO_ERRORS) as exc:
+            if isinstance(exc, (storage.AccessDenied, storage.local.LocalRefusal)):
+                raise  # a refusal on the read half of a write is not "unreadable"
+            log.warning(
+                "resolutions: cannot mark %s=%r on %s — unreadable (%s)",
+                key,
+                value,
+                path,
+                exc,
+            )
+            return False
+        meta, body = parse_frontmatter(text)
+        meta = dict(meta) if meta else {}
+        meta[key] = value
+        rendered = render_frontmatter(meta) + body
+        try:
+            door.put(path.name, rendered.encode("utf-8"), expect=found.version)
+        except storage.ConflictError:
+            continue
+        except (OSError, storage.BackendKeyError) as exc:
+            if isinstance(exc, storage.AccessDenied):
+                raise
+            log.warning(
+                "resolutions: cannot mark %s=%r on %s — write failed (%s)",
+                key,
+                value,
+                path,
+                exc,
+            )
+            return False
+        return True
+    log.warning(
+        "resolutions: cannot mark %s=%r on %s — the file kept changing",
+        key,
+        value,
+        path,
+    )
+    return False
 
 
 def _read_member_name(path: Path) -> str:
     """Return a member file's frontmatter ``name``, falling back to its stem."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _page_text(path)
+    except (UnicodeDecodeError, *_MEMBER_IO_ERRORS):
+        return path.stem
+    if text is None:
         return path.stem
     meta, _ = parse_frontmatter(text)
     name = meta.get("name") if isinstance(meta, dict) else None
@@ -2611,8 +2665,10 @@ def _read_member_name(path: Path) -> str:
 def _member_frontmatter(path: Path) -> dict[str, Any]:
     """Return a member file's parsed frontmatter dict (empty on any read error)."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _page_text(path)
+    except (UnicodeDecodeError, *_MEMBER_IO_ERRORS):
+        return {}
+    if text is None:
         return {}
     meta, _ = parse_frontmatter(text)
     return dict(meta) if isinstance(meta, dict) else {}
@@ -3056,21 +3112,23 @@ def enact_resolution(
         )
         return None
     target = Path(member_paths[idx])
-    if not target.exists():
-        log.info(
-            "resolutions: enact %s — target %s already absent; nothing to delete",
-            action,
-            target,
-        )
-        return None
     try:
-        target.unlink()
-    except OSError as exc:
+        removed = _page_door(target).delete(target.name)
+    except (OSError, storage.BackendKeyError) as exc:
+        if isinstance(exc, storage.AccessDenied):
+            raise
         log.warning(
             "resolutions: enact %s — failed to delete %s (%s)",
             action,
             target,
             exc,
+        )
+        return None
+    if not removed:
+        log.info(
+            "resolutions: enact %s — target %s already absent; nothing to delete",
+            action,
+            target,
         )
         return None
     log.info("resolutions: enacted %s — deleted member %s", action, target)

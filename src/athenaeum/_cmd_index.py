@@ -34,11 +34,12 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.logconf import configure_logging
+from athenaeum.storage import dir_view, local
 
 if TYPE_CHECKING:
     from athenaeum.quiesce import QuiesceState
     from athenaeum.reasoning_triggers import TriggerDecision
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -451,15 +452,15 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
     from athenaeum.merge import compile_as_of
     from athenaeum.storage import load_config
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.exists():
+    if not local.probe(wiki_root).exists:
         print(f"Wiki directory not found: {wiki_root}", file=sys.stderr)
         return 1
 
     as_of = args.as_of
-    out_dir = args.out.expanduser().resolve()
-    if out_dir == wiki_root.expanduser().resolve():
+    out_dir = local.probe(args.out.expanduser()).resolved
+    if out_dir == local.probe(wiki_root.expanduser()).resolved:
         print(
             "--out must not be the live wiki directory; point it at a scratch "
             f"path (got {out_dir})",
@@ -491,16 +492,14 @@ def cmd_registry(args: argparse.Namespace) -> int:
     an error — it yields a well-formed empty registry (issue athenaeum#453/#454: the
     seed lands later and must not gate the builder).
     """
-    from athenaeum.atomic_io import atomic_write_text
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
         build_body_email_index,
         build_registry,
-        render_body_email_index,
         render_registry,
     )
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
     registry = build_registry(wiki_root)
     text = render_registry(registry)
@@ -510,17 +509,23 @@ def cmd_registry(args: argparse.Namespace) -> int:
         return 0
 
     out_path = (
-        args.out.expanduser().resolve()
+        local.probe(args.out.expanduser()).resolved
         if args.out is not None
         else knowledge_root / "registry.json"
     )
-    atomic_write_text(out_path, text)
+    dir_view(out_path.parent).files.put(out_path.name, text.encode("utf-8"))
     # athenaeum#2714: page-body address sidecar, built in the same pass so an
     # email-shaped recall can fall back to it without scanning bodies per query.
-    atomic_write_text(
-        out_path.parent / BODY_EMAIL_INDEX_NAME,
-        render_body_email_index(build_body_email_index(wiki_root)),
-    )
+    # athenaeum#3477: it is a private cache file (the ``body_email_index`` kind), not a
+    # file beside ``registry.json``, and is rebuilt on each machine.
+    # The old copy is removed before the new write, so it goes even if the write fails.
+    for stale_dir in dict.fromkeys((out_path.parent, knowledge_root)):
+        if dir_view(stale_dir).files.delete(BODY_EMAIL_INDEX_NAME):
+            print(
+                f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
+                "the body-address index now lives in the cache"
+            )
+    local.state("body_email_index").put(build_body_email_index(wiki_root), expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "
@@ -570,11 +575,11 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
     command = "reindex"
     t0 = time.monotonic()
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
-    if not wiki_root.exists():
+    if not local.probe(wiki_root).exists:
         print(f"Wiki directory not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -614,7 +619,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
     as_of_note = f" as of {as_of.isoformat()}" if as_of is not None else ""
     mode = "full" if (not incremental or as_of is not None) else "incremental"
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    local.ensure_cache_root(cache_dir)
 
     # Rebuilding the index always writes — acquire the run lock so it can't
     # race a concurrent `run` rebuilding the same index (issue athenaeum#309).
@@ -752,7 +757,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     configure_logging(verbose=getattr(args, "verbose", False))
 
     knowledge_root = (
-        args.path.expanduser().resolve() if args.path else DEFAULT_KNOWLEDGE_ROOT
+        local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
     )
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
@@ -888,7 +893,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # else (same precedence as every other librarian run type).
         run_type = librarian_run_type(cfg, default=RUN_TYPE_LIBRARIAN_TRIGGERED)
 
-    from athenaeum.runlock import LockHeld
+    from athenaeum.storage import LockHeld
 
     # Issue athenaeum#309 single-flight: a real compile mutates wiki/ and shares the
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.
@@ -1261,7 +1266,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # this is pure path resolution (no I/O), so moving it earlier changes
     # nothing about the rest of this function's behavior.
     knowledge_root = (
-        args.path.expanduser().resolve() if args.path else DEFAULT_KNOWLEDGE_ROOT
+        local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
     )
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"

@@ -1326,3 +1326,46 @@ class TestCliHelp:
         assert exit_code == 2
         err = capsys.readouterr().err
         assert "athenaeum#1258" in err
+
+
+class TestReportWriteIsCreateOnly:
+    def test_a_report_created_between_the_check_and_the_write_is_never_overwritten(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another run claims the dated name just before this one writes. Without a
+        create-only write this run would overwrite that report; it takes the next suffix."""
+        from athenaeum.storage.wiki_dir import _Files
+
+        out_dir = tmp_path / "measurements"
+        report = TestReportShape()._sample_report()
+        target = out_dir / "shadow-parity-2026-01-02.md"
+        original = _Files.put
+        fired: list[int] = []
+
+        def put(self: Any, name: str, data: bytes, **kwargs: Any) -> str:
+            if not fired:
+                fired.append(1)
+                target.write_text("the other run's report", encoding="utf-8")
+            return original(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", put)
+        written = write_report(report, out_dir=out_dir)
+        assert written == out_dir / "shadow-parity-2026-01-02-2.md"
+        assert target.read_text(encoding="utf-8") == "the other run's report"
+        assert written.read_text(encoding="utf-8") == render_report(report)
+
+    def test_materialised_members_are_private_files_in_the_scratch_directory(
+        self, tmp_path: Path
+    ) -> None:
+        import stat
+
+        case = ParityCase(
+            case_id="c1",
+            outcome_class="x",
+            members=(ParityMember(filename="a.md", body="body", frontmatter={"type": "feedback"}),),
+            declared_detector=None,
+            source="detector",
+        )
+        members = materialise_members(case, tmp_path / "scope-c1")
+        assert members[0].path.read_text(encoding="utf-8").startswith("---\ntype: feedback\n---\n")
+        assert stat.S_IMODE(members[0].path.stat().st_mode) == 0o600

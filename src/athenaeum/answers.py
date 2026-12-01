@@ -78,7 +78,7 @@ if TYPE_CHECKING:
     from athenaeum.models import TokenUsage
     from athenaeum.provider import LLMBackend
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.fingerprint import (
     RESOLVED_BY_HUMAN_UNVERIFIED,
@@ -90,8 +90,61 @@ from athenaeum.fingerprint import (
 )
 from athenaeum.pagination import paginate
 from athenaeum.sidecar_blocks import FENCE_CLOSE_RE, GENERIC_FENCE_OPEN_RE, split_blocks
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# File access: every read and write goes through the storage directory view
+# ---------------------------------------------------------------------------
+
+#: Bound on the re-plan loops: a read-modify-write that loses the race this
+#: many times in a row gives up and says so rather than looping forever.
+_RMW_ATTEMPTS = 5
+
+#: How many ``-N`` suffixes a colliding answer note name tries before giving up.
+_MAX_ANSWER_NAME_ATTEMPTS = 1000
+
+#: What a read of a file that is gone or unreadable can raise (``OSError`` on
+#: the old direct reads; the storage layer adds a refusal and a bad-name error).
+_READ_ERRORS = (OSError, local.LocalRefusal, storage.BackendKeyError)
+
+
+def _files_of(path: Path):
+    """The files door of the directory view over *path*'s parent directory."""
+    return storage.dir_view(path.parent).files
+
+
+def _read_text(path: Path) -> str | None:
+    """The UTF-8 text of *path*, or ``None`` when there is no such file."""
+    data = _files_of(path).read(path.name)
+    return None if data is None else data.decode("utf-8")
+
+
+def _read_versioned(path: Path) -> tuple[str | None, str | None]:
+    """``(text, version)`` of *path*; ``(None, None)`` when there is no such file.
+
+    The version is read BEFORE the bytes, so a write that lands in between makes
+    the version older than the text: a later ``put(expect=version)`` then
+    conflicts and the caller re-plans, never overwrites the newer bytes.
+    """
+    files = _files_of(path)
+    found = files.meta(path.name)
+    data = files.read(path.name)
+    if data is None:
+        return None, None
+    return data.decode("utf-8"), None if found is None else found.version
+
+
+def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
+    """Write *text* to *path* atomically (parents are created); returns the new version."""
+    return _files_of(path).put(path.name, text.encode("utf-8"), expect=expect)
+
+
+def _file_present(path: Path) -> bool:
+    return local.probe(path).exists
+
+
 
 # Header grammar — matches `## [ISO-DATE] Entity: "{name}" (from {ref})`.
 # ISO-DATE is intentionally a loose match (``[^\]]+``) so a future shift to
@@ -915,9 +968,9 @@ def parse_pending_questions(pending_path: Path) -> list[PendingQuestion]:
     Malformed blocks are logged and skipped — a corrupt single block cannot
     poison the rest of the file.
     """
-    if not pending_path.exists():
+    text = _read_text(pending_path)
+    if text is None:
         return []
-    text = pending_path.read_text(encoding="utf-8")
     return [
         pq
         for idx, b in enumerate(_split_blocks(text), start=1)
@@ -1215,18 +1268,18 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
             continue
         candidate = Path(ref)
         resolved: Path | None = None
-        if candidate.is_absolute() and candidate.exists():
+        if candidate.is_absolute() and _file_present(candidate):
             resolved = candidate
         else:
             for root in roots:
                 trial = root / ref
-                if trial.exists():
+                if _file_present(trial):
                     resolved = trial
                     break
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
-        key = resolved.resolve()
+        key = local.probe(resolved).resolved
         if key in seen:
             continue
         seen.add(key)
@@ -1383,8 +1436,10 @@ def _retained_reingest_statement(
         return pq.observation.strip(), "retained copy"
     for path in _resolve_source_files([pq.source], roots):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text(path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            text = None
+        if text is None:
             log.warning("answers: source missing/unreadable: %s", path)
             continue
         from athenaeum.models import parse_frontmatter
@@ -1472,15 +1527,26 @@ def _apply_reingest_answer(
     # canonical `<ts>-<8hex>.md` shape (`intake.RAW_FILE_RE`), and are what
     # makes a re-run after a crash find the note it already wrote.
     id8 = pq.id[:8]
-    existing = sorted(reingest_dir.glob(f"*-{id8}.md")) if reingest_dir.is_dir() else []
-    if existing:
-        target = existing[0]
-    else:
-        reingest_dir.mkdir(parents=True, exist_ok=True)
-        target = reingest_dir / f"{filename_ts}-{id8}.md"
-        atomic_write_text(
-            target, _render_reingest_note(pq, statement, answer_body, resolved_at)
+    reingest_files = storage.dir_view(reingest_dir).files
+    note = _render_reingest_note(pq, statement, answer_body, resolved_at)
+    target = reingest_dir / f"{filename_ts}-{id8}.md"
+    for _attempt in range(_RMW_ATTEMPTS):
+        existing = sorted(
+            m.key.name
+            for m in reingest_files.list(pattern=f"*-{id8}.md", recursive=False)
         )
+        if existing:
+            target = reingest_dir / existing[0]
+            break
+        try:
+            # Create-only: losing the race to a concurrent run means its note now
+            # exists, and the next pass of this loop finds and reuses it.
+            reingest_files.put(target.name, note.encode("utf-8"), expect=None)
+            break
+        except storage.ConflictError:
+            continue
+    else:
+        raise storage.ConflictError(f"could not write the re-ingest note for block {pq.id}")
     rel = target.relative_to(raw_root).as_posix()
     return (
         "reingested",
@@ -1603,15 +1669,19 @@ def _writeback_source(
             # Build (path, body) pairs for the proposer.
             source_pairs: list[tuple[Path, str]] = []
             path_to_meta: dict[Path, dict] = {}
+            path_to_version: dict[Path, str | None] = {}
             for path in member_paths:
                 try:
-                    text = path.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
+                    text, version = _read_versioned(path)
+                except (*_READ_ERRORS, UnicodeDecodeError):
+                    text, version = None, None
+                if text is None:
                     log.warning("answers: source missing/unreadable: %s", path)
                     continue
                 meta, body = parse_frontmatter(text)
                 source_pairs.append((path, body))
                 path_to_meta[path] = meta or {}
+                path_to_version[path] = version
 
             if source_pairs:
                 # athenaeum#248: count one attempt per proposer call at the call site
@@ -1627,13 +1697,18 @@ def _writeback_source(
                     edited = 0
                     for path, new_body in proposed.items():
                         meta = path_to_meta.get(path, {})
-                        if meta:
-                            atomic_write_text(
-                                path,
-                                render_frontmatter(meta) + "\n" + new_body,
-                            )
-                        else:
-                            atomic_write_text(path, new_body)
+                        text_out = (
+                            render_frontmatter(meta) + "\n" + new_body if meta else new_body
+                        )
+                        try:
+                            _write_text(path, text_out, expect=path_to_version.get(path))
+                        except storage.ConflictError:
+                            # Changed since it was read: the proposal was made
+                            # against stale text, so re-plan against the fresh one.
+                            if not _replan_freetext_edit(
+                                path, answer_body, passages, client, config, usage
+                            ):
+                                continue
                         edited += 1
                     if edited:
                         log.info(
@@ -1651,26 +1726,82 @@ def _writeback_source(
             return 0
         edited = 0
         for path in member_paths:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                log.warning("answers: source missing/unreadable: %s", path)
-                continue
-            meta, body = parse_frontmatter(text)
-            new_body = _annotate_body(body, note)
-            if new_body == body:
-                continue
-            if meta:
-                atomic_write_text(
-                    path, render_frontmatter(meta) + "\n" + new_body
-                )
+            for _attempt in range(_RMW_ATTEMPTS):
+                try:
+                    text, version = _read_versioned(path)
+                except (*_READ_ERRORS, UnicodeDecodeError):
+                    text, version = None, None
+                if text is None:
+                    log.warning("answers: source missing/unreadable: %s", path)
+                    break
+                meta, body = parse_frontmatter(text)
+                new_body = _annotate_body(body, note)
+                if new_body == body:
+                    break
+                try:
+                    _write_text(
+                        path,
+                        render_frontmatter(meta) + "\n" + new_body if meta else new_body,
+                        expect=version,
+                    )
+                except storage.ConflictError:
+                    continue  # changed under us: re-read and annotate the fresh text
+                edited += 1
+                break
             else:
-                atomic_write_text(path, new_body)
-            edited += 1
+                log.warning("answers: source kept changing, not annotated: %s", path)
         return edited
     except Exception:
         log.exception("answers: source write-back failed for entity=%s", pq.entity)
         return 0
+
+
+def _replan_freetext_edit(
+    path: Path,
+    answer_body: str,
+    passages: list[str],
+    client: "LLMBackend | None",
+    config: "dict | None",
+    usage: "TokenUsage | None",
+) -> bool:
+    """Re-propose and write one source edit after its file changed under the first try.
+
+    Re-reads the file, asks the proposer again against the fresh body (counted as
+    one more API attempt) and writes with the fresh version; bounded. ``False``
+    when nothing was written (the file went away, the proposer had no edit, or
+    the file kept changing).
+    """
+    from athenaeum.models import parse_frontmatter, render_frontmatter
+    from athenaeum.resolutions import propose_freetext_source_edits
+
+    for _attempt in range(_RMW_ATTEMPTS):
+        try:
+            text, version = _read_versioned(path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            text, version = None, None
+        if text is None:
+            log.warning("answers: source missing/unreadable: %s", path)
+            return False
+        meta, body = parse_frontmatter(text)
+        if usage is not None:
+            usage.api_calls += 1
+        proposed = propose_freetext_source_edits(
+            answer_body, [(path, body)], passages, client, config, usage=usage
+        )
+        new_body = proposed.get(path)
+        if new_body is None:
+            return False
+        try:
+            _write_text(
+                path,
+                render_frontmatter(meta) + "\n" + new_body if meta else new_body,
+                expect=version,
+            )
+        except storage.ConflictError:
+            continue
+        return True
+    log.warning("answers: source kept changing, edit not applied: %s", path)
+    return False
 
 
 def _writeback_compiled_page(
@@ -1706,19 +1837,60 @@ def _writeback_compiled_page(
     Never raises — a write-back failure must not block the provenance/
     archive path; returns 0 on any failure.
     """
-    from athenaeum.models import parse_frontmatter, render_frontmatter
-    from athenaeum.resolutions import _annotate_body
-
-    try:
-        text = page_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        log.warning("answers: compiled page missing/unreadable: %s", page_path)
-        return 0
-    meta, body = parse_frontmatter(text)
+    from athenaeum.models import parse_frontmatter
 
     passages = extract_passages(pq.description)
     if not passages and pq.conflicting_claims:
         passages = [pq.conflicting_claims]
+
+    for _attempt in range(_RMW_ATTEMPTS):
+        try:
+            text, version = _read_versioned(page_path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            text, version = None, None
+        if text is None:
+            log.warning("answers: compiled page missing/unreadable: %s", page_path)
+            return 0
+        meta, body = parse_frontmatter(text)
+        try:
+            return _writeback_compiled_page_once(
+                pq,
+                page_path,
+                answer_body,
+                meta=meta,
+                body=body,
+                version=version,
+                passages=passages,
+                client=client,
+                config=config,
+                usage=usage,
+            )
+        except storage.ConflictError:
+            continue  # the page changed since it was read: re-read and re-plan
+    log.warning("answers: compiled page kept changing, not written back: %s", page_path)
+    return 0
+
+
+def _writeback_compiled_page_once(
+    pq: PendingQuestion,
+    page_path: Path,
+    answer_body: str,
+    *,
+    meta: dict,
+    body: str,
+    version: str | None,
+    passages: list[str],
+    client: "LLMBackend | None",
+    config: "dict | None",
+    usage: "TokenUsage | None",
+) -> int:
+    """One read-plan-write pass of :func:`_writeback_compiled_page`.
+
+    Raises :class:`~athenaeum.storage.ConflictError` when the page changed since
+    it was read; the caller re-reads and re-plans.
+    """
+    from athenaeum.models import render_frontmatter
+    from athenaeum.resolutions import _annotate_body
 
     if client is not None:
         from athenaeum.resolutions import propose_freetext_source_edits
@@ -1733,10 +1905,11 @@ def _writeback_compiled_page(
         )
         new_body = proposed.get(page_path)
         if new_body is not None and new_body != body:
-            if meta:
-                atomic_write_text(page_path, render_frontmatter(meta) + "\n" + new_body)
-            else:
-                atomic_write_text(page_path, new_body)
+            _write_text(
+                page_path,
+                render_frontmatter(meta) + "\n" + new_body if meta else new_body,
+                expect=version,
+            )
             log.info(
                 "answers: freetext proposer edited compiled page %s for entity=%s",
                 page_path,
@@ -1757,10 +1930,11 @@ def _writeback_compiled_page(
     new_body = _annotate_body(body, note)
     if new_body == body:
         return 0
-    if meta:
-        atomic_write_text(page_path, render_frontmatter(meta) + "\n" + new_body)
-    else:
-        atomic_write_text(page_path, new_body)
+    _write_text(
+        page_path,
+        render_frontmatter(meta) + "\n" + new_body if meta else new_body,
+        expect=version,
+    )
     return 1
 
 
@@ -1979,6 +2153,64 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
     return False
 
 
+def _free_answer_name(answers_dir: Path, filename_ts: str, slug: str) -> str:
+    """The first ``<ts>-<slug>[-N].md`` that is not yet in *answers_dir*."""
+    files = storage.dir_view(answers_dir).files
+    name = f"{filename_ts}-{slug}.md"
+    counter = 1
+    while files.meta(name) is not None:
+        name = f"{filename_ts}-{slug}-{counter}.md"
+        counter += 1
+    return name
+
+
+def _write_new_answer_note(answers_dir: Path, filename_ts: str, slug: str, text: str) -> str:
+    """Create the raw answer note under the first free name and return that name.
+
+    Create-only: two answers resolved in the same second race for one name, and
+    the loser takes the next counter rather than replacing the winner's note.
+    """
+    files = storage.dir_view(answers_dir).files
+    name = f"{filename_ts}-{slug}.md"
+    for counter in range(1, _MAX_ANSWER_NAME_ATTEMPTS + 1):
+        try:
+            files.put(name, text.encode("utf-8"), expect=None)
+            return name
+        except storage.ConflictError:
+            name = f"{filename_ts}-{slug}-{counter}.md"
+    raise storage.ConflictError(f"no free answer note name under {answers_dir}")
+
+
+def _rewrite_primary_after_conflict(
+    pending_path: Path, archived: set[str], held_rewrites: dict[str, str]
+) -> None:
+    """Re-plan the primary pending-questions rewrite against the file as it is now.
+
+    ``ingest_answers`` planned its rewrite from the text it read at the start; the
+    file changed since (a question raised or answered meanwhile). Re-read it and
+    apply what this run decided to the fresh blocks: a block this run archived is
+    dropped, a block it newly held gets its stamped text, and every other block
+    (including ones added meanwhile) is kept as it is now. Bounded; raises
+    :class:`~athenaeum.storage.ConflictError` when the file will not hold still.
+    """
+    for _attempt in range(_RMW_ATTEMPTS):
+        fresh, version = _read_versioned(pending_path)
+        kept: list[str] = []
+        for block in _split_blocks(fresh or ""):
+            pq = _parse_block(block, quiet=True)
+            original = pq.raw_block if pq is not None else block
+            if original in archived:
+                continue
+            kept.append(held_rewrites.get(original, block if pq is None else pq.raw_block))
+        body = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        try:
+            _write_text(pending_path, body, expect=version)
+        except storage.ConflictError:
+            continue
+        return
+    raise storage.ConflictError(f"{pending_path} kept changing; the rewrite was not applied")
+
+
 def ingest_answers(
     pending_path: Path,
     raw_root: Path,
@@ -2057,10 +2289,9 @@ def ingest_answers(
         Count of answers moved to the archive on this run (a held block is
         NOT counted — it stays in ``pending_path``).
     """
-    if not pending_path.exists():
+    text, pending_version = _read_versioned(pending_path)
+    if text is None:
         return 0
-
-    text = pending_path.read_text(encoding="utf-8")
     blocks = _split_blocks(text)
     if not blocks:
         return 0
@@ -2119,6 +2350,9 @@ def ingest_answers(
     # rewrites `pending_path` even though nothing was archived (`ingested`
     # stays 0) — see the early-return check below.
     primary_dirty = False
+    # Original block text -> the text this run rewrites it to (a newly-held block's
+    # stamped copy), so a re-plan against a changed file can reapply just that.
+    held_rewrites: dict[str, str] = {}
 
     now = datetime.now(timezone.utc)
     iso_ts = now_iso(now)
@@ -2257,15 +2491,7 @@ def ingest_answers(
         # Skipped when provenance was already written on an earlier run
         # (existing_state is "held" [refs now resolve] or "waived").
         if existing_state is None:
-            answers_dir.mkdir(parents=True, exist_ok=True)
             slug = _slugify(pq.entity)
-            answer_filename = f"{filename_ts}-{slug}.md"
-            candidate = answers_dir / answer_filename
-            counter = 1
-            while candidate.exists():
-                answer_filename = f"{filename_ts}-{slug}-{counter}.md"
-                candidate = answers_dir / answer_filename
-                counter += 1
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
             # content — a question raised against off-corpus-recalled content
@@ -2303,15 +2529,15 @@ def ingest_answers(
                 # this wiring (breaking every deployment that has not configured
                 # off-corpus would be worse than the gap this issue closes), but a
                 # structured, greppable WARNING names the taint and the file.
-                from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-                from athenaeum.store import StoreKey
+                from athenaeum.off_corpus import off_corpus_root
 
-                store = off_corpus_store(config, knowledge_root)
-                if store is not None:
-                    adapter = off_corpus_adapter(config)
-                    assert adapter is not None  # off_corpus_store already returned non-None
+                off_root = off_corpus_root(config, knowledge_root)
+                if off_root is not None:
+                    # The name is chosen against the ordinary answers/ directory, as
+                    # it always was; the note itself is written to the surface.
+                    answer_filename = _free_answer_name(answers_dir, filename_ts, slug)
                     relpath = f"answers/{answer_filename}"
-                    store.put(StoreKey(surface=adapter.name, key=relpath), raw_text.encode("utf-8"))
+                    storage.dir_view(off_root).files.put(relpath, raw_text.encode("utf-8"))
                     log.info(
                         "answers: routed re-ingested off-corpus recall %s off-corpus "
                         "(athenaeum#1116 AC2, source=%s)",
@@ -2327,9 +2553,11 @@ def ingest_answers(
                         pq.entity,
                         pq.source,
                     )
-                    atomic_write_text(candidate, raw_text)
+                    _write_new_answer_note(answers_dir, filename_ts, slug, raw_text)
             else:
-                atomic_write_text(candidate, _render_answer_raw_file(pq, iso_ts))
+                _write_new_answer_note(
+                    answers_dir, filename_ts, slug, _render_answer_raw_file(pq, iso_ts)
+                )
 
         # Issue athenaeum#1804/#1850: schema-amendment blocks never call
         # _writeback_source — the batch is retired by git rm once the
@@ -2460,6 +2688,7 @@ def ingest_answers(
             )
             new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
             unanswered.append(replace(pq, raw_block=new_raw_block))
+            held_rewrites[pq.raw_block] = new_raw_block
             primary_dirty = True
             if report is not None:
                 report.held += 1
@@ -2608,7 +2837,12 @@ def ingest_answers(
     for pq in unanswered:
         primary_parts.append(pq.raw_block)
     primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(pending_path, primary_body)
+    try:
+        _write_text(pending_path, primary_body, expect=pending_version)
+    except storage.ConflictError:
+        _rewrite_primary_after_conflict(
+            pending_path, set(_archived_raw_blocks), held_rewrites
+        )
 
     if ingested == 0:
         # Only a newly-held block changed this run — the primary file was
@@ -2618,56 +2852,62 @@ def ingest_answers(
 
     # Append to archive, newest-first.
     archive_path = pending_path.parent / "_pending_questions_archive.md"
-    existing_archive = ""
-    if archive_path.exists():
-        existing_archive = archive_path.read_text(encoding="utf-8")
+    for _attempt in range(_RMW_ATTEMPTS):
+        archive_text, archive_version = _read_versioned(archive_path)
+        existing_archive = archive_text or ""
 
-    # Dedup guard — if the raw block text of an answered item already appears
-    # in the existing archive, skip re-appending it. Protects against the
-    # "user re-pasted an already-answered block into the primary file"
-    # failure mode noted in Quine Q5.
-    filtered_archived: list[str] = []
-    for rendered, raw_block, entity in zip(
-        archived_new, _archived_raw_blocks, _archived_entities
-    ):
-        if raw_block.strip() and raw_block in existing_archive:
-            print(
-                f"[warn] skipping duplicate archive entry for entity={entity}",
-                file=sys.stderr,
+        # Dedup guard — if the raw block text of an answered item already appears
+        # in the existing archive, skip re-appending it. Protects against the
+        # "user re-pasted an already-answered block into the primary file"
+        # failure mode noted in Quine Q5.
+        filtered_archived: list[str] = []
+        for rendered, raw_block, entity in zip(
+            archived_new, _archived_raw_blocks, _archived_entities
+        ):
+            if raw_block.strip() and raw_block in existing_archive:
+                print(
+                    f"[warn] skipping duplicate archive entry for entity={entity}",
+                    file=sys.stderr,
+                )
+                log.info("Skipping duplicate archive entry for entity=%s", entity)
+                continue
+            filtered_archived.append(rendered)
+
+        if not filtered_archived:
+            # Nothing new to archive — we still ingested raw intake files above.
+            log.info(
+                "Ingested %d answer(s) but archive already contained all of them; "
+                "no archive update.",
+                ingested,
             )
-            log.info("Skipping duplicate archive entry for entity=%s", entity)
-            continue
-        filtered_archived.append(rendered)
+            return ingested
 
-    if not filtered_archived:
-        # Nothing new to archive — we still ingested raw intake files above.
-        log.info(
-            "Ingested %d answer(s) but archive already contained all of them; "
-            "no archive update.",
-            ingested,
-        )
-        return ingested
-
-    new_section = "\n\n---\n\n".join(filtered_archived)
-    if existing_archive.strip():
-        # newest-first: new answers go at the top, under the header.
-        if existing_archive.startswith("# Answered Questions"):
-            # Split off the header so we can prepend under it.
-            _, _, rest = existing_archive.partition("\n")
-            combined = (
-                "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-            )
+        new_section = "\n\n---\n\n".join(filtered_archived)
+        if existing_archive.strip():
+            # newest-first: new answers go at the top, under the header.
+            if existing_archive.startswith("# Answered Questions"):
+                # Split off the header so we can prepend under it.
+                _, _, rest = existing_archive.partition("\n")
+                combined = (
+                    "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
+                )
+            else:
+                combined = (
+                    "# Answered Questions\n\n"
+                    + new_section
+                    + "\n\n---\n\n"
+                    + existing_archive.lstrip()
+                )
         else:
-            combined = (
-                "# Answered Questions\n\n"
-                + new_section
-                + "\n\n---\n\n"
-                + existing_archive.lstrip()
-            )
-    else:
-        combined = "# Answered Questions\n\n" + new_section + "\n"
+            combined = "# Answered Questions\n\n" + new_section + "\n"
 
-    atomic_write_text(archive_path, combined)
+        try:
+            _write_text(archive_path, combined, expect=archive_version)
+        except storage.ConflictError:
+            continue  # the archive changed since it was read: re-read and re-plan
+        break
+    else:
+        raise storage.ConflictError(f"the archive {archive_path} kept changing; not updated")
 
     log.info("Ingested %d pending-question answer(s) from %s", ingested, pending_path)
     return ingested
@@ -3026,46 +3266,51 @@ def raise_pending_question(
     escaped_entity = ent.replace("\\", "\\\\").replace('"', '\\"')
     header = f'## [{created_at}] Entity: "{escaped_entity}" (from {ref})'
 
-    existing_text = (
-        pending_path.read_text(encoding="utf-8") if pending_path.exists() else ""
-    )
-    # Issue athenaeum#2517: ids already in THIS file, so the fresh id minted
-    # below for a brand-new block cannot collide with one already on disk.
-    existing_ids = {
-        pq.id
-        for b in _split_blocks(existing_text)
-        if (pq := _parse_block(b, quiet=True)) is not None
-    }
-    # The salt is derived from `ctx` (the block's own context/description
-    # text), so two calls with identical args and no on-disk collision mint
-    # the identical id — see
-    # test_plain_question_kind_is_byte_for_byte_unchanged, which relies on
-    # exactly that determinism.
-    id_salt, decision_id = mint_unique_block_id(header, q, ctx, existing_ids)
+    for _attempt in range(_RMW_ATTEMPTS):
+        existing_text_raw, existing_version = _read_versioned(pending_path)
+        existing_text = existing_text_raw or ""
+        # Issue athenaeum#2517: ids already in THIS file, so the fresh id minted
+        # below for a brand-new block cannot collide with one already on disk.
+        existing_ids = {
+            pq.id
+            for b in _split_blocks(existing_text)
+            if (pq := _parse_block(b, quiet=True)) is not None
+        }
+        # The salt is derived from `ctx` (the block's own context/description
+        # text), so two calls with identical args and no on-disk collision mint
+        # the identical id — see
+        # test_plain_question_kind_is_byte_for_byte_unchanged, which relies on
+        # exactly that determinism.
+        id_salt, decision_id = mint_unique_block_id(header, q, ctx, existing_ids)
 
-    lines = [header, f"- [ ] {q}", "", f"**Description**: {ctx}"]
-    if kind == "confirmation":
-        raised_at_iso = now_iso(when)
-        lines += [
-            f"{_DECISION_KIND_PREFIX} {_DECISION_KIND_CONFIRMATION}",
-            f"{_RAISER_PREFIX} {raiser.strip()}",
-            f"{_REPO_PREFIX} {repo.strip()}",
-            f"{_ISSUE_REF_PREFIX} {issue_ref.strip()}",
-            f"{_NARROWED_SCOPE_PREFIX} {narrowed_scope.strip()}",
-            f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {implemented_behavior.strip()}",
-            f"{_ALTERNATIVE_PREFIX} {alternative.strip()}",
-            f"{_RAISED_AT_PREFIX} {raised_at_iso}",
-        ]
-    lines.append(f"{_ID_SALT_PREFIX} {id_salt}")
-    lines.append(f"{_RAISED_BY_PREFIX} {_RAISED_BY_AGENT}")
-    block = ("\n".join(lines)).rstrip() + "\n"
+        lines = [header, f"- [ ] {q}", "", f"**Description**: {ctx}"]
+        if kind == "confirmation":
+            raised_at_iso = now_iso(when)
+            lines += [
+                f"{_DECISION_KIND_PREFIX} {_DECISION_KIND_CONFIRMATION}",
+                f"{_RAISER_PREFIX} {raiser.strip()}",
+                f"{_REPO_PREFIX} {repo.strip()}",
+                f"{_ISSUE_REF_PREFIX} {issue_ref.strip()}",
+                f"{_NARROWED_SCOPE_PREFIX} {narrowed_scope.strip()}",
+                f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {implemented_behavior.strip()}",
+                f"{_ALTERNATIVE_PREFIX} {alternative.strip()}",
+                f"{_RAISED_AT_PREFIX} {raised_at_iso}",
+            ]
+        lines.append(f"{_ID_SALT_PREFIX} {id_salt}")
+        lines.append(f"{_RAISED_BY_PREFIX} {_RAISED_BY_AGENT}")
+        block = ("\n".join(lines)).rstrip() + "\n"
 
-    if existing_text.strip():
-        new_content = existing_text.rstrip() + "\n\n---\n\n" + block
+        if existing_text.strip():
+            new_content = existing_text.rstrip() + "\n\n---\n\n" + block
+        else:
+            new_content = "# Pending Questions\n\n" + block
+        try:
+            _write_text(pending_path, new_content, expect=existing_version)
+        except storage.ConflictError:
+            continue  # the file changed since it was read: re-read, re-mint the id, re-plan
+        break
     else:
-        new_content = "# Pending Questions\n\n" + block
-    pending_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(pending_path, new_content)
+        raise storage.ConflictError(f"{pending_path} kept changing; the question was not raised")
 
     log.info(
         "raise_pending_question: appended agent-raised block id=%s to %s",
@@ -3103,73 +3348,78 @@ def resolve_by_id(
     ``resolved_block`` / ``message``-on-failure were removed in
     athenaeum#2460.)
     """
-    if not pending_path.exists():
-        msg = f"pending questions file not found: {pending_path}"
-        return {
-            "ok": False,
-            "error_code": "file_missing",
-            "message": msg,
-            "resolved_block": None,
-        }
-
-    text = pending_path.read_text(encoding="utf-8")
-    blocks = _split_blocks(text)
-    if not blocks:
-        msg = "no pending question blocks in file"
-        return {
-            "ok": False,
-            "error_code": "id_not_found",
-            "message": msg,
-            "resolved_block": None,
-        }
-
-    new_block_text: str | None = None
-    rewritten_blocks: list[str] = []
-
-    for block_index, block_text in enumerate(blocks, start=1):
-        pq = _parse_block(block_text, block_index=block_index)
-        if pq is None:
-            rewritten_blocks.append(block_text)
-            continue
-        # Use ``pq.raw_block`` rather than the raw split text: for a block
-        # recovered from a checkbox-less source, ``raw_block`` already
-        # carries the synthesized ``- [ ]`` line, so the repair persists in
-        # the rewritten file. For normal blocks the two are identical.
-        if pq.id != question_id:
-            rewritten_blocks.append(pq.raw_block)
-            continue
-        if pq.answered:
-            msg = f"question {question_id} already answered"
+    for _attempt in range(_RMW_ATTEMPTS):
+        text, version = _read_versioned(pending_path)
+        if text is None:
+            msg = f"pending questions file not found: {pending_path}"
             return {
                 "ok": False,
-                "error_code": "already_answered",
+                "error_code": "file_missing",
                 "message": msg,
                 "resolved_block": None,
             }
 
-        updated = _rewrite_block_as_answered(pq.raw_block, answer, answered_at=answered_at)
-        new_block_text = updated
-        rewritten_blocks.append(updated)
+        blocks = _split_blocks(text)
+        if not blocks:
+            msg = "no pending question blocks in file"
+            return {
+                "ok": False,
+                "error_code": "id_not_found",
+                "message": msg,
+                "resolved_block": None,
+            }
 
-    if new_block_text is None:
-        msg = f"question id not found: {question_id}"
+        new_block_text: str | None = None
+        rewritten_blocks: list[str] = []
+
+        for block_index, block_text in enumerate(blocks, start=1):
+            pq = _parse_block(block_text, block_index=block_index)
+            if pq is None:
+                rewritten_blocks.append(block_text)
+                continue
+            # Use ``pq.raw_block`` rather than the raw split text: for a block
+            # recovered from a checkbox-less source, ``raw_block`` already
+            # carries the synthesized ``- [ ]`` line, so the repair persists in
+            # the rewritten file. For normal blocks the two are identical.
+            if pq.id != question_id:
+                rewritten_blocks.append(pq.raw_block)
+                continue
+            if pq.answered:
+                msg = f"question {question_id} already answered"
+                return {
+                    "ok": False,
+                    "error_code": "already_answered",
+                    "message": msg,
+                    "resolved_block": None,
+                }
+
+            updated = _rewrite_block_as_answered(pq.raw_block, answer, answered_at=answered_at)
+            new_block_text = updated
+            rewritten_blocks.append(updated)
+
+        if new_block_text is None:
+            msg = f"question id not found: {question_id}"
+            return {
+                "ok": False,
+                "error_code": "id_not_found",
+                "message": msg,
+                "resolved_block": None,
+            }
+
+        primary_parts = ["# Pending Questions", *rewritten_blocks]
+        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        try:
+            _write_text(pending_path, primary_body, expect=version)
+        except storage.ConflictError:
+            continue  # changed since it was read: re-read and look the question up again
+
         return {
-            "ok": False,
-            "error_code": "id_not_found",
-            "message": msg,
-            "resolved_block": None,
+            "ok": True,
+            "error_code": None,
+            "message": "ok",
+            "resolved_block": new_block_text,
         }
-
-    primary_parts = ["# Pending Questions", *rewritten_blocks]
-    primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
-    atomic_write_text(pending_path, primary_body)
-
-    return {
-        "ok": True,
-        "error_code": None,
-        "message": "ok",
-        "resolved_block": new_block_text,
-    }
+    raise storage.ConflictError(f"{pending_path} kept changing; the answer was not recorded")
 
 
 def _rewrite_block_as_answered(

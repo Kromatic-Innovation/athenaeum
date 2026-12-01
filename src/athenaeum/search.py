@@ -58,10 +58,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import json
 import os
 import re
-import shutil
 import sqlite3
 import threading
 import time
@@ -88,13 +86,19 @@ from athenaeum.models import (
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import (
+    ANY,
+    BackendKeyError,
+    FilesystemStore,
     IndexedRoot,
+    Store,
+    StoreKey,
     as_indexed_surface,
+    dir_view,
+    local,
     open_store,
     page_embedding_disabled,
     page_is_embedded,
 )
-from athenaeum.store import FilesystemStore, ObjectMeta, Store, StoreKey
 
 # ---------------------------------------------------------------------------
 # Protocol
@@ -504,6 +508,19 @@ def _wiki_relpath_excluded(rel: Path) -> bool:
     return underscore_segment_excluded(rel.parts)
 
 
+def _md_relpaths(root: Path) -> list[Path]:
+    """Every ``.md`` file under *root* as a path relative to it, sorted.
+
+    What ``root.rglob("*.md")`` found, ``_``- and ``.``-prefixed directories included
+    (callers apply their own exclusions); ``[]`` for a missing directory.
+    """
+    try:
+        found = dir_view(root).pages.list(hidden=True)
+    except (OSError, local.LocalRefusal):
+        return []
+    return [Path(meta.key.name) for meta in found]
+
+
 def _iter_wiki_entries(wiki_root: Path) -> Iterable[tuple[str, Path]]:
     """Yield ``(filename, full_path)`` for wiki markdown pages.
 
@@ -513,11 +530,12 @@ def _iter_wiki_entries(wiki_root: Path) -> Iterable[tuple[str, Path]]:
     are no subdirectories to walk into in the first place.
     """
     try:
-        names = sorted(os.listdir(wiki_root))
-    except OSError:
+        found = dir_view(wiki_root).files.list(recursive=False, pattern="*.md")
+    except (OSError, local.LocalRefusal):
         return
-    for fname in names:
-        if not fname.endswith(".md") or fname.startswith("_"):
+    for meta in found:
+        fname = meta.key.name
+        if fname.startswith("_"):
             continue
         if fname in _INTAKE_SKIP_NAMES:
             continue
@@ -780,7 +798,7 @@ def _scan_surface(
     *,
     keep: Callable[[str], bool],
     prior_versions: Mapping[str, str] | None = None,
-) -> tuple[dict[str, ObjectMeta], Mapping[StoreKey, bytes]]:
+) -> tuple[dict[str, Any], Mapping[StoreKey, bytes]]:
     """List *surface* once and batch-read only the changed/added subset.
 
     Issue athenaeum#977 (S2), design note §3.5 P1/P3: :meth:`Store.iter_meta`
@@ -795,11 +813,11 @@ def _scan_surface(
     ever calling ``stat``/``read`` on a page.
 
     Returns ``(current, contents)``: *current* is ``{relative_key:
-    ObjectMeta}`` for every KEPT object; *contents* is ``read_many``'s result
+    athenaeum.store.ObjectMeta}`` for every KEPT object; *contents* is ``read_many``'s result
     for the changed/added subset (``{}`` — no ``read_many`` call at all — when
     nothing changed, the common no-op-rebuild case).
     """
-    current: dict[str, ObjectMeta] = {}
+    current: dict[str, Any] = {}
     to_read: list[StoreKey] = []
     versions = prior_versions or {}
     for meta in store.iter_meta(surface):
@@ -890,7 +908,7 @@ def _scan_indexed_records(
     extra_surfaces: list[tuple[str, str, bool]] = []  # (surface, name prefix, is_intake)
     for i, item in enumerate(extra_roots or ()):
         spec = as_indexed_surface(item)
-        if not spec.root.is_dir():
+        if not local.probe(spec.root).is_dir:
             continue
         surface = f"extra{i}"
         roots[surface] = spec.root
@@ -905,7 +923,7 @@ def _scan_indexed_records(
     def _decode(
         indexed_name: str,
         key: StoreKey,
-        meta_obj: ObjectMeta,
+        meta_obj: Any,
         contents: Mapping[StoreKey, bytes],
     ) -> tuple[str, Path, str, str, dict[str, Any], tuple[str, str]] | None:
         prior_rec = prior_map.get(indexed_name)
@@ -1047,17 +1065,31 @@ def _compute_delta(
     return added, changed, removed
 
 
+#: The state kind of each manifest sidecar (``_FTS5_MANIFEST`` / ``_VECTOR_MANIFEST``).
+_MANIFEST_KINDS = {
+    _FTS5_MANIFEST: "fts5_manifest",
+    _VECTOR_MANIFEST: "vector_manifest",
+}
+
+#: Planning attempts a manifest read-modify-write makes before it gives up on a
+#: manifest that keeps changing under it.
+_MANIFEST_ATTEMPTS = 8
+
+
+def _manifest_state(path: Path) -> local.State:
+    """The state kind behind the manifest sidecar at *path* (named ``<cache_dir>/<name>``)."""
+    return local.state(_MANIFEST_KINDS[Path(path).name], cache_dir=Path(path).parent)
+
+
 def _load_manifest(path: Path) -> dict[str, Any] | None:
     """Load a manifest sidecar, or ``None`` when absent/unreadable/malformed."""
-    if not path.is_file():
-        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        found = _manifest_state(path).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return None
-    if not isinstance(data, dict):
+    if found is None or not isinstance(found.value, dict):
         return None
-    return data
+    return found.value
 
 
 def _manifest_hashes(manifest: dict[str, Any] | None) -> dict[str, str]:
@@ -1196,7 +1228,7 @@ def _write_manifest(
     stats: dict[str, tuple[str, str]] | None = None,
     last_full_rehash_at: float | None = None,
 ) -> None:
-    """Atomically write the manifest sidecar (temp file + rename).
+    """Atomically write the manifest sidecar.
 
     ``stats`` (issue athenaeum#370, opaque-token schema per athenaeum#977) persists the
     per-file ``(version, valid_until)`` alongside the hash so the next
@@ -1219,9 +1251,10 @@ def _write_manifest(
         payload[_MANIFEST_REHASH_KEY] = last_full_rehash_at
     if extra:
         payload.update(extra)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    tmp.replace(path)
+    # A build rewrites the whole manifest from its own scan, so this overwrites
+    # (``ANY``) as the temp-file-and-rename it replaces did: there is no prior
+    # manifest value to merge, and a build that lost a race is simply redone.
+    _manifest_state(path).put(payload, expect=ANY, sort_keys=False)
 
 
 #: Surface label of the flat wiki root (``wiki`` is a reserved index prefix, see
@@ -1248,18 +1281,45 @@ def _prune_manifest_surface(manifest_path: Path, surface: str) -> None:
     the next incremental build (hash unchanged -> not "added") and stay absent
     from the index. Other surfaces' entries are copied, never recomputed.
     """
-    manifest = _load_manifest(manifest_path)
-    if manifest is None:
+    state = _manifest_state(manifest_path)
+    for _ in range(_MANIFEST_ATTEMPTS):
+        try:
+            found = state.get()
+        except (OSError, ValueError):
+            return
+        if found is None or not isinstance(found.value, dict):
+            return
+        # Plan from what was just read; a manifest that changed since makes the
+        # store below fail on its version and the next pass plans again.
+        manifest = dict(found.value)
+        for key in ("hashes", "stats"):
+            section = manifest.get(key)
+            if isinstance(section, dict):
+                manifest[key] = {
+                    k: v for k, v in section.items() if surface_of(str(k)) != surface
+                }
+        try:
+            state.put(manifest, expect=found.version, sort_keys=False)
+        except local.VersionConflict:
+            continue
         return
-    for key in ("hashes", "stats"):
-        section = manifest.get(key)
-        if isinstance(section, dict):
-            manifest[key] = {
-                k: v for k, v in section.items() if surface_of(str(k)) != surface
-            }
-    tmp = manifest_path.with_name(manifest_path.name + ".tmp")
-    tmp.write_text(json.dumps(manifest), encoding="utf-8")
-    tmp.replace(manifest_path)
+    raise local.VersionConflict(
+        f"manifest {manifest_path} kept changing; gave up pruning surface "
+        f"{surface!r} after {_MANIFEST_ATTEMPTS} attempts"
+    )
+
+
+def _index_present(cache_dir: Path) -> bool:
+    """Whether the FTS5 index file exists under *cache_dir*."""
+    return local.probe(Path(cache_dir) / _DB_NAME).is_file
+
+
+def _index_conn(cache_dir: Path, *, read_only: bool = True) -> sqlite3.Connection:
+    """A connection to the FTS5 index under *cache_dir*.
+
+    Read-only unless asked: a reader never creates the file or its directory.
+    """
+    return local.sqlite("wiki_index", cache_dir=Path(cache_dir), read_only=read_only)
 
 
 class FTS5Backend:
@@ -1381,7 +1441,7 @@ class FTS5Backend:
         if stored is None:
             return "no manifest"
         db_path = cache_dir / _DB_NAME
-        if not db_path.is_file():
+        if not _index_present(cache_dir):
             return f"index db missing at {db_path}"
         found = self._db_schema_version(db_path)
         if found != self._SCHEMA_VERSION:
@@ -1396,8 +1456,8 @@ class FTS5Backend:
         both of which must NOT be reused for an incremental build.
         """
         try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error:
+            conn = _index_conn(Path(db_path).parent)
+        except (sqlite3.Error, OSError):
             return 0
         try:
             row = conn.execute("PRAGMA user_version").fetchone()
@@ -1474,11 +1534,10 @@ class FTS5Backend:
 
         athenaeum#2990. An absent/unreadable index lists nothing.
         """
-        db_path = cache_dir / _DB_NAME
-        if not db_path.is_file():
+        if not _index_present(cache_dir):
             return []
         try:
-            conn = sqlite3.connect(str(db_path))
+            conn = _index_conn(cache_dir)
             try:
                 rows = conn.execute(
                     "SELECT filename FROM wiki WHERE surface = ? ORDER BY filename",
@@ -1486,7 +1545,7 @@ class FTS5Backend:
                 ).fetchall()
             finally:
                 conn.close()
-        except sqlite3.Error:
+        except (sqlite3.Error, OSError):
             return []
         return [str(r[0]) for r in rows]
 
@@ -1498,10 +1557,9 @@ class FTS5Backend:
         sidecar drops this surface's entries so a still-mounted surface is
         re-indexed by the next build instead of being skipped as unchanged.
         """
-        db_path = cache_dir / _DB_NAME
         removed = 0
-        if db_path.is_file():
-            conn = sqlite3.connect(str(db_path))
+        if _index_present(cache_dir):
+            conn = _index_conn(cache_dir, read_only=False)
             try:
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(wiki)")}
                 if "surface" in columns:
@@ -1548,7 +1606,6 @@ class FTS5Backend:
         ``full_rehash_max_age_days`` (issue athenaeum#373) periodically forces a full
         re-hash on the incremental path — see :meth:`SearchBackend.build_index`.
         """
-        cache_dir.mkdir(parents=True, exist_ok=True)
         db_path = cache_dir / _DB_NAME
         manifest_path = cache_dir / _FTS5_MANIFEST
 
@@ -1578,14 +1635,14 @@ class FTS5Backend:
         # and athenaeum#1459 started, and this one is read twice in a block
         # that reasons about it.
         db_found_version = (
-            self._db_schema_version(db_path) if db_path.is_file() else None
+            self._db_schema_version(db_path) if _index_present(cache_dir) else None
         )
         db_schema_ok = db_found_version == self._SCHEMA_VERSION
         if (
             incremental
             and as_of is None
             and stored is not None
-            and db_path.is_file()
+            and _index_present(cache_dir)
             and not db_schema_ok
         ):
             import logging
@@ -1650,9 +1707,8 @@ class FTS5Backend:
         current_stats = {name: s for name, _p, _h, _t, _m, s in current}
 
         if not do_incremental:
-            if db_path.exists():
-                db_path.unlink()
-            conn = sqlite3.connect(str(db_path))
+            # ``fresh`` removes an existing index (and its journal files) first.
+            conn = local.sqlite("wiki_index", cache_dir=cache_dir, fresh=True)
             try:
                 conn.execute(self._CREATE_SQL)
                 self._stamp_schema_version(conn)  # issue athenaeum#530 (M7)
@@ -1676,7 +1732,7 @@ class FTS5Backend:
         stored_hashes = _manifest_hashes(stored)
         added, changed, removed = _compute_delta(current_hashes, stored_hashes)
 
-        conn = sqlite3.connect(str(db_path))
+        conn = _index_conn(cache_dir, read_only=False)
         try:
             conn.execute(self._CREATE_SQL)  # defensive: table may predate a wipe
             self._stamp_schema_version(conn)  # issue athenaeum#530 (M7): keep the stamp current
@@ -1768,8 +1824,7 @@ class FTS5Backend:
         """
         del wiki_root  # FTS5 reads the pre-built index, not the wiki files
         del as_of  # athenaeum#308: FTS5 filters at build time; as-of view = as-of index
-        db_path = cache_dir / _DB_NAME
-        if not db_path.is_file():
+        if not _index_present(cache_dir):
             return []
 
         # Tokenize and filter stopwords
@@ -1885,7 +1940,7 @@ class FTS5Backend:
         # pytest-measured account of what this parameter does and does not
         # fix.
         score_expr = "bm25(wiki, " + ", ".join(str(w) for w in self._BM25_WEIGHTS) + ")"
-        conn = sqlite3.connect(str(db_path))
+        conn = _index_conn(cache_dir)
         try:
             cursor = conn.execute(
                 f"SELECT filename, name, {score_expr} AS score FROM wiki "
@@ -1919,12 +1974,11 @@ class FTS5Backend:
         caller is responsible for ensuring the index exists via
         :meth:`build_index` first.
         """
-        db_path = cache_dir / _DB_NAME
-        if not db_path.is_file():
+        if not _index_present(cache_dir):
             return []
         try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error:
+            conn = _index_conn(cache_dir)
+        except (sqlite3.Error, OSError):
             return []
         try:
             rows = conn.execute(
@@ -1974,12 +2028,11 @@ class FTS5Backend:
         :meth:`candidates_by_type`: with no index there is no way to tell
         which files it leaves out.
         """
-        db_path = cache_dir / _DB_NAME
-        if not db_path.is_file():
+        if not _index_present(cache_dir):
             return []
         try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error:
+            conn = _index_conn(cache_dir)
+        except (sqlite3.Error, OSError):
             return []
         try:
             indexed = {str(r[0]) for r in conn.execute("SELECT filename FROM wiki")}
@@ -1992,7 +2045,7 @@ class FTS5Backend:
         extra_surfaces: list[tuple[str, str, bool]] = []
         for i, item in enumerate(extra_roots or ()):
             spec = as_indexed_surface(item)
-            if not spec.root.is_dir():
+            if not local.probe(spec.root).is_dir:
                 continue
             surface = f"extra{i}"
             roots[surface] = spec.root
@@ -2140,15 +2193,14 @@ def find_personal_page_by_exact_name(
     ``type:`` (or ``None``), so a caller enforcing an explicit ``type=``
     filter can decline the rescue when it would violate that filter.
     """
-    db_path = cache_dir / _DB_NAME
-    if not db_path.is_file():
+    if not _index_present(cache_dir):
         return None
     normalized = query.strip()
     if not normalized:
         return None
     try:
-        conn = sqlite3.connect(str(db_path))
-    except sqlite3.Error:
+        conn = _index_conn(cache_dir)
+    except (sqlite3.Error, OSError):
         return None
     try:
         rows = conn.execute(
@@ -2162,12 +2214,12 @@ def find_personal_page_by_exact_name(
     for (filename,) in rows:
         if not isinstance(filename, str):
             continue  # pragma: no cover - defensive: column is always TEXT
-        page_path = wiki_root / filename
-        if not page_path.is_file():
-            continue
         try:
-            text = page_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = dir_view(wiki_root).files.read(filename)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         fm, _ = parse_frontmatter(text)
         if parse_access(fm) != "personal":
@@ -2194,6 +2246,8 @@ def find_personal_page_by_exact_name(
 
 _VECTOR_DIR = "wiki-vectors"
 _VECTOR_COLLECTION = "wiki"
+#: The directory kind of ``<cache_dir>/wiki-vectors`` (:data:`_VECTOR_DIR`).
+_VECTOR_KIND = "wiki_vectors"
 
 # Issue athenaeum#1816: chromadb's `SharedSystemClient` keys its process-global
 # `_identifier_to_system` cache by persist directory (i.e. by *this backend's*
@@ -2241,6 +2295,21 @@ _VECTOR_RUNAWAY_RATIO = 4.0
 _VECTOR_RUNAWAY_FLOOR_BYTES = 64 * 1024 * 1024
 
 
+def _vector_dir_present(cache_dir: Path) -> bool:
+    """Whether the vector collection directory exists under *cache_dir*.
+
+    Every read path asks first: handing the directory to chromadb creates it.
+    """
+    return local.probe(Path(cache_dir) / _VECTOR_DIR).is_dir
+
+
+def _open_client(chromadb: Any, cache_dir: Path) -> Any:
+    """A chromadb ``PersistentClient`` over the vector directory under *cache_dir*."""
+    return local.handoff(_VECTOR_KIND, cache_dir=cache_dir).call(
+        chromadb.PersistentClient, path=local.HANDOFF_PATH
+    )
+
+
 @contextlib.contextmanager
 def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
     """Hold a cross-process exclusive ``flock`` for a vector-collection write.
@@ -2250,27 +2319,18 @@ def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
     The kernel drops the lock if the holder dies, so there is no stale-lock
     state to recover. Not re-entrant: never nest.
     """
-    import fcntl
-
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(cache_dir / _VECTOR_WRITE_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with local.lock("vector_write_lock", cache_dir=cache_dir):
         yield
-    finally:
-        os.close(fd)  # closing the descriptor releases the flock
 
 
-def _allocated_bytes(path: Path) -> int:
-    """Bytes actually allocated on disk for *path* (``st_blocks``, not ``st_size``).
+def _segment_allocated(cache_dir: Path, segment: str) -> dict[str, int]:
+    """Bytes allocated on disk per file in one vector segment (``st_blocks``, not ``st_size``).
 
     HNSW's ``link_lists.bin`` is a sparse file, so ``st_size`` is meaningless
-    for the runaway guard. ``0`` when the file does not exist.
+    for the runaway guard. Storage reports them (``dir_info`` with ``child``).
     """
-    try:
-        return os.stat(path).st_blocks * 512
-    except OSError:
-        return 0
+    listing = local.dir_info(_VECTOR_KIND, cache_dir=cache_dir, child=segment)
+    return {c.name: c.allocated_bytes for c in listing.children}
 
 
 def _runaway_segment_reason(vector_dir: Path) -> str | None:
@@ -2279,15 +2339,14 @@ def _runaway_segment_reason(vector_dir: Path) -> str | None:
     Compares allocated ``link_lists.bin`` against allocated ``data_level0.bin``
     in each segment dir. Cheap: a few ``stat`` calls, no collection is opened.
     """
-    try:
-        children = [d for d in vector_dir.iterdir() if d.is_dir()]
-    except OSError:
-        return None
+    listing = local.dir_info(_VECTOR_KIND, cache_dir=Path(vector_dir).parent)
+    children = [vector_dir / c.name for c in listing.children if c.is_dir]
     for seg in children:
-        links = _allocated_bytes(seg / "link_lists.bin")
+        sizes = _segment_allocated(Path(vector_dir).parent, seg.name)
+        links = sizes.get("link_lists.bin", 0)
         if links <= _VECTOR_RUNAWAY_FLOOR_BYTES:
             continue
-        base = _allocated_bytes(seg / "data_level0.bin")
+        base = sizes.get("data_level0.bin", 0)
         if links > _VECTOR_RUNAWAY_RATIO * max(base, 1):
             return (
                 f"segment {seg.name}: link_lists.bin allocates {links} bytes "
@@ -2383,9 +2442,10 @@ class DegradedIndexError(RuntimeError):
 def _read_generation(vector_dir: Path) -> str | None:
     """Return the collection's build-generation token, or ``None`` if absent."""
     try:
-        return (vector_dir / _VECTOR_GENERATION).read_text(encoding="utf-8").strip()
+        token = local.text("wiki_vectors_generation", cache_dir=Path(vector_dir).parent).read()
     except OSError:
         return None
+    return None if token is None else token.strip()
 
 
 def _write_generation(vector_dir: Path) -> None:
@@ -2399,8 +2459,8 @@ def _write_generation(vector_dir: Path) -> None:
     import uuid
 
     try:
-        (vector_dir / _VECTOR_GENERATION).write_text(
-            uuid.uuid4().hex, encoding="utf-8"
+        local.text("wiki_vectors_generation", cache_dir=Path(vector_dir).parent).write(
+            uuid.uuid4().hex
         )
     except OSError:  # pragma: no cover - best-effort stamp; a missing stamp
         # only degrades to the pre-athenaeum#489 "no auto-reopen" behaviour, never worse.
@@ -2573,7 +2633,7 @@ class VectorBackend:
         if stored is None:
             return "no manifest"
         vector_dir = cache_dir / _VECTOR_DIR
-        if not vector_dir.is_dir():
+        if not _vector_dir_present(cache_dir):
             return f"collection dir missing at {vector_dir}"
         stored_model = stored.get("embedding_model")
         if stored_model != self.embedding_model:
@@ -2592,7 +2652,7 @@ class VectorBackend:
             )
         # Issue athenaeum#3425: a manifest next to an empty/new index must never
         # lead to an incremental build that believes everything is indexed.
-        if not (vector_dir / "chroma.sqlite3").is_file():
+        if not local.probe(vector_dir / "chroma.sqlite3").is_file:
             return f"collection store missing under {vector_dir}"
         runaway = _runaway_segment_reason(vector_dir)
         if runaway is not None:
@@ -2768,8 +2828,7 @@ class VectorBackend:
 
     def _open_collection(self, cache_dir: Path) -> Any | None:
         """Open the existing collection, or ``None`` when there is none to open."""
-        vector_dir = cache_dir / _VECTOR_DIR
-        if not vector_dir.is_dir():
+        if not _vector_dir_present(cache_dir):
             return None
         chromadb = self._get_chromadb()
         from chromadb.api.client import SharedSystemClient
@@ -2777,7 +2836,7 @@ class VectorBackend:
         with _VECTOR_CLIENT_LOCK:
             SharedSystemClient.clear_system_cache()
             try:
-                client = chromadb.PersistentClient(path=str(vector_dir))
+                client = _open_client(chromadb, cache_dir)
                 return client.get_collection(
                     _VECTOR_COLLECTION, embedding_function=self._embedding_function()
                 )
@@ -2798,28 +2857,7 @@ class VectorBackend:
 
         Safe only under the write lock, which every caller holds.
         """
-        for prefix in (_VECTOR_TMP_PREFIX, _VECTOR_OLD_PREFIX):
-            for stale in cache_dir.glob(f"{prefix}*"):
-                shutil.rmtree(stale, ignore_errors=True)
-
-    @staticmethod
-    def _swap_vector_dir(tmp_dir: Path, vector_dir: Path) -> None:
-        """Move a fully built *tmp_dir* into place as *vector_dir* (athenaeum#3425).
-
-        ``rename`` cannot replace a non-empty directory, so the old one is
-        renamed aside first and removed after the new one is in place. The
-        window in which *vector_dir* is absent is two renames wide; readers
-        treat an absent dir as "no index", never as a partial one.
-        """
-        import uuid
-
-        aside: Path | None = None
-        if vector_dir.exists():
-            aside = vector_dir.with_name(f"{_VECTOR_OLD_PREFIX}{uuid.uuid4().hex}")
-            os.rename(vector_dir, aside)
-        os.rename(tmp_dir, vector_dir)
-        if aside is not None:
-            shutil.rmtree(aside, ignore_errors=True)
+        local.handoff(_VECTOR_KIND, cache_dir=cache_dir).sweep_stale(0)
 
     def remove_surface(self, cache_dir: Path, surface: str) -> int:
         """Delete every embedding derived from *surface*; return the count.
@@ -2834,7 +2872,7 @@ class VectorBackend:
     def _remove_surface_locked(self, cache_dir: Path, surface: str) -> int:
         removed = 0
         collection = self._open_collection(cache_dir)
-        if collection is None and (cache_dir / _VECTOR_DIR).is_dir():
+        if collection is None and _vector_dir_present(cache_dir):
             # Pruning the manifest now would leave embeddings that nothing
             # tracks; fail loudly and leave the manifest as it was.
             raise RuntimeError(
@@ -2998,7 +3036,7 @@ class VectorBackend:
             with _VECTOR_CLIENT_LOCK:
                 SharedSystemClient.clear_system_cache()
                 try:
-                    client = chromadb.PersistentClient(path=str(vector_dir))
+                    client = _open_client(chromadb, cache_dir)
                     collection = client.get_collection(
                         _VECTOR_COLLECTION,
                         embedding_function=self._embedding_function(),
@@ -3031,39 +3069,37 @@ class VectorBackend:
             # whole embed). A full wipe-and-recreate is still the robust reset
             # for chromadb's SQLite/rust-store desync (issue athenaeum#32).
             self._sweep_stale_vector_dirs(cache_dir)
-            import uuid
-
-            tmp_dir = cache_dir / f"{_VECTOR_TMP_PREFIX}{uuid.uuid4().hex}"
-            tmp_dir.mkdir(parents=True)
-            # Issue athenaeum#1816: same race as the incremental branch above --
-            # this clear + acquire must be serialized against every other
-            # worker's concurrent build_index()/query() calls.
-            with _VECTOR_CLIENT_LOCK:
-                SharedSystemClient.clear_system_cache()
-                client = chromadb.PersistentClient(path=str(tmp_dir))
-                collection = client.create_collection(
-                    _VECTOR_COLLECTION,
-                    embedding_function=self._embedding_function(),
-                    # Issue athenaeum#2023: exact (not approximate) nearest-
-                    # neighbour search for personal-sized collections -- see
-                    # ``_HNSW_SEARCH_EF``. Create-time only: chromadb ignores
-                    # a post-hoc ``modify`` on the already-open segment.
-                    metadata={"hnsw:search_ef": self._HNSW_SEARCH_EF},
-                )
-            self._add_records(collection, current)
-            # Release this process's handle on the temp dir before renaming it.
-            del collection, client
-            with _VECTOR_CLIENT_LOCK:
-                SharedSystemClient.clear_system_cache()
-            # The generation token goes INTO the new dir so it appears with the
-            # swap itself (athenaeum#489: long-lived readers reopen on change).
-            _write_generation(tmp_dir)
-            # Drop the manifest first: a crash between the swap and the manifest
-            # write must leave "no manifest" (=> full rebuild), never a stale
-            # manifest beside a new index.
-            with contextlib.suppress(FileNotFoundError):
-                manifest_path.unlink()
-            self._swap_vector_dir(tmp_dir, vector_dir)
+            with local.handoff(_VECTOR_KIND, cache_dir=cache_dir).rebuild() as scratch:
+                # Issue athenaeum#1816: same race as the incremental branch above --
+                # this clear + acquire must be serialized against every other
+                # worker's concurrent build_index()/query() calls.
+                with _VECTOR_CLIENT_LOCK:
+                    SharedSystemClient.clear_system_cache()
+                    client = scratch.call(chromadb.PersistentClient, path=local.HANDOFF_PATH)
+                    collection = client.create_collection(
+                        _VECTOR_COLLECTION,
+                        embedding_function=self._embedding_function(),
+                        # Issue athenaeum#2023: exact (not approximate) nearest-
+                        # neighbour search for personal-sized collections -- see
+                        # ``_HNSW_SEARCH_EF``. Create-time only: chromadb ignores
+                        # a post-hoc ``modify`` on the already-open segment.
+                        metadata={"hnsw:search_ef": self._HNSW_SEARCH_EF},
+                    )
+                self._add_records(collection, current)
+                # Release this process's handle on the temp dir before the swap.
+                del collection, client
+                with _VECTOR_CLIENT_LOCK:
+                    SharedSystemClient.clear_system_cache()
+                # Drop the manifest first: a crash between the swap and the manifest
+                # write must leave "no manifest" (=> full rebuild), never a stale
+                # manifest beside a new index.
+                _manifest_state(manifest_path).delete()
+            # Leaving the block swapped the new directory into place. The
+            # generation token is stamped right after it (athenaeum#489:
+            # long-lived readers reopen on change); a reader that looks between the
+            # swap and the stamp sees no token, which differs from the one it last
+            # opened, so it clears its stale handle then as well.
+            _write_generation(vector_dir)
             _write_manifest(
                 manifest_path,
                 current_hashes,
@@ -3162,7 +3198,7 @@ class VectorBackend:
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
 
         vector_dir = cache_dir / _VECTOR_DIR
-        if not vector_dir.is_dir():
+        if not _vector_dir_present(cache_dir):
             return []
 
         # athenaeum#489: re-open if an out-of-process reindex replaced the collection.
@@ -3172,7 +3208,7 @@ class VectorBackend:
         # serialize against concurrent workers.
         got_collection = True
         with _VECTOR_CLIENT_LOCK:
-            client = chromadb.PersistentClient(path=str(vector_dir))
+            client = _open_client(chromadb, cache_dir)
             try:
                 collection = client.get_collection(_VECTOR_COLLECTION)
             except Exception as exc:  # noqa: BLE001 — chromadb's exception class moves across releases; can't import it directly
@@ -3282,8 +3318,7 @@ class VectorBackend:
         embedding backend is never constructed here.
         """
         chromadb = self._get_chromadb()
-        vector_dir = cache_dir / _VECTOR_DIR
-        if not vector_dir.is_dir():
+        if not _vector_dir_present(cache_dir):
             return {}
 
         id_list = list(ids)
@@ -3291,9 +3326,9 @@ class VectorBackend:
             return {}
 
         # athenaeum#489: re-open if an out-of-process reindex replaced the collection.
-        self._refresh_on_reindex(vector_dir)
+        self._refresh_on_reindex(cache_dir / _VECTOR_DIR)
 
-        client = chromadb.PersistentClient(path=str(vector_dir))
+        client = _open_client(chromadb, cache_dir)
         try:
             collection = client.get_collection(
                 _VECTOR_COLLECTION, embedding_function=None
@@ -3350,8 +3385,7 @@ class VectorBackend:
             chromadb = self._get_chromadb()
         except ImportError:
             return 0
-        vector_dir = cache_dir / _VECTOR_DIR
-        if not vector_dir.is_dir():
+        if not _vector_dir_present(cache_dir):
             return 0
 
         id_list = list(ids)
@@ -3360,7 +3394,7 @@ class VectorBackend:
 
         try:
             with _vector_write_lock(cache_dir):
-                client = chromadb.PersistentClient(path=str(vector_dir))
+                client = _open_client(chromadb, cache_dir)
                 collection = client.get_collection(
                     _VECTOR_COLLECTION, embedding_function=None
                 )
@@ -3481,25 +3515,21 @@ class KeywordBackend:
         # filename-only check missed wiki/_quarantine/... entirely.
         count = sum(
             1
-            for p in wiki_root.rglob("*.md")
-            if not _wiki_relpath_excluded(p.relative_to(wiki_root))
-            and p.name not in _INTAKE_SKIP_NAMES
+            for rel_path in _md_relpaths(wiki_root)
+            if not _wiki_relpath_excluded(rel_path) and rel_path.name not in _INTAKE_SKIP_NAMES
         )
         if extra_roots:
             for item in extra_roots:
                 spec = as_indexed_surface(item)
                 root = spec.root
-                if not root.is_dir():
+                if not local.probe(root).is_dir:
                     continue
                 intake = bool(getattr(spec, "intake", False))
                 count += sum(
                     1
-                    for p in root.rglob("*.md")
-                    if p.name not in _INTAKE_SKIP_NAMES
-                    and (
-                        intake
-                        or not underscore_segment_excluded(p.relative_to(root).parent.parts)
-                    )
+                    for rel_path in _md_relpaths(root)
+                    if rel_path.name not in _INTAKE_SKIP_NAMES
+                    and (intake or not underscore_segment_excluded(rel_path.parent.parts))
                 )
         return count
 
@@ -3536,7 +3566,7 @@ class KeywordBackend:
         """
         del cache_dir
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
-        if wiki_root is None or not wiki_root.is_dir():
+        if wiki_root is None or not local.probe(wiki_root).is_dir:
             return []
 
         store = store if store is not None else open_store(None, wiki_root)
@@ -3565,11 +3595,8 @@ class KeywordBackend:
 
         excluded = exclude or set()
         scored: list[tuple[float, str, str]] = []
-        for md_file in wiki_root.rglob("*.md"):
-            try:
-                rel_path = md_file.relative_to(wiki_root)
-            except ValueError:
-                rel_path = Path(md_file.name)
+        wiki_pages = dir_view(wiki_root).pages
+        for rel_path in _md_relpaths(wiki_root):
             # Issue athenaeum#898: directory-segment-aware exclusion (not just
             # md_file.name) — see _wiki_relpath_excluded's docstring for why
             # a filename-only check missed wiki/_quarantine/... entirely.
@@ -3579,8 +3606,11 @@ class KeywordBackend:
             if rel in excluded:
                 continue
             try:
-                text = md_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                raw = wiki_pages.read(rel)
+                if raw is None:
+                    continue
+                text = raw.decode("utf-8")
+            except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
 
             fm, body = parse_frontmatter(text)
@@ -3619,7 +3649,7 @@ class KeywordBackend:
                 continue
             score = score_keyword_page(tokens, fm, body)
             if score > 0:
-                name = fm.get("name") or md_file.stem
+                name = fm.get("name") or rel_path.stem
                 scored.append((score, rel, str(name)))
 
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -3799,7 +3829,7 @@ def fts5_index_available(cache_dir: Path) -> bool:
     hybrid fusion must degrade to vector-only ranking with a logged warning
     in that case rather than raising or silently building one on a read path.
     """
-    return (cache_dir / _DB_NAME).is_file()
+    return _index_present(cache_dir)
 
 
 #: Default weight applied to the ``secondary`` list's contribution in
@@ -4135,7 +4165,7 @@ def list_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str, 
         "fts5": FTS5Backend().list_surface(cache, surface),
         "vector": (
             VectorBackend().list_surface(cache, surface)
-            if (cache / _VECTOR_DIR).is_dir()
+            if _vector_dir_present(cache)
             else []
         ),
     }
@@ -4153,7 +4183,7 @@ def remove_surface_derived_data(cache_dir: str | Path, surface: str) -> dict[str
         "fts5": FTS5Backend().remove_surface(cache, surface),
         "vector": (
             VectorBackend().remove_surface(cache, surface)
-            if (cache / _VECTOR_DIR).is_dir()
+            if _vector_dir_present(cache)
             else 0
         ),
     }

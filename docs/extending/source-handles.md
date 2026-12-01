@@ -79,6 +79,12 @@ athenaeum registry [--path ~/knowledge] [--out PATH] [--stdout]
 - `--out` — where to write (default `<knowledge-root>/registry.json`).
 - `--stdout` — print the JSON instead of writing a file.
 
+The same build also writes the body-address sidecar (athenaeum#2714). It is a private
+cache file (`registry-body-emails.json`, mode `0600`, in the cache directory), not a file
+beside `registry.json`, and it is rebuilt on each machine: run `athenaeum registry` on every
+machine that resolves email-shaped queries. A copy left at the knowledge root by an older
+build is removed (athenaeum#3477).
+
 It walks `wiki/*.md` (skipping `_`-prefixed non-entity pages), and records
 every entity carrying **at least one** populated source handle. Output is
 deterministic: entities sorted by `uid`, handle sets in canonical key order,

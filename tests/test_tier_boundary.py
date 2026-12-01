@@ -79,7 +79,13 @@ ALLOWED_SEAM_EDGES: frozenset[tuple[str, str]] = frozenset({("access", "storage"
 
 #: The ``storage`` submodules that sit at tier 0 rather than in the seam.
 STORAGE_FOUNDATION: frozenset[str] = frozenset(
-    {"storage.local", "storage.backend", "storage.backends.memory", "storage.backends.files"}
+    {
+        "storage.local",
+        "storage.paths",
+        "storage.backend",
+        "storage.backends.memory",
+        "storage.backends.files",
+    }
 )
 
 #: Edge targets that are reported but never fail, until athenaeum#3225.

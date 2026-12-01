@@ -41,12 +41,18 @@ from athenaeum.storage.registry import (
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 
 #: Rows whose home is the store but whose file stays where it is until athenaeum#3227.
+#: ``redaction-ledger`` and ``adapter-provenance-records`` joined the five original rows in
+#: athenaeum#3477: neither can be rebuilt (the redaction ledger is the only record that an
+#: erasure happened; the adapter provenance join is gone once its raw record is unlinked), so
+#: leaving them on the local face would strand them when athenaeum#3227 migrates the store.
 MOVES_WITH_3227 = {
     "raise-ledger",
     "raise-acceptance-ledger",
     "decay-sweep-records-ledger",
     "drop-ledger",
     "drop-quarantine",
+    "redaction-ledger",
+    "adapter-provenance-records",
 }
 
 
@@ -133,6 +139,60 @@ def test_a_malformed_local_row_is_refused(bad: dict) -> None:
     fields.update(bad)
     with pytest.raises(ValueError):
         ArtifactDeclaration(**fields)
+
+
+@pytest.mark.parametrize("bad", [{"private": False}, {}])
+def test_a_local_row_holding_personal_data_must_be_private(bad: dict) -> None:
+    fields = dict(
+        name="bad",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="test",
+        face="local",
+        kind="audit_log",
+        anchor="cache",
+        path="remote-audit.jsonl",
+        personal_data=True,
+    )
+    fields.update(bad)
+    with pytest.raises(ValueError, match="personal data must be private"):
+        ArtifactDeclaration(**fields)
+    ArtifactDeclaration(**{**fields, "private": True})
+
+
+def test_every_pending_personal_data_row_is_private() -> None:
+    """The set comes from the ``personal_data`` field, never from a list written here."""
+    pending = [e for e in ARTIFACT_REGISTRY if e.face == "local" and e.kind_pending]
+    holding = [e for e in pending if e.personal_data]
+    assert holding, "no pending row declares personal data: the check below would be vacuous"
+    for entry in holding:
+        assert entry.private, f"{entry.name} holds personal data and is pending but not private"
+
+
+def test_the_rows_the_issue_names_as_holding_personal_data_do_so() -> None:
+    for name in (
+        "topics-trace",
+        "pii-hazard-shadow-ledger",
+        "off-corpus-fts5-index-db",
+        "off-corpus-vector-collection",
+        "body-email-index",
+    ):
+        entry = _row(name)
+        assert entry.personal_data and entry.private, name
+
+
+def test_redaction_and_adapter_provenance_ledgers_are_store_rows_that_wait_for_3227() -> None:
+    for name, target in (
+        ("redaction-ledger", "wiki/_redaction_ledger.jsonl"),
+        ("adapter-provenance-records", "wiki/_adapter_provenance_records.jsonl"),
+    ):
+        entry = _row(name)
+        assert entry.face == "store" and entry.namespace == "ledgers", name
+        assert entry.operational_scope == "store-durable", name
+        assert entry.anchor == "cache", name
+        assert entry.target == ("knowledge-root", target), name
+        assert name in MOVES_WITH_3227
 
 
 def test_target_defaults_to_the_current_location() -> None:
@@ -383,7 +443,7 @@ def test_hand_edited_rows_are_in_a_hand_edited_namespace() -> None:
 
 def test_surface_rows_are_private_and_knowledge_root_rows_are_not() -> None:
     for entry in _store_rows():
-        if entry.anchor == "excluded-surface":
+        if entry.anchor in ("excluded-surface", "off-corpus-surface"):
             assert entry.private, entry.name
         elif entry.anchor == "knowledge-root":
             assert not entry.private, entry.name
@@ -395,24 +455,75 @@ def test_surface_rows_are_private_and_knowledge_root_rows_are_not() -> None:
 
 
 def _local_kind_rows() -> list[ArtifactDeclaration]:
-    return [e for e in ARTIFACT_REGISTRY if e.kind is not None]
+    """Rows that name a local-face kind: their own, or the interim one of a store row."""
+    return [e for e in ARTIFACT_REGISTRY if e.kind is not None or e.interim_kind is not None]
+
+
+def _row_kind(entry: ArtifactDeclaration) -> str:
+    name = entry.kind or entry.interim_kind
+    assert name is not None
+    return name
 
 
 @pytest.mark.parametrize("entry", _local_kind_rows(), ids=lambda e: e.name)
 def test_a_rows_kind_is_registered_with_the_rows_path_and_private_flag(
     entry: ArtifactDeclaration,
 ) -> None:
-    assert entry.kind is not None
-    kind = local.kind(entry.kind)
-    assert entry.anchor == ("knowledge-root" if kind.anchor == "root" else "cache")
-    assert entry.path == kind.relpath or entry.path.startswith(kind.relpath + "/"), entry.name
+    kind = local.kind(_row_kind(entry))
+    if kind.anchor == "root":
+        expected_anchor = "knowledge-root"
+    elif kind.anchor in local.HOST_ANCHORS:
+        expected_anchor = "home"  # the registry's one anchor for everything under the home dir
+    else:
+        expected_anchor = "cache"
+    assert entry.anchor == expected_anchor
+    inside = entry.path.startswith(kind.relpath + "/")
+    # A keyed kind is one file of a directory the row names (pii_hazard_shadow/<month>.jsonl).
+    holds_keyed = kind.keyed and kind.relpath.startswith(entry.path + "/")
+    assert entry.path == kind.relpath or inside or holds_keyed, entry.name
     if entry.path == kind.relpath:
         assert entry.shape == kind.shape, entry.name
     assert entry.private == kind.private, entry.name
 
 
+def test_an_interim_kind_belongs_to_a_row_that_waits_for_3227() -> None:
+    assert {e.name for e in ARTIFACT_REGISTRY if e.interim_kind} == MOVES_WITH_3227
+    for e in ARTIFACT_REGISTRY:
+        if e.interim_kind:
+            assert e.face == "store" and e.kind is None and not e.kind_pending, e.name
+            assert local.kind(e.interim_kind).anchor == "cache", e.name
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"face": "local", "interim_kind": "audit_log", "kind": "audit_log"},
+        {"anchor": "knowledge-root", "interim_kind": "raise_ledger"},
+        {"interim_kind": "config"},
+        {"interim_kind": "raise_ledger", "target_anchor": "", "target_path": ""},
+    ],
+)
+def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
+    base = {
+        "name": "x",
+        "persistence_class": "operational",
+        "operational_scope": "store-durable",
+        "location": "cache dir",
+        "source_ref": "t",
+        "face": "store",
+        "namespace": "ledgers",
+        "anchor": "cache",
+        "path": "x.jsonl",
+        "target_anchor": "knowledge-root",
+        "target_path": "wiki/x.jsonl",
+    }
+    with pytest.raises(ValueError):
+        ArtifactDeclaration(**{**base, **bad})
+    assert ArtifactDeclaration(**{**base, "interim_kind": "raise_ledger"}).interim_kind
+
+
 def test_every_registered_kind_has_a_row() -> None:
-    covered = {e.kind for e in ARTIFACT_REGISTRY if e.kind is not None}
+    covered = {_row_kind(e) for e in _local_kind_rows()}
     missing = sorted(set(local.kinds()) - covered)
     assert not missing, f"registered kinds with no registry row: {missing}"
 
@@ -426,7 +537,12 @@ def test_a_local_row_without_a_kind_is_not_secretly_one() -> None:
 
 
 def test_only_the_config_kind_resolves_inside_a_store_location() -> None:
-    assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {"config"}
+    # The one other root kind is the operator's quiesce sentinel; the set is pinned.
+    assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {
+        "config",
+        "quiesce_marker",
+    }
+    assert local._STORE_RESIDENT == {"config", "quiesce_marker"}
     assert {e.name for e in ARTIFACT_REGISTRY if e.face == "store" and e.kind} == {
         "athenaeum-config"
     }
@@ -441,8 +557,10 @@ def test_only_the_config_kind_resolves_inside_a_store_location() -> None:
 def test_every_other_registered_kind_is_refused_inside_a_store_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the cache root itself declared a store, no kind but ``config`` resolves."""
+    """With the cache root (and the home directory) declared a store, only a store-resident
+    kind (``config``, ``quiesce_marker``) resolves."""
     cache = tmp_path / "cache"
+    home = tmp_path / "home"
     for kind in local.kinds().values():
         if kind.override_env:  # an operator override would move the kind out of the cache
             monkeypatch.delenv(kind.override_env, raising=False)
@@ -455,29 +573,98 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
         "area": local.area,
         "handoff": local.handoff,
         "lock": local.lock,
+        "text": local.text,
     }
     local._reset_store_locations()
     local.register_store_location(cache)
+    local.register_store_location(home)
     try:
         for name, kind in local.kinds().items():
-            if name == "config":
+            if name in local._STORE_RESIDENT:
                 continue
             api = sorted(kind.apis)[0]
             with pytest.raises(local.LocalRefusal, match="store location"):
-                accessors[api](name, cache_dir=cache)
+                if api.startswith("host_file"):
+                    local.host_file(name, home=home)
+                elif api.startswith("host_dir"):
+                    local.host_dir(name, home=home)
+                elif kind.keyed:
+                    accessors[api](name, cache_dir=cache, key="k")
+                else:
+                    accessors[api](name, cache_dir=cache)
         root = tmp_path / "kb"
         local.register_store_location(root)
         local.write_config(root, "a: 1\n")
         assert local.read_config(root) == "a: 1\n"
+        local.text("quiesce_marker", root=root).write("x\n")
+        assert local.text("quiesce_marker", root=root).read() == "x\n"
     finally:
         local._reset_store_locations()
+
+
+#: The kinds athenaeum#3518 registered, with the file each one's writer names. Every one has
+#: a registry row (its own, or the interim one of a store row that waits for athenaeum#3227), and no
+#: row for such a file is still ``kind_pending``.
+_TABLE_FILES = {
+    "kill_switch": "disabled",
+    "stopwords_cache": "stopwords.txt",
+    "topics_trace": "_last_turn_topics.jsonl",
+    "context_seen": "context-seen-{key}.txt",
+    "adapter_provenance": "_adapter_provenance_records.jsonl",
+    "decay_sweep_records": "_decay_sweep_records.jsonl",
+    "redaction_ledger": "_redaction_ledger.jsonl",
+    "drop_ledger": "_drops.jsonl",
+    "store_intake_dispatch": "_store_intake_dispatch.jsonl",
+    "raise_ledger": "_raise_ledger.jsonl",
+    "raise_acceptance_ledger": "_raise_acceptance.jsonl",
+    "pii_hazard_shadow": "pii_hazard_shadow/{key}.jsonl",
+    "subject_population_reports": "1944/subject-population-{key}.jsonl",
+    "hook_notice_shown": "hook_notice_shown",
+    "live_session_markers": "live-session-markers",
+    "storage_moves": "storage_moves",
+    "drop_quarantine": "drop-quarantine",
+    "wiki_vectors_generation": "wiki-vectors/.generation",
+    "quiesce_marker": ".athenaeum-quiesce",
+    "schedule_launchd_plist": "Library/LaunchAgents/com.athenaeum.run.plist",
+    "schedule_launchd_log": "Library/Logs/athenaeum-run.log",
+    "schedule_systemd_service": ".config/systemd/user/athenaeum-run.service",
+    "schedule_systemd_timer": ".config/systemd/user/athenaeum-run.timer",
+    "schedule_systemd_stamp": "systemd/timers/stamp-athenaeum-run.timer",
+    "schedule_state_dir": ".local/state/athenaeum",
+    "schedule_run_log": ".local/state/athenaeum/schedule-run.log",
+    "schedule_no_prior_crontab": ".local/state/athenaeum/schedule-no-prior-crontab",
+    "notify_config": "athenaeum/notify.yaml",
+    "claude_projects": "projects",
+    "claude_settings": "",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_TABLE_FILES))
+def test_every_table_kind_has_a_row_at_the_path_its_writer_uses(name: str) -> None:
+    assert local.kind(name).relpath == _TABLE_FILES[name]
+    rows = [e for e in _local_kind_rows() if _row_kind(e) == name]
+    assert len(rows) == 1, f"{name}: expected one registry row, found {[r.name for r in rows]}"
+    assert not rows[0].kind_pending
+
+
+def test_no_row_for_a_file_named_in_the_table_is_still_kind_pending() -> None:
+    named = set(_TABLE_FILES.values())
+    for entry in ARTIFACT_REGISTRY:
+        if entry.kind_pending:
+            assert entry.path not in named, f"{entry.name} is a kind now; name it"
 
 
 # ---------------------------------------------------------------------------
 # Completeness: every file or directory name constant in the source
 # ---------------------------------------------------------------------------
 
-_CONSTANT = re.compile(r"(_FILENAME|_DIRNAME|_DIR_NAME|_RELPATH|_NAME|_MANIFEST)$")
+_CONSTANT = re.compile(
+    r"(_FILENAME|_DIRNAME|_DIR_NAME|_RELPATH|_NAME|_MANIFEST|_PATH|_FILE|_LEDGER)$"
+)
+#: The constant suffixes that are only a file or directory name when the value looks like
+#: one: ``DEFAULT_AVG_INPUT_TOKENS_PER_FILE`` is an int and ``REASON_PATH = "path"`` is not a
+#: path. The first four always name one.
+_ALWAYS_A_NAME = ("FILENAME", "DIRNAME", "DIR_NAME", "RELPATH")
 _FILE_SUFFIXES = (
     ".json",
     ".jsonl",
@@ -493,44 +680,98 @@ _FILE_SUFFIXES = (
     ".tsr",
     ".ots",
 )
+#: A ``.json`` / ``.jsonl`` file name written inline, as an operand of ``/`` or an argument of
+#: ``Path(...)``. A value that starts with ``/`` (a URL path such as ``/.well-known/jwks.json``)
+#: has a slash and so never matches.
+_INLINE_JSON = re.compile(r"[\w.-]+\.jsonl?")
 
-#: Names a constant gives that are not athenaeum artifacts, and why.
-OUT_OF_SCOPE: dict[str, str] = {
-    "MEMORY.md": "Claude Code's own auto-memory index, read and linted by athenaeum; "
-    "the file belongs to Claude Code, not to athenaeum's store or cache",
+#: ``(module, site)`` pairs of a name that is not an athenaeum artifact, and why. Keyed by the
+#: site, not the bare value, so a second module using the same name is still flagged.
+OUT_OF_SCOPE: dict[tuple[str, str], str] = {
+    ("memory_index.py", "INDEX_FILENAME"): "Claude Code's own auto-memory index (MEMORY.md), "
+    "read and linted by athenaeum; the file belongs to Claude Code, not to athenaeum",
+    ("pull_diagnosis.py", "NATIVE_INDEX_FILENAME"): "Claude Code's own auto-memory index "
+    "(MEMORY.md), read by the pull diagnosis",
+    ("doctor.py", '".claude.json"'): "Claude Code's own user configuration, read by "
+    "`athenaeum doctor`",
+    ("doctor.py", '"settings.json"'): "Claude Code's settings, read by `athenaeum doctor`",
+    ("yesno.py", '"maya_config.json"'): "a model directory's own config file, read by "
+    "the yes/no scorer for the worker's temperature",
+    ("spend.py", '"replay.jsonl"'): "spend backtest scratch file in a tempfile directory",
+    ("_cmd_push_metrics.py", '"coverage-audit-worksheet.json"'): "operator output written to "
+    "the working directory",
+    ("_cmd_recover_parked.py", '"recovery-state.json"'): "operator-named path beside the "
+    "parked-corrections manifest",
+    ("sync_lease.py", "LEASE_FILE"): "lease file inside the git directory, not store content",
 }
 
 
 def _names_a_file_or_directory(constant: str, value: str) -> bool:
-    if not value or " " in value or any(ch in value for ch in "*{}<>"):
+    if not value or value.startswith("/") or " " in value or any(ch in value for ch in "*{}<>"):
         return False
-    if constant.lstrip("_").endswith(("FILENAME", "DIRNAME", "DIR_NAME", "RELPATH")):
+    if constant.lstrip("_").endswith(_ALWAYS_A_NAME):
         return True
     return value.endswith(_FILE_SUFFIXES) or value.startswith(("_", "."))
 
 
-def _scan_constants() -> dict[str, set[str]]:
-    """Every ``*_FILENAME`` / ``*_DIRNAME`` / ``*_RELPATH`` / ``*_NAME`` string constant that
-    names a file or directory (and the ``*_MANIFEST`` ones), as ``{value: {module:CONSTANT}}``."""
-    found: dict[str, set[str]] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        module = path.relative_to(SRC).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+def _is_path_call(node: ast.Call) -> bool:
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == "Path") or (
+        isinstance(func, ast.Attribute) and func.attr == "Path"
+    )
+
+
+def _inline_literals(tree: ast.AST) -> list[str]:
+    """Every string literal naming a ``.json`` / ``.jsonl`` file that is an operand of a ``/``
+    BinOp or an argument of a ``Path(...)`` call."""
+    found: list[str] = []
+    for node in ast.walk(tree):
+        operands: list[ast.expr] = []
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            operands = [node.left, node.right]
+        elif isinstance(node, ast.Call) and _is_path_call(node):
+            operands = list(node.args)
+        for operand in operands:
+            if (
+                isinstance(operand, ast.Constant)
+                and isinstance(operand.value, str)
+                and _INLINE_JSON.fullmatch(operand.value)
+            ):
+                found.append(operand.value)
+    return found
+
+
+def _scan_constants(src: Path = SRC) -> dict[tuple[str, str], str]:
+    """Every file or directory name under *src*, as ``{(module, site): value}``.
+
+    A *constant* site is its name: a ``*_FILENAME`` / ``*_DIRNAME`` / ``*_DIR_NAME`` /
+    ``*_RELPATH`` / ``*_NAME`` / ``*_MANIFEST`` / ``*_PATH`` / ``*_FILE`` / ``*_LEDGER`` string
+    constant whose value names a file or directory. An *inline literal* site is the quoted
+    value, ``'"_x.jsonl"'``: a ``.json`` / ``.jsonl`` name used as an operand of ``/`` or an
+    argument of ``Path(...)``, which has no constant to own it. *module* is the path relative to
+    *src*.
+    """
+    found: dict[tuple[str, str], str] = {}
+    for path in sorted(src.rglob("*.py")):
+        module = path.relative_to(src).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1:
                 target, value = node.targets[0], node.value
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 target, value = node.target, node.value
             else:
                 continue
-            if not (
+            if (
                 isinstance(target, ast.Name)
                 and isinstance(value, ast.Constant)
                 and isinstance(value.value, str)
                 and _CONSTANT.search(target.id)
                 and _names_a_file_or_directory(target.id, value.value)
             ):
-                continue
-            found.setdefault(value.value, set()).add(f"{module}:{target.id}")
+                found[(module, target.id)] = value.value
+        for literal in _inline_literals(tree):
+            found[(module, f'"{literal}"')] = literal
     return found
 
 
@@ -538,8 +779,37 @@ def _registered_names() -> set[str]:
     return {name for entry in ARTIFACT_REGISTRY for name in entry.names}
 
 
+def _owned() -> set[str]:
+    return {owner for entry in ARTIFACT_REGISTRY for owner in entry.owners}
+
+
+def _unaccounted(
+    scan: dict[tuple[str, str], str],
+    *,
+    owned: set[str],
+    names: set[str],
+    out_of_scope: dict[tuple[str, str], str],
+) -> dict[str, str]:
+    """The sites of *scan* that no row accounts for, as ``{"module:site": value}``.
+
+    A constant is accounted for by ``module:CONSTANT`` being in some row's ``owners``, never
+    by its value being a name another row already has. An inline literal has no constant, so
+    its value must be a name of some row. Either is also accounted for by its
+    ``(module, site)`` being in ``out_of_scope``.
+    """
+    missing: dict[str, str] = {}
+    for (module, site), value in scan.items():
+        if (module, site) in out_of_scope:
+            continue
+        inline = site.startswith('"')
+        if (inline and value in names) or (not inline and f"{module}:{site}" in owned):
+            continue
+        missing[f"{module}:{site}"] = value
+    return missing
+
+
 def test_the_scan_finds_the_constants_the_issue_names() -> None:
-    found = _scan_constants()
+    found = set(_scan_constants().values())
     for expected in (
         "_corrections_parked.json",
         "_transcript_receipts",
@@ -558,22 +828,128 @@ def test_the_scan_finds_the_constants_the_issue_names() -> None:
 
 
 def test_every_file_and_directory_name_constant_is_registered_or_out_of_scope() -> None:
-    registered = _registered_names()
-    unaccounted = {
-        value: sorted(where)
-        for value, where in _scan_constants().items()
-        if value not in registered and value not in OUT_OF_SCOPE
-    }
+    unaccounted = _unaccounted(
+        _scan_constants(),
+        owned=_owned(),
+        names=_registered_names(),
+        out_of_scope=OUT_OF_SCOPE,
+    )
     assert not unaccounted, (
-        "a file or directory name constant has no row in athenaeum.storage.registry: add "
-        f"one, or add the name to OUT_OF_SCOPE with the reason: {unaccounted}"
+        "a file or directory name in the source has no row in athenaeum.storage.registry: add "
+        "one (a constant goes in the row's `owners` as 'module:CONSTANT'), or add the name to "
+        f"OUT_OF_SCOPE with the reason: {unaccounted}"
     )
 
 
-def test_out_of_scope_names_are_not_registered_and_are_still_in_the_source() -> None:
+def test_out_of_scope_sites_are_not_registered_and_are_still_in_the_source() -> None:
     registered = _registered_names()
-    found = _scan_constants()
-    for name, reason in OUT_OF_SCOPE.items():
-        assert reason.strip(), name
-        assert name not in registered, f"{name} has a row now; drop it from OUT_OF_SCOPE"
-        assert name in found, f"{name} is no longer in the source; drop it from OUT_OF_SCOPE"
+    scan = _scan_constants()
+    for (module, site), reason in OUT_OF_SCOPE.items():
+        assert reason.strip(), (module, site)
+        assert (module, site) in scan, f"{module}:{site} is gone from the source; drop it"
+        assert scan[(module, site)] not in registered, (
+            f"{module}:{site} names a registered artifact; drop it from OUT_OF_SCOPE"
+        )
+        assert f"{module}:{site}" not in _owned(), f"{module}:{site} has an owner now"
+
+
+def test_an_out_of_scope_value_in_a_new_module_is_still_flagged(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        newmod='NEW_LEDGER = "replay.jsonl"\nX_FILE = "settings.json"\n'
+        'Y_FILENAME = "recovery-state.json"\n',
+    )
+    assert _gaps(src) == {
+        "newmod.py:NEW_LEDGER": "replay.jsonl",
+        "newmod.py:X_FILE": "settings.json",
+        "newmod.py:Y_FILENAME": "recovery-state.json",
+    }
+
+
+def test_every_row_owner_names_a_constant_that_still_exists_with_a_value_in_the_rows_names() -> (
+    None
+):
+    scan = _scan_constants()
+    for entry in ARTIFACT_REGISTRY:
+        for owner in entry.owners:
+            module, _, constant = owner.partition(":")
+            assert (module, constant) in scan, (
+                f"{entry.name}: owner {owner!r} is no longer a file or directory name constant "
+                "in the source; drop it from the row"
+            )
+            assert scan[(module, constant)] in entry.names, (
+                f"{entry.name}: owner {owner!r} is {scan[(module, constant)]!r}, "
+                f"which is not one of the row's names {entry.names}"
+            )
+
+
+def test_no_constant_is_owned_by_two_rows() -> None:
+    owners = [owner for entry in ARTIFACT_REGISTRY for owner in entry.owners]
+    assert len(owners) == len(set(owners))
+
+
+# ---------------------------------------------------------------------------
+# The scan against a fake source tree: each gap it used to have, closed
+# ---------------------------------------------------------------------------
+
+
+def _fake_src(tmp_path: Path, **modules: str) -> Path:
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, text in modules.items():
+        (src / f"{name}.py").write_text(text, encoding="utf-8")
+    return src
+
+
+def _gaps(src: Path) -> dict[str, str]:
+    return _unaccounted(
+        _scan_constants(src),
+        owned=_owned(),
+        names=_registered_names(),
+        out_of_scope=OUT_OF_SCOPE,
+    )
+
+
+def test_scan_flags_a_new_suffix_constant(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake='FOO_PATH = "_foo.jsonl"\nBAR_FILE = "_bar.json"\nBAZ_LEDGER = "_baz.jsonl"\n',
+    )
+    assert _gaps(src) == {
+        "fake.py:FOO_PATH": "_foo.jsonl",
+        "fake.py:BAR_FILE": "_bar.json",
+        "fake.py:BAZ_LEDGER": "_baz.jsonl",
+    }
+
+
+def test_scan_flags_an_inline_path_literal(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake="from pathlib import Path\n\ndef f(root):\n"
+        '    return root / "_inline.jsonl", Path("_p.json")\n',
+    )
+    assert _gaps(src) == {
+        'fake.py:"_inline.jsonl"': "_inline.jsonl",
+        'fake.py:"_p.json"': "_p.json",
+    }
+
+
+def test_scan_flags_a_known_file_name_under_a_new_module_and_constant(tmp_path: Path) -> None:
+    assert "_raise_ledger.jsonl" in _registered_names()
+    src = _fake_src(tmp_path, other='X_FILENAME = "_raise_ledger.jsonl"\n')
+    assert _gaps(src) == {"other.py:X_FILENAME": "_raise_ledger.jsonl"}
+
+
+def test_scan_ignores_non_path_suffix_constants(tmp_path: Path) -> None:
+    src = _fake_src(
+        tmp_path,
+        fake='DEFAULT_AVG_INPUT_TOKENS_PER_FILE = 1200\nREASON_PATH = "path"\n'
+        'JWKS_PATH = "/.well-known/jwks.json"\n'
+        'def f(base):\n    return base / "/.well-known/jwks.json"\n',
+    )
+    assert _scan_constants(src) == {}
+
+
+def test_a_literal_naming_a_registered_file_is_accounted_for(tmp_path: Path) -> None:
+    src = _fake_src(tmp_path, fake='def f(root):\n    return root / "_raise_ledger.jsonl"\n')
+    assert _gaps(src) == {}

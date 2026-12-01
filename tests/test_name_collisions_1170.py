@@ -56,6 +56,35 @@ from tests.conftest import init_git_repo
 from tests.test_librarian_run_phases import _make_ctx
 
 
+def _fail_page_reads(monkeypatch: pytest.MonkeyPatch, should_fail: Any) -> None:
+    """Make a read of a page raise ``OSError`` when ``should_fail(path)`` is true.
+
+    Fails both doors for the same file: ``Path.read_text`` and the storage directory
+    view the name-collision scan now reads pages through.
+    """
+    from athenaeum.storage import wiki_dir
+
+    original_read_text = Path.read_text
+
+    def _flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if should_fail(self):
+            raise OSError("simulated read failure")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _flaky_read_text)
+
+    def _flaky_door(real: Any) -> Any:
+        def read(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
+            if should_fail(Path(self._view.root) / name):
+                raise OSError("simulated read failure")
+            return real(self, name, *args, **kwargs)
+
+        return read
+
+    monkeypatch.setattr(wiki_dir._Pages, "read", _flaky_door(wiki_dir._Pages.read))
+    monkeypatch.setattr(wiki_dir._Files, "read", _flaky_door(wiki_dir._Files.read))
+
+
 def _write_page(
     wiki: Path,
     filename: str,
@@ -302,17 +331,15 @@ class TestFrontmatterReadFailureIsFailSafe:
         )
         init_git_repo(wiki)
 
-        original_read_text = Path.read_text
         call_counts: dict[Path, int] = {}
 
-        def _flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
-            if self == dup_path:
-                call_counts[self] = call_counts.get(self, 0) + 1
-                if call_counts[self] > 1:
-                    raise OSError("simulated re-read failure")
-            return original_read_text(self, *args, **kwargs)
+        def _fail_after_first(path: Path) -> bool:
+            if path == dup_path:
+                call_counts[path] = call_counts.get(path, 0) + 1
+                return call_counts[path] > 1
+            return False
 
-        monkeypatch.setattr(Path, "read_text", _flaky_read_text)
+        _fail_page_reads(monkeypatch, _fail_after_first)
 
         result = resolve_name_collisions(wiki, auto_merge=True, dry_run=False)
 
@@ -336,9 +363,7 @@ class TestFrontmatterReadFailureIsFailSafe:
         path.write_text("---\nname: Acme\n---\nbody\n", encoding="utf-8")
         page = CollisionPage(path=path, uid="u1", name="Acme", type="company", body="body")
 
-        monkeypatch.setattr(
-            Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(OSError("boom"))
-        )
+        _fail_page_reads(monkeypatch, lambda _path: True)
         assert _page_frontmatter(page) is None
 
     def test_unreadable_canonical_page_frontmatter_is_ambiguous(
@@ -356,14 +381,7 @@ class TestFrontmatterReadFailureIsFailSafe:
         canonical = canonical_page(collision)
         assert canonical.path.name == "acme.md"
 
-        original_read_text = Path.read_text
-
-        def _flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
-            if self == canonical.path:
-                raise OSError("boom")
-            return original_read_text(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "read_text", _flaky_read_text)
+        _fail_page_reads(monkeypatch, lambda path: path == canonical.path)
         assert classify_collision(collision) == "ambiguous"
 
 

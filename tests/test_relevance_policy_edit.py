@@ -28,6 +28,8 @@ from athenaeum.relevance_policy_edit import (
     list_pending_proposals,
     read_audit,
 )
+from athenaeum.storage import ConflictError
+from athenaeum.storage.wiki_dir import _Files
 
 TAGS = (
     "| Tag | U |\n|---|---|\n| active | x |\n| personal | x |\n"
@@ -402,3 +404,54 @@ class TestRouteRuleOverStrayCells:
         out = _call(_server(kb), "set_capture_rule", verdict="always", tag="personal/travel")
         assert out["ok"] is True
         assert _policy_file(kb).read_text().startswith(self.STRAY)
+
+
+class TestEditConflicts:
+    """The policy file is replaced under compare-and-swap; a conflict re-plans."""
+
+    def test_a_rule_added_between_read_and_write_survives(
+        self, kb: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _policy_file(kb).write_text(EXISTING)
+        real_put = _Files.put
+        raced: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            if not raced:
+                raced.append(1)  # the operator adds a rule by hand after our read
+                _policy_file(kb).write_text(EXISTING + "| never | | hr | |\n")
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        result = apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+
+        assert result.changed is True
+        policy = load_relevance_policy(kb / "wiki")
+        assert [(r.verdict, r.tag) for r in policy.rules] == [
+            ("never", "personal"),
+            ("never", "hr"),
+            ("always", "personal/travel"),
+        ]
+        assert [a["kind"] for a in read_audit(kb / "wiki")] == ["edit"]
+
+    def test_a_policy_that_never_settles_raises_and_audits_nothing(
+        self, kb: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _policy_file(kb).write_text(EXISTING)
+        real_put = _Files.put
+        attempts: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            attempts.append(1)
+            _policy_file(kb).write_text(_policy_file(kb).read_text() + "\n")
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        with pytest.raises(ConflictError):
+            apply_rule_edit(kb / "wiki", "always", tag="personal/travel", transport="stdio")
+
+        assert len(attempts) == 5
+        assert "personal/travel" not in _policy_file(kb).read_text()
+        assert read_audit(kb / "wiki") == []

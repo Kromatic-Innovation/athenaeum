@@ -20,6 +20,7 @@ from athenaeum.corrections import (
     BatchOutcome,
     CorrectionRecordResult,
     TargetResolution,
+    _retire_batch,
     build_ledger_record,
     compute_correction_id,
     decide_verdict,
@@ -40,7 +41,7 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import facade_for, has_raw_hold, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
 from tests.reader_support import reader_over
@@ -2397,6 +2398,216 @@ class TestSchemaEvolution:
         assert "custom_attr:" not in page.read_text()
 
 
+class _RacingFiles:
+    """The files view of a directory, with a concurrent writer that acts just before
+    each ``put`` -- after the code under test has read, before it writes."""
+
+    def __init__(self, files: Any, before_put: Any) -> None:
+        self._files = files
+        self._before_put = before_put
+
+    def put(self, name: str, data: bytes, **kwargs: Any) -> Any:
+        self._before_put(name)
+        return self._files.put(name, data, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._files, name)
+
+
+class _RacingView:
+    def __init__(self, view: Any, before_put: Any) -> None:
+        self._view = view
+        self.files = _RacingFiles(view.files, before_put)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._view, name)
+
+
+def _race_on_put(monkeypatch: pytest.MonkeyPatch, module: Any, before_put: Any) -> None:
+    real = module.dir_view
+    monkeypatch.setattr(module, "dir_view", lambda root: _RacingView(real(root), before_put))
+
+
+class TestStorageConflicts:
+    """A write names the version it read. A page another writer changed between the
+    read and the write is read again and the record decided again; one that never
+    settles is handed off (``raised-tier``), never overwritten."""
+
+    def _config(self) -> dict:
+        return {
+            "librarian": {
+                "corrections": {
+                    "fields": {
+                        "current_title": {"shape": "scalar", "writers": ["enrichment-service"]},
+                        "custom_attr": {"shape": "scalar", "writers": ["enrichment-service"]},
+                    },
+                    "schema_slots": {"custom_attr": {"prose": True}},
+                }
+            }
+        }
+
+    def _record(self, field: str = "current_title", value: str = "VP Engineering") -> dict:
+        return {
+            "record": "correction",
+            "target": {"uid": "person-a"},
+            "op": "set",
+            "field": field,
+            "value": value,
+            "source": "api:enrichment-vendor",
+            "observed_at": "2026-08-06T05:58:40Z",
+        }
+
+    def _apply(self, tmp_path: Path, record: dict) -> CorrectionRecordResult:
+        return process_correction_record(
+            record,
+            _envelope(submitter="enrichment-service"),
+            index=load_entity_index(tmp_path / "wiki"),
+            knowledge_root=tmp_path,
+            registry_entities={},
+            config=self._config(),
+        )
+
+    @staticmethod
+    def _bump(page: Path, line: str) -> None:
+        page.write_text(page.read_text().replace("name: A\n", f"name: A\n{line}\n", 1))
+
+    def test_a_concurrent_edit_is_merged_not_overwritten(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                self._bump(page, "nickname: Al")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record())
+        assert result.disposition == "applied"
+        text = page.read_text()
+        assert "current_title: VP Engineering" in text
+        assert "nickname: Al" in text  # the other writer's edit survived
+
+    def test_a_page_that_never_settles_is_handed_off_untouched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        attempts: list[str] = []
+
+        def other_writer(name: str) -> None:
+            attempts.append(name)
+            self._bump(page, f"edit_{len(attempts)}: x")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record())
+        assert result.disposition == "raised-tier"
+        assert "kept changing" in result.reason
+        assert len(attempts) == 5
+        assert "current_title" not in page.read_text()
+
+    def test_prose_write_merges_a_concurrent_edit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                self._bump(page, "nickname: Al")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record("custom_attr", "some-value"))
+        assert result.disposition == "recorded-as-prose"
+        text = page.read_text()
+        assert "some-value" in text and "nickname: Al" in text
+
+    def test_prose_write_that_never_settles_is_handed_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            count.append(name)
+            self._bump(page, f"edit_{len(count)}: x")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record("custom_attr", "some-value"))
+        assert result.disposition == "raised-tier"
+        assert "some-value" not in page.read_text()
+
+    def test_parked_store_edit_merges_a_row_parked_meanwhile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+        from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        store_path = wiki / PARKED_CORRECTIONS_FILENAME
+        store_path.write_text(json.dumps({"old": {"attempts": 0}, "kept": {"attempts": 0}}))
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                rows = json.loads(store_path.read_text())
+                rows["parked-meanwhile"] = {"attempts": 0}
+                store_path.write_text(json.dumps(rows))
+
+        def edit(rows: dict) -> None:
+            rows.pop("old", None)
+            rows["kept"]["attempts"] = 1
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        _update_parked_corrections(wiki, edit)
+        assert json.loads(store_path.read_text()) == {
+            "kept": {"attempts": 1},
+            "parked-meanwhile": {"attempts": 0},
+        }
+
+    def test_parked_store_that_never_settles_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+        from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
+        from athenaeum.storage import ConflictError
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        store_path = wiki / PARKED_CORRECTIONS_FILENAME
+        store_path.write_text(json.dumps({"row": {"attempts": 0}}))
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            count.append(name)
+            store_path.write_text(json.dumps({"row": {"attempts": 0}, f"n{len(count)}": {}}))
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        with pytest.raises(ConflictError):
+            _update_parked_corrections(wiki, lambda rows: rows.setdefault("added", {}))
+        assert len(count) == 5
+        assert "added" not in json.loads(store_path.read_text())
+
+
 # ---------------------------------------------------------------------------
 # §5.3 audit ledger denominator
 # ---------------------------------------------------------------------------
@@ -2587,6 +2798,176 @@ class TestRetirement:
             check=True,
         ).stdout
         assert "retired" in log
+
+
+class TestRetireHeldBatch:
+    """A batch the raw hold keeps out of history is adopted (screened) before it is
+    retired. One that screening cannot clear stays in place and is reported: the hold
+    is never bypassed and nothing about it is committed."""
+
+    _FIELD_ROUTE = {
+        "storage": {
+            "routes": [
+                {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
+            ]
+        }
+    }
+    # A whole page type is routed (mapping to a location outside the index), so a
+    # frontmatter-less batch cannot be screened without being processed.
+    _WHOLE_TYPE = {
+        "storage": {
+            "mapping": {"pii": "excluded"},
+            "routes": [
+                {"page_type": "person", "fields": ["emails", "bounced"], "to": ["excluded"]}
+            ],
+        }
+    }
+
+    def _batch(self, tmp: Path, config: dict) -> Path:
+        from athenaeum import raw_screening
+
+        root = tmp / "knowledge"
+        root.mkdir()
+        _git_init(root)
+        batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
+        batch.parent.mkdir(parents=True)
+        batch.write_text(json.dumps({"record": "correction"}) + "\n")
+        raw_screening.install_raw_hold(config, root)
+        # The hold is registered for this root, and the batch is unscreened: the hold
+        # (not the absence of one) is what keeps it out of history.
+        assert raw_screening.hold_active(config) and has_raw_hold(root)
+        assert facade_for(root, config).raw.unadopted() == [f"delivery-monitor/{batch.name}"]
+        return batch
+
+    @staticmethod
+    def _history(root: Path) -> str:
+        return subprocess.run(
+            ["git", "log", "--oneline"], cwd=str(root), capture_output=True, text=True
+        ).stdout
+
+    def test_screenable_held_batch_is_adopted_snapshotted_and_removed(
+        self, tmp_path: Path
+    ) -> None:
+        batch = self._batch(tmp_path, self._FIELD_ROUTE)
+        root = batch.parents[2]
+        assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is True
+        assert not batch.exists()
+        log = self._history(root)
+        assert "provenance snapshot" in log and "retired" in log
+
+    def test_batch_that_needs_processing_stays_and_is_reported(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        with caplog.at_level("WARNING"):
+            assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        assert "held by the raw screen" in caplog.text
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
+
+    def test_batch_that_fails_screening_stays_and_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from athenaeum.storage.facade import RawSpace
+        from athenaeum.storage.screen import AdoptionReport
+
+        batch = self._batch(tmp_path, self._FIELD_ROUTE)
+        root = batch.parents[2]
+        monkeypatch.setattr(
+            RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
+        )
+        with caplog.at_level("WARNING"):
+            assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is False
+        assert batch.exists()
+        assert "held by the raw screen" in caplog.text
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
+
+    def test_hold_comes_from_the_run_config_not_the_on_disk_one(self, tmp_path: Path) -> None:
+        """The run's config activates the hold; athenaeum.yaml on disk has no rule. An
+        injected store must still not let the batch into history."""
+        from athenaeum.storage import open_store
+
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        (root / "athenaeum.yaml").write_text("librarian: {}\n")
+        injected = open_store({}, root)
+        assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
+
+    def test_public_retire_batch_reads_the_on_disk_config_not_the_run_config(
+        self, tmp_path: Path
+    ) -> None:
+        """Negative control: the frozen public ``retire_batch`` has no config, so with
+        no hold in the on-disk config it screens and retires the batch the run config
+        holds. That is why ``run_correction_phase`` must call ``_retire_batch`` with
+        the run's config."""
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        (root / "athenaeum.yaml").write_text("librarian: {}\n")
+        assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        assert retire_batch(root, batch) is True
+        assert not batch.exists()
+
+    def test_run_correction_phase_keeps_an_unscreenable_held_batch(self, tmp_path: Path) -> None:
+        """With the raw hold on in the run's config, a batch that cannot be screened
+        without being processed is applied but NOT retired: it stays on disk and no
+        snapshot or removal commit reaches history."""
+        root = tmp_path / "knowledge"
+        root.mkdir()
+        _git_init(root)
+        wiki = root / "wiki"
+        _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        config = {
+            **self._WHOLE_TYPE,
+            "librarian": {
+                "hold_unscreened_raw": True,
+                "corrections": {
+                    "fields": {
+                        "current_title": {"shape": "scalar", "writers": ["enrichment-service"]}
+                    }
+                },
+            },
+        }
+        raw = root / "raw" / "enrichment-service"
+        raw.mkdir(parents=True)
+        batch = raw / "20260806T140211Z-9f3ac1d2.jsonl"
+        batch.write_text(
+            _corrections_batch(
+                {
+                    "record": "correction",
+                    "target": {"uid": "person-a"},
+                    "op": "set",
+                    "field": "current_title",
+                    "value": "VP Engineering",
+                    "source": "api:enrichment-vendor",
+                    "observed_at": "2026-08-06T05:58:40Z",
+                },
+                submitter="enrichment-service",
+                batch_id="20260806T140211Z-9f3ac1d2",
+            )
+        )
+        from athenaeum import raw_screening
+
+        raw_screening.install_raw_hold(config, root)
+        assert has_raw_hold(root)
+        summary = run_correction_phase(
+            raw_root=root / "raw",
+            wiki_root=wiki,
+            knowledge_root=root,
+            index=load_entity_index(wiki),
+            config=config,
+            escalate_one=lambda result, outcome: False,
+        )
+        assert summary["dispositions"] == {"applied": 1}
+        assert batch.exists()
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
 
 
 # ---------------------------------------------------------------------------
@@ -2854,6 +3235,7 @@ class TestEmailKeyedApply:
                 ],
             },
             "librarian": {
+                "hold_unscreened_raw": False,  # these tests are about retirement, not the raw hold
                 "corrections": {
                     "fields": {
                         "gmail_last_message_date": {
@@ -3040,6 +3422,7 @@ class TestParkedEmailNoMatchCorrections:
                 ],
             },
             "librarian": {
+                "hold_unscreened_raw": False,  # these tests are about retirement, not the raw hold
                 "corrections": {
                     "fields": {
                         "gmail_last_message_date": {

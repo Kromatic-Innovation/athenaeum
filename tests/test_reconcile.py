@@ -347,3 +347,134 @@ class TestDryRunDefault:
         assert report.removed == ["drive/aaaa0010-ru-s.md"]
         assert report.committed is False
         assert raw_path.exists()
+
+
+class TestApplySafetyRules:
+    """Storage-wave safety rules of ``run_reconcile`` (athenaeum#3248)."""
+
+    @staticmethod
+    def _pair(kr: Path, uid: str) -> tuple[Path, str]:
+        text = RAW_FRONTMATTER.format(uid=uid, name=f"P {uid}", body="same")
+        raw = kr / "raw" / "drive" / f"{uid}-p.md"
+        _write(raw, text)
+        _write(kr / "wiki" / f"{uid}-p.md", text)
+        return raw, _commit_all(kr, "dual write")
+
+    def test_knowledge_root_inside_a_parent_checkout_is_not_versioned(self, tmp_path: Path) -> None:
+        _init_repo(tmp_path)
+        root = tmp_path / "kb"
+        (root / "wiki").mkdir(parents=True)
+        (root / "raw" / "drive").mkdir(parents=True)
+        raw, import_commit = self._pair(root, "eeee0001")
+        head = _git(tmp_path, "rev-parse", "HEAD").stdout
+
+        report = run_reconcile(root, source="drive", import_commit=import_commit, dry_run=False)
+
+        assert report.removed == []
+        assert report.committed is False
+        assert [d.disposition for d in report.dispositions] == [NOT_VERSIONED]
+        assert raw.exists()
+        assert _git(tmp_path, "rev-parse", "HEAD").stdout == head
+
+    def test_apply_commits_only_the_removed_paths(self, kr: Path) -> None:
+        raw, import_commit = self._pair(kr, "eeee0002")
+        _write(kr / "unrelated.txt", "staged for someone else\n")
+        _git(kr, "add", "unrelated.txt")
+
+        report = run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+
+        assert report.committed is True
+        assert not raw.exists()
+        in_commit = _git(kr, "show", "--name-only", "--format=", "HEAD").stdout.split()
+        assert in_commit == ["raw/drive/eeee0002-p.md"]
+        assert _git(kr, "diff", "--cached", "--name-only").stdout.split() == ["unrelated.txt"]
+
+    def test_a_held_raw_file_makes_apply_raise_and_removes_nothing(self, kr: Path) -> None:
+        from athenaeum.storage import HistoryError
+        from athenaeum.storage.backends.git import set_raw_hold
+
+        raw, import_commit = self._pair(kr, "eeee0003")
+        head = _git(kr, "rev-parse", "HEAD").stdout
+        set_raw_hold(kr, lambda _repo, paths: [p for p in paths if p.startswith("raw/")])
+        try:
+            with pytest.raises(HistoryError, match="held raw"):
+                run_reconcile(kr, source="drive", import_commit=import_commit, dry_run=False)
+        finally:
+            set_raw_hold(kr, None)
+
+        assert raw.exists()
+        assert _git(kr, "rev-parse", "HEAD").stdout == head
+        assert _git(kr, "status", "--porcelain").stdout == ""
+
+
+# -- parked recovery reaches git and raw files through the storage package ----------------
+
+
+class TestParkedRecoveryRestore:
+    """``athenaeum.parked_recovery.restore_raw_files`` (storage wave wb15)."""
+
+    @staticmethod
+    def _row(commit: str | None, raw_path: str = "raw/drive/lost.md") -> object:
+        from athenaeum.parked_recovery import ManifestRow
+
+        return ManifestRow("q1", "oversize", "Lost", raw_path, commit)
+
+    def test_restores_a_file_from_history_and_tracks_it(self, kr: Path, tmp_path: Path) -> None:
+        from athenaeum.parked_recovery import restore_raw_files
+
+        _write(kr / "raw" / "drive" / "lost.md", "parked text\n")
+        commit = _commit_all(kr, "add lost")
+        (kr / "raw" / "drive" / "lost.md").unlink()
+        _commit_all(kr, "consume lost")
+        state = tmp_path / "state.json"
+
+        counts = restore_raw_files(kr, [self._row(commit)], state, apply=True)  # type: ignore[list-item]
+
+        assert counts["restored"] == 1
+        assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "parked text\n"
+        assert "q1" in state.read_text(encoding="utf-8")
+
+    def test_a_file_created_in_the_meantime_is_not_overwritten_or_counted(
+        self, kr: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Conflict injection: the file appears between the presence check and the write."""
+        from athenaeum import parked_recovery
+
+        _write(kr / "raw" / "drive" / "lost.md", "parked text\n")
+        commit = _commit_all(kr, "add lost")
+        (kr / "raw" / "drive" / "lost.md").unlink()
+        _commit_all(kr, "consume lost")
+        real = parked_recovery._git_show
+
+        def racing(repo: object, rev: str, path: str) -> bytes | None:
+            data = real(repo, rev, path)
+            _write(kr / "raw" / "drive" / "lost.md", "newer text\n")
+            return data
+
+        monkeypatch.setattr(parked_recovery, "_git_show", racing)
+        counts = parked_recovery.restore_raw_files(
+            kr,
+            [self._row(commit)],  # type: ignore[list-item]
+            tmp_path / "state.json",
+            apply=True,
+        )
+
+        assert counts["restored"] == 0
+        assert counts["already_present"] == 1
+        assert (kr / "raw" / "drive" / "lost.md").read_text(encoding="utf-8") == "newer text\n"
+
+    def test_without_git_history_rows_count_as_not_in_git(self, tmp_path: Path) -> None:
+        from athenaeum.parked_recovery import restore_raw_files
+
+        root = tmp_path / "plain"
+        (root / "raw" / "drive").mkdir(parents=True)
+
+        counts = restore_raw_files(
+            root,
+            [self._row("abc123")],  # type: ignore[list-item]
+            tmp_path / "state.json",
+            apply=True,
+        )
+
+        assert counts["not_in_git"] == 1
+        assert counts["restored"] == 0

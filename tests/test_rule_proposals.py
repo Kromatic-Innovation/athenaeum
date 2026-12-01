@@ -37,6 +37,7 @@ from athenaeum.rules import (
     record_key_fingerprint,
     run_shape_rule_phase,
 )
+from athenaeum.storage.wiki_dir import _Files
 from tests.conftest import FakeLLMClient
 
 _NOW = datetime(2026, 8, 21, 12, 0, 0, tzinfo=timezone.utc)
@@ -913,3 +914,77 @@ class TestMiscBranches:
             encoding="utf-8"
         )
         assert "pre-existing" in pre_existing
+
+
+class TestApproveCreateOnly:
+    def test_a_rule_file_that_appears_before_the_write_is_never_clobbered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proposal = TestApprove()._proposed(tmp_path)
+        knowledge_root = tmp_path / "knowledge"
+        rules_dir = knowledge_root / "rules"
+        taken = rules_dir / f"{proposal['rule_name']}.yaml"
+        real_put = _Files.put
+        raced: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            if not raced:
+                raced.append(1)  # an operator hand-authors the same stem after any check
+                rules_dir.mkdir(parents=True, exist_ok=True)
+                taken.write_text("version: 1\nname: hand-authored\n", encoding="utf-8")
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        record = approve_rule_proposal(
+            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+        )
+
+        assert proposal["id"] in record["rule_path"]
+        assert "hand-authored" in taken.read_text(encoding="utf-8")
+        assert (knowledge_root / record["rule_path"]).is_file()
+
+
+class TestApproveCrashRetry:
+    def test_a_retry_that_finds_its_own_fallback_file_completes(
+        self, tmp_path: Path
+    ) -> None:
+        proposal = TestApprove()._proposed(tmp_path)
+        knowledge_root = tmp_path / "knowledge"
+        rules_dir = knowledge_root / "rules"
+        rules_dir.mkdir(parents=True)
+        (rules_dir / f"{proposal['rule_name']}.yaml").write_text(
+            "version: 1\nname: hand-authored\n", encoding="utf-8"
+        )
+        first = approve_rule_proposal(
+            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+        )
+        # Crash between the rule write and the ledger append: drop the approve record.
+        ledger = tmp_path / "wiki" / "_rule_proposals.jsonl"
+        kept = [ln for ln in ledger.read_text().splitlines() if '"kind": "approve"' not in ln]
+        ledger.write_text("\n".join(kept) + "\n")
+
+        second = approve_rule_proposal(
+            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+        )
+
+        assert second["rule_path"] == first["rule_path"]
+        assert "hand-authored" in (rules_dir / f"{proposal['rule_name']}.yaml").read_text()
+
+    def test_a_different_file_at_the_fallback_name_is_still_a_conflict(
+        self, tmp_path: Path
+    ) -> None:
+        from athenaeum.storage import ConflictError
+
+        proposal = TestApprove()._proposed(tmp_path)
+        knowledge_root = tmp_path / "knowledge"
+        rules_dir = knowledge_root / "rules"
+        rules_dir.mkdir(parents=True)
+        stem = proposal["rule_name"]
+        (rules_dir / f"{stem}.yaml").write_text("name: a\n", encoding="utf-8")
+        (rules_dir / f"{stem}-{proposal['id']}.yaml").write_text("name: b\n", encoding="utf-8")
+
+        with pytest.raises(ConflictError):
+            approve_rule_proposal(
+                knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+            )

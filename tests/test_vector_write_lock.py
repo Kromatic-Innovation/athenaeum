@@ -21,8 +21,22 @@ from athenaeum.search import (
     _read_generation,
     _vector_write_lock,
 )
+from athenaeum.storage import local
 
 pytest.importorskip("chromadb")
+
+
+def _record_swaps(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Record each full rebuild's swap of the vector directory (``Handoff.rebuild``)."""
+    swaps: list[Path] = []
+    real_rebuild = local.Handoff.rebuild
+
+    def rebuild(self: Any) -> Any:
+        swaps.append(Path(self._path))
+        return real_rebuild(self)
+
+    monkeypatch.setattr(local.Handoff, "rebuild", rebuild)
+    return swaps
 
 
 def _hold_lock(cache_dir: str, log_path: str, tag: str) -> None:
@@ -159,13 +173,7 @@ def test_manifest_without_index_forces_full_rebuild(
     manifest = cache / "vector-manifest.json"
     assert manifest.is_file()
 
-    swaps: list[Path] = []
-    real_swap = VectorBackend._swap_vector_dir
-    monkeypatch.setattr(
-        VectorBackend,
-        "_swap_vector_dir",
-        staticmethod(lambda t, v: (swaps.append(v), real_swap(t, v))[1]),
-    )
+    swaps = _record_swaps(monkeypatch)
     # Missing dir, then an empty dir: both must rebuild, never go incremental.
     for wreck in (lambda d: shutil.rmtree(d), lambda d: (shutil.rmtree(d), d.mkdir())):
         wreck(cache / _VECTOR_DIR)
@@ -179,22 +187,22 @@ def test_manifest_without_index_forces_full_rebuild(
 
 
 def _stub_sizes(monkeypatch: pytest.MonkeyPatch, links: int, level0: int) -> None:
-    def fake(path: Path) -> int:
-        return links if path.name == "link_lists.bin" else level0
+    def fake(cache_dir: Path, segment: str) -> dict[str, int]:
+        return {"link_lists.bin": links, "data_level0.bin": level0}
 
-    monkeypatch.setattr(search_module, "_allocated_bytes", fake)
+    monkeypatch.setattr(search_module, "_segment_allocated", fake)
 
 
 def test_runaway_reason_thresholds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seg = tmp_path / "seg"
-    seg.mkdir()
+    vector_dir = tmp_path / _VECTOR_DIR
+    (vector_dir / "seg").mkdir(parents=True)
     gib = 1024**3
     _stub_sizes(monkeypatch, links=100 * gib, level0=1 * gib)
-    assert "link_lists.bin" in (search_module._runaway_segment_reason(tmp_path) or "")
+    assert "link_lists.bin" in (search_module._runaway_segment_reason(vector_dir) or "")
     _stub_sizes(monkeypatch, links=1 * gib, level0=1 * gib)  # healthy ratio
-    assert search_module._runaway_segment_reason(tmp_path) is None
+    assert search_module._runaway_segment_reason(vector_dir) is None
     _stub_sizes(monkeypatch, links=1024, level0=0)  # tiny: under the floor
-    assert search_module._runaway_segment_reason(tmp_path) is None
+    assert search_module._runaway_segment_reason(vector_dir) is None
 
 
 def test_size_guard_forces_full_rebuild_with_warning(
@@ -208,13 +216,7 @@ def test_size_guard_forces_full_rebuild_with_warning(
     backend.build_index(wiki, cache)
     gen = _read_generation(cache / _VECTOR_DIR)
 
-    swaps: list[Path] = []
-    real_swap = VectorBackend._swap_vector_dir
-    monkeypatch.setattr(
-        VectorBackend,
-        "_swap_vector_dir",
-        staticmethod(lambda t, v: (swaps.append(v), real_swap(t, v))[1]),
-    )
+    swaps = _record_swaps(monkeypatch)
     # Healthy: an unchanged incremental build does not swap.
     backend.build_index(wiki, cache)
     assert swaps == []
@@ -230,3 +232,16 @@ def test_size_guard_forces_full_rebuild_with_warning(
     assert any("runaway" in r.getMessage() for r in caplog.records)
     assert _read_generation(cache / _VECTOR_DIR) != gen
     assert (cache / _VECTOR_DIR / _VECTOR_GENERATION).is_file()
+
+
+def test_read_paths_never_create_the_vector_directory(tmp_path: Path) -> None:
+    """Handing the directory to chromadb creates it, so every reader asks first (athenaeum#3262)."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    backend = VectorBackend()
+    assert backend.query("anything", cache) == []
+    assert backend.list_surface(cache, "wiki") == []
+    assert backend.incremental_reuse_blocker(cache, {"embedding_model": "x"}) is not None
+    assert search_module.list_surface_derived_data(cache, "wiki")["vector"] == []
+    assert search_module.remove_surface_derived_data(cache, "wiki")["vector"] == 0
+    assert not (cache / _VECTOR_DIR).exists()

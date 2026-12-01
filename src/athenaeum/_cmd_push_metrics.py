@@ -117,6 +117,7 @@ from typing import Any
 
 from athenaeum._cli_shared import _resolve_wiki_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
 
 _SUBCOMMANDS = (
     "baseline",
@@ -201,7 +202,7 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        docs_path = args.docs_path.expanduser().resolve()
+        docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
         dry_run = getattr(args, "dry_run", False)
 
         if not dry_run:
@@ -267,7 +268,7 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    output_path = args.output.expanduser().resolve()
+    output_path = _local_storage.probe(args.output.expanduser()).resolved
     push_metrics.write_coverage_worksheet(worksheet, output_path=output_path)
 
     if args.json:
@@ -487,7 +488,7 @@ def _cmd_push_metrics_sample_for_labelling(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     output_path = (
-        args.output.expanduser().resolve()
+        _local_storage.probe(args.output.expanduser()).resolved
         if args.output is not None
         else push_used_scoring.default_sample_output_path(args.cache_dir)
     )
@@ -541,7 +542,7 @@ def _cmd_push_metrics_score_used(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     output_path = (
-        args.output.expanduser().resolve()
+        _local_storage.probe(args.output.expanduser()).resolved
         if args.output is not None
         else push_used_scoring.default_score_output_path(args.cache_dir)
     )

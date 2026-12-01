@@ -89,6 +89,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from athenaeum.storage import local
+
 log = logging.getLogger(__name__)
 
 #: Basis values reported on a :class:`RecoveredOrigin`.
@@ -363,67 +365,70 @@ def _scan_transcript(
     head: list[str] = []
     tail: deque[str] = deque(maxlen=_EDGE_LINES)
     try:
-        with jsonl.open("r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                tail.append(line)
-                if len(head) < _EDGE_LINES:
-                    head.append(line)
-                record: object = None
-                if not session_model and _ASSISTANT_TYPE_HINT in line:
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        record = None
-                    if isinstance(record, dict) and record.get("type") == "assistant":
-                        message = record.get("message")
-                        model = message.get("model") if isinstance(message, dict) else None
-                        if isinstance(model, str) and model.strip():
-                            session_model = model.strip()
-                if _MEMORY_HINT not in line:
-                    continue
-                if record is None:
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                paths = _tool_use_paths(record)
-                if not paths:
-                    continue
-                stamp = None
-                record_model = ""
-                if isinstance(record, dict):
-                    raw_ts = record.get("timestamp")
-                    if isinstance(raw_ts, str):
-                        stamp = _parse_timestamp(raw_ts)
+        # The transcript sits one level below the projects root: <root>/<scope dir>/<file>.
+        transcript = local.host_dir("claude_projects", root=jsonl.parent.parent).file(
+            f"{jsonl.parent.name}/{jsonl.name}"
+        )
+        for line in transcript.iter_lines(errors="replace"):
+            line = line.strip()
+            if not line:
+                continue
+            tail.append(line)
+            if len(head) < _EDGE_LINES:
+                head.append(line)
+            record: object = None
+            if not session_model and _ASSISTANT_TYPE_HINT in line:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    record = None
+                if isinstance(record, dict) and record.get("type") == "assistant":
                     message = record.get("message")
-                    mval = message.get("model") if isinstance(message, dict) else None
-                    if isinstance(mval, str) and mval.strip():
-                        record_model = mval.strip()
-                for target in paths:
-                    if needle not in target:
-                        continue
-                    name = target.rsplit("/", 1)[-1]
-                    if not name:
-                        continue
-                    prior = writes.get(name)
-                    # A later write supersedes an earlier one; a write with no
-                    # readable timestamp only fills an otherwise-empty slot.
-                    # The model recorded alongside the surviving write moves
-                    # in lockstep -- never stale next to a newer write time.
-                    if prior is None:
-                        writes[name] = stamp or _UNKNOWN_WRITE_TIME
-                        if record_model:
-                            write_models[name] = record_model
-                    elif stamp is not None and stamp >= prior:
-                        writes[name] = stamp
-                        if record_model:
-                            write_models[name] = record_model
-                        else:
-                            write_models.pop(name, None)
-    except OSError:
+                    model = message.get("model") if isinstance(message, dict) else None
+                    if isinstance(model, str) and model.strip():
+                        session_model = model.strip()
+            if _MEMORY_HINT not in line:
+                continue
+            if record is None:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+            paths = _tool_use_paths(record)
+            if not paths:
+                continue
+            stamp = None
+            record_model = ""
+            if isinstance(record, dict):
+                raw_ts = record.get("timestamp")
+                if isinstance(raw_ts, str):
+                    stamp = _parse_timestamp(raw_ts)
+                message = record.get("message")
+                mval = message.get("model") if isinstance(message, dict) else None
+                if isinstance(mval, str) and mval.strip():
+                    record_model = mval.strip()
+            for target in paths:
+                if needle not in target:
+                    continue
+                name = target.rsplit("/", 1)[-1]
+                if not name:
+                    continue
+                prior = writes.get(name)
+                # A later write supersedes an earlier one; a write with no
+                # readable timestamp only fills an otherwise-empty slot.
+                # The model recorded alongside the surviving write moves
+                # in lockstep -- never stale next to a newer write time.
+                if prior is None:
+                    writes[name] = stamp or _UNKNOWN_WRITE_TIME
+                    if record_model:
+                        write_models[name] = record_model
+                elif stamp is not None and stamp >= prior:
+                    writes[name] = stamp
+                    if record_model:
+                        write_models[name] = record_model
+                    else:
+                        write_models.pop(name, None)
+    except (OSError, local.LocalRefusal):
         return {}, {}, "", None, None
     first = _edge_timestamp(head)
     last = _edge_timestamp(reversed(tail))
@@ -481,8 +486,17 @@ class SessionRecoverer:
         session_models: dict[str, str] = {}
         windows: list[tuple[datetime, datetime, str]] = []
         scope_dir = self._root / scope
-        if scope_dir.is_dir():
-            for jsonl in sorted(scope_dir.glob("*.jsonl")):
+        try:
+            scope_host = local.host_dir("claude_projects", root=scope_dir)
+            transcripts = (
+                [scope_dir / name for name in scope_host.list("*.jsonl")]
+                if scope_host.probe().is_dir
+                else []
+            )
+        except (OSError, local.LocalRefusal):
+            transcripts = []  # discovery never raises: no readable transcripts
+        if transcripts:
+            for jsonl in transcripts:
                 session_id = jsonl.stem
                 if not session_id:
                     continue
@@ -545,10 +559,10 @@ class SessionRecoverer:
     def _write_time(memory_path: Path, written_at: datetime | None) -> datetime | None:
         """The memory's write time as an aware UTC datetime, or ``None``."""
         if written_at is None:
-            try:
-                return datetime.fromtimestamp(memory_path.stat().st_mtime, tz=timezone.utc)
-            except OSError:
+            mtime = local.probe(memory_path).mtime
+            if mtime is None:
                 return None
+            return datetime.fromtimestamp(mtime, tz=timezone.utc)
         if written_at.tzinfo is None:
             return written_at.replace(tzinfo=timezone.utc)
         return written_at.astimezone(timezone.utc)

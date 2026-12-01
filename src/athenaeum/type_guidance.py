@@ -15,13 +15,14 @@ fragments in ``tiers``.
 from __future__ import annotations
 
 import hashlib
-import importlib.resources
 import logging
 import re
 from pathlib import Path
 from typing import NamedTuple
 
+from athenaeum import storage
 from athenaeum.schema_text import _load_schema_text
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -57,17 +58,20 @@ class TypeGuidance(NamedTuple):
 _NO_TYPE_GUIDANCE = TypeGuidance("", "")
 
 
-def _has_any_type_fragment(schema_dir: Path) -> bool:
+def _has_any_type_fragment(wiki_root: Path) -> bool:
     """True when ``_schema/`` holds at least one per-type fragment file."""
     try:
-        for child in schema_dir.iterdir():
-            name = child.name
-            if name.endswith(".md") and (
-                name.startswith(TYPE_GUIDANCE_PREFIX) or name.startswith(TYPE_TEMPLATE_PREFIX)
-            ):
-                return True
+        found = storage.dir_view(wiki_root).schema.list()
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
     except OSError:
         return False
+    for meta in found:
+        name = meta.key.name
+        if "/" not in name and name.endswith(".md") and (
+            name.startswith(TYPE_GUIDANCE_PREFIX) or name.startswith(TYPE_TEMPLATE_PREFIX)
+        ):
+            return True
     return False
 
 
@@ -91,7 +95,7 @@ def resolve_type_guidance(wiki_root: Path | None, entity_type: str | None) -> Ty
     if wiki_root is None or not entity_type:
         return _NO_TYPE_GUIDANCE
     schema_dir = Path(wiki_root) / "_schema"
-    if not _has_any_type_fragment(schema_dir):
+    if not _has_any_type_fragment(Path(wiki_root)):
         return _NO_TYPE_GUIDANCE
     if not _TYPE_KEY_RE.match(entity_type):
         log.warning(
@@ -125,8 +129,9 @@ def type_guidance_state(wiki_root: Path) -> dict[str, str]:
     sorted order. Empty when ``_schema/`` holds no per-type files.
     """
     schema_dir = Path(wiki_root) / "_schema"
-    if not _has_any_type_fragment(schema_dir):
+    if not _has_any_type_fragment(Path(wiki_root)):
         return {}
+    schema = storage.dir_view(wiki_root).schema
     state: dict[str, str] = {}
     from athenaeum.storage import content_reader_for, load_schema_list
 
@@ -137,12 +142,14 @@ def type_guidance_state(wiki_root: Path) -> dict[str, str]:
         parts: list[bytes] = []
         found = False
         for prefix in (TYPE_GUIDANCE_PREFIX, TYPE_TEMPLATE_PREFIX):
-            path = schema_dir / f"{prefix}{entity_type}.md"
             try:
-                data = path.read_bytes()
-                found = True
+                present = schema.read(f"{prefix}{entity_type}.md")
+            except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+                raise
             except OSError:
-                data = b""
+                present = None
+            data = b"" if present is None else present
+            found = found or present is not None
             parts.append(prefix.encode() + b"\0" + data)
         if found:
             state[entity_type] = hashlib.sha256(b"\0\0".join(parts)).hexdigest()
@@ -157,8 +164,7 @@ def _load_type_guidance_prompt() -> str:
     :data:`TYPE_GUIDANCE_PROMPT` at import time, the same convention as
     :func:`_load_relevance_category_prompt`.
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath("type_guidance.md")
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "type_guidance.md").decode("utf-8")
 
 
 #: The precedence clause rendered ahead of an operator's per-type guidance,

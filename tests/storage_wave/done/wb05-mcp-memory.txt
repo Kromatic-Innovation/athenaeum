@@ -1,0 +1,13 @@
+# Storage wave lane WB05: MCP server and memory adapters (athenaeum#3253).
+_cmd_import_memory
+_cmd_memory_class
+_cmd_serve
+adapter_provenance
+auto_memory_prune
+claim_kind
+claude_code_adapter
+codex_adapter
+mcp_server
+memory_class_backfill
+memory_discovery
+owner_memory_bridge

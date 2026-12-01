@@ -29,6 +29,7 @@ from athenaeum.librarian import process_one, tier0_bounce_mark
 from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
+from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
@@ -199,7 +200,12 @@ class TestNormalIntakePath:
         assert fact.identifier == "alex@example.org"
         contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
         record_path = default_bounce_record_path(contacts_root, "alex@example.org")
-        meta = read_bounce_record(record_path)
+        # Read the vault as its owner would (athenaeum#3266). ``remember_write`` keeps
+        # a store open over ``tmp_path``, so once contact records go through that
+        # store's directory view the read is checked against the ambient caller, and
+        # the suite's default ``test`` caller holds no grant on the excluded vault.
+        with acting_as(Caller.system("cli")):
+            meta = read_bounce_record(record_path)
         assert meta["bounce_diagnostic"]
         assert meta["observed_at"] == "2026-08-05"
         assert meta["source"] == "script:voltaire-bounce-relay"

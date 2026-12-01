@@ -24,6 +24,12 @@ import sys
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
+
+
+def _resolved(path: Path) -> Path:
+    """*path* made absolute with symlinks followed (``Path.resolve``), through storage."""
+    return _local_storage.probe(path).resolved
 
 
 def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -283,16 +289,59 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
     spend_parser.set_defaults(func=cmd_spend)
 
 
+def _print_git_hooks_notice(target: Path) -> None:
+    """Say that athenaeum's own git operations skip hooks and signing, unless opted in."""
+    from athenaeum.config import StorageConfigError, resolve_storage_git_hooks_and_signing
+    from athenaeum.storage import hooks_and_signing_enabled, load_config
+
+    try:
+        declared: bool | None = resolve_storage_git_hooks_and_signing(load_config(target))
+    except StorageConfigError:
+        declared = None
+    try:
+        enabled = hooks_and_signing_enabled(override=declared)
+    except ValueError:
+        enabled = False
+    if enabled:
+        return
+    print(
+        "Git hooks and commit signing are skipped for athenaeum's own git operations "
+        "(commit, tag, push), so a pre-commit hook or a signing requirement does not run "
+        "on them.\n"
+        "  To run your hooks and signing, set `storage.git.hooks_and_signing: true` in "
+        f"{target / 'athenaeum.yaml'} or export ATHENAEUM_GIT_HOOKS_AND_SIGNING=1.\n"
+        "  See https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/guides/"
+        "git-hooks-and-signing.md"
+    )
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.doctor import check_key_mode
-    from athenaeum.init import copy_example_rules, copy_templates, init_knowledge_dir
+    from athenaeum.init import (
+        check_copy_destination,
+        copy_example_rules,
+        copy_templates,
+        init_knowledge_dir,
+    )
     from athenaeum.provider import ProviderConfigError, resolve_provider
     from athenaeum.storage import load_config
+
+    # A destination the knowledge directory cannot hold is refused here, before
+    # `init_knowledge_dir` creates anything (a flag that is ignored is not checked).
+    knowledge_root = Path(args.path).expanduser()
+    for wanted, flag, kind in (
+        (getattr(args, "with_templates", False), args.templates_dest, "templates"),
+        (getattr(args, "with_rules", False), getattr(args, "rules_dest", None), "rules"),
+    ):
+        if wanted and flag:
+            check_copy_destination(_resolved(Path(flag).expanduser()), knowledge_root, what=kind)
 
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
     print(f"Initialized knowledge directory at {target}")
+    if not no_history:
+        _print_git_hooks_notice(target)
     if no_history:
         from athenaeum.config import StorageConfigError, resolve_storage_history
 
@@ -360,7 +409,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     if getattr(args, "with_templates", False):
         dest = args.templates_dest if args.templates_dest else target / "templates"
-        dest = dest.expanduser().resolve()
+        dest = _resolved(dest.expanduser())
         written, skipped = copy_templates(dest, force=args.force)
         for fname in written:
             print(f"  wrote   {dest / fname}")
@@ -375,7 +424,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     if getattr(args, "with_rules", False):
         rules_dest = args.rules_dest if args.rules_dest else target / "rules"
-        rules_dest = rules_dest.expanduser().resolve()
+        rules_dest = _resolved(rules_dest.expanduser())
         written, skipped = copy_example_rules(rules_dest, force=args.force)
         for fname in written:
             print(f"  wrote   {rules_dest / fname} (mode: observe)")
@@ -423,8 +472,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(format_status_line(getattr(args, "cache_dir", None)))
         print()
 
-    target = args.path.expanduser().resolve()
-    if not target.exists():
+    target = _resolved(args.path.expanduser())
+    if not _local_storage.probe(target).exists:
         # Under --json the two prose lines go to stderr, so stdout stays
         # either valid JSON or empty — never half-JSON prose.
         stream = sys.stderr if as_json else sys.stdout
@@ -519,15 +568,15 @@ def cmd_spend(args: argparse.Namespace) -> int:
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import load_config
 
-    target = args.path.expanduser().resolve()
-    config = load_config(target) if target.exists() else None
+    target = _resolved(args.path.expanduser())
+    config = load_config(target) if _local_storage.probe(target).exists else None
 
     if args.ledger is not None:
-        ledger_path = args.ledger.expanduser().resolve()
+        ledger_path = _resolved(args.ledger.expanduser())
     else:
         ledger_path = spend.resolve_ledger_path(
             config,
-            cache_dir=resolve_cache_dir(args.cache_dir).resolve(),
+            cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
             wiki_root=target / "wiki",
         )
 
@@ -633,7 +682,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
     try:
         outstanding = spend.outstanding_reservations(
             target / "wiki",
-            cache_dir=resolve_cache_dir(args.cache_dir).resolve(),
+            cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
         )
     except Exception:  # noqa: BLE001 — additive section, never breaks the report
         outstanding = []

@@ -82,11 +82,46 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import pii, pii_attribution
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import is_excluded, location_for_class, require_writable_paths
+from athenaeum.storage import (
+    ConflictError,
+    DirView,
+    dir_view,
+    is_excluded,
+    local,
+    location_for_class,
+    require_writable_paths,
+)
 
 log = logging.getLogger(__name__)
+
+#: Bounded retries for a read-modify-write that loses a compare-and-swap.
+_MAX_RETRIES = 5
+
+
+def _record_view(root: Path, path: Path) -> tuple[DirView, str]:
+    """The directory view and the page name that address the record at *path*.
+
+    A record inside *root* is addressed relative to it; one outside (a caller that
+    passed a path from another root) by its own directory.
+    """
+    try:
+        return dir_view(root), Path(path).relative_to(root).as_posix()
+    except ValueError:
+        return dir_view(Path(path).parent), Path(path).name
+
+
+def _read_record(root: Path, path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the record at *path*, the version taken before the read, so
+    a write racing the read makes a later ``put(expect=version)`` conflict. Raises
+    ``FileNotFoundError`` for a missing record, ``UnicodeDecodeError`` for non-UTF-8."""
+    view, name = _record_view(root, path)
+    found = view.files.meta(name)
+    raw = view.files.read(name)
+    if found is None or raw is None:
+        raise FileNotFoundError(str(path))
+    return raw.decode("utf-8"), found.version
+
 
 #: Every value-bearing field a contact record carries: ``emails``,
 #: ``phones``, ``former_emails``, ``alt_emails``.
@@ -559,23 +594,40 @@ def fold_duplicate_record(
     require_writable_paths(
         [keep_path, copy_path], Path(contacts_root).parent, op="contact-record fold"
     )
-    keep_meta, keep_body = parse_frontmatter(keep_path.read_text(encoding="utf-8"))
-    copy_meta, _ = parse_frontmatter(copy_path.read_text(encoding="utf-8"))
-    keep_meta = keep_meta if isinstance(keep_meta, dict) else {}
-    copy_meta = copy_meta if isinstance(copy_meta, dict) else {}
-    reason = duplicate_needs_review(copy_meta, keep_meta)
-    if reason is not None:
-        summary.errors.append(f"duplicate needs review ({reason})")
-        return summary
-    merged, added, facts, reconciled = merge_duplicate_record(keep_meta, copy_meta)
-    summary.copies_folded = 1
-    summary.values_added = added
-    summary.facts_carried = facts
-    summary.classifications_reconciled = reconciled
+    root = Path(contacts_root)
+    for attempt in range(_MAX_RETRIES):
+        keep_text, keep_version = _read_record(root, keep_path)
+        copy_text, _copy_version = _read_record(root, copy_path)
+        keep_meta, keep_body = parse_frontmatter(keep_text)
+        copy_meta, _ = parse_frontmatter(copy_text)
+        keep_meta = keep_meta if isinstance(keep_meta, dict) else {}
+        copy_meta = copy_meta if isinstance(copy_meta, dict) else {}
+        reason = duplicate_needs_review(copy_meta, keep_meta)
+        if reason is not None:
+            summary.errors.append(f"duplicate needs review ({reason})")
+            return summary
+        merged, added, facts, reconciled = merge_duplicate_record(keep_meta, copy_meta)
+        summary.copies_folded = 1
+        summary.values_added = added
+        summary.facts_carried = facts
+        summary.classifications_reconciled = reconciled
+        if dry_run or not (added or facts or reconciled):
+            break
+        view, name = _record_view(root, keep_path)
+        try:
+            view.pages.put(
+                name,
+                (render_frontmatter(merged) + "\n" + keep_body).encode("utf-8"),
+                expect=keep_version,
+            )
+            break
+        except ConflictError:
+            # The kept record changed since it was read: plan again from its fresh
+            # content (the stale merge is never written back).
+            if attempt == _MAX_RETRIES - 1:
+                raise
     if dry_run:
         return summary
-    if added or facts or reconciled:
-        atomic_write_text(keep_path, render_frontmatter(merged) + "\n" + keep_body)
     pii.retire_contact_record(
         Path(contacts_root),
         copy_path,
@@ -621,11 +673,91 @@ def uid_prefixed(path: Path, uid: str) -> bool:
 
 def preferred_record(paths: Iterable[Path], uid: str) -> Path | None:
     """The record a fold should land on: the ``<uid>``-named one first, else scan order."""
-    existing = [p for p in paths if p.exists()]
+    existing = [p for p in paths if local.probe(p).exists]
     for path in existing:
         if uid_prefixed(path, uid):
             return path
     return existing[0] if existing else None
+
+
+@dataclass
+class _CanonicalPlan:
+    """What :func:`fold_contact_record` would write onto the canonical record."""
+
+    path: Path
+    version: str | None  # the version read (``None``: minted, create-only)
+    merged: dict[str, Any]
+    body: str
+    canonical_name: Any
+    added: dict[str, int]
+    facts: int
+    verdicts: list[Any]
+    minted: bool
+    changed: bool
+
+
+def _plan_canonical_fold(
+    root: Path,
+    absorbed_meta: dict[str, Any],
+    *,
+    canonical_uid: str,
+    index: pii.ExcludedRecordIndex,
+    dry_run: bool,
+    attribution_context: "pii_attribution.AttributionContext | None",
+) -> _CanonicalPlan:
+    """Read the canonical record (at its version) and merge the absorbed values onto it."""
+    canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
+    version: str | None = None
+    if canonical_path is None:
+        canonical_path = pii.default_uid_record_path(root, canonical_uid)
+        # A record minted by a writer that raced us is the canonical now.
+        if local.probe(canonical_path).exists:
+            text, version = _read_record(root, canonical_path)
+            meta, canonical_body = parse_frontmatter(text)
+            canonical_meta: dict[str, Any] = meta if isinstance(meta, dict) else {}
+            minted = False
+        else:
+            canonical_meta = {}
+            canonical_body = (
+                "Contact record minted when a merge folded an absorbed record into "
+                "this entity (issue athenaeum#2184). This record is outside the "
+                "corpus: not embedded, recalled, or merge-eligible.\n"
+            )
+            minted = True
+    else:
+        text, version = _read_record(root, canonical_path)
+        meta, canonical_body = parse_frontmatter(text)
+        canonical_meta = meta if isinstance(meta, dict) else {}
+        minted = False
+
+    canonical_name = canonical_meta.get("name")
+    # Issue athenaeum#2210 (Seer review): calling the seam at all appends a
+    # log row as its own side effect, so it must never run under dry_run —
+    # not even to compute a verdict this function then discards. Pass
+    # `None` through for a dry-run call regardless of what the caller gave,
+    # the same discipline every other write below already follows.
+    merged, added, facts, verdicts = merge_contact_values(
+        canonical_meta,
+        absorbed_meta,
+        attribution_context=attribution_context if not dry_run else None,
+        target_uid=canonical_uid,
+        target_name=canonical_name if isinstance(canonical_name, str) else None,
+    )
+    if minted:
+        merged["uid"] = canonical_uid
+        merged[pii.PII_FLAG] = True
+    return _CanonicalPlan(
+        path=canonical_path,
+        version=version,
+        merged=merged,
+        body=canonical_body,
+        canonical_name=canonical_name,
+        added=added,
+        facts=facts,
+        verdicts=list(verdicts),
+        minted=minted,
+        changed=bool(added or facts),
+    )
 
 
 def fold_contact_record(
@@ -659,52 +791,48 @@ def fold_contact_record(
     # Issue athenaeum#2621: a read-only contacts surface is never folded into.
     require_writable_paths([root], root.parent, op="contact-record fold")
     summary = ContactFoldSummary()
-    absorbed_text = absorbed_path.read_text(encoding="utf-8")
+    absorbed_text, _absorbed_version = _read_record(root, absorbed_path)
     absorbed_meta, _ = parse_frontmatter(absorbed_text)
     absorbed_meta = absorbed_meta if isinstance(absorbed_meta, dict) else {}
 
-    canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
-    minted = canonical_path is None
-    if canonical_path is None:
-        canonical_path = pii.default_uid_record_path(root, canonical_uid)
-        canonical_meta: dict[str, Any] = {}
-        canonical_body = (
-            "Contact record minted when a merge folded an absorbed record into "
-            "this entity (issue athenaeum#2184). This record is outside the "
-            "corpus: not embedded, recalled, or merge-eligible.\n"
+    for attempt in range(_MAX_RETRIES):
+        plan = _plan_canonical_fold(
+            root,
+            absorbed_meta,
+            canonical_uid=canonical_uid,
+            index=index,
+            dry_run=dry_run,
+            attribution_context=attribution_context,
         )
-    else:
-        meta, canonical_body = parse_frontmatter(canonical_path.read_text(encoding="utf-8"))
-        canonical_meta = meta if isinstance(meta, dict) else {}
-
-    canonical_name = canonical_meta.get("name")
-    # Issue athenaeum#2210 (Seer review): calling the seam at all appends a
-    # log row as its own side effect, so it must never run under dry_run —
-    # not even to compute a verdict this function then discards. Pass
-    # `None` through for a dry-run call regardless of what the caller gave,
-    # the same discipline every other write below already follows.
-    merged, added, facts, verdicts = merge_contact_values(
-        canonical_meta,
-        absorbed_meta,
-        attribution_context=attribution_context if not dry_run else None,
-        target_uid=canonical_uid,
-        target_name=canonical_name if isinstance(canonical_name, str) else None,
-    )
-    if minted:
-        merged["uid"] = canonical_uid
-        merged[pii.PII_FLAG] = True
-    changed = bool(added or facts)
-
-    summary.records_folded = 1
-    summary.values_added = added
-    summary.facts_carried = facts
-    summary.canonical_records_minted = int(minted and changed)
+        summary.records_folded = 1
+        summary.values_added = plan.added
+        summary.facts_carried = plan.facts
+        summary.canonical_records_minted = int(plan.minted and plan.changed)
+        if dry_run or not plan.changed:
+            break
+        view, name = _record_view(root, plan.path)
+        try:
+            # A minted record is created (``expect=None``); an existing one is swapped
+            # only at the version it was read at.
+            view.pages.put(
+                name,
+                (render_frontmatter(plan.merged) + "\n" + plan.body).encode("utf-8"),
+                expect=plan.version,
+            )
+            break
+        except ConflictError:
+            # The canonical record changed (or was created) since it was read: plan
+            # again from the fresh state, never writing the stale merge back.
+            if attempt == _MAX_RETRIES - 1:
+                raise
     if dry_run:
         return summary
-
+    canonical_path = plan.path
+    minted = plan.minted
+    changed = plan.changed
+    verdicts = plan.verdicts
+    canonical_name = plan.canonical_name
     if changed:
-        canonical_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(canonical_path, render_frontmatter(merged) + "\n" + canonical_body)
         index.register(canonical_path)
     if attribution_context is not None:
         for value, verdict in verdicts:
@@ -752,7 +880,7 @@ def fold_absorbed_contact_records(
     """
     summary = ContactFoldSummary()
     root = Path(contacts_root)
-    if not root.is_dir():
+    if not local.probe(root).is_dir:
         return summary
     idx = index if index is not None else pii.ExcludedRecordIndex(root)
     for absorbed_uid, canonical_uid in absorbed_to_canonical:
@@ -760,7 +888,7 @@ def fold_absorbed_contact_records(
         canonical = str(canonical_uid or "").strip()
         if not absorbed or not canonical or absorbed == canonical:
             continue
-        for path in [p for p in idx.all_by_uid(absorbed) if p.exists()]:
+        for path in [p for p in idx.all_by_uid(absorbed) if local.probe(p).exists]:
             try:
                 summary.add(
                     fold_contact_record(
@@ -941,7 +1069,7 @@ def settle_removed_uid_records(
     wanted = str(uid or "").strip()
     if not wanted:
         return summary
-    paths = [p for p in index.all_by_uid(wanted) if p.exists()]
+    paths = [p for p in index.all_by_uid(wanted) if local.probe(p).exists]
     if not paths:
         return summary
     successor = str(successor_uid or "").strip() or None

@@ -48,11 +48,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ DEFAULT_TIMEOUT_SECS = 300.0
 #: at call time (not import time) so a test can override it via the
 #: ``worker_path`` constructor argument without ever importing this file's
 #: module-scope torch-free guarantee into question.
-_DEFAULT_WORKER_PATH = Path(__file__).resolve().with_name("_yesno_worker.py")
+_DEFAULT_WORKER_PATH = local.probe(Path(__file__)).resolved.with_name("_yesno_worker.py")
 
 
 class YesNoScorerUnavailable(RuntimeError):
@@ -89,10 +89,34 @@ class YesNoScorer(Protocol):
         ...
 
 
+def read_temperature(weights_dir: os.PathLike[str] | str) -> float:
+    """Read the transform temperature from ``<weights_dir>/maya_config.json``.
+
+    Defaults to ``1.0`` (no transform, i.e. a plain softmax) when the file
+    is absent, unreadable, or does not declare a positive numeric
+    ``temperature`` -- a missing/malformed file means "no custom
+    temperature", never "scorer unavailable" (issue athenaeum#2063 AC9).
+    Lives here, not in ``_yesno_worker.py``, which may not read a file or
+    import athenaeum (athenaeum#3520).
+    """
+    try:
+        raw = json.loads(
+            local.export(Path(weights_dir) / "maya_config.json").read().decode("utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return 1.0
+    if not isinstance(raw, dict):
+        return 1.0
+    temp = raw.get("temperature")
+    if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp > 0:
+        return float(temp)
+    return 1.0
+
+
 class SubprocessYesNoScorer:
     """:class:`YesNoScorer` over an out-of-process worker (issue athenaeum#2063).
 
-    Launches ``<interpreter> -I <worker_path> <weights_path>``, writes one
+    Launches ``<interpreter> -I <worker_path> <weights_path> --temperature <T>``, writes one
     JSON-Lines row per text to the child's stdin, and reads back one meta
     row (``{"load_secs": ...}``) followed by exactly ``len(texts)`` score
     rows. Any shape violation raises :class:`YesNoScorerUnavailable` with no
@@ -124,18 +148,25 @@ class SubprocessYesNoScorer:
             self.last_load_secs = 0.0
             return []
 
-        argv = [self._interpreter, "-I", str(self._worker_path), str(self._weights_path)]
+        argv = [
+            self._interpreter,
+            "-I",
+            str(self._worker_path),
+            str(self._weights_path),
+            "--temperature",
+            repr(read_temperature(self._weights_path)),
+        ]
         payload = "".join(json.dumps({"q": question, "t": text}) + "\n" for text in texts)
 
         try:
-            proc = subprocess.run(
+            proc = local.run(
                 argv,
                 input=payload,
                 capture_output=True,
                 text=True,
                 timeout=self._timeout_secs,
             )
-        except subprocess.TimeoutExpired as exc:
+        except local.TimeoutExpired as exc:
             raise YesNoScorerUnavailable(
                 f"yesno worker timed out after {self._timeout_secs}s"
             ) from exc
@@ -195,7 +226,7 @@ def preflight_yesno_scorer(*, interpreter: str | None, weights_path: str | None)
             "pii.hazard_classifier.weights_path (env ATHENAEUM_MAYA_WEIGHTS_PATH) is "
             "not set; PII hazard classifier falls back to regex-only"
         )
-    if not Path(weights_path).expanduser().is_dir():
+    if not local.probe(Path(weights_path).expanduser()).is_dir:
         return (
             f"pii.hazard_classifier.weights_path {weights_path!r} is not a directory; "
             "PII hazard classifier falls back to regex-only"
@@ -205,10 +236,10 @@ def preflight_yesno_scorer(*, interpreter: str | None, weights_path: str | None)
             "pii.hazard_classifier.interpreter (env ATHENAEUM_MAYA_PYTHON) is not set; "
             "PII hazard classifier falls back to regex-only"
         )
-    resolved = shutil.which(interpreter)
+    resolved = local.which(interpreter, executable=True)
     if resolved is None:
         candidate = Path(interpreter).expanduser()
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if local.probe(candidate).is_file and os.access(candidate, os.X_OK):
             resolved = str(candidate)
     if resolved is None:
         return (

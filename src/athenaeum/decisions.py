@@ -115,8 +115,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from athenaeum import storage
 from athenaeum.answers import PendingQuestion, parse_pending_questions
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
 from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
 from athenaeum.decision_framing import frame_decision, state_digest_for
@@ -255,8 +255,9 @@ def source_info(source: str) -> dict:
     title = ""
     gist = ""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = storage.dir_view(path.parent).pages.read(path.name)
+        text = raw.decode("utf-8") if raw is not None else None
+    except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
         text = None
     if text is not None:
         meta, body = parse_frontmatter(text)
@@ -309,21 +310,24 @@ class SubjectResolver:
             "title": info["title"],
             "path": info["path"],
             "ref": source,
-            "resolved": Path(source).expanduser().is_file(),
+            "resolved": storage.local.probe(Path(source).expanduser()).is_file,
         }
 
     def _find(self, patterns: list[str]) -> Path | None:
-        if self.wiki_root is None or not self.wiki_root.is_dir():
+        if self.wiki_root is None:
+            return None
+        view = storage.dir_view(self.wiki_root)
+        if not view.present():
             return None
         for pattern in patterns:
             try:
                 hits = sorted(
-                    p for p in self.wiki_root.glob(pattern) if p.is_file()
+                    m.key.name for m in view.files.list("", recursive=False, pattern=pattern)
                 )
             except OSError:
                 continue
             if hits:
-                return hits[0]
+                return self.wiki_root / hits[0]
         return None
 
     def uid(self, uid: str) -> dict:
@@ -628,7 +632,7 @@ def _question_subjects(pq: PendingQuestion, resolver: SubjectResolver) -> list[d
     pages recovered from that proposal.
     """
     subjects: list[dict] = []
-    if pq.source and Path(pq.source).expanduser().is_file():
+    if pq.source and storage.local.probe(Path(pq.source).expanduser()).is_file:
         subjects.append(resolver.page(pq.source))
     elif pq.entity:
         slug_subject = resolver.slug(pq.entity)
@@ -1852,7 +1856,7 @@ def migrate_legacy_queues(
     ``_pending_questions.md`` / the calibration ledger — every record,
     resolved AND unresolved/reviewed AND unreviewed — and writes the full
     union into :data:`MIGRATED_QUEUE_FILENAME` under ``wiki_root``,
-    atomically (:func:`athenaeum.atomic_io.atomic_write_text`).
+    atomically (:meth:`athenaeum.storage.DirView.files` ``put``).
 
     Identity preservation: every record's ``id`` is the SAME id its owning
     store already assigned it (:class:`PendingMerge`'s content-addressed
@@ -2003,8 +2007,10 @@ def migrate_legacy_queues(
     # just not durably mirrored to disk this time.
     persisted = True
     try:
-        atomic_write_text(out_path, text)
+        storage.dir_view(wiki_root).files.put(MIGRATED_QUEUE_FILENAME, text.encode("utf-8"))
     except OSError as exc:
+        if isinstance(exc, storage.AccessDenied):
+            raise
         persisted = False
         log.warning("decisions: failed to persist unified queue store %s: %s", out_path, exc)
 
@@ -2021,11 +2027,11 @@ def migrate_legacy_queues(
 
 def load_migrated_queue(wiki_root: Path) -> list[dict]:
     """Read back :data:`MIGRATED_QUEUE_FILENAME`, or ``[]`` if never migrated."""
-    path = wiki_root / MIGRATED_QUEUE_FILENAME
-    if not path.exists():
+    raw = storage.dir_view(wiki_root).files.read(MIGRATED_QUEUE_FILENAME)
+    if raw is None:
         return []
     records: list[dict] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         stripped = line.strip()
         if stripped:
             records.append(json.loads(stripped))

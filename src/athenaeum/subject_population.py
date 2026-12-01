@@ -142,7 +142,6 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 import yaml
 
 from athenaeum.answers import raise_pending_question
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.cluster_comparator import auto_memory_root
 from athenaeum.dimensions import UNDETERMINABLE_SUBJECT
 from athenaeum.entity_resolution import (
@@ -158,7 +157,17 @@ from athenaeum.entity_resolution import (
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter, render_frontmatter
 from athenaeum.search import embed_texts
-from athenaeum.storage import content_reader_for, load_entity_index
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    ConflictError,
+    content_reader_for,
+    dir_view,
+    load_entity_index,
+    local,
+    read_file,
+    write_file,
+)
 from athenaeum.verdicts import page_id_for_path
 from athenaeum.wiki_dedupe import DEDUPE_CANDIDATE_TYPES, discover_wiki_dedupe_candidates
 
@@ -166,6 +175,58 @@ if TYPE_CHECKING:
     from athenaeum.tiers import LLMBackend, TokenUsage
 
 log = logging.getLogger(__name__)
+
+#: What a degrading read swallows: the old ``OSError`` and ``UnicodeDecodeError`` plus the
+#: storage refusals for a name or location it will not read.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+#: Attempts of a read-modify-write on a page that changed between the read and the write.
+_REWRITE_ATTEMPTS = 3
+
+
+def _decoded(data: bytes) -> str:
+    """Text as ``Path.read_text(encoding="utf-8")`` returned it (universal newlines)."""
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_text(path: Path) -> str:
+    """The text of *path*; a missing file raises :class:`FileNotFoundError`."""
+    data = read_file(path)
+    if data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return _decoded(data)
+
+
+def _rewrite_text(path: Path, plan: Callable[[str], str | None]) -> str | None:
+    """Read-modify-write *path*: ``plan(text)`` is the new text, or ``None`` for no change.
+
+    The version is read before the bytes and the write names it, so a page that changed in
+    between is never overwritten: the plan is made again from a fresh read, up to
+    :data:`_REWRITE_ATTEMPTS` times, and then :class:`ConflictError` is raised. Returns the
+    text written, or ``None`` when the page is missing or unreadable (a read error
+    degrades, as it always did here) or the plan asked for no change. A write error is
+    raised.
+    """
+    files = dir_view(path.parent).files
+    for _ in range(_REWRITE_ATTEMPTS):
+        try:
+            meta = files.meta(path.name)
+            data = files.read(path.name)
+            text = None if data is None else _decoded(data)
+        except _READ_ERRORS:
+            return None
+        if meta is None or text is None:
+            return None
+        updated = plan(text)
+        if updated is None:
+            return None
+        try:
+            files.put(path.name, updated.encode("utf-8"), expect=meta.version)
+        except ConflictError:
+            continue
+        return updated
+    raise ConflictError(f"{path} kept changing; not rewritten after {_REWRITE_ATTEMPTS} attempts")
+
 
 #: The literal recorded for an Ambiguous result or a degraded resolver run
 #: (issue Plan steps 4/6). Never a guessed subject. Re-exported from
@@ -292,11 +353,12 @@ class SubjectRegistry:
         Read-only — never writes. Safe to call from a dry run: it only
         changes what the IN-MEMORY report previews, never *path* itself.
         """
-        if not path.exists():
-            return cls()
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = read_file(path)
+            if data is None:
+                return cls()
+            raw = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError, local.LocalRefusal, BackendKeyError):
             return cls()
         subjects_raw = raw.get("subjects") if isinstance(raw, dict) else None
         subjects = {
@@ -320,7 +382,8 @@ class SubjectRegistry:
         return cls(subjects=subjects, next_id=max(next_id, 1), confirmer_ran=confirmer_ran)
 
     def save(self, path: Path) -> None:
-        atomic_write_text(path, json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n")
+        data = json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+        write_file(path, data.encode("utf-8"))
 
 
 @dataclass(frozen=True)
@@ -554,8 +617,8 @@ def _resolve_with_degradation_tracking(
 
 def _read_existing_subject(path: Path) -> str | None:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _READ_ERRORS:
         return None
     meta, _body = parse_frontmatter(text)
     if not meta:
@@ -845,10 +908,11 @@ def read_decision_report(path: Path) -> list[PageDecision]:
     line) back into :class:`PageDecision` objects, in file order. Returns
     ``[]`` when *path* does not exist -- a fresh ``--resume`` target, or a
     report that genuinely has no decisions, are not errors here."""
-    if not path.is_file():
+    if not local.probe(path).is_file:
         return []
     decisions: list[PageDecision] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # The operator-named report (not store content).
+    for line in _decoded(local.export(path).read()).splitlines():
         stripped = line.strip()
         if not stripped:
             continue
@@ -917,19 +981,16 @@ def apply_subject_population(
                 source=str(decision.path),
             )
 
-        try:
-            text = decision.path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        meta, _body = parse_frontmatter(text)
-        existing = meta.get("subject") if meta else None
-        if isinstance(existing, str) and existing.strip():
-            continue
-        updated = insert_subject(text, decision.subject)
-        if updated is None or updated == text:
-            continue
-        atomic_write_text(decision.path, updated)
-        changed += 1
+        def plan(text: str, *, subject: str = decision.subject) -> str | None:
+            meta, _body = parse_frontmatter(text)
+            existing = meta.get("subject") if meta else None
+            if isinstance(existing, str) and existing.strip():
+                return None
+            updated = insert_subject(text, subject)
+            return None if updated is None or updated == text else updated
+
+        if _rewrite_text(decision.path, plan) is not None:
+            changed += 1
 
     registry.save(wiki_root / SUBJECT_REGISTRY_FILENAME)
     return changed
@@ -970,8 +1031,8 @@ def _read_raw_name(path: Path) -> str:
     resolve_same_subject` compares on: the raw file's own ``name:``
     frontmatter value, or its filename stem when absent/empty."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _READ_ERRORS:
         return ""
     meta, _body = parse_frontmatter(text)
     name = meta.get("name") if meta else None
@@ -1000,10 +1061,11 @@ def discover_raw_member_candidates(
     cluster rows) and returned in uid-sorted order for determinism.
     """
     seen: dict[str, tuple[str, str, str, Path]] = {}
-    if not clusters_path.is_file():
+    if not local.probe(clusters_path).is_file:
         return []
     reader = content_reader_for(knowledge_root)
-    for line in clusters_path.read_text(encoding="utf-8").splitlines():
+    # The operator-named clusters file (not store content).
+    for line in _decoded(local.export(clusters_path).read()).splitlines():
         stripped = line.strip()
         if not stripped:
             continue
@@ -1013,7 +1075,7 @@ def discover_raw_member_candidates(
             continue
         for member_path in member_paths:
             resolved = _resolve_cluster_member_path(knowledge_root, str(member_path))
-            if not resolved.is_file():
+            if not local.probe(resolved).is_file:
                 continue
             am = AutoMemoryFile(
                 path=resolved,
@@ -1268,8 +1330,8 @@ def _stamp_raw_subject(path: Path, subject: str) -> bool:
     one key (overwriting a literal ``undeterminable`` the SAME way a fresh
     absence would be filled -- :func:`athenaeum.models.render_frontmatter`
     re-renders the whole block rather than textually inserting a second
-    ``subject:`` line), re-render, :func:`~athenaeum.atomic_io.
-    atomic_write_text`. Idempotent: re-checks the file's CURRENT ``subject``
+    ``subject:`` line), re-render, write it back through
+    :func:`_rewrite_text`. Idempotent: re-checks the file's CURRENT ``subject``
     at write time and no-ops if it is already a real (non-undeterminable)
     value -- never overwrites a resolved subject, matching :func:`apply_
     subject_population`'s wiki-page invariant. Fail-open: any read/parse/
@@ -1277,26 +1339,27 @@ def _stamp_raw_subject(path: Path, subject: str) -> bool:
     raises (issue athenaeum#1946: "fail-open ... a read or write error
     leaves the file unstamped, never raises").
     """
+
+    def plan(text: str) -> str | None:
+        meta, body = parse_frontmatter(text)
+        existing = meta.get("subject") if meta else None
+        if (
+            isinstance(existing, str)
+            and existing.strip()
+            and existing.strip() != UNDETERMINABLE
+        ):
+            return None
+        meta = dict(meta) if meta else {}
+        meta["subject"] = subject
+        return render_frontmatter(meta) + body
+
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return _rewrite_text(path, plan) is not None
+    except (AccessDenied, local.LocalRefusal):
+        raise
+    except (OSError, ConflictError) as exc:
+        log.warning("subject stamp: %s left unstamped: %s", path, exc)
         return False
-    meta, body = parse_frontmatter(text)
-    existing = meta.get("subject") if meta else None
-    if (
-        isinstance(existing, str)
-        and existing.strip()
-        and existing.strip() != UNDETERMINABLE
-    ):
-        return False
-    meta = dict(meta) if meta else {}
-    meta["subject"] = subject
-    rendered = render_frontmatter(meta) + body
-    try:
-        atomic_write_text(path, rendered)
-    except OSError:
-        return False
-    return True
 
 
 def apply_raw_member_subject_population(

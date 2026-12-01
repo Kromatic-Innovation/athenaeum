@@ -26,6 +26,7 @@ from athenaeum.storage.backends.git import (
     WorkingTreeNotCleanError,
 )
 from athenaeum.storage.conformance import BackendConformanceTests, RequiredOnly
+from tests.env_contract import require
 from tests.storage.test_backend_conformance import FILES_VOCAB
 
 ADA = Key("pages", "people/ada.md")
@@ -163,11 +164,17 @@ def test_initialize_recreates_a_repository_removed_after_open(tmp_path: Path) ->
 
 @pytest.fixture
 def clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A git environment of its own: empty global config, no identity, no inherited hooks."""
+    """A git environment of its own: no identity, no inherited hooks.
+
+    ``user.useConfigOnly`` makes "no identity" true on every platform. Without it git
+    guesses one from the login name and host name where it can (macOS; a Linux host with
+    a fully qualified name), and the tests about a missing identity pass or fail by the
+    machine they run on.
+    """
     home = tmp_path / "home"
     home.mkdir()
     gitconfig = home / "gitconfig"
-    gitconfig.write_text("")
+    gitconfig.write_text("[user]\n\tuseConfigOnly = true\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
@@ -286,11 +293,12 @@ def test_a_missing_git_raises_with_the_init_text_and_leaves_nothing(
 
 
 def test_a_failed_commit_removes_the_repository_it_created(
-    tmp_path: Path, clean_git_env: Path
+    tmp_path: Path, clean_git_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     kb = _kb(tmp_path)
     # an identity is configured, so the commit fails for another reason: signing
-    # with a program that always fails.
+    # with a program that always fails (signing is off unless the operator opts in).
+    monkeypatch.setenv("ATHENAEUM_GIT_HOOKS_AND_SIGNING", "1")
     git(tmp_path, "config", "--global", "user.name", "T")
     git(tmp_path, "config", "--global", "user.email", "t@example.invalid")
     git(tmp_path, "config", "--global", "commit.gpgsign", "true")
@@ -904,3 +912,174 @@ def test_a_failed_restore_leaves_the_held_bytes_in_the_git_directory(
         backend.history.restore(first, exclude={HELD_REL})
     copies = list((repo / ".git" / "athenaeum" / "restore-stash").rglob("held.txt"))
     assert [c.read_bytes() for c in copies] == [b"only copy"]
+
+
+# -- the raw hold is registered for a place, not for a spelling (athenaeum#3505) ----------
+
+
+def _hold_only_held(_repo: Path, changed: list[str]) -> list[str]:
+    return [p for p in changed if p == HELD_REL]
+
+
+@pytest.mark.parametrize("alias_kind", ["symlink", "case"])
+def test_a_raw_hold_applies_to_every_spelling_of_its_repository(
+    repo: Path, tmp_path: Path, alias_kind: str
+) -> None:
+    """A registry looked up by the path's text missed a case-aliased repository path, and a
+    snapshot taken through it committed the held raw files."""
+    from athenaeum.storage.backends import git as git_module
+
+    if alias_kind == "case":
+        require("case_folding_volume")
+        alias = repo.with_name(repo.name.upper())
+    else:
+        alias = tmp_path / "alias"
+        alias.symlink_to(repo, target_is_directory=True)
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+        assert git_module.has_raw_hold(alias)
+        backend = GitBackend.open(alias)
+        backend.put(ADA, b"v1")
+        backend.put(HELD, b"screened, uncommitted")
+        backend.history.snapshot("one")  # type: ignore[union-attr]
+        assert "wiki/people/ada.md" in git(repo, "ls-files")
+        assert HELD_REL not in git(repo, "ls-files")
+        assert git_module.held_raw_paths_for_commit(alias, [HELD_REL, "raw/other"]) == [HELD_REL]
+        with pytest.raises(ValueError, match="raw hold"):
+            GitBackend.open(alias, initialize=True, seed_message="seed")
+        git_module.set_raw_hold(alias, None)  # cleared through the alias too
+        assert not git_module.has_raw_hold(repo)
+    finally:
+        git_module.set_raw_hold(repo, None)
+
+
+def test_a_raw_hold_does_not_apply_to_another_repository(repo: Path, tmp_path: Path) -> None:
+    from athenaeum.storage.backends import git as git_module
+
+    other = init_repo(tmp_path / "kb2")
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+        assert not git_module.has_raw_hold(other)
+        assert not git_module.has_raw_hold(tmp_path / "missing")
+        assert git_module.held_raw_paths_for_commit(other, [HELD_REL]) == []
+    finally:
+        git_module.set_raw_hold(repo, None)
+
+
+def test_a_hold_lookup_that_fails_stops_the_commit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of descriptors is not "no hold registered": the held files would be committed.
+    A registered root that may not be traversed is simply not this repository."""
+    import errno
+
+    from athenaeum.storage.backends import git as git_module
+
+    git_module.set_raw_hold(repo, _hold_only_held)
+    try:
+
+        def exhausted(*_: object) -> bool:
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        def forbidden(*_: object) -> bool:
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(git_module.paths, "is_within_path", exhausted)
+        with pytest.raises(OSError, match="Too many open files"):
+            git_module.held_raw_paths_for_commit(repo, [HELD_REL])
+        monkeypatch.setattr(git_module.paths, "is_within_path", forbidden)
+        assert git_module.held_raw_paths_for_commit(repo, [HELD_REL]) == []
+    finally:
+        monkeypatch.undo()
+        git_module.set_raw_hold(repo, None)
+
+
+def test_sync_access_exposes_pull_and_upstream_push(tmp_path: Path) -> None:
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME, PullResult
+    from athenaeum.storage.authz import AccessDenied
+    from athenaeum.storage.facade import open_store
+    from tests.storage.facade_support import RecordingAuthorizer
+
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    (one / "wiki").mkdir()
+    (one / "wiki" / "ada.md").write_text("shared\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "seed")
+    git(one, "push", "-q", "-u", "origin", "main")
+    git(tmp_path, "clone", "-q", str(remote), "two")
+    two = tmp_path / "two"
+    git(two, "config", "user.email", "t@example.com")
+    git(two, "config", "user.name", "T")
+    git(two, "checkout", "-q", "-b", "work", "--track", "origin/main")
+    git(two, "config", "push.default", "upstream")
+
+    authz = RecordingAuthorizer()
+    store = open_store(
+        {"storage": {"history": "git"}}, two, cache_dir=tmp_path / "cache", authorizer=authz
+    )
+    sync = store.sync(DEFAULT_ADAPTER_NAME)
+    (one / "wiki" / "bob.md").write_text("from one\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    with acting_as(Caller.system("cli")):
+        pulled = sync.pull()
+        assert isinstance(pulled, PullResult) and pulled.ok and pulled.returncode == 0
+        assert (two / "wiki" / "bob.md").exists()
+        (two / "wiki" / "cy.md").write_text("from two\n")
+        git(two, "add", "-A")
+        git(two, "commit", "-q", "-m", "two adds cy")
+        pushed = sync.push(upstream=True)
+        assert pushed.ok and pushed.returncode == 0
+        assert git(remote, "rev-parse", "refs/heads/main") == git(two, "rev-parse", "HEAD")
+        assert git(remote, "branch", "--list", "work") == ""
+        assert sync.push(branch="work").ok  # ``branch=`` passes through; no upstream: own name
+        assert git(remote, "rev-parse", "refs/heads/work") == git(two, "rev-parse", "HEAD")
+    assert [op for _, op, _ in authz.asked] == ["sync.fetch", "sync.push", "sync.push"]
+    denied = open_store(
+        {"storage": {"history": "git"}},
+        one,
+        cache_dir=tmp_path / "cache-denied",
+        authorizer=RecordingAuthorizer(deny_all=True),
+    )
+    with pytest.raises(AccessDenied):
+        denied.sync(DEFAULT_ADAPTER_NAME).pull()
+
+
+def test_sync_access_pull_refuses_a_non_fast_forward(tmp_path: Path) -> None:
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import DEFAULT_ADAPTER_NAME
+    from athenaeum.storage.facade import open_store
+
+    remote = init_repo(tmp_path / "remote.git", bare=True)
+    one = init_repo(tmp_path / "one")
+    git(one, "remote", "add", "origin", str(remote))
+    (one / "wiki").mkdir()
+    (one / "wiki" / "ada.md").write_text("shared\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "seed")
+    git(one, "push", "-q", "-u", "origin", "main")
+    git(tmp_path, "clone", "-q", str(remote), "two")
+    two = tmp_path / "two"
+    git(two, "config", "user.email", "t@example.com")
+    git(two, "config", "user.name", "T")
+    # With this setting a pull that is not told ``--ff-only`` rewrites the local commit.
+    git(two, "config", "pull.rebase", "true")
+    (one / "wiki" / "bob.md").write_text("from one\n")
+    git(one, "add", "-A")
+    git(one, "commit", "-q", "-m", "one adds bob")
+    git(one, "push", "-q", "origin", "main")
+    (two / "wiki" / "cy.md").write_text("from two\n")
+    git(two, "add", "-A")
+    git(two, "commit", "-q", "-m", "two adds cy")
+    local = git(two, "rev-parse", "HEAD")
+
+    store = open_store({"storage": {"history": "git"}}, two, cache_dir=tmp_path / "cache")
+    with acting_as(Caller.system("cli")):
+        result = store.sync(DEFAULT_ADAPTER_NAME).pull()
+    assert not result.ok and result.returncode != 0 and result.detail
+    assert git(two, "rev-parse", "HEAD") == local
+    assert not (two / "wiki" / "bob.md").exists()

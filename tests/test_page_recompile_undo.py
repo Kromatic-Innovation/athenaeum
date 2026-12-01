@@ -43,6 +43,7 @@ from athenaeum.page_recompile_plan import (
     append_plan_record,
     page_content_hash,
     plan_page,
+    read_page_recompile_ledger,
     undone_page_skip_reason,
     validate_plan,
 )
@@ -1451,3 +1452,123 @@ class TestOutOfScopeAndDefensive:
         assert found is not None
         assert found["pages"][0]["post_content_hash"] != "stale"
         assert compute_undo(wiki, plan_id=plan_id).action == UNDO_DIRECT
+
+
+# ---------------------------------------------------------------------------
+# Storage wave (athenaeum#3268): every restore and delete is a compare-and-swap.
+# ---------------------------------------------------------------------------
+
+
+def _edit_frontmatter(path: Path, tick: int) -> str:
+    """A concurrent writer's frontmatter-only edit: the body hash undo checks is unchanged,
+    but the storage version is not."""
+    text = path.read_text(encoding="utf-8")
+    head, rest = text.split("\n", 1)
+    edited = f"{head}\nconcurrent_edit: {'x' * tick}\n{rest}"
+    path.write_text(edited, encoding="utf-8")
+    return edited
+
+
+class TestConcurrentChange:
+    def test_a_page_edited_between_the_check_and_the_restore_is_not_overwritten(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_undo as undo_mod
+
+        plan_id, _before, _snapshot = _applied(wiki)
+        real_put = undo_mod._put_page
+        state = {"edits": 0, "last": ""}
+
+        def racing(path: Path, text: str, *, expect: str) -> str:
+            if path.name == "page0001.md" and state["edits"] == 0:
+                state["edits"] += 1
+                edited = path.read_text(encoding="utf-8") + "\nA late addition.\n"
+                path.write_text(edited, encoding="utf-8")
+                state["last"] = edited
+            return real_put(path, text, expect=expect)
+
+        monkeypatch.setattr(undo_mod, "_put_page", racing)
+
+        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+
+        # The refused restore was re-decided: the page changed since the apply, so the
+        # undo is queued with a diff and the late addition survives.
+        assert outcome.action == UNDO_QUEUED, (outcome.action, outcome.reason)
+        assert (wiki / "page0001.md").read_text(encoding="utf-8") == state["last"]
+
+    def test_a_race_that_never_settles_restores_nothing(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_undo as undo_mod
+
+        plan_id, _before, _snapshot = _applied(wiki)
+        pages_before = _page_bytes(wiki)
+        real_put = undo_mod._put_page
+        state = {"puts": 0, "last": ""}
+
+        def racing(path: Path, text: str, *, expect: str) -> str:
+            if path.name == "page0001.md":
+                state["puts"] += 1
+                state["last"] = _edit_frontmatter(path, state["puts"])
+            return real_put(path, text, expect=expect)
+
+        monkeypatch.setattr(undo_mod, "_put_page", racing)
+
+        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+
+        assert outcome.action == UNDO_REFUSED
+        assert outcome.reason == undo_mod.REASON_CONFLICT
+        assert outcome.ok is False
+        assert state["puts"] == undo_mod._MAX_UNDO_ATTEMPTS
+        after = _page_bytes(wiki)
+        assert after["page0001.md"].decode("utf-8") == state["last"]
+        # Nothing else moved: the created sub-page is still there, unchanged.
+        assert {k: v for k, v in after.items() if k != "page0001.md"} == {
+            k: v for k, v in pages_before.items() if k != "page0001.md"
+        }
+        assert find_apply_record(plan_id, wiki) is not None
+        assert last_action_for_plan(plan_id, wiki) != UNDO_KIND
+
+    def test_a_created_page_edited_before_the_delete_is_left_in_place(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_undo as undo_mod
+
+        plan_id, _before, _snapshot = _applied(wiki)
+        real_delete = undo_mod._delete_page
+        edited: dict[str, str] = {}
+
+        def racing(path: Path, *, expect: str) -> bool:
+            edited[path.name] = _edit_frontmatter(path, 1)
+            return real_delete(path, expect=expect)
+
+        monkeypatch.setattr(undo_mod, "_delete_page", racing)
+
+        outcome = write_undo(wiki, plan_id=plan_id, config=None)
+
+        assert outcome.action == UNDO_DIRECT, (outcome.reason, outcome.blocked)
+        assert outcome.deleted_uids == ()
+        (name,) = edited
+        assert (wiki / name).read_text(encoding="utf-8") == edited[name]
+        record = [r for r in read_page_recompile_ledger(wiki) if r.get("kind") == UNDO_KIND][-1]
+        assert record["deleted"] == []
+
+    def test_a_storage_refusal_reading_a_blob_is_not_turned_into_no_pre_image(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import AccessDenied
+
+        plan_id, _before, _snapshot = _applied(wiki)
+        record = find_apply_record(plan_id, wiki)
+        assert record is not None
+        blob_id = str(record["pages"][0]["pre_blob_id"])
+        assert read_git_blob(wiki.parent, blob_id) is not None
+
+        class _Refusing:
+            def read_blob(self, blob: str, path: object = None) -> bytes:
+                raise AccessDenied("history.read", "knowledge", "test")
+
+        monkeypatch.setattr("athenaeum.page_recompile_undo.repository", lambda _root: _Refusing())
+
+        with pytest.raises(AccessDenied):
+            read_git_blob(wiki.parent, blob_id)

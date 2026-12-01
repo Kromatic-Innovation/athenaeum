@@ -679,3 +679,77 @@ def test_acquiring_another_lease_recovers_orphaned_journals_under_txn(tmp_path: 
             t.commit()
     with store.lease("run"):  # not txn: the hook takes txn itself, which replays the journal
         assert sorted(x.meta.key.name for x in store.list("pages")) == ["a.md", "b.md"]
+
+
+def test_release_all_leases_from_storage(repo: Path, tmp_path: Path) -> None:
+    from athenaeum import storage
+
+    assert storage.release_all_leases is release_all_leases
+    store = _git_store(repo, tmp_path)
+    for release in (storage.release_all_leases, store.release_all_leases):
+        assert acquire_repo_lease(repo)[0] == LEASE_TAKEN
+        assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") == "sync"
+        release()
+        assert lease_mod.peek(lease_mod.scope_for_root(repo), "sync") is None
+
+
+# -- one record per file under two spellings (athenaeum#3513) ---------------------------
+
+
+class _FoldingMemory(MemoryBackend):
+    """A memory backend that behaves like a case-folding volume.
+
+    Every spelling of a name reaches the one stored object, and ``stat`` reports the
+    spelling first stored, as the files backend does on such a volume.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._spelled: dict[tuple[str, str], str] = {}
+
+    def _canon(self, key: Key) -> Key:
+        stored = self._spelled.setdefault((key.namespace, key.name.casefold()), key.name)
+        return Key(key.namespace, stored)
+
+    def read(self, key: Key) -> bytes:
+        return super().read(self._canon(key))
+
+    def stat(self, key: Key) -> Any:
+        return super().stat(self._canon(key))
+
+    def put(self, key: Key, data: bytes, **kw: Any) -> str:
+        return super().put(self._canon(key), data, **kw)
+
+    def delete(self, key: Key, **kw: Any) -> bool:
+        return super().delete(self._canon(key), **kw)
+
+
+def test_two_spellings_of_one_lease_file_are_one_hold_and_one_record() -> None:
+    """Kills the mutant that keys the hold table by the caller's spelling: ``run`` then
+    ``Run`` was two holds over one file (the second raised or fenced the first away)."""
+    backend = _FoldingMemory()
+    scope = f"folding:{id(backend)}"
+    first = lease_mod.acquire(backend, "Run", scope=scope, renew=False)
+    try:
+        second = lease_mod.acquire(backend, "run", scope=scope, renew=False)
+        assert second.fence == first.fence
+        assert second.name == first.name == "Run"
+        second.release()
+        assert lease_mod.peek(scope, "Run") == "lease"  # still the outer hold
+    finally:
+        first.release()
+    assert lease_mod.peek(scope, "Run") is None
+    assert [m.key.name for m in backend.list("journal").items] == ["lease/Run"]
+
+
+def test_the_files_backend_reports_the_spelling_it_stores(tmp_path: Path) -> None:
+    """On a folding volume ``stat`` through another spelling names the stored one."""
+    from tests.env_contract import require
+
+    require("case_folding_volume")
+    from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
+
+    backend = FilesBackend(tmp_path / "kb", KNOWLEDGE_ROOT_LAYOUT)
+    backend.put(Key("pages", "people/Ada.md"), b"x", expect=None)
+    meta = backend.stat(Key("pages", "people/ada.md"))
+    assert meta is not None and meta.key == Key("pages", "people/Ada.md")

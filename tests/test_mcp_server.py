@@ -2410,9 +2410,13 @@ class TestAllMcpToolWrappers:
 
     # --- the four WRITE wrappers: marshalling + error-to-string --------------
 
-    def test_remember_marshalling_and_error_to_string(self, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
-        cache.mkdir()
+    def test_remember_marshalling_and_error_to_string(
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        # The cache sits outside the knowledge root (``tmp_path``), as a deployment's
+        # does (athenaeum#3271): the local face refuses a machine-local kind, the kill
+        # switch included, inside a store location.
+        cache = tmp_path_factory.mktemp("cache")
         server = self._server(tmp_path, cache_dir=cache)
         # Argument marshalling: a valid call returns the "Saved to" confirmation.
         ok = self._call(server, "remember", lambda fn: fn("hi there", source="s"))
@@ -3580,3 +3584,71 @@ class TestParentSubPagesLaziness:
         monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
         recall_search(wiki, "Acme Finance sub-page")
         assert calls  # the child hit's Parent line resolved at least one uid
+
+
+class TestRememberWriteOpensTheConfiguredStore:
+    """athenaeum#3247: ``remember_write`` opens the configured store on demand, so a
+    memory-backed store is written in memory and raw intake never reaches the disk."""
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("athenaeum.storage.routing", fromlist=["x"]), "_facade_raw_target"),
+        reason="needs the raw-intake store routing of athenaeum#3555 (runs once it merges)",
+    )
+    def test_memory_config_writes_no_file(self, tmp_path: Path) -> None:
+        from athenaeum import storage
+
+        root = tmp_path / "knowledge"
+        (root / "raw").mkdir(parents=True)
+        (root / "wiki").mkdir()
+        config = {"storage": {"history": "none", "backend": "memory"}}
+        with storage.acting_as(storage.Caller.system("cli")):
+            result = mcp_server.remember_write(
+                root / "raw",
+                "Riley prefers terse status updates.",
+                wiki_root=root / "wiki",
+                config=config,
+                knowledge_root=root,
+            )
+        assert result.startswith("Saved to ")
+        assert [p for p in (root / "raw").rglob("*") if p.is_file()] == []
+
+
+class TestNewestAssistantModelThroughHostDir:
+    """The transcript lookup goes through the Claude projects host directory."""
+
+    @staticmethod
+    def _transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        config_dir = tmp_path / "claude"
+        scope = config_dir / "projects" / "-scope"
+        scope.mkdir(parents=True)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        lines = [
+            {"type": "assistant", "message": {"model": "model-old"}},
+            {"type": "user", "message": {"content": "hi"}},
+            {"type": "assistant", "message": {"model": "model-new"}},
+        ]
+        path = scope / "sess-1.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        return path
+
+    def test_returns_the_newest_assistant_model(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._transcript(tmp_path, monkeypatch)
+        assert mcp_server._newest_assistant_model("sess-1") == "model-new"
+
+    def test_reads_only_the_tail_of_a_large_transcript(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._transcript(tmp_path, monkeypatch)
+        head = json.dumps({"type": "assistant", "message": {"model": "model-head"}}) + "\n"
+        filler = "x" * (mcp_server._INFERRED_MODEL_TAIL_READ_BYTES + 10) + "\n"
+        path.write_text(head + filler, encoding="utf-8")
+        assert mcp_server._newest_assistant_model("sess-1") == ""
+
+    @pytest.mark.parametrize("session_id", ["", "nope", "../sess-1", "a/b"])
+    def test_unknown_or_unsafe_session_ids_name_no_transcript(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str
+    ) -> None:
+        self._transcript(tmp_path, monkeypatch)
+        assert mcp_server._newest_assistant_model(session_id) == ""

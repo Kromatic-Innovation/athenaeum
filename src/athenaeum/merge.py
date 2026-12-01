@@ -90,7 +90,6 @@ from athenaeum._lint import (
     _strip_self_reference,
     _strip_self_reference_merge_rejected_with,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clusters import resolve_cluster_output_path
 from athenaeum.config import (
     resolve_decay_horizon_days,
@@ -122,9 +121,35 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.storage import content_reader_for, load_config, require_writable_paths
+from athenaeum.storage import (
+    AccessDenied,
+    BackendKeyError,
+    StoreKey,
+    content_reader_for,
+    dir_view,
+    load_config,
+    local,
+    read_file,
+    require_writable_paths,
+)
 
 log = logging.getLogger(__name__)
+
+# A storage refusal is a decision, not an I/O failure: a read whose result decides what is
+# written never mistakes one for "unreadable" or "absent".
+_REFUSALS = (local.LocalRefusal, AccessDenied, BackendKeyError)
+
+
+def _read_member_text(path: Path) -> str:
+    """The text of the file at *path*, as ``Path.read_text(encoding="utf-8")`` returned it.
+
+    Universal newlines. :class:`FileNotFoundError` when there is no such file.
+    """
+    raw = read_file(path)
+    if raw is None:
+        raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(path)!r}")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
 
 
 class RunDeadlineExceeded(Exception):
@@ -296,22 +321,22 @@ def read_cluster_rows(jsonl_path: Path) -> list[dict[str, Any]]:
     it). Timestamped siblings (``<stem>-<iso>.jsonl``) are NOT read —
     historical runs are for auditing, not for merging.
     """
-    if not jsonl_path.is_file():
+    raw = read_file(jsonl_path)
+    if raw is None:
         return []
     rows: list[dict[str, Any]] = []
-    with jsonl_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError as exc:
-                log.warning(
-                    "skipping malformed cluster row in %s: %s",
-                    jsonl_path,
-                    exc,
-                )
+    for line in raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            log.warning(
+                "skipping malformed cluster row in %s: %s",
+                jsonl_path,
+                exc,
+            )
     return rows
 
 
@@ -334,11 +359,11 @@ def resolve_member_path(
     """
     candidate = Path(member_ref)
     if candidate.is_absolute():
-        return candidate if candidate.is_file() else None
+        return candidate if local.probe(candidate).is_file else None
     for root in extra_roots:
-        attempt = (root / candidate).resolve()
-        if attempt.is_file():
-            return attempt
+        found = local.probe(root / candidate)
+        if found.is_file:
+            return found.resolved
     return None
 
 
@@ -695,10 +720,7 @@ def _collect_am_by_path(
     """Index :class:`AutoMemoryFile` records by resolved absolute-path string."""
     by_path: dict[str, AutoMemoryFile] = {}
     for am in auto_memory_files:
-        try:
-            by_path[str(am.path.resolve())] = am
-        except OSError:
-            by_path[str(am.path)] = am
+        by_path[str(local.probe(am.path).resolved)] = am
     return by_path
 
 
@@ -906,7 +928,9 @@ def merge_cluster_row(
             # shim so we can still read its body + frontmatter — this
             # keeps C3 resilient to discovery skew.
             try:
-                text = resolved.read_text(encoding="utf-8")
+                text = _read_member_text(resolved)
+            except _REFUSALS:
+                raise
             except (OSError, UnicodeDecodeError):
                 log.warning(
                     "cluster %s: %s unreadable; skipping that member",
@@ -988,8 +1012,10 @@ def merge_cluster_row(
         # way. No-op when no patterns are configured.
         if ephemeral_scopes or operational_markers:
             try:
-                _mtext = am.path.read_text(encoding="utf-8")
+                _mtext = _read_member_text(am.path)
                 _mmeta, _mbody = parse_frontmatter(_mtext)
+            except _REFUSALS:
+                raise
             except (OSError, UnicodeDecodeError):
                 _mmeta, _mbody = {}, ""
             eph_reason = classify_ephemeral(
@@ -1057,7 +1083,9 @@ def merge_cluster_row(
     member_sources: list[list[dict[str, Any]]] = []
     for _mp, am in members:
         try:
-            text = am.path.read_text(encoding="utf-8")
+            text = _read_member_text(am.path)
+        except _REFUSALS:
+            raise
         except (OSError, UnicodeDecodeError):
             text = ""
         meta, _ = parse_frontmatter(text) if text else ({}, "")
@@ -1108,7 +1136,9 @@ def merge_cluster_row(
     body_labels: list[list[str]] = []
     for index, (_mp, am) in enumerate(members):
         try:
-            text = am.path.read_text(encoding="utf-8")
+            text = _read_member_text(am.path)
+        except _REFUSALS:
+            raise
         except (OSError, UnicodeDecodeError):
             continue
         _, body = parse_frontmatter(text)
@@ -1362,7 +1392,6 @@ def _route_merged_entry_write(
     if tainted:
         basis_slugs = sorted({basis for block in tainted for basis in block.basis})
         from athenaeum.off_corpus import off_corpus_adapter, off_corpus_store
-        from athenaeum.store import StoreKey
 
         store = off_corpus_store(config, knowledge_root)
         if store is not None:
@@ -1395,7 +1424,7 @@ def _route_merged_entry_write(
     page_path = wiki_root / entry.filename
     # Issue athenaeum#2621: a compiled entry never lands on a read-only surface.
     require_writable_paths([page_path], knowledge_root, config, op="merge")
-    atomic_write_text(page_path, text)
+    dir_view(wiki_root).pages.put(entry.filename, text.encode("utf-8"))
     return page_path
 
 
@@ -1615,7 +1644,7 @@ def merge_clusters_to_wiki(
             "merge-write", total=len(entries), interval_s=heartbeat_interval
         )
         write_heartbeat.start()
-        wiki_root.mkdir(parents=True, exist_ok=True)
+        dir_view(wiki_root).ensure_dir()
         # Issue athenaeum#1116 AC1: the set of slugs a tainted ``## Inference``
         # basis is checked against, seeded from current off-corpus store
         # membership and grown in-run as entries get routed off-corpus below.
@@ -1715,14 +1744,14 @@ def compile_as_of(
         The list of :class:`MergedWikiEntry` records written to ``out_dir``.
     """
     resolved_config = config if config is not None else load_config(knowledge_root)
-    out_dir = out_dir.expanduser().resolve()
-    live_wiki = (knowledge_root / "wiki").expanduser().resolve()
+    out_dir = local.probe(out_dir.expanduser()).resolved
+    live_wiki = local.probe((knowledge_root / "wiki").expanduser()).resolved
     if out_dir == live_wiki:
         raise ValueError(
             "compile_as_of: out_dir must not be the live wiki directory "
             f"({live_wiki}); point --out at a scratch path"
         )
-    out_dir.mkdir(parents=True, exist_ok=True)
+    dir_view(out_dir).ensure_dir()
     return merge_clusters_to_wiki(
         knowledge_root,
         config=resolved_config,

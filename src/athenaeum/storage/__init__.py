@@ -169,6 +169,45 @@ __all__ = [
     "place_file",
     "WikiView",
     "wiki_view",
+    "CapabilityError",
+    "DEFERRED_REPORT_SECONDS",
+    "FilesystemStore",
+    "HistoryError",
+    "hooks_and_signing_enabled",
+    "HistoryMismatchError",
+    "LEASE_HELD",
+    "LEASE_NOT_TAKEN",
+    "LEASE_TAKEN",
+    "LockHeld",
+    "PullResult",
+    "PushFailureReason",
+    "PushResult",
+    "ReadOnlySurfaceError",
+    "Repository",
+    "RunLock",
+    "Store",
+    "StoreConflictError",
+    "StoreKey",
+    "WorkingTreeNotCleanError",
+    "has_raw_hold",
+    "has_repository",
+    "note_no_restore_point",
+    "register_known_commands",
+    "release_all_leases",
+    "repository",
+    "repository_root",
+    "run_lock",
+    "set_raw_hold",
+    "DirView",
+    "Stamp",
+    "append_file",
+    "dir_view",
+    "facade_for",
+    "intake_roots_status",
+    "record_intake_roots",
+    "read_file",
+    "remove_file",
+    "write_file",
 ]
 
 
@@ -241,7 +280,75 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "deferred_journals": ("athenaeum.storage.txn", "deferred_journals"),
     "WikiView": ("athenaeum.storage.wiki_dir", "WikiView"),
     "wiki_view": ("athenaeum.storage.wiki_dir", "wiki_view"),
+    "CapabilityError": ("athenaeum.storage.facade", "CapabilityError"),
+    "run_lock": ("athenaeum.storage.facade", "run_lock"),
+    # athenaeum#3517: the directory view, the file sugar and the facade lookup.
+    **dict.fromkeys(
+        ("DirView", "Stamp", "append_file", "dir_view", "read_file", "remove_file", "write_file"),
+        ("athenaeum.storage.wiki_dir", ""),
+    ),
+    "facade_for": ("athenaeum.storage.facade", "facade_for"),
 }
+
+_GIT = "athenaeum.storage.backends.git"
+#: Named by a variable, like every facade name above: the package itself has no import
+#: edge to the facade, which imports modules that import this package.
+_FACADE = "athenaeum.storage.facade"
+
+#: Names for the storage wave (athenaeum#3519): the repository handle and its results
+#: and errors, the run lock and the sync lease, and the legacy store names that frozen
+#: signatures still spell. Each is the object its home module defines, so an
+#: ``isinstance`` check or a ``lock: RunLock`` annotation keeps working. The legacy
+#: store names go with athenaeum#3225.
+_WAVE_NAMES: dict[str, str] = {
+    "HistoryError": "athenaeum.storage.backends.gitexec",
+    # Read-only: whether git hooks and commit signing run for a store, resolved in
+    # gitexec's order (env, config override, registered repo, default off). The init
+    # notice reads it through the seam (Kromatic-Innovation/athenaeum#3532).
+    "hooks_and_signing_enabled": "athenaeum.storage.backends.gitexec",
+    **dict.fromkeys(
+        (
+            "HistoryMismatchError",
+            "PullResult",
+            "PushFailureReason",
+            "PushResult",
+            "Repository",
+            "WorkingTreeNotCleanError",
+            "has_raw_hold",
+            "has_repository",
+            "repository",
+            "repository_root",
+            "set_raw_hold",
+        ),
+        _GIT,
+    ),
+    **dict.fromkeys(("LockHeld", "RunLock"), "athenaeum.runlock"),
+    **dict.fromkeys(
+        ("LEASE_HELD", "LEASE_NOT_TAKEN", "LEASE_TAKEN", "release_all_leases"),
+        "athenaeum.sync_lease",
+    ),
+    **dict.fromkeys(
+        (
+            "FilesystemStore",
+            "ReadOnlySurfaceError",
+            "Store",
+            "StoreConflictError",
+            "StoreKey",
+            "note_no_restore_point",
+            "register_known_commands",
+        ),
+        "athenaeum.store",
+    ),
+    "DEFERRED_REPORT_SECONDS": "athenaeum.storage.txn",
+    # Declared external intake roots (athenaeum#3506).
+    **dict.fromkeys(
+        ("intake_roots_status", "record_intake_roots"), "athenaeum.storage.intake_roots"
+    ),
+}
+
+#: The repository handle gets its authorization step and its lease from the facade
+#: module, so that module is imported before a handle (or its class) is handed out.
+_NEEDS_FACADE = frozenset({"Repository", "repository"})
 
 
 def __getattr__(name: str) -> Any:
@@ -249,11 +356,17 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     if name == "local":
         return importlib.import_module("athenaeum.storage.local")
+    if name == "paths":
+        return importlib.import_module("athenaeum.storage.paths")
     if name in _FACADE_NAMES:
         module, attr = _FACADE_NAMES[name]
-        return getattr(importlib.import_module(module), attr)
+        return getattr(importlib.import_module(module), attr or name)
     if name in _BACKEND_MODULES:
         return getattr(importlib.import_module(_BACKEND_MODULES[name]), name)
+    if name in _WAVE_NAMES:
+        if name in _NEEDS_FACADE:
+            importlib.import_module(_FACADE)
+        return getattr(importlib.import_module(_WAVE_NAMES[name]), name)
     if name in _LOADING_NAMES:
         loading = importlib.import_module("athenaeum.storage.loading")
         return getattr(loading, name)

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from athenaeum import spend
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -170,22 +171,20 @@ def _ledger_writable(ledger_path: Path) -> bool:
     rather than proceed. Creating an empty ledger file here is harmless — an
     empty ledger is valid and is exactly what the first real write would make.
     """
-    try:
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(ledger_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        os.close(fd)
+    # Creates the parents and the file with an empty append, the same ``O_APPEND | O_CREAT``
+    # open as the real writer. ``False`` means the open failed with an ``OSError``; a
+    # refusal (a path inside a store) is not an ``OSError`` and propagates.
+    if local.ledger("spend_ledger", override=ledger_path).ensure_writable():
         return True
-    except OSError as exc:
-        log.error(
-            "athenaeum drain: spend ledger %s is NOT writable (%s) — the "
-            "cumulative dollar ceiling re-reads this ledger every window, so "
-            "proceeding would spend up to $max_usd PER WINDOW with no "
-            "cumulative bound. Aborting (issue athenaeum#568). Fix ATHENAEUM_SPEND_LEDGER "
-            "/ permissions / free disk space and retry.",
-            ledger_path,
-            exc,
-        )
-        return False
+    log.error(
+        "athenaeum drain: spend ledger %s is NOT writable — the "
+        "cumulative dollar ceiling re-reads this ledger every window, so "
+        "proceeding would spend up to $max_usd PER WINDOW with no "
+        "cumulative bound. Aborting (issue athenaeum#568). Fix ATHENAEUM_SPEND_LEDGER "
+        "/ permissions / free disk space and retry.",
+        ledger_path,
+    )
+    return False
 
 
 def _per_day_limit_label(limit: Any) -> str:

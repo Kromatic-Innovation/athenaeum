@@ -18,6 +18,10 @@ from athenaeum.librarian import tier0_structured_upsert
 from athenaeum.mcp_server import entity_read, recall_search
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.storage import (
+    ConflictError,
+    HistoryError,
+    Repository,
+    dir_view,
     load_config,
     load_entity_index,
     resolve_indexed_surfaces,
@@ -228,19 +232,51 @@ class TestApply:
     ) -> None:
         digests = (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb)))
         calls = {"n": 0}
-        real = storage_move.shutil.move
+        pages = type(dir_view(kb).pages)
+        real = pages.put
 
-        def flaky(src: str, dst: str) -> Any:
+        def flaky(self: Any, name: str, data: bytes, **kwargs: Any) -> Any:
             calls["n"] += 1
-            if calls["n"] == 2:
+            if calls["n"] == 2:  # the second page of the move cannot be written
                 raise OSError("disk full")
-            return real(src, dst)
+            return real(self, name, data, **kwargs)
 
-        monkeypatch.setattr(storage_move.shutil, "move", flaky)
+        monkeypatch.setattr(pages, "put", flaky)
         plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
         with pytest.raises(OSError):
             storage_move.apply_move(plan, _cfg(kb), kb)
         assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
+
+    def test_page_appearing_on_the_target_after_the_plan_is_never_overwritten(
+        self, kb: Path
+    ) -> None:
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        assert not plan.collisions
+        # A writer creates soup.md on the target between the plan and the apply.
+        (_recipes(kb) / "soup.md").write_text("theirs\n")
+        _git(_recipes(kb), "add", "-A")
+        _git(_recipes(kb), "commit", "-qm", "theirs")
+        digests = (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb)))
+        with pytest.raises(ConflictError):
+            storage_move.apply_move(plan, _cfg(kb), kb)
+        assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
+        assert (_recipes(kb) / "soup.md").read_text() == "theirs\n"
+
+    def test_the_record_is_written_where_record_path_names_it(
+        self, kb: Path, tmp_path: Path
+    ) -> None:
+        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        record = storage_move.apply_move(plan, _cfg(kb), kb, cache_dir=tmp_path / "cache")
+        written = storage_move.record_path(record.record_id, tmp_path / "cache")
+        assert written.is_file()
+        assert storage_move.MoveRecord.from_json(written.read_text()) == record
+        assert storage_move.load_record(record.record_id, tmp_path / "cache") == record
+        assert storage_move.load_record(str(written)) == record
+
+    def test_an_unknown_or_unsafe_record_ref_is_a_refusal(self, tmp_path: Path) -> None:
+        for ref in ("no-such-record", "../escape"):
+            with pytest.raises(storage_move.MoveRefused):
+                storage_move.load_record(ref, tmp_path / "cache")
 
     def test_failed_commit_restores_both_repos_and_writes_no_record(
         self, kb: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -248,17 +284,17 @@ class TestApply:
         digests = (_tree_digest(kb), _tree_digest(_recipes(kb)))
         heads = (_git(kb, "rev-parse", "HEAD"), _git(_recipes(kb), "rev-parse", "HEAD"))
         calls = {"n": 0}
-        real = storage_move.commit_repo
+        real = Repository.snapshot
 
-        def flaky(repo: Path, label: str) -> str | None:
+        def flaky(self: Repository, label: str, **kwargs: Any) -> str | None:
             calls["n"] += 1
             if calls["n"] == 4:  # 2 snapshots, then wiki commit ok, target commit fails
-                raise subprocess.CalledProcessError(1, ["git", "commit"])
-            return real(repo, label)
+                raise HistoryError("git commit failed")
+            return real(self, label, **kwargs)
 
-        monkeypatch.setattr(storage_move, "commit_repo", flaky)
+        monkeypatch.setattr(Repository, "snapshot", flaky)
         plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(HistoryError):
             storage_move.apply_move(plan, _cfg(kb), kb)
         assert calls["n"] == 4
         assert (_tree_digest(kb), _tree_digest(_recipes(kb))) == digests

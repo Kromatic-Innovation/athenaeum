@@ -351,6 +351,52 @@ the default.
 
 ## `erasure`
 
+### `resolve_erasure_key_source`
+
+- **YAML path:** `erasure.key_source`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `ErasureKeySourceSpec(type='local-file', path=None)`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve and validate ``erasure.key_source``.
+
+``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
+(absolute after ``~`` expansion). ``keychain`` keeps the key in the macOS login
+keychain under a fixed service and account and takes no other key. ``1password`` keeps
+it in the 1Password item that ``ref`` names (``op://<vault>/<item>/<field>``, required,
+read through the ``op`` command line; see `erasure_key_source_ref`). Refused with
+`StorageConfigError`:
+
+* a block that is not a mapping, or carries a key this type does not take;
+* a ``type`` with no implementation (any name other than ``local-file``, ``keychain``
+ and ``1password``). There is no fallback to the local file: an operator who asked for
+ a keychain key must never silently get a file;
+* a ``1password`` block without a well-formed ``ref``;
+
+The co-location refusal (a ``local-file`` key inside a store location while the
+redaction ledger is in the store) needs the store roots, so it lives in
+``athenaeum.erasure.key_source_from_config``, which every key consumer goes through.
+
+Not seeded in ``_DEFAULTS``.
+
+### `resolve_redaction_ledger_location`
+
+- **YAML path:** `erasure.redaction_ledger`
+- **Environment variable:** `ATHENAEUM_REDACTION_LEDGER`
+- **CLI flag:** —
+- **Default:** `'store'`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve where the redaction ledger lives: ``store`` or ``machine``.
+
+Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
+default ``"store"``; an empty or whitespace-only value at either tier counts as unset
+(the `resolve_retention_pack_selection` convention). Any other value raises
+`StorageConfigError`: a misspelt location must never fall back to a default,
+because ``machine`` for ``store`` (or the reverse) decides whether erasure history
+survives a restore. Not seeded in ``_DEFAULTS``.
+
 ### `resolve_retention_pack_selection`
 
 - **YAML path:** `erasure.retention_pack`
@@ -6346,6 +6392,27 @@ storage:
     recipe: shared-recipes
 ```
 
+### `resolve_storage_git_hooks_and_signing`
+
+- **YAML path:** `storage.git.hooks_and_signing`
+- **Environment variable:** `ATHENAEUM_GIT_HOOKS_AND_SIGNING`
+- **CLI flag:** —
+- **Default:** `False`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve ``storage.git.hooks_and_signing``: whether athenaeum's git uses hooks and signing.
+
+``False`` (the default, operator ruling 2026-11-29) means every git command
+the storage seam starts runs with ``core.hooksPath`` pointed at an empty
+directory and ``commit.gpgsign`` / ``tag.gpgsign`` off, so athenaeum's own
+commits never run a hook or wait for a signing key. ``True`` leaves the
+operator's own git configuration in force. The environment variable
+``ATHENAEUM_GIT_HOOKS_AND_SIGNING`` overrides it at run time. Anything but a
+YAML boolean raises `StorageConfigError`. What is affected, why it is
+off by default, and what happens to a remote that requires signed commits: see
+[Git hooks and commit signing](../guides/git-hooks-and-signing.md). Not seeded
+in ``_DEFAULTS``.
+
 ### `resolve_storage_history`
 
 - **YAML path:** `storage.history`
@@ -6365,6 +6432,37 @@ repository, and ``snapshot`` returns ``None`` without running git. Under
 Any other value raises `StorageConfigError`. A single location can
 override this with ``storage.adapters.<name>.history``; unset, it follows
 the installation. Not seeded in ``_DEFAULTS``.
+
+### `resolve_storage_intake_roots`
+
+- **YAML path:** `storage.intake_roots`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `None`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``storage.intake_roots``: the outside folders ``raw/`` may link to.
+
+Each entry names one symlink under ``raw/`` and the directory it leads to:
+```
+storage:
+  intake_roots:
+    - link: raw/auto-memory/my-project
+      target: /path/to/that/project/memory
+```
+
+``link`` is relative to the knowledge directory and starts with ``raw/``;
+``target`` is an absolute path (``~`` is expanded). The store reads through a
+symlink at exactly that place, and only while it leads to exactly that
+directory, compared by device and inode; it never writes, moves or deletes
+through it. Every other symlinked directory is refused.
+
+Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
+means the installation has never recorded its linked folders: the first
+``athenaeum run`` does that once (`write_storage_intake_roots`), and
+until then nothing outside is trusted. A present key, even an empty list,
+is the whole list. A malformed entry raises `StorageConfigError`.
+Not seeded in ``_DEFAULTS``.
 
 ### `resolve_storage_mapping`
 

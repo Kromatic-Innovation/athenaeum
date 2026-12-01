@@ -41,6 +41,7 @@ import sys
 from pathlib import Path
 
 from athenaeum.bounce_contract import check_tier0_bounce_conformance
+from athenaeum.storage import local
 
 #: Exit code when the candidate note would NOT be recognized by Tier 0
 #: (mirrors ``outbound-lint``'s EXIT_PII_FOUND — a "found something to act on"
@@ -53,7 +54,9 @@ def _read_input(args: argparse.Namespace) -> str:
     if args.text is not None:
         return args.text
     if args.file is not None:
-        return args.file.read_text(encoding="utf-8")
+        # The operator-named file; text-mode read, as ``Path.read_text`` did.
+        text = local.export(args.file).read().decode("utf-8")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
     return sys.stdin.read()
 
 

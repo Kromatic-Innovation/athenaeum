@@ -88,7 +88,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import importlib.resources
 import json
 import logging
 import os
@@ -105,7 +104,6 @@ import yaml
 from athenaeum import config as config_module
 from athenaeum import pii
 from athenaeum._retry import with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.calibration import (
     ATTRIBUTION_TIER_NAME,
     attribution_threshold_action_id,
@@ -134,13 +132,18 @@ from athenaeum.provider import (
     response_text,
 )
 from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
     StorageConfigError,
+    append_file,
     content_reader_for,
+    dir_view,
     load_entity_index,
+    local,
     note_discard,
+    read_file,
     route_for,
 )
-from athenaeum.store import append_line_durable
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -493,6 +496,74 @@ def _attribution_key_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / ATTRIBUTION_KEY_FILENAME
 
 
+#: Errors a read of store content can raise besides ``OSError``: a refused name or location.
+_READ_ERRORS = (OSError, BackendKeyError, local.LocalRefusal)
+
+#: Bounded retries for a read-modify-write that keeps losing the race to another writer.
+_MAX_RMW_ATTEMPTS = 5
+
+
+def _file_at(path: Path) -> tuple[Any, str]:
+    """The directory view's ``files`` door for *path* and the file's name under it."""
+    target = Path(path)
+    return dir_view(target.parent).files, target.name
+
+
+def _decode(raw: bytes) -> str:
+    """UTF-8 text with ``\\r\\n`` and ``\\r`` read as ``\\n``, as a text-mode read gives it."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_text_at(path: Path) -> str | None:
+    """The text of the file at *path*, or ``None`` when there is no such file.
+
+    Raises what the read raises (``OSError``, a storage refusal, ``UnicodeDecodeError``).
+    """
+    raw = read_file(path)
+    return None if raw is None else _decode(raw)
+
+
+def _append_row(path: Path, row: dict[str, Any]) -> None:
+    """Append *row* to the JSON-lines ledger at *path* as one durable line."""
+    # The attribution log and memo are registered private (memo rows carry a verbatim quote).
+    append_file(
+        path,
+        (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
+        mode=0o600,
+    )
+
+
+def _read_modify_write(path: Path, plan: Callable[[str | None], str | None]) -> bool:
+    """Rewrite the file at *path* from what it holds now; ``True`` when it was written.
+
+    *plan* gets the current text (``None`` when the file is absent) and returns the
+    new text, or ``None`` to write nothing. The write holds only while the file still
+    has the version that was read; when it does not, the file is read again and
+    *plan* runs against the fresh text (never a replay of the stale edit), up to
+    ``_MAX_RMW_ATTEMPTS`` times, and then :class:`~athenaeum.storage.ConflictError`
+    propagates. A refusal propagates at once.
+    """
+    files, name = _file_at(path)
+    for attempt in range(_MAX_RMW_ATTEMPTS):
+        found = files.meta(name)
+        raw = files.read(name) if found is not None else None
+        current = None if raw is None else _decode(raw)
+        new_text = plan(current)
+        if new_text is None:
+            return False
+        try:
+            files.put(
+                name,
+                new_text.encode("utf-8"),
+                expect=found.version if found is not None and raw is not None else None,
+            )
+            return True
+        except ConflictError:
+            if attempt == _MAX_RMW_ATTEMPTS - 1:
+                raise
+    return False  # pragma: no cover - the loop returns or raises
+
+
 def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     """Read the per-deployment HMAC key, minting it on first use (design §4.3).
 
@@ -504,24 +575,36 @@ def _load_or_mint_value_key_secret(contacts_root: Path) -> bytes:
     must be STABLE across a deployment's whole lifetime, not just within one
     process).
     """
-    path = _attribution_key_path(contacts_root)
-    if path.exists():
+    files, name = _file_at(_attribution_key_path(contacts_root))
+    present = files.meta(name)
+    if present is not None:
         try:
-            hex_text = path.read_text(encoding="utf-8").strip()
-            return bytes.fromhex(hex_text)
-        except (OSError, ValueError):
+            raw = files.read(name)
+            if raw is not None:
+                return bytes.fromhex(raw.decode("utf-8").strip())
+        except (*_READ_ERRORS, ValueError):
             pass
     minted = os.urandom(32)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, minted.hex() + "\n")
+    try:
+        # Create-only when there was no key; replace only the unusable one we saw.
+        files.put(
+            name,
+            (minted.hex() + "\n").encode("utf-8"),
+            expect=present.version if present is not None else None,
+            mode=0o600,
+        )
+    except ConflictError:
+        pass  # another process minted first: its key wins, read back below
     # Re-read after the write: another process may have minted and written
     # first, in which case this reads back ITS key rather than trusting the
     # bytes just generated in memory, which is what keeps the key stable
     # across a race rather than merely across a single process.
     try:
-        hex_text = path.read_text(encoding="utf-8").strip()
-        return bytes.fromhex(hex_text)
-    except (OSError, ValueError):
+        raw = files.read(name)
+        if raw is None:
+            return minted
+        return bytes.fromhex(raw.decode("utf-8").strip())
+    except (*_READ_ERRORS, ValueError):
         return minted
 
 
@@ -582,7 +665,7 @@ def build_attribution_context(
     resolved_wiki_root = root / "wiki"
     ent_idx = entity_index
     if ent_idx is None:
-        if resolved_wiki_root.is_dir():
+        if local.probe(resolved_wiki_root).is_dir:
             ent_idx = load_entity_index(
                 resolved_wiki_root, reader=content_reader_for(knowledge_root, config)
             )
@@ -799,8 +882,10 @@ def _build_child_c_indexes(
 
     for uid, path in entity_index._by_uid.items():
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text_at(path)
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            continue
+        if text is None:
             continue
         meta, body = parse_frontmatter(text)
 
@@ -1002,10 +1087,8 @@ def _resolve_source_text(path: Path) -> str | None:
     risk 3: "absence of a source is not evidence") — never treated as a hit.
     """
     try:
-        if not path.is_file():
-            return None
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return _read_text_at(path)
+    except (*_READ_ERRORS, UnicodeDecodeError):
         return None
 
 
@@ -1021,7 +1104,7 @@ def _same_file(a: Path, b: Path) -> bool:
 
     def _norm(p: Path) -> Path:
         try:
-            return p.resolve()
+            return local.probe(p).resolved
         except OSError:  # pragma: no cover - defensive (unresolvable path)
             return p.absolute()
 
@@ -1471,11 +1554,11 @@ def _mirror_contact_value(
         return
     if len(targets) < 2:
         return
-    done = context.contacts_root.resolve()
+    done = local.probe(context.contacts_root).resolved
 
     def _one(name: str) -> None:
         root = target_root(name, context.config, wiki_root.parent)
-        if root.resolve() != done:
+        if local.probe(root).resolved != done:
             pii.record_contact_value(
                 root,
                 token,
@@ -1525,8 +1608,7 @@ def log_attribution_verdict(
         "mode": mode,
         "at": now_iso(),
     }
-    target = default_attribution_log_path(context.contacts_root)
-    append_line_durable(target, (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+    _append_row(default_attribution_log_path(context.contacts_root), row)
 
 
 def _suspect_path(
@@ -1563,66 +1645,66 @@ def park_suspect(
     nothing.
     """
     path = _suspect_path(context, verdict, target_uid)
-    existing_meta: dict[str, Any] = {}
-    if path.exists():
-        existing_meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        if not isinstance(existing_meta, dict):
-            existing_meta = {}
 
-    existing_checks = [str(c) for c in (existing_meta.get("checks") or [])]
-    new_checks = [c.check_id for c in verdict.checks]
-    merged_checks = existing_checks + [c for c in new_checks if c not in existing_checks]
+    def plan(existing_text: str | None) -> str | None:
+        existing_meta: dict[str, Any] = {}
+        if existing_text is not None:
+            existing_meta, _ = parse_frontmatter(existing_text)
+            if not isinstance(existing_meta, dict):
+                existing_meta = {}
 
-    existing_candidates = [str(c) for c in (existing_meta.get("candidates") or [])]
-    merged_candidates = existing_candidates + [
-        c for c in verdict.candidates if c not in existing_candidates
-    ]
+        existing_checks = [str(c) for c in (existing_meta.get("checks") or [])]
+        new_checks = [c.check_id for c in verdict.checks]
+        merged_checks = existing_checks + [c for c in new_checks if c not in existing_checks]
 
-    existing_shadow = bool(existing_meta.get("shadow", True))
-    merged_shadow = existing_shadow and shadow
+        existing_candidates = [str(c) for c in (existing_meta.get("candidates") or [])]
+        merged_candidates = existing_candidates + [
+            c for c in verdict.candidates if c not in existing_candidates
+        ]
 
-    meta: dict[str, object] = {
-        "value": value,
-        "value_key": verdict.value_key,
-        "target_uid": target_uid,
-        "target_name": target_name,
-        "writer": writer,
-        "source": source_ref,
-        "disposition": verdict.disposition,
-        "checks": merged_checks,
-        "candidates": merged_candidates,
-        "shadow": merged_shadow,
-        "updated_at": now_iso(),
-    }
-    # Issue athenaeum#2212: keys a LATER actor stamped on this file and this
-    # function does not author. Carried forward verbatim, appended after
-    # everything above so the pre-athenaeum#2212 key order is untouched.
-    # Without this, a routine observe-mode re-park would rebuild `meta` from
-    # its own inputs and silently drop the recorded judgement
-    # (:func:`record_suspect_judgement`). The idempotency property below is
-    # unaffected: an unchanged re-park still produces identical merged bytes.
-    for carried in _SUSPECT_CARRIED_FORWARD_KEYS:
-        if carried in existing_meta:
-            meta[carried] = existing_meta[carried]
-    body = (
-        "Attribution suspect entry (issue athenaeum#2210). This record is outside "
-        "the corpus: not embedded, recalled, or merge-eligible. Reversible with "
-        "`athenaeum attribution place` (design §9.4).\n"
-    )
-    new_text = render_frontmatter(meta) + "\n" + body
-    if path.exists():
-        existing_text = path.read_text(encoding="utf-8")
-        # Compare on everything except updated_at, so an unchanged re-park
-        # (the idempotency property) writes nothing at all.
-        existing_compare = dict(existing_meta)
-        existing_compare.pop("updated_at", None)
-        new_compare = dict(meta)
-        new_compare.pop("updated_at", None)
-        if existing_compare == new_compare:
-            return path
-        _ = existing_text  # already decided to rewrite
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, new_text)
+        existing_shadow = bool(existing_meta.get("shadow", True))
+        merged_shadow = existing_shadow and shadow
+
+        meta: dict[str, object] = {
+            "value": value,
+            "value_key": verdict.value_key,
+            "target_uid": target_uid,
+            "target_name": target_name,
+            "writer": writer,
+            "source": source_ref,
+            "disposition": verdict.disposition,
+            "checks": merged_checks,
+            "candidates": merged_candidates,
+            "shadow": merged_shadow,
+            "updated_at": now_iso(),
+        }
+        # Issue athenaeum#2212: keys a LATER actor stamped on this file and this
+        # function does not author. Carried forward verbatim, appended after
+        # everything above so the pre-athenaeum#2212 key order is untouched.
+        # Without this, a routine observe-mode re-park would rebuild `meta` from
+        # its own inputs and silently drop the recorded judgement
+        # (:func:`record_suspect_judgement`). The idempotency property below is
+        # unaffected: an unchanged re-park still produces identical merged bytes.
+        for carried in _SUSPECT_CARRIED_FORWARD_KEYS:
+            if carried in existing_meta:
+                meta[carried] = existing_meta[carried]
+        body = (
+            "Attribution suspect entry (issue athenaeum#2210). This record is outside "
+            "the corpus: not embedded, recalled, or merge-eligible. Reversible with "
+            "`athenaeum attribution place` (design §9.4).\n"
+        )
+        if existing_text is not None:
+            # Compare on everything except updated_at, so an unchanged re-park
+            # (the idempotency property) writes nothing at all.
+            existing_compare = dict(existing_meta)
+            existing_compare.pop("updated_at", None)
+            new_compare = dict(meta)
+            new_compare.pop("updated_at", None)
+            if existing_compare == new_compare:
+                return None
+        return render_frontmatter(meta) + "\n" + body
+
+    _read_modify_write(path, plan)
     return path
 
 
@@ -1853,7 +1935,7 @@ SIGNAL_CLASS_LEVEL = "class-level"
 SIGNALS: tuple[str, ...] = (SIGNAL_SELF_REPORTED, SIGNAL_AGREEMENT_K3, SIGNAL_CLASS_LEVEL)
 
 #: Packaged location of the shipped calibration record (design §12.4):
-#: ``importlib.resources``-loaded, like
+#: ``local.resource``-loaded, like
 #: :func:`athenaeum.erasure.available_retention_packs`'s packaged packs —
 #: never a bare :class:`~pathlib.Path` literal, so the loader works
 #: identically from an editable install and from the built wheel.
@@ -1975,10 +2057,9 @@ def load_calibration_record() -> dict[str, CalibrationEntry]:
     (duplicate class, unknown class/signal, missing/malformed field) —
     never returns a partial record.
     """
-    resource = importlib.resources.files(CALIBRATION_RECORD_PACKAGE).joinpath(
-        CALIBRATION_RECORD_FILENAME
+    raw_text = local.resource(CALIBRATION_RECORD_PACKAGE, CALIBRATION_RECORD_FILENAME).decode(
+        "utf-8"
     )
-    raw_text = resource.read_text(encoding="utf-8")
     loaded = yaml.safe_load(raw_text) or []
     if not isinstance(loaded, list):
         raise CalibrationRecordError(
@@ -2082,16 +2163,13 @@ def _get_attribution_model_for_preflight(config: dict[str, Any] | None) -> str:
 def _load_contact_attribution_judge_prompt() -> str:
     """Read the judge's system prompt from its packaged file (design §6.4).
 
-    Loaded with :mod:`importlib.resources`, the same convention
+    Loaded with :func:`athenaeum.storage.local.resource`, the same convention
     :func:`athenaeum.pii_hazard_classifier.load_pii_hazard_question` and
     :mod:`athenaeum.tiers`'s ``_load_name_resolution_confirm_prompt`` already
     established — prompt text is content, not code
     (``policies/prompt-text-is-content.md``).
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath(
-        "contact_attribution_judge.md"
-    )
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "contact_attribution_judge.md").decode("utf-8")
 
 
 #: Registered in ``prompt_registry.PROMPT_META`` (design §6.4) as a
@@ -2710,13 +2788,13 @@ def read_attribution_memo(memo_path: Path) -> dict[str, AttributionJudgement]:
     Returns an empty mapping when the file does not exist.
     """
     resolved = Path(memo_path)
-    if not resolved.exists():
-        return {}
     entries: dict[str, AttributionJudgement] = {}
     try:
-        text = resolved.read_text(encoding="utf-8")
-    except OSError as exc:
+        text = _read_text_at(resolved)
+    except _READ_ERRORS as exc:
         log.warning("pii_attribution: memo at %s unreadable (%s); treating as empty", resolved, exc)
+        return {}
+    if text is None:
         return {}
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
@@ -2871,10 +2949,7 @@ def record_attribution_memo(
         "score": judgement.score,
         "at": now_iso(),
     }
-    append_line_durable(
-        default_attribution_memo_path(context.contacts_root),
-        (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
-    )
+    _append_row(default_attribution_memo_path(context.contacts_root), row)
     return key
 
 
@@ -2979,9 +3054,12 @@ class ParkedSuspect:
 
 def _parked_suspect_from_path(path: Path) -> ParkedSuspect | None:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        text = _read_text_at(path)
+    except (*_READ_ERRORS, UnicodeDecodeError) as exc:
         log.warning("pii_attribution: suspect at %s unreadable (%s); skipped", path, exc)
+        return None
+    if text is None:
+        log.warning("pii_attribution: suspect at %s unreadable (gone); skipped", path)
         return None
     raw_meta, _ = parse_frontmatter(text)
     if not isinstance(raw_meta, dict):
@@ -3044,7 +3122,8 @@ def read_suspect(contacts_root: Path, suspect_id: str) -> ParkedSuspect | None:
     root = Path(contacts_root)
     path = suspect_path_for_id(root, suspect_id)
     pii._require_readable_surface(root, pii.PII_ENTITY_CLASS)
-    if not path.is_file():
+    files, name = _file_at(path)
+    if files.meta(name) is None:
         return None
     return _parked_suspect_from_path(path)
 
@@ -3073,10 +3152,9 @@ def iter_parked_suspects(
     root = Path(contacts_root)
     pii._require_readable_surface(root, pii.PII_ENTITY_CLASS)
     suspects_dir = root / ATTRIBUTION_SUSPECTS_DIRNAME
-    if not suspects_dir.is_dir():
-        return []
     found: list[ParkedSuspect] = []
-    for path in sorted(suspects_dir.glob("*.md")):
+    for listed in dir_view(suspects_dir).files.list(recursive=False, pattern="*.md"):
+        path = suspects_dir / listed.key.name
         suspect = _parked_suspect_from_path(path)
         if suspect is None:
             continue
@@ -3140,14 +3218,6 @@ def record_suspect_judgement(
     except SuspectIdError as exc:
         log.warning("pii_attribution: not recording a judgement (%s)", exc)
         return None
-    if not path.is_file():
-        return None
-    text = path.read_text(encoding="utf-8")
-    raw_meta, body = parse_frontmatter(text)
-    if not isinstance(raw_meta, dict):
-        return None
-    meta = cast("dict[str, Any]", raw_meta)
-    merged: dict[str, Any] = dict(meta)
     judgement_entry: dict[str, Any] = {
         "verdict": judgement.verdict,
         "owner_uid": judgement.owner_uid,
@@ -3159,20 +3229,34 @@ def record_suspect_judgement(
         "prompt_sha256": judgement.prompt_sha256,
         "at": now_iso(),
     }
-    merged["judgement"] = judgement_entry
-    new_text = render_frontmatter(merged) + "\n" + body
-    if new_text == text:
-        return path
-    # Compare on everything except the judgement's own timestamp, so
-    # re-recording an UNCHANGED judgement writes nothing -- the same
-    # idempotency property `park_suspect` has, applied to this key.
-    existing_judgement = meta.get("judgement")
-    if isinstance(existing_judgement, dict):
-        a = {k: v for k, v in existing_judgement.items() if k != "at"}
-        b = {k: v for k, v in judgement_entry.items() if k != "at"}
-        if a == b:
-            return path
-    atomic_write_text(path, new_text)
+
+    def plan(text: str | None) -> str | None:
+        if text is None:
+            return None
+        raw_meta, body = parse_frontmatter(text)
+        if not isinstance(raw_meta, dict):
+            return None
+        meta = cast("dict[str, Any]", raw_meta)
+        merged: dict[str, Any] = dict(meta)
+        merged["judgement"] = judgement_entry
+        new_text = render_frontmatter(merged) + "\n" + body
+        if new_text == text:
+            return None
+        # Compare on everything except the judgement's own timestamp, so
+        # re-recording an UNCHANGED judgement writes nothing -- the same
+        # idempotency property `park_suspect` has, applied to this key.
+        existing_judgement = meta.get("judgement")
+        if isinstance(existing_judgement, dict):
+            a = {k: v for k, v in existing_judgement.items() if k != "at"}
+            b = {k: v for k, v in judgement_entry.items() if k != "at"}
+            if a == b:
+                return None
+        return new_text
+
+    files, name = _file_at(path)
+    if files.meta(name) is None:
+        return None
+    _read_modify_write(path, plan)
     return path
 
 
@@ -3225,10 +3309,7 @@ def log_attribution_escalation(
         "mode": mode,
         "at": now_iso(),
     }
-    append_line_durable(
-        default_attribution_log_path(context.contacts_root),
-        (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
-    )
+    _append_row(default_attribution_log_path(context.contacts_root), row)
 
 
 # ---------------------------------------------------------------------------
@@ -3847,7 +3928,7 @@ def _escalate_suspect_inner(
                 "the design §7.2 re-check returned 'suspect', so the placement "
                 "would itself create a fresh conflict; it never goes back to a model"
             )
-        elif apply and context.wiki_root is not None and context.wiki_root.is_dir():
+        elif apply and context.wiki_root is not None and local.probe(context.wiki_root).is_dir:
             # Issue athenaeum#2219, design §8.3: audit-sample this
             # above-threshold placement into the calibration ledger. Called
             # unconditionally on every verdict that reached the executor
@@ -4529,7 +4610,7 @@ def append_attribution_observe_report(
         if log_path is not None
         else default_attribution_observe_report_path(contacts_root)
     )
-    append_line_durable(target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
+    _append_row(target, record)
     return ObserveReport(
         report_id=rid,
         ts=timestamp,
@@ -4549,8 +4630,10 @@ def read_attribution_observe_reports(contacts_root: Path) -> list[ObserveReport]
     """
     path = default_attribution_observe_report_path(contacts_root)
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = _read_text_at(path)
+    except _READ_ERRORS:
+        return []
+    if text is None:
         return []
     reports: list[ObserveReport] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -4699,7 +4782,7 @@ def append_attribution_observe_report_ack(
         if log_path is not None
         else default_attribution_observe_report_ack_path(contacts_root)
     )
-    append_line_durable(target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
+    _append_row(target, record)
     return ObserveReportAck(ack_id=aid, report_id=report_id, ts=timestamp)
 
 
@@ -4712,8 +4795,10 @@ def read_attribution_observe_report_acks(contacts_root: Path) -> list[ObserveRep
     """
     path = default_attribution_observe_report_ack_path(contacts_root)
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = _read_text_at(path)
+    except _READ_ERRORS:
+        return []
+    if text is None:
         return []
     acks: list[ObserveReportAck] = []
     for lineno, line in enumerate(text.splitlines(), start=1):

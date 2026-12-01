@@ -51,9 +51,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.pii import read_supersessions
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
 
@@ -111,10 +111,9 @@ def build_retraction_review_record(
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
-    implementation issue athenaeum#980 (S5) collapsed this module's copy onto
-    (design note §2.4 / §6.2)."""
-    append_line_durable(path, line.encode("utf-8"))
+    :func:`athenaeum.storage.append_file` — the single shared storage
+    primitive (issue athenaeum#980 S5; athenaeum#3245)."""
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def read_retraction_reviews(
@@ -128,12 +127,13 @@ def read_retraction_reviews(
     target = (
         review_path if review_path is not None else default_retraction_review_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw = storage.read_file(target)
+    except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
         return []
+    if raw is None:
+        return []
+    raw_text = raw.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()

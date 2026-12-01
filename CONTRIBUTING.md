@@ -62,6 +62,15 @@ What the suite assumes:
   different thing and does not satisfy those). Each is probed by
   `tests/test_shell_hooks.py`'s `_require`, which skips naming the missing
   tool.
+- **A volume that folds names, for the tests that are about folding.** The
+  storage path tests that exercise case aliases and Unicode normalisation
+  variants need a temporary directory where two spellings of a name are one
+  file: the `case_folding_volume` and `normalisation_folding_volume` contract
+  properties. macOS's default volume has both; Linux has neither, so those
+  tests skip there, naming the property. CI's macOS job
+  (`storage-paths-macos` in `.github/workflows/ci.yml`, part of `CI Required`
+  when storage paths change) runs them in strict mode, where a skip is a
+  failure.
 - **You do NOT need to isolate `HOME`.** The suite redirects
   `ATHENAEUM_CACHE_DIR` and `ATHENAEUM_SPEND_LEDGER` to a throwaway directory
   (`tests/conftest.py`'s `pytest_configure` hook, narrowed per test by the
@@ -207,6 +216,28 @@ git config outranks a repo's own `.git/config` setting, so the hook above
 can be silently skipped there), use `scripts/git-push-safe.sh` instead of
 `git push`; it forces the correct hooks path via `git -c`, which outranks
 even that kind of override.
+## Machine-local kinds and their anchors
+
+Machine-local files are reached through `athenaeum.storage.local` by a registered
+*kind* (`register_kind`), never by a path. A kind's *anchor* says what its relpath is
+relative to:
+
+| anchor | resolves to | with `home=` given |
+|---|---|---|
+| `cache` | the cache root | n/a (`cache_dir=`) |
+| `root` | a store root passed by the caller (only `config` and `quiesce_marker`) | n/a |
+| `home` | the home directory | that directory |
+| `xdg_config`, `xdg_data`, `xdg_state` | `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME` when absolute, else `~/.config`, `~/.local/share`, `~/.local/state` | `<home>/.config` etc.; the variables are ignored |
+| `claude_config` | `$CLAUDE_CONFIG_DIR` when non-empty, else `~/.claude` | `<home>/.claude`; the variable is ignored |
+
+Take the relpath from the code that writes the file, byte for byte, and let the code win
+where a table or an issue disagrees with it (`schedule.py` hard-codes `~/.config` and
+`~/.local/state`, so those kinds are at `home`, not at an XDG anchor). Host kinds are read
+with `host_file` and `host_dir`; a kind registered `host_file_read` or `host_dir_read` cannot
+be written or removed. Add a registry row for every kind you register (a store file that
+waits for athenaeum#3227 names it as `interim_kind`), and keep a public method name off the
+boundary lint's Path-method list.
+
 ## Making "the tests passed" a checkable claim
 
 Plain `pytest tests/ -v` is fine for a quick check or a single test

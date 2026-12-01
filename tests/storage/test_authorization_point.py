@@ -66,6 +66,7 @@ def test_a_denying_authorizer_blocks_before_any_backend_call(tmp_path: Path) -> 
         lambda: store.pages.delete("a.md"),
         lambda: store.queue.answer("_pending_questions.md", b"x"),
         lambda: store.ledgers.append("_audit.jsonl", b"x"),
+        lambda: store.discard_created_root(),
         lambda: store.erase(ref),
     ):
         with pytest.raises(AccessDenied):
@@ -362,6 +363,12 @@ def _commit_one_step(store: Any) -> None:
     txn.commit()
 
 
+def _as_named(call: Any) -> Any:
+    """Run *call* as a named caller, as the facade attempts beside it are run."""
+    with acting_as(Caller.system("cli")):
+        return call()
+
+
 def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     """Every public attribute is gated (a deny-all authorizer reaches no backend) or listed."""
     no_data = {
@@ -369,12 +376,15 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "capabilities",
         "location_for",
         "init_result",
+        "created_root_dirs",
         "policy",
         "ref_for_path",
         "content_reader",
         "register_index",
         "register_cache_invalidator",
         "sync_locations",
+        "has_history",
+        "release_all_leases",
         "legacy",
         "pages",
         "raw",
@@ -389,6 +399,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "read",
         "stat",
         "size",
+        "meta",
         "put",
         "append",
         "delete",
@@ -396,11 +407,13 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "move",
         "ensure_dir",
         "remove_empty_dir",
+        "discard_created_root",
         "erase",
         "read_many",
         "recall",
         "history",
         "sync",
+        "repository",
         "lease",
         "transaction",
         "sweep_vault",
@@ -412,6 +425,11 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     calls: list[str] = []
     _spy(store, calls)
     ref = store.pages.ref("s.md", page_type="secret")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path / "knowledge")], check=True)
+    found = store.repository("wiki-markdown-embedded")
+    assert found is not None and store.repository("vault") is None
     store.register_index(type("E", (), {"query": lambda *a, **k: calls.append("q") or []})())
     attempts = [
         lambda: store.read(ref),
@@ -428,6 +446,11 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         lambda: store.pages.read_many(["s.md"], page_type="secret"),
         lambda: store.history("vault").head(),
         lambda: store.sync("vault").fetch(),
+        lambda: _as_named(found.head),
+        lambda: _as_named(lambda: found.snapshot("x")),
+        lambda: _as_named(found.pull),
+        lambda: _as_named(found.push),
+        lambda: store.repository("no-such-location"),
         lambda: store.lease("run"),
         lambda: store.requeue_journal("x"),
         lambda: store.sweep_vault("vault", lambda body: []),

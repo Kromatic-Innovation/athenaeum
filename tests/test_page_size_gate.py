@@ -60,7 +60,6 @@ import pytest
 import yaml
 
 from athenaeum import pii
-from athenaeum import rules as rules_module
 from athenaeum.answers import ingest_answers
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.librarian import _apply_tier3_results, process_one
@@ -596,10 +595,9 @@ class TestOversizePageLogDemote:
         path, meta, existing_body = _make_flat_fixture_page(wiki)
         before = path.read_text()
 
-        def _flaky_move(*_a: object, **_kw: object) -> None:
-            raise OSError("simulated move failure")
-
-        monkeypatch.setattr(rules_module.shutil, "move", _flaky_move)
+        # A regular file where the preserved-log directory belongs: the move cannot be made,
+        # whichever call performs it.
+        (tmp_path / "logs").write_text("not a directory", encoding="utf-8")
 
         action = _update_action(name="Huge Log", existing_uid="cccc3333")
         config = {
@@ -856,17 +854,16 @@ class TestLogDemoteRetiredNameGuard:
         """Atomicity (issue athenaeum#1406 AC4 / Plan step 3): a fixture in
         which the move fails leaves neither a retired-name record nor a
         half-moved page. ``preserve_raw_file`` fails closed internally (an
-        ``OSError`` from ``shutil.move`` is caught there and turned into a
+        ``OSError`` from the move is caught there and turned into a
         ``None`` return, never raised) -- this pins that "failed move" and
         "no record written" are the exact same branch."""
         wiki = tmp_path / "wiki"
         target = _make_person_fixture_page(wiki)
         before = target.read_text()
 
-        def _flaky_move(*_a: object, **_kw: object) -> None:
-            raise OSError("simulated move failure")
-
-        monkeypatch.setattr(rules_module.shutil, "move", _flaky_move)
+        # A regular file where the preserved-log directory belongs: the move cannot be made,
+        # whichever call performs it.
+        (tmp_path / "logs").write_text("not a directory", encoding="utf-8")
         config = {"librarian": {"preserved_log_dir": "logs"}}
 
         dest = _perform_oversize_log_demote(target, wiki, config)
@@ -988,10 +985,9 @@ class TestOversizeLogDemoteContactRecordSettle:
         target, _meta, _body = _make_flat_fixture_page(wiki)
         record = self._contact_record(tmp_path, "cccc3333")
 
-        def _flaky_move(*_a: object, **_kw: object) -> None:
-            raise OSError("simulated move failure")
-
-        monkeypatch.setattr(rules_module.shutil, "move", _flaky_move)
+        # A regular file where the preserved-log directory belongs: the move cannot be made,
+        # whichever call performs it.
+        (tmp_path / "logs").write_text("not a directory", encoding="utf-8")
 
         dest = _perform_oversize_log_demote(target, wiki, self._config())
 

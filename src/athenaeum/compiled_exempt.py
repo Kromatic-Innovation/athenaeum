@@ -46,7 +46,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -56,52 +57,91 @@ COMPILED_EXEMPT_FILENAME = "compiled-exempt.json"
 
 SCHEMA_VERSION = 1
 
+#: Re-plan budget for a manifest that changes between the read and the write.
+_ATTEMPTS = 5
+
 
 def compiled_exempt_path(knowledge_root: Path) -> Path:
     """The manifest path for *knowledge_root*."""
     return knowledge_root / COMPILED_EXEMPT_FILENAME
 
 
+def _unreadable(path: Path) -> set[str]:
+    log.warning(
+        "compiled-exempt: %s is unreadable or malformed — treating the "
+        "exempt set as empty for this run (issue athenaeum#903)",
+        path,
+    )
+    return set()
+
+
+def _load(knowledge_root: Path) -> tuple[set[str], str | None | object]:
+    """The exempt set and the manifest's version, read together.
+
+    The version is ``None`` when the manifest is absent (create-only) and
+    :data:`~athenaeum.storage.ANY` when it exists but cannot be read (it is then
+    replaced, as before). The text is read after the version, so a manifest replaced
+    in between makes the later ``put`` conflict instead of being overwritten.
+    """
+    path = compiled_exempt_path(knowledge_root)
+    files = storage.dir_view(knowledge_root).files
+    try:
+        found = files.meta(COMPILED_EXEMPT_FILENAME)
+        data = None if found is None else files.read(COMPILED_EXEMPT_FILENAME)
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
+    except (OSError, ValueError):
+        return _unreadable(path), storage.ANY
+    if found is None or data is None:
+        return set(), None
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return _unreadable(path), found.version
+    entries = parsed.get("exempt") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        return set(), found.version
+    return {str(e) for e in entries if isinstance(e, (str, int))}, found.version
+
+
 def load_exempt(knowledge_root: Path) -> set[str]:
     """Load the set of compiled-exempt ``RawFile.ref`` keys.
 
-    Fails open: absent / unreadable / malformed => ``set()``.
+    Fails open: absent / unreadable / malformed => ``set()``. A storage refusal
+    (``AccessDenied``, ``LocalRefusal``, ``BackendKeyError``) is not "unreadable" and
+    propagates.
     """
-    path = compiled_exempt_path(knowledge_root)
-    if not path.is_file():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        log.warning(
-            "compiled-exempt: %s is unreadable or malformed — treating the "
-            "exempt set as empty for this run (issue athenaeum#903)",
-            path,
-        )
-        return set()
-    if not isinstance(data, dict):
-        return set()
-    entries = data.get("exempt")
-    if not isinstance(entries, list):
-        return set()
-    return {str(e) for e in entries if isinstance(e, (str, int))}
+    return _load(knowledge_root)[0]
 
 
 def mark_exempt(knowledge_root: Path, refs: list[str] | set[str]) -> set[str]:
     """Merge *refs* into the compiled-exempt manifest and persist it.
 
-    Idempotent: re-marking an already-exempt ref rewrites the same set and is a
-    no-op on disk content. Returns the full exempt set after the merge.
+    Idempotent: re-marking an already-exempt ref is a no-op on disk. Returns the full
+    exempt set after the merge.
+
+    The manifest is stored under compare-and-swap: when it changed between the read and
+    the write, the merge is planned again from a fresh read (never replayed from the
+    stale set), up to :data:`_ATTEMPTS` times, then
+    :class:`~athenaeum.storage.ConflictError` is raised.
     """
-    current = load_exempt(knowledge_root)
-    merged = current | {str(r) for r in refs}
-    if merged == current and compiled_exempt_path(knowledge_root).is_file():
+    files = storage.dir_view(knowledge_root).files
+    for _attempt in range(_ATTEMPTS):
+        current, version = _load(knowledge_root)
+        merged = current | {str(r) for r in refs}
+        if merged == current and version is not None:
+            return merged
+        payload: dict[str, Any] = {
+            "version": SCHEMA_VERSION,
+            "exempt": sorted(merged),
+        }
+        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        try:
+            files.put(COMPILED_EXEMPT_FILENAME, text.encode("utf-8"), expect=version)
+        except storage.ConflictError:
+            continue
         return merged
-    payload: dict[str, Any] = {
-        "version": SCHEMA_VERSION,
-        "exempt": sorted(merged),
-    }
-    path = compiled_exempt_path(knowledge_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    return merged
+    raise storage.ConflictError(
+        f"compiled-exempt manifest under {knowledge_root} kept changing; "
+        f"gave up after {_ATTEMPTS} attempts"
+    )

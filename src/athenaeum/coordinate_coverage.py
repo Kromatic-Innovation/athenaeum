@@ -45,7 +45,14 @@ from typing import Any
 from athenaeum.comparator import gate1_separator_relations
 from athenaeum.dimensions import DEFAULT_REGISTRY, UNDETERMINABLE_SUBJECT, Relation
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import content_reader_for, load_entity_index
+from athenaeum.storage import (
+    BackendKeyError,
+    content_reader_for,
+    dir_view,
+    load_entity_index,
+    local,
+    read_file,
+)
 
 #: A page WITH frontmatter but no (or empty) ``type:`` key — distinct from
 #: ``no_frontmatter`` (a file with no frontmatter block at all).
@@ -74,10 +81,23 @@ def _present(value: Any) -> bool:
     return True  # a real non-string scalar (int/float/bool/date) is present
 
 
+#: What a fail-open read of one page absorbs: an unreadable file, undecodable bytes, or a
+#: name the storage seam refuses (a ``.git`` segment, a view it will not open).
+_UNREADABLE = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError)
+
+
+def _read_text(path: Path) -> str | None:
+    """The text of *path*, ``None`` when there is no such file."""
+    raw = read_file(path)
+    return None if raw is None else raw.decode("utf-8")
+
+
 def _read_meta(path: Path) -> dict[str, Any] | None:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = _read_text(path)
+    except _UNREADABLE:
+        return None
+    if text is None:
         return None
     meta, _body = parse_frontmatter(text)
     return meta if isinstance(meta, dict) and meta else None
@@ -87,16 +107,14 @@ def iter_wiki_files(wiki_root: Path) -> "list[Path]":
     """Every ``wiki_root/**/*.md`` file the counting rule includes: skips
     ``_``-prefixed files/directories, never enters ``excluded/``. Sorted
     for deterministic output."""
-    if not wiki_root.is_dir():
-        return []
     files: list[Path] = []
-    for path in wiki_root.rglob("*.md"):
-        rel_parts = path.relative_to(wiki_root).parts
+    for meta in dir_view(wiki_root).pages.list(hidden=True):
+        rel_parts = tuple(meta.key.name.split("/"))
         if any(part == "excluded" for part in rel_parts[:-1]):
             continue
         if any(part.startswith("_") for part in rel_parts):
             continue
-        files.append(path)
+        files.append(wiki_root.joinpath(*rel_parts))
     return sorted(files)
 
 
@@ -174,8 +192,10 @@ def measure_coordinate_coverage(wiki_root: Path) -> CoordinateCoverageReport:
     report = CoordinateCoverageReport()
     for path in iter_wiki_files(wiki_root):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = _read_text(path)
+        except _UNREADABLE:
+            continue
+        if text is None:
             continue
         meta, _body = parse_frontmatter(text)
         if not isinstance(meta, dict) or not meta:
@@ -274,7 +294,9 @@ def newest_clusters_file(knowledge_root: Path) -> Path | None:
     lexicographic sort order is chronological order -- the max by name is
     the newest.
     """
-    candidates = sorted((knowledge_root / "raw").glob("_librarian-clusters-*.jsonl"))
+    raw_root = knowledge_root / "raw"
+    found = dir_view(raw_root).files.list(pattern="_librarian-clusters-*.jsonl", recursive=False)
+    candidates = sorted(raw_root / meta.key.name for meta in found)
     return candidates[-1] if candidates else None
 
 
@@ -293,10 +315,11 @@ def subject_relation_counts_from_clusters(
     """
     path = clusters_path if clusters_path is not None else newest_clusters_file(knowledge_root)
     counts = _zero_relation_counts()
-    if path is None or not path.is_file():
+    text = None if path is None else _read_text(path)
+    if text is None:
         return counts
 
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
@@ -342,11 +365,12 @@ def raw_member_subject_coverage_from_clusters(
     """
     path = clusters_path if clusters_path is not None else newest_clusters_file(knowledge_root)
     counts = {"present": 0, "undeterminable": 0, "absent": 0}
-    if path is None or not path.is_file():
+    text = None if path is None else _read_text(path)
+    if text is None:
         return counts
 
     seen_paths: set[Path] = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue

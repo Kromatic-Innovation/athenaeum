@@ -66,7 +66,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
@@ -6923,6 +6923,15 @@ spend:
 #   history: git                   # git (default) | none: plain files, no repository
 #                                  #   (`athenaeum init --no-history`); no restore point,
 #                                  #   no undo, no history-based commands
+#   git:
+#     hooks_and_signing: false     # false (default): athenaeum's own git commands run with
+#                                  #   hooks and commit/tag signing off; true: your own git
+#                                  #   hooks and signing configuration applies
+#   intake_roots:                  # outside folders a symlink under raw/ may lead to. Read
+#     - link: raw/auto-memory/my-project   # only. Every other symlinked folder is refused.
+#       target: /path/to/project/memory    # The first `athenaeum run` records the links it
+#                                  #   finds, once; after that only listed ones are read
+#                                  #   (`athenaeum doctor` names any that are not listed).
 #   mapping:
 #     pii: excluded
 
@@ -7209,6 +7218,172 @@ def resolve_storage_history(config: dict[str, Any] | None) -> str:
     if not isinstance(raw, str) or raw.strip() not in HISTORY_VALUES:
         raise StorageConfigError(f"storage.history must be 'git' or 'none', got {raw!r}")
     return raw.strip()
+
+
+def resolve_storage_git_hooks_and_signing(config: dict[str, Any] | None) -> bool:
+    """Resolve ``storage.git.hooks_and_signing``: whether athenaeum's git uses hooks and signing.
+
+    ``False`` (the default, operator ruling 2026-11-29) means every git command
+    the storage seam starts runs with ``core.hooksPath`` pointed at an empty
+    directory and ``commit.gpgsign`` / ``tag.gpgsign`` off, so athenaeum's own
+    commits never run a hook or wait for a signing key. ``True`` leaves the
+    operator's own git configuration in force. The environment variable
+    ``ATHENAEUM_GIT_HOOKS_AND_SIGNING`` overrides it at run time. Anything but a
+    YAML boolean raises :class:`StorageConfigError`. What is affected, why it is
+    off by default, and what happens to a remote that requires signed commits: see
+    [Git hooks and commit signing](../guides/git-hooks-and-signing.md). Not seeded
+    in ``_DEFAULTS`` (issue athenaeum#187).
+    """
+    if not isinstance(config, dict):
+        return False
+    storage_cfg = config.get("storage")
+    if not isinstance(storage_cfg, dict):
+        return False
+    git_cfg = storage_cfg.get("git")
+    if not isinstance(git_cfg, dict) or "hooks_and_signing" not in git_cfg:
+        return False
+    raw = git_cfg.get("hooks_and_signing")
+    if not isinstance(raw, bool):
+        raise StorageConfigError(
+            f"storage.git.hooks_and_signing must be true or false, got {raw!r}"
+        )
+    return raw
+
+
+def resolve_storage_intake_roots(
+    config: dict[str, Any] | None,
+) -> list[tuple[str, str]] | None:
+    """Resolve ``storage.intake_roots``: the outside folders ``raw/`` may link to (athenaeum#3506).
+
+    Each entry names one symlink under ``raw/`` and the directory it leads to::
+
+        storage:
+          intake_roots:
+            - link: raw/auto-memory/my-project
+              target: /path/to/that/project/memory
+
+    ``link`` is relative to the knowledge directory and starts with ``raw/``;
+    ``target`` is an absolute path (``~`` is expanded). The store reads through a
+    symlink at exactly that place, and only while it leads to exactly that
+    directory, compared by device and inode; it never writes, moves or deletes
+    through it. Every other symlinked directory is refused.
+
+    Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
+    means the installation has never recorded its linked folders: the first
+    ``athenaeum run`` does that once (:func:`write_storage_intake_roots`), and
+    until then nothing outside is trusted. A present key, even an empty list,
+    is the whole list. A malformed entry raises :class:`StorageConfigError`.
+    Not seeded in ``_DEFAULTS`` (issue athenaeum#187).
+    """
+    if not isinstance(config, dict):
+        return None
+    storage_cfg = config.get("storage")
+    if not isinstance(storage_cfg, dict) or "intake_roots" not in storage_cfg:
+        return None
+    raw = storage_cfg.get("intake_roots")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise StorageConfigError("storage.intake_roots must be a list of {link, target} entries")
+    out: list[tuple[str, str]] = []
+    for item in raw:
+        link = item.get("link") if isinstance(item, dict) else None
+        target = item.get("target") if isinstance(item, dict) else None
+        if not isinstance(link, str) or not isinstance(target, str):
+            raise StorageConfigError(
+                f"storage.intake_roots: each entry needs a 'link' and a 'target', got {item!r}"
+            )
+        parts = link.split("/")  # names are kept exactly as written
+        if parts[0] != "raw" or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+            raise StorageConfigError(
+                f"storage.intake_roots: link {link!r} must be a path under raw/, "
+                "relative to the knowledge directory"
+            )
+        expanded = os.path.expanduser(target.strip())
+        if not os.path.isabs(expanded):
+            raise StorageConfigError(
+                f"storage.intake_roots: target {target!r} must be an absolute path"
+            )
+        out.append(("/".join(parts), os.path.normpath(expanded)))
+    return out
+
+
+def write_storage_intake_roots(
+    knowledge_root: Path, roots: Sequence[tuple[str, str]]
+) -> bool:
+    """Record *roots* (``(link, target)`` pairs) as ``storage.intake_roots``, once.
+
+    Returns ``False`` and writes nothing when ``athenaeum.yaml`` already has the
+    key: the list is recorded one time and is the operator's from then on. An
+    empty *roots* is recorded as an empty list, which is what marks the
+    installation as recorded.
+
+    The edit is surgical, like :func:`write_owner_config`: the new lines go
+    directly under an existing block-style ``storage:`` line (indented like its
+    other keys), or a new ``storage:`` block is appended at the end of the file.
+    Every other line stays byte-identical. The result is parsed before it is
+    written: unless it differs from the old configuration by exactly this key,
+    nothing is written and :class:`StorageConfigError` says to add the entries by
+    hand (a ``storage:`` section written in flow style, for example).
+    """
+    text = local.read_config(knowledge_root) or ""
+    before = (yaml.safe_load(text) if text.strip() else None) or {}
+    if not isinstance(before, dict):
+        raise StorageConfigError(
+            "athenaeum.yaml is not a mapping; storage.intake_roots was not recorded"
+        )
+    storage_before = before.get("storage")
+    if isinstance(storage_before, dict) and "intake_roots" in storage_before:
+        return False
+    wanted = [{"link": link, "target": target} for link, target in roots]
+    lines = text.splitlines(keepends=True)
+    span = _find_top_level_block(lines, "storage")
+    by_hand = (
+        "storage.intake_roots could not be recorded in athenaeum.yaml without "
+        "rewriting other lines; add it by hand under storage:"
+    )
+    if span is None:
+        if storage_before is not None:
+            raise StorageConfigError(by_hand)
+        indent = "  "
+    else:
+        child = next(
+            (
+                line
+                for line in lines[span[0] + 1 : span[1]]
+                if line.strip() and not line.lstrip().startswith("#")
+            ),
+            None,
+        )
+        indent = "  " if child is None else child[: len(child) - len(child.lstrip())]
+        if not indent or indent.strip(" "):
+            raise StorageConfigError(by_hand)
+    rendered = yaml.safe_dump(
+        {"intake_roots": wanted}, sort_keys=False, allow_unicode=True, default_flow_style=False
+    )
+    block = "".join(indent + line for line in rendered.splitlines(keepends=True))
+    if span is None:
+        new_text = text
+        if new_text and not new_text.endswith("\n"):
+            new_text += "\n"
+        if new_text and not new_text.endswith("\n\n"):
+            new_text += "\n"
+        new_text += "storage:\n" + block
+    else:
+        new_text = "".join(lines[: span[0] + 1]) + block + "".join(lines[span[0] + 1 :])
+    expected = dict(before)
+    expected["storage"] = {
+        "intake_roots": wanted,
+        **(storage_before if isinstance(storage_before, dict) else {}),
+    }
+    try:
+        after = yaml.safe_load(new_text)
+    except yaml.YAMLError as exc:
+        raise StorageConfigError(by_hand) from exc
+    if after != expected:
+        raise StorageConfigError(by_hand)
+    local.write_config(knowledge_root, new_text)
+    return True
 
 
 def resolve_storage_mapping(config: dict[str, Any] | None) -> dict[str, str]:
@@ -9035,6 +9210,166 @@ def resolve_retention_pack_overrides(config: dict[str, Any] | None) -> dict[str,
             continue
         packs[name.strip()] = definition
     return packs
+
+
+# ---------------------------------------------------------------------------
+# Redaction-ledger location and erasure key source (issue athenaeum#3477)
+# ---------------------------------------------------------------------------
+
+#: Where the redaction ledger lives (``erasure.redaction_ledger``): ``store`` (the
+#: default) writes it through the store's ``ledgers`` namespace, so it travels with
+#: backups, restores and other machines; ``machine`` keeps today's cache file.
+REDACTION_LEDGER_LOCATIONS: tuple[str, ...] = ("store", "machine")
+
+#: The ``erasure.key_source.type`` values that have an implementation. A type outside
+#: this tuple is refused, never replaced by the local file. ``keychain`` and
+#: ``1password`` are athenaeum#3498. :mod:`athenaeum.erasure` registers one source class
+#: per entry (a test pins the two together).
+IMPLEMENTED_KEY_SOURCE_TYPES: tuple[str, ...] = ("local-file", "keychain", "1password")
+
+#: The keys each ``erasure.key_source.type`` takes besides ``type`` itself.
+_KEY_SOURCE_OPTIONS: dict[str, tuple[str, ...]] = {
+    "local-file": ("path",),
+    "keychain": (),
+    "1password": ("ref",),
+}
+
+#: The 1Password item reference scheme (``op://<vault>/<item>/<field>``).
+_OP_REF_SCHEME = "op://"
+
+#: The default and only implemented key source type.
+DEFAULT_KEY_SOURCE_TYPE = "local-file"
+
+
+def resolve_redaction_ledger_location(config: dict[str, Any] | None) -> str:
+    """Resolve where the redaction ledger lives (issue athenaeum#3477): ``store`` or ``machine``.
+
+    Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
+    default ``"store"``; an empty or whitespace-only value at either tier counts as unset
+    (the :func:`resolve_retention_pack_selection` convention). Any other value raises
+    :class:`StorageConfigError`: a misspelt location must never fall back to a default,
+    because ``machine`` for ``store`` (or the reverse) decides whether erasure history
+    survives a restore. Not seeded in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    env = os.environ.get("ATHENAEUM_REDACTION_LEDGER")
+    if env is not None and env.strip():
+        raw: Any = env.strip()
+        source = "ATHENAEUM_REDACTION_LEDGER"
+    else:
+        erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+        raw = erasure_cfg.get("redaction_ledger") if isinstance(erasure_cfg, dict) else None
+        source = "erasure.redaction_ledger"
+        if isinstance(raw, str) and not raw.strip():
+            raw = None
+        if raw is None:
+            return "store"
+    if not isinstance(raw, str) or raw.strip() not in REDACTION_LEDGER_LOCATIONS:
+        raise StorageConfigError(
+            f"{source} must be one of {list(REDACTION_LEDGER_LOCATIONS)}, got {raw!r}"
+        )
+    return raw.strip()
+
+
+class ErasureKeySourceSpec(NamedTuple):
+    """The validated ``erasure.key_source`` block."""
+
+    type: str
+    #: The key file the operator named, absolute and ``~``-expanded; ``None`` is the cache default.
+    path: Path | None
+
+
+def resolve_erasure_key_source(config: dict[str, Any] | None) -> ErasureKeySourceSpec:
+    """Resolve and validate ``erasure.key_source`` (issue athenaeum#3477).
+
+    ``type`` defaults to ``local-file``; for it an optional ``path`` names the key file
+    (absolute after ``~`` expansion). ``keychain`` keeps the key in the macOS login
+    keychain under a fixed service and account and takes no other key. ``1password`` keeps
+    it in the 1Password item that ``ref`` names (``op://<vault>/<item>/<field>``, required,
+    read through the ``op`` command line; see :func:`erasure_key_source_ref`). Refused with
+    :class:`StorageConfigError`:
+
+    * a block that is not a mapping, or carries a key this type does not take;
+    * a ``type`` with no implementation (any name other than ``local-file``, ``keychain``
+      and ``1password``). There is no fallback to the local file: an operator who asked for
+      a keychain key must never silently get a file;
+    * a ``1password`` block without a well-formed ``ref``;
+
+    The co-location refusal (a ``local-file`` key inside a store location while the
+    redaction ledger is in the store) needs the store roots, so it lives in
+    ``athenaeum.erasure.key_source_from_config``, which every key consumer goes through.
+
+    Not seeded in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+    raw = erasure_cfg.get("key_source") if isinstance(erasure_cfg, dict) else None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise StorageConfigError(
+            f"erasure.key_source must be a mapping with a 'type', got {type(raw).__name__}"
+        )
+    type_raw = raw.get("type", DEFAULT_KEY_SOURCE_TYPE)
+    if not isinstance(type_raw, str) or not type_raw.strip():
+        raise StorageConfigError(
+            f"erasure.key_source.type must be a non-empty string, got {type_raw!r}"
+        )
+    source_type = type_raw.strip()
+    if source_type not in IMPLEMENTED_KEY_SOURCE_TYPES:
+        raise StorageConfigError(
+            f"erasure.key_source.type {source_type!r} has no implementation and is refused "
+            f"(implemented: {list(IMPLEMENTED_KEY_SOURCE_TYPES)}). The key is not falling "
+            "back to the local file"
+        )
+    allowed = ("type", *_KEY_SOURCE_OPTIONS[source_type])
+    unknown = sorted(str(k) for k in raw if k not in allowed)
+    if unknown:
+        takes = " and ".join(repr(k) for k in allowed)
+        raise StorageConfigError(
+            f"erasure.key_source: type {source_type!r} takes only {takes}, got {unknown}"
+        )
+    if source_type == "1password":
+        erasure_key_source_ref(config)
+    path: Path | None = None
+    path_raw = raw.get("path")
+    if path_raw is not None:
+        if not isinstance(path_raw, str) or not path_raw.strip():
+            raise StorageConfigError(f"erasure.key_source.path must be a path string: {path_raw!r}")
+        path = Path(path_raw.strip()).expanduser()
+        if not path.is_absolute():
+            raise StorageConfigError(
+                f"erasure.key_source.path must be absolute (after ~ expansion), got {path_raw!r}"
+            )
+    return ErasureKeySourceSpec(source_type, path)
+
+
+def erasure_key_source_ref(config: dict[str, Any] | None) -> str:
+    """The validated ``erasure.key_source.ref`` of a ``1password`` source (athenaeum#3498).
+
+    ``op://<vault>/<item>/<field>``: exactly three non-empty parts, none with whitespace or
+    control characters, so the vault, the item and the field can be named to ``op`` one by
+    one. Raises :class:`StorageConfigError` for anything else, including a source of another
+    type. The reference is the operator's own item name, not a secret.
+    """
+    erasure_cfg = config.get("erasure") if isinstance(config, dict) else None
+    raw = erasure_cfg.get("key_source") if isinstance(erasure_cfg, dict) else None
+    if not isinstance(raw, dict) or str(raw.get("type", "")).strip() != "1password":
+        raise StorageConfigError("erasure.key_source.ref belongs to type '1password' only")
+    ref_raw = raw.get("ref")
+    if not isinstance(ref_raw, str) or not ref_raw.strip():
+        raise StorageConfigError(
+            "erasure.key_source.ref is required for type '1password': "
+            f"{_OP_REF_SCHEME}<vault>/<item>/<field>"
+        )
+    ref = ref_raw.strip()
+    parts = ref[len(_OP_REF_SCHEME) :].split("/") if ref.startswith(_OP_REF_SCHEME) else []
+    if len(parts) != 3 or any(
+        not part or any(ch.isspace() or not ch.isprintable() for ch in part) for part in parts
+    ):
+        raise StorageConfigError(
+            f"erasure.key_source.ref must be {_OP_REF_SCHEME}<vault>/<item>/<field> with no "
+            f"whitespace, got {ref_raw!r}"
+        )
+    return ref
 
 
 # ---------------------------------------------------------------------------

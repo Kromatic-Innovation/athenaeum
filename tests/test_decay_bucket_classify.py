@@ -312,7 +312,7 @@ class TestAC2StampIdempotence:
         def _boom(*args: object, **kwargs: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(decay_bucket, "atomic_write_text", _boom)
+        monkeypatch.setattr(decay_bucket, "write_file", _boom)
         assert stamp_decay_bucket(path, _client('{"bucket": "daily"}')) == ""
         assert path.read_bytes() == before
 

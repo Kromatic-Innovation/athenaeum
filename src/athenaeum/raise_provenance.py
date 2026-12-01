@@ -38,11 +38,14 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.provenance import parse_source
 from athenaeum.raise_projection import is_raise_id
 from athenaeum.storage import (
+    BackendError,
     content_reader_for,
     load_config,
     load_entity_index,
+    read_file,
     resolve_locator_surfaces,
 )
+from athenaeum.storage.local import LocalRefusal
 from athenaeum.store_access import is_store_id
 
 #: The only block version this build knows (§5.1). Any other value is malformed.
@@ -296,8 +299,12 @@ def scan_raised_from(
     for _key, path in index.locator.iter_pages():
         scanned += 1
         try:
-            meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            raw = read_file(path)
+            if raw is None:
+                continue
+            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            meta, _body = parse_frontmatter(text)
+        except (OSError, UnicodeDecodeError, LocalRefusal, BackendError):
             continue
         if not isinstance(meta, dict):
             continue

@@ -83,6 +83,10 @@ wx-shared,tests/evals/test_write_tier_compare.py
 wa2-models,tests/evals/test_write_tier_compare_stub.py
 wb08-corrections,tests/integration/test_claude_entry_paths.py
 wb06-answers,tests/regression/test_live_prompt_regression.py
+wx-shared,tests/storage_wave/e2e/pipeline.py
+wx-shared,tests/storage_wave/e2e/test_whole_pipeline.py
+wx-shared,tests/storage_wave/support.py
+wx-shared,tests/storage_wave/test_support_guard.py
 wa1-config,tests/storage_wave/test_wa1_config_acceptance.py
 wa2-models,tests/storage_wave/test_wa2_models_acceptance.py
 wb01-tiers,tests/storage_wave/test_wb01_tiers_acceptance.py
@@ -199,6 +203,7 @@ wx-shared,tests/test_changelog_contract.py
 wx-shared,tests/test_check_doc_links.py
 wx-shared,tests/test_chromadb_embedded_only.py
 wx-shared,tests/test_ci_lock_parity.py
+wx-shared,tests/test_ci_merge_group_wiring.py
 wx-shared,tests/test_ci_sharding.py
 wb05-mcp-memory,tests/test_claim_kind.py
 wb05-mcp-memory,tests/test_claim_kind_intake_wiring.py
@@ -335,6 +340,8 @@ wb25-ops-host,tests/test_env_docs.py
 wa1-config,tests/test_ephemeral_classifier.py
 wb10-merge-dedupe,tests/test_ephemeral_intake.py
 wb09-retire-erasure,tests/test_erasure.py
+wb09-retire-erasure,tests/test_erasure_key_source.py
+wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py
@@ -386,6 +393,7 @@ wb14-intake,tests/test_inferred_provenance_stamping.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wa1-config,tests/test_ingestion_gate.py
 wa1-config,tests/test_init.py
+wa1-config,tests/test_init_destination_and_hooks_notice.py
 wa1-config,tests/test_init_templates.py
 wb05-mcp-memory,tests/test_injection_hardening.py
 wb14-intake,tests/test_intake_audit.py

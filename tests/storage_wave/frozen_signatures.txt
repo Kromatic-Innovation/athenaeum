@@ -87,6 +87,7 @@ compile_routing.resolve_correspondent_page(ref: CorrespondentRef, *, index: 'Ent
 compile_routing.resolved_correspondent_uid(raw: 'RawFile | None', *, index: 'EntityIndex', wiki_root: Path, config: dict[str, Any] | None, excluded_index: Any | None=None) -> str
 compiled_exempt.load_exempt(knowledge_root: Path) -> set[str]
 compiled_exempt.mark_exempt(knowledge_root: Path, refs: list[str] | set[str]) -> set[str]
+class config.ErasureKeySourceSpec(type: str, path: Path | None)
 config.parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]
 config.removed_config_keys_in_file(knowledge_root: Path | None=None) -> list[tuple[str, str]]
 config.resolve_authority_manifest_path(knowledge_root: Path, config: dict[str, Any] | None=None) -> Path
@@ -100,8 +101,9 @@ config.resolve_writer_registry_path(knowledge_root: Path, config: dict[str, Any]
 config.write_default_config(knowledge_root: Path, *, history: str='git') -> Path
 config.write_dimensions_config(knowledge_root: Path, dimensions_config: list[dict[str, Any]]) -> Path
 config.write_owner_config(knowledge_root: Path, *, uid: str, aliases: list[str] | None=None) -> bool
-contact_index_cache.invalidate_cached_record(contacts_root: Path, cache_dir: Path, record_path: Path) -> bool
-contact_index_cache.load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex
+contact_index_cache.erase_contact_record(contacts_root: Path, record_path: Path, *, cache_dir: Path, index: 'pii.ExcludedRecordIndex | None'=None, key_source: ErasureKeySource | None=None) -> bool
+contact_index_cache.invalidate_with_key_source(contacts_root: Path, cache_dir: Path, record_path: Path, key_source: ErasureKeySource | None) -> bool
+contact_index_cache.load_with_stats(contacts_root: Path, cache_dir: Path, *, key_source: ErasureKeySource | None=None) -> tuple[pii.ExcludedRecordIndex, LoadStats]
 contact_record_fold.fold_absorbed_contact_records(contacts_root: Path, absorbed_to_canonical: Iterable[tuple[str, str]], *, index: pii.ExcludedRecordIndex | None=None, dry_run: bool=False, attribution_context: 'pii_attribution.AttributionContext | None'=None) -> ContactFoldSummary
 contact_record_fold.fold_contact_records_after_merge(knowledge_root: Path, absorbed_to_canonical: Iterable[tuple[str, str]], *, config: dict[str, Any] | None=None, absorbed_page_types: Mapping[str, str] | None=None) -> ContactFoldSummary
 contact_record_fold.resolve_contacts_root(knowledge_root: Path, config: dict[str, Any] | None) -> Path | None
@@ -190,7 +192,9 @@ entity_schema.declared_entity_classes(wiki_root: Path) -> frozenset[str]
 entity_schema.resolve_entity_classes(wiki_root: Path, *, caller_audience: set[str] | None=None, include_split: bool=False) -> tuple[EntityClassInfo, ...]
 entity_schema.resolve_entity_classes_cached(wiki_root: Path, *, caller_audience: set[str] | None=None, include_split: bool=False) -> tuple[EntityClassInfo, ...]
 enumeration.enumerate_entities(wiki_root: Path, cache_dir: Path, *, entity_type: str, predicates: Sequence[FieldPredicate]=(), sort_key: str='name', descending: bool=True, limit: int=DEFAULT_LIMIT, cursor: str | None=None, fields: Sequence[str]=(), with_pii: bool=False, caller_audience: set[str] | None=None, extra_roots: Sequence[IndexedRoot] | None=None, config: dict[str, Any] | None=None, known_classes: Collection[str] | None=None, include_split: bool=False) -> EnumerationResult
+class erasure.LocalFileKeySource(path: Path | None=None, *, cache_dir: Path | None=None)
 erasure.erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> str | None
+erasure.key_source_from_config(config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None=None) -> ErasureKeySource
 erasure.load_or_create_erasure_key(cache_dir: Path | None=None) -> bytes
 erasure.purge_erasure_key(cache_dir: Path | None=None) -> bool
 field_constraints.guard_entity_field_constraints(wiki_root: Path, filename: str, rendered: str, meta: dict[str, Any], *, source: str='unknown') -> tuple[bool, tuple[ConstraintViolation, ...]]
@@ -213,6 +217,7 @@ index_rebuild_marker.record_attempt_failed(cache_dir: Path, error: str) -> FullR
 index_rebuild_marker.record_attempt_started(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker
 index_rebuild_marker.record_deferred(cache_dir: Path, *, reason: str, backend: str) -> FullRebuildMarker
 ingestion_gate.check_ingestion_gate(*, config: dict[str, Any] | None=None, cache_dir: Path | None=None) -> IngestionGateStatus
+init.check_copy_destination(dest: Path, knowledge_root: Path, *, what: str='templates') -> None
 init.copy_example_rules(dest: Path, *, force: bool=False) -> tuple[list[str], list[str]]
 init.copy_templates(dest: Path, *, force: bool=False) -> tuple[list[str], list[str]]
 init.init_knowledge_dir(path: Path, *, history: str='git') -> Path

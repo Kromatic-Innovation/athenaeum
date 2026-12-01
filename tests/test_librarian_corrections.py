@@ -357,6 +357,7 @@ class TestWorkedExampleEndToEnd:
         config_path = root / "athenaeum.yaml"
         config_path.write_text(
             "librarian:\n"
+            "  hold_unscreened_raw: false\n"
             "  corrections:\n"
             "    fields:\n"
             "      bounced:\n"

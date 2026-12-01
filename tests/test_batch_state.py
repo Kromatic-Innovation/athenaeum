@@ -27,6 +27,7 @@ import pytest
 from athenaeum import batch_state, config, librarian
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import RawFile
+from athenaeum.storage import local
 
 NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -77,18 +78,18 @@ class TestModuleContract:
         )
         assert (tmp_path / "pending_batches.json").exists()
 
-    def test_writes_go_through_atomic_write_text(
+    def test_writes_go_through_the_local_state_face(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A torn store is a store that fails open into a double-submit."""
         calls: list[Path] = []
-        real = batch_state.atomic_write_text
+        real = local.State.put
 
-        def spy(path: Path, text: str, **kw: object) -> None:
-            calls.append(path)
-            real(path, text, **kw)  # type: ignore[arg-type]
+        def spy(self: local.State, value: object, **kw: object) -> str:
+            calls.append(self._path)
+            return real(self, value, **kw)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(batch_state, "atomic_write_text", spy)
+        monkeypatch.setattr(local.State, "put", spy)
         _record(
             tmp_path,
             {
@@ -123,7 +124,7 @@ class TestModuleContract:
                 if node.module == "athenaeum":
                     imported.update(f"athenaeum.{a.name}" for a in node.names)
         assert "athenaeum.librarian" not in imported
-        assert {"athenaeum.config", "athenaeum.atomic_io"} <= imported
+        assert {"athenaeum.config", "athenaeum.storage"} <= imported
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +209,7 @@ class TestFailOpen:
         def boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only filesystem")
 
-        monkeypatch.setattr(batch_state, "atomic_write_text", boom)
+        monkeypatch.setattr(local.State, "put", boom)
         with caplog.at_level(logging.WARNING, logger="athenaeum.batch_state"):
             _record(
                 tmp_path,

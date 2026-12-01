@@ -20,16 +20,21 @@ import json
 import sys
 from pathlib import Path
 
+from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_dimensions
-from athenaeum.storage import load_config
+from athenaeum.storage import BackendKeyError, load_config, read_file
+from athenaeum.storage import local as _local_storage
 
 
 def _read_meta(path: Path) -> dict[str, object] | None:
     from athenaeum.models import parse_frontmatter
 
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        raw = read_file(path)
+        if raw is None:
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, BackendKeyError) as exc:
         print(f"error: cannot read {path}: {exc}", file=sys.stderr)
         return None
     meta, _ = parse_frontmatter(text)
@@ -49,7 +54,7 @@ def cmd_dimensions(args: argparse.Namespace) -> int:
     from athenaeum.dimensions import coordinate_value
     from athenaeum.pii import json_date_default
 
-    knowledge_root = (args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser().resolve()
+    knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
     registry = resolve_dimensions(config)
 

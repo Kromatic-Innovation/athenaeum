@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local
 
 
 def cmd_memory_class(args: argparse.Namespace) -> int:
@@ -31,9 +32,9 @@ def cmd_memory_class(args: argparse.Namespace) -> int:
 
     from athenaeum.memory_class_backfill import apply_backfill, build_backfill_report
 
-    knowledge_root = (args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser().resolve()
+    knowledge_root = local.probe((args.path or DEFAULT_KNOWLEDGE_ROOT).expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 

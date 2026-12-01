@@ -60,6 +60,7 @@ import sys
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local as _local_storage
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -152,10 +153,10 @@ def _read_summary_log(path: Path | None) -> list:
 def cmd_shadow_linkage(args: argparse.Namespace) -> int:
     from athenaeum import shadow_linkage
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     result = shadow_linkage.run_shadow_linkage(knowledge_root)
 
-    docs_path = args.docs_path.expanduser().resolve()
+    docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     written = False
     if not args.dry_run:
         try:
@@ -190,7 +191,7 @@ def cmd_shadow_linkage(args: argparse.Namespace) -> int:
 def cmd_backlog_price(args: argparse.Namespace) -> int:
     from athenaeum import backlog_price_sheet
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     summary_records = _read_summary_log(args.summary_log)
 
     result = backlog_price_sheet.build_price_sheet(
@@ -205,7 +206,7 @@ def cmd_backlog_price(args: argparse.Namespace) -> int:
         wall_clock_per_file_seconds=args.wall_clock_per_file_seconds,
     )
 
-    docs_path = args.docs_path.expanduser().resolve()
+    docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     written = False
     if not args.dry_run:
         try:
@@ -239,7 +240,7 @@ def cmd_backlog_price(args: argparse.Namespace) -> int:
 def cmd_ordinary_night(args: argparse.Namespace) -> int:
     from athenaeum import ordinary_night_table as ont
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     summary_records = _read_summary_log(args.summary_log)
 
     comparator_pairs_per_night = args.comparator_pairs_per_night
@@ -279,7 +280,7 @@ def cmd_ordinary_night(args: argparse.Namespace) -> int:
         wall_clock_per_file_seconds=args.wall_clock_per_file_seconds,
     )
 
-    docs_path = args.docs_path.expanduser().resolve()
+    docs_path = _local_storage.probe(args.docs_path.expanduser()).resolved
     if not args.dry_run:
         ont.write_snapshot(result, docs_path=docs_path)
 
@@ -314,8 +315,6 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
     which is a separate issue (athenaeum#1258) and is deliberately not wired
     here — faking it would hide that gap instead of naming it.
     """
-    import tempfile
-
     if not args.cases:
         print(
             "error: --cases is required — the live-corpus route (--path) is "
@@ -328,11 +327,11 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
 
     cases: list[shadow_parity.ParityCase] = []
     for cases_path in args.cases:
-        resolved = cases_path.expanduser().resolve()
+        resolved = _local_storage.probe(cases_path.expanduser()).resolved
         cases.extend(shadow_parity.load_parity_cases(resolved))
 
-    with tempfile.TemporaryDirectory(prefix="athenaeum-shadow-parity-") as tmp:
-        workdir = Path(tmp)
+    with _local_storage.temp(prefix="athenaeum-shadow-parity-") as scratch:
+        workdir = scratch.path
 
         if args.dry_run:
             projection = shadow_parity.project_shadow_parity(cases, workdir=workdir)
@@ -371,7 +370,7 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
             workdir=workdir,
         )
 
-    out_dir = args.out.expanduser().resolve()
+    out_dir = _local_storage.probe(args.out.expanduser()).resolved
     written_path = shadow_parity.write_report(report, out_dir=out_dir)
 
     if args.json:
@@ -410,19 +409,19 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
         subject_relation_counts_from_report,
     )
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
 
     report = measure_coordinate_coverage(wiki_root)
 
     if args.pairs_from_report is not None:
         report.pair_relation_counts = subject_relation_counts_from_report(
-            wiki_root, args.pairs_from_report.expanduser().resolve()
+            wiki_root, _local_storage.probe(args.pairs_from_report.expanduser()).resolved
         )
 
     if args.clusters is not False:
         clusters_path = (
-            args.clusters.expanduser().resolve()
+            _local_storage.probe(args.clusters.expanduser()).resolved
             if isinstance(args.clusters, Path)
             else None
         )

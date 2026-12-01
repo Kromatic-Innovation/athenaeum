@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from athenaeum.storage import dir_view, local
+
 log = logging.getLogger(__name__)
 
 # Compiled merged auto-memory pages are named ``auto-<topic-slug>.md`` (mirrors
@@ -34,6 +36,7 @@ AUTO_MEMORY_TYPE = "auto-memory"
 
 def discover_auto_pages(wiki_root: Path) -> list[Path]:
     """Return sorted ``wiki/auto-*.md`` files (shallow; skips subdirs)."""
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return []
-    return sorted(p for p in wiki_root.glob(f"{AUTO_WIKI_PREFIX}*.md") if p.is_file())
+    found = dir_view(wiki_root).files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
+    return sorted(wiki_root / meta.key.name for meta in found)

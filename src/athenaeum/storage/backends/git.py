@@ -11,11 +11,12 @@ under their old names until athenaeum#3225, so importers are untouched.
 ``history`` (:class:`GitHistory`): ``snapshot``, ``commit``, ``head``,
 ``restore``, ``read_at``, ``list_at``, ``changed``, ``content_id``, ``pin``,
 ``read_pinned``, ``uncommitted``, ``deletion_messages`` and ``initialize``.
-``sync`` (:class:`GitSync`): ``remote``, ``fetch``, ``integrate``, ``push`` and
-``rewritten_since``. Every operation that acts on the whole tree takes an
-``exclude`` set of repository-relative paths (the screening hold): an excluded
-path is never staged, never merged into a commit, never pushed and never
-touched by a restore.
+``sync`` (:class:`GitSync`): ``remote``, ``fetch``, ``pull``, ``integrate``, ``push``
+and ``rewritten_since``. A repository named by a path, not by a location, is a
+:class:`Repository` (:func:`repository`, athenaeum#3519). Every operation that
+acts on the whole tree takes an ``exclude`` set of repository-relative paths (the
+screening hold): an excluded path is never staged, never merged into a commit,
+never pushed and never touched by a restore.
 
 History is *declared* by configuration (``storage.history``, with a
 per-location override), not probed. :meth:`GitBackend.open` compares the
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -45,6 +47,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
+from athenaeum.storage import paths
 from athenaeum.storage.backend import (
     BackendError,
     BackendKeyError,
@@ -58,32 +61,43 @@ from athenaeum.storage.backends.files import (
     FilesBackend,
     NamespaceLayout,
 )
+from athenaeum.storage.backends.gitexec import (
+    NETWORK_TIMEOUT,
+    GitCommandError,
+    GitTimeoutError,
+    HistoryError,
+    run_git,
+    set_repo_hooks_and_signing,
+)
 
 __all__ = [
     "GitBackend",
     "GitCapabilities",
+    "GitCommandError",
     "GitHistory",
     "GitSync",
+    "GitTimeoutError",
     "GIT_MISSING_MESSAGE",
+    "HistoryError",
     "HistoryMismatchError",
     "HistoryUnavailable",
     "InitResult",
     "JOURNAL",
+    "PullResult",
     "PushFailureReason",
     "PushResult",
+    "Repository",
     "RestorePoint",
     "WorkingTreeNotCleanError",
+    "has_repository",
+    "repository",
+    "repository_root",
 ]
 
 
 def _repo_has_remote(repo: Path) -> bool:
     """True when the git repository at *repo* has at least one remote."""
-    result = subprocess.run(
-        ["git", "remote"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "remote", check=False, text=True)
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
@@ -98,8 +112,43 @@ RawHold = Callable[[Path, "list[str]"], "list[str]"]
 _RAW_HOLDS: dict[Path, RawHold] = {}
 
 
+def _same_place(one: Path, other: Path) -> bool:
+    """Whether two paths name one directory, by identity (never by comparing their text).
+
+    A path the kernel cannot resolve, or that this process may not traverse, is not a
+    repository git can commit in, so it is no match. Any other error (descriptors
+    exhausted, an I/O error) is raised: a hold that could not be looked up must stop the
+    commit, never let it through unheld.
+    """
+    try:
+        return paths.is_within_path(one, other) and paths.is_within_path(other, one)
+    except (PermissionError, paths.PathRefused):
+        return False
+
+
+def _raw_hold_for(repo: str | os.PathLike[str]) -> RawHold | None:
+    """The hold registered for the directory *repo* names, under any spelling of it.
+
+    A hold is registered for a place, not for a string: a case alias or a
+    symlinked spelling of the knowledge root is the same repository to git, so
+    it is the same hold here.
+    """
+    for root, hold in list(_RAW_HOLDS.items()):
+        if _same_place(Path(repo), root):
+            return hold
+    return None
+
+
+def has_raw_hold(knowledge_root: str | os.PathLike[str]) -> bool:
+    """Whether a raw-hold is registered for the directory *knowledge_root* names."""
+    return _raw_hold_for(knowledge_root) is not None
+
+
 def set_raw_hold(knowledge_root: Path, hold: RawHold | None) -> None:
     """Register (or with ``None`` clear) the raw-hold for *knowledge_root*."""
+    for root in list(_RAW_HOLDS):
+        if _same_place(Path(knowledge_root), root):
+            del _RAW_HOLDS[root]  # one hold per place, whatever spelling registered it
     key = Path(knowledge_root).resolve()
     if hold is None:
         _RAW_HOLDS.pop(key, None)
@@ -111,15 +160,13 @@ _STATUS_ARGV = ("status", "--porcelain=v1", "-z", "--no-renames", "-uall")
 
 
 def _git_z(repo: Path, *args: str) -> list[str]:
-    out = subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True
-    ).stdout
+    out = run_git(repo, *args, text=True).stdout
     return [item for item in out.split("\0") if item]
 
 
 def _held_raw_paths(repo: Path) -> list[str]:
     """Repository-relative paths the registered hold keeps out of a commit (it scopes them)."""
-    hold = _RAW_HOLDS.get(Path(repo).resolve())
+    hold = _raw_hold_for(repo)
     if hold is None:
         return []
     changed = [entry[3:] for entry in _git_z(repo, *_STATUS_ARGV)]
@@ -137,17 +184,12 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
     """
     if not (repo / ".git").exists():
         return None
-    status = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    status = run_git(repo, "status", "--porcelain", check=False, text=True)
     if not status.stdout.strip():
         return None
     held = sorted({*_held_raw_paths(repo), *exclude})
     if not held:
-        subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+        run_git(repo, "add", "-A")
     else:
         held_set = set(held)
         specs = [
@@ -156,34 +198,24 @@ def _commit_all(repo: Path, label: str, exclude: Collection[str] = ()) -> str | 
             if entry[3:] not in held_set
         ]
         if specs:
-            subprocess.run(
-                ["git", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                cwd=str(repo),
-                check=True,
+            run_git(
+                repo,
+                "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
                 input="\0".join(f":(literal){p}" for p in specs) + "\0",
-                text=True,
             )
         staged = _git_z(repo, "diff", "--cached", "--name-only", "-z")
         staged_held = [p for p in staged if p in held_set]
         if staged_held:
             # Staged by something else before this call: take it back out.
-            subprocess.run(
-                ["git", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                cwd=str(repo),
-                check=True,
+            run_git(
+                repo,
+                "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul",
                 input="\0".join(f":(literal){p}" for p in staged_held) + "\0",
-                text=True,
             )
-        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo)).returncode == 0:
+        if run_git(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
             return None
-    subprocess.run(["git", "commit", "-m", label], cwd=str(repo), check=True)
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    run_git(repo, "commit", "-m", label)
+    return run_git(repo, "rev-parse", "HEAD", text=True).stdout.strip()
 
 
 def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]:
@@ -192,7 +224,7 @@ def held_raw_paths_for_commit(repo: Path, rel_paths: Sequence[str]) -> list[str]
     For a scoped commit that names its own paths (the retirement snapshot).
     ``[]`` when no hold is registered for *repo*.
     """
-    hold = _RAW_HOLDS.get(Path(repo).resolve())
+    hold = _raw_hold_for(repo)
     if hold is None:
         return []
     return hold(repo, [p for p in rel_paths])
@@ -210,9 +242,7 @@ def committed_tracked_paths(repo: Path, prefix: str) -> list[str]:
 
 def committed_text(repo: Path, rel_path: str) -> str | None:
     """The text of *rel_path* at ``HEAD``, or ``None`` when it is not committed."""
-    result = subprocess.run(
-        ["git", "show", f"HEAD:{rel_path}"], cwd=str(repo), capture_output=True
-    )
+    result = run_git(repo, "show", f"HEAD:{rel_path}", check=False)
     if result.returncode != 0:
         return None
     return result.stdout.decode("utf-8", errors="replace")
@@ -229,68 +259,63 @@ def commit_repo(repo: Path, label: str) -> str | None:
 
 
 def commit_paths(
-    root: Path, paths: Sequence[Path], message: str, *, allow_empty: bool = False
+    root: Path,
+    paths: Sequence[Path],
+    message: str,
+    *,
+    allow_empty: bool = False,
+    literal: bool = False,
 ) -> str | None:
     """Commit exactly *paths* (and nothing else that is staged or modified) in
     the git repository containing *root*; return the new HEAD SHA.
+
+    With *literal* (athenaeum#3519) each path is passed as a ``:(literal)`` pathspec,
+    so a name that looks like a pattern or pathspec magic names only itself.
 
     ``None`` when *root* is not inside a git repository (nothing is committed).
     With *allow_empty* a commit is written even when *paths* are unchanged (a
     decision answered "keep what is published" still leaves a record).
     Raises ``subprocess.CalledProcessError`` when git refuses.
     """
-    top = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-    )
+    top = run_git(None, "-C", str(root), "rev-parse", "--show-toplevel", check=False, text=True)
     if top.returncode != 0 or not top.stdout.strip():
         return None
     repo = top.stdout.strip()
-    rels = [str(p) for p in paths]
-    subprocess.run(["git", "-C", repo, "add", "--", *rels], check=True, capture_output=True)
+    rels = [_literal(str(p)) if literal else str(p) for p in paths]
+    run_git(None, "-C", repo, "add", "--", *rels)
     try:
-        subprocess.run(
-            [
-                "git", "-C", repo, "commit", "-m", message, "--only",
-                *(["--allow-empty"] if allow_empty else []), "--", *rels,
-            ],
-            check=True,
-            capture_output=True,
+        run_git(
+            None,
+            "-C", repo, "commit", "-m", message, "--only",
+            *(["--allow-empty"] if allow_empty else []), "--", *rels,
         )
     except subprocess.CalledProcessError:
         # Leave the index as it was (review on PR athenaeum#2984): a path this
         # call staged must not ride along in a later whole-index commit.
-        subprocess.run(["git", "-C", repo, "reset", "-q", "--", *rels], capture_output=True)
+        run_git(None, "-C", repo, "reset", "-q", "--", *rels, check=False)
         raise
-    return subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return run_git(None, "-C", repo, "rev-parse", "HEAD", text=True).stdout.strip()
+
+
+def _literal(rel: str) -> str:
+    """*rel* as a pathspec that matches that one path and is never read as a pattern."""
+    return rel if rel == "." else f":(literal){rel}"
 
 
 def blob_id(path: Path) -> str:
     """The git object id *path*'s bytes have (``git hash-object``), committed or not."""
-    return subprocess.run(
-        ["git", "hash-object", "--", str(path)], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return run_git(None, "hash-object", "--", str(path), text=True).stdout.strip()
 
 
 def repo_head(repo: Path) -> str | None:
     """The HEAD commit SHA of the git repository at *repo*, or ``None`` (no repo / no commit)."""
-    result = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "rev-parse", "--verify", "HEAD", check=False, text=True)
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
 def repo_is_clean(repo: Path) -> bool:
     """Whether *repo* has no modified, staged or untracked files."""
-    status = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True
-    )
+    status = run_git(repo, "status", "--porcelain", check=False, text=True)
     return status.returncode == 0 and not status.stdout.strip()
 
 
@@ -299,8 +324,8 @@ def restore_repo(repo: Path, sha: str) -> None:
 
     Ignored files are left alone. Raises ``subprocess.CalledProcessError`` on failure.
     """
-    subprocess.run(["git", "reset", "--hard", sha], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "clean", "-fd"], cwd=str(repo), check=True, capture_output=True)
+    run_git(repo, "reset", "--hard", sha)
+    run_git(repo, "clean", "-fd")
 
 
 # -- Sync read side (athenaeum#2930, design note federation-multi-writer-sync §3.1) --
@@ -312,7 +337,7 @@ def restore_repo(repo: Path, sha: str) -> None:
 
 def _git_out(repo: Path, *args: str) -> bytes:
     """Run ``git *args`` in *repo*; return stdout bytes. Raises ``CalledProcessError``."""
-    return subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True).stdout
+    return run_git(repo, *args).stdout
 
 
 def remote_url(repo: Path, remote: str = "origin") -> str | None:
@@ -330,22 +355,18 @@ def fetch_remote_branch(repo: Path, branch: str, remote: str = "origin") -> str:
     ``subprocess.CalledProcessError`` when the fetch fails (no network, unknown
     remote or branch).
     """
-    _git_out(repo, "fetch", "--quiet", remote, branch)
+    run_git(repo, "fetch", "--quiet", remote, branch, timeout=NETWORK_TIMEOUT)
     return _git_out(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
 
 
 def common_ancestor(repo: Path, rev_a: str, rev_b: str) -> str | None:
     """The best common ancestor commit of two revisions, or ``None`` for unrelated histories."""
-    result = subprocess.run(
-        ["git", "merge-base", rev_a, rev_b], cwd=str(repo), capture_output=True, text=True
-    )
+    result = run_git(repo, "merge-base", rev_a, rev_b, check=False, text=True)
     if result.returncode == 0:
         return result.stdout.strip() or None
     if result.returncode == 1:
         return None
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", rev_a, rev_b)
 
 
 def read_file_at_revision(repo: Path, rev: str, path: str) -> bytes | None:
@@ -414,18 +435,12 @@ def remote_history_rewritten(repo: Path, last_seen: str | None, fetched_tip: str
     """
     if last_seen is None:
         return False
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", last_seen, fetched_tip],
-        cwd=str(repo),
-        capture_output=True,
-    )
+    result = run_git(repo, "merge-base", "--is-ancestor", last_seen, fetched_tip, check=False)
     if result.returncode == 0:
         return False
     if result.returncode == 1:
         return True
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", "--is-ancestor", last_seen, fetched_tip)
 
 
 # -- Sync write side (athenaeum#2931, design note federation-multi-writer-sync §4.1/§4.2) --
@@ -446,19 +461,50 @@ class PushFailureReason(str, Enum):
     OTHER = "other"  # no network, no permission, unknown remote, a remote-side hook...
 
 
+#: The longest ``detail`` a :class:`PushResult` or :class:`PullResult` carries.
+_DETAIL_LIMIT = 2000
+
+
 @dataclass(frozen=True)
 class PushResult:
-    """Outcome of :func:`push_branch`. ``reason`` is ``None`` exactly when ``ok``."""
+    """Outcome of a push. ``reason`` is ``None`` exactly when ``ok``.
+
+    ``returncode`` is git's exit status (``0`` when ``ok``; ``1`` when storage refused
+    the push before git ran). ``detail`` is cut at 2,000 characters.
+    """
 
     ok: bool
     reason: PushFailureReason | None = None
     detail: str = ""
+    returncode: int = 0
 
 
-def _git_env_c() -> dict[str, str]:
-    env = dict(os.environ)
-    env["LC_ALL"] = "C"
-    return env
+@dataclass(frozen=True)
+class PullResult:
+    """Outcome of a pull: git's exit status and what it reported (cut at 2,000 characters)."""
+
+    ok: bool
+    returncode: int
+    detail: str = ""
+
+
+def _checked_remote(remote: str) -> str:
+    """*remote* when it cannot be read as an option; a remote may be a name or a URL."""
+    if not remote or remote.startswith("-") or any(c in remote for c in "\0\n"):
+        raise ValueError(f"not a remote name: {remote!r}")
+    return remote
+
+
+def _checked_branch(branch: str) -> str:
+    """*branch* when it is a plain branch name.
+
+    A pull or push argument that starts with ``+`` forces, one with ``:`` is a refspec
+    that names another destination, and one that starts with ``-`` is an option. None of
+    them is a branch name, so each is refused before git sees it.
+    """
+    if not branch or branch[0] in "-+" or any(c in branch for c in ":^~?*[\\ \t\n\0"):
+        raise ValueError(f"not a branch name: {branch!r}")
+    return branch
 
 
 def build_merged_tree(repo: Path, base_rev: str, changes: Mapping[str, bytes | None]) -> str:
@@ -469,18 +515,10 @@ def build_merged_tree(repo: Path, base_rev: str, changes: Mapping[str, bytes | N
     branches are not touched; the only effect is new objects in the object database.
     """
     with tempfile.TemporaryDirectory(prefix="athenaeum-merge-index-") as tmp:
-        env = _git_env_c()
-        env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
 
         def run(*args: str, stdin: bytes | None = None) -> bytes:
-            return subprocess.run(
-                ["git", *args],
-                cwd=str(repo),
-                check=True,
-                capture_output=True,
-                input=stdin,
-                env=env,
-            ).stdout
+            return run_git(repo, *args, input=stdin, env=env).stdout
 
         run("read-tree", base_rev)
         for path, data in sorted(changes.items()):
@@ -510,9 +548,7 @@ def commit_merge(repo: Path, tree: str, local_rev: str, remote_rev: str, message
 
 def _move_branch(repo: Path, branch: str, old: str, new: str) -> None:
     """Move *branch* from *old* to *new*, a descendant of *old*. The last step of a merge."""
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
-    )
+    head = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False, text=True)
     if head.returncode == 0 and head.stdout.strip() == f"refs/heads/{branch}":
         # Checked out: advance branch, index and working tree together. A
         # fast-forward cannot leave a conflict marker, and git refuses it rather
@@ -562,9 +598,7 @@ def write_merge_commit(
     if expected_local is not None:
         if local != expected_local:
             raise ConflictError(f"merge refused: {branch} is at {local}, not {expected_local}")
-    head = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=str(repo), capture_output=True, text=True
-    )
+    head = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False, text=True)
     if (
         head.stdout.strip() == f"refs/heads/{branch}"
         and not repo_is_clean(repo)
@@ -587,21 +621,118 @@ def push_branch(repo: Path, branch: str, remote: str = "origin") -> PushResult:
     permission, unknown remote). The refspec is a plain ``branch:branch``, so the
     remote can only be fast-forwarded.
     """
-    result = subprocess.run(
-        ["git", "push", "--porcelain", remote, f"refs/heads/{branch}:refs/heads/{branch}"],
-        cwd=str(repo),
-        capture_output=True,
+    result = run_git(
+        repo,
+        "push", "--porcelain", remote, f"refs/heads/{branch}:refs/heads/{branch}",
+        check=False,
         text=True,
-        env=_git_env_c(),
+        timeout=NETWORK_TIMEOUT,
     )
+    return _push_outcome(result)
+
+
+def _push_outcome(result: subprocess.CompletedProcess[str]) -> PushResult:
+    """The :class:`PushResult` of a finished ``git push --porcelain``."""
     if result.returncode == 0:
         return PushResult(ok=True)
-    detail = (result.stderr.strip() or result.stdout.strip())[:2000]
+    detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
     for line in result.stdout.splitlines():
         if line.startswith("!") and "[rejected]" in line:
             if "(fetch first)" in line or "(non-fast-forward)" in line:
-                return PushResult(False, PushFailureReason.REJECTED_REMOTE_MOVED, detail)
-    return PushResult(False, PushFailureReason.OTHER, detail)
+                return PushResult(
+                    False, PushFailureReason.REJECTED_REMOTE_MOVED, detail, result.returncode
+                )
+    return PushResult(False, PushFailureReason.OTHER, detail, result.returncode)
+
+
+def push_upstream(repo: Path, remote: str = "origin", branch: str | None = None) -> PushResult:
+    """``git push <remote> [branch]``, as the command line does it (athenaeum#3519).
+
+    With no *branch* git applies ``push.default`` and the checkout's configured upstream,
+    so a local branch that tracks a differently named remote branch updates that one
+    (under ``push.default = upstream``; the default ``simple`` refuses the mismatch).
+    No force flag is ever passed and a forcing refspec is refused. Like every storage git
+    command it runs under the store's one git policy (:mod:`.gitexec`): no prompt, a
+    timeout, and the repository's hooks and signing only when
+    ``storage.git.hooks_and_signing`` is on.
+    """
+    argv = ["push", "--porcelain", _checked_remote(remote)]
+    if branch is not None:
+        argv.append(_checked_branch(branch))
+    return _push_outcome(run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT))
+
+
+def pull_branch(
+    repo: Path,
+    remote: str = "origin",
+    branch: str | None = None,
+    *,
+    ff_only: bool = True,
+    autostash: bool = True,
+) -> PullResult:
+    """``git pull [--ff-only] [--autostash] <remote> [branch]`` (athenaeum#3519).
+
+    With no *branch* git pulls the checkout's configured upstream. A non-zero exit is
+    never raised: the result carries it (a diverged history under ``--ff-only``, an
+    autostash that does not re-apply, no network). Only a timeout raises
+    (:class:`GitTimeoutError`). The command runs under the store's one git policy, as
+    :func:`push_upstream` does: there is no hook exception for a pull.
+    """
+    argv = ["pull"]
+    if ff_only:
+        argv.append("--ff-only")
+    if autostash:
+        argv.append("--autostash")
+    argv.append(_checked_remote(remote))
+    if branch is not None:
+        argv.append(_checked_branch(branch))
+    result = run_git(repo, *argv, check=False, text=True, timeout=NETWORK_TIMEOUT)
+    detail = (result.stderr.strip() or result.stdout.strip())[:_DETAIL_LIMIT]
+    return PullResult(result.returncode == 0, result.returncode, detail)
+
+
+def _push_guarded(
+    repo: Path,
+    remote: str,
+    branch: str | None,
+    exclude: Collection[str],
+    *,
+    upstream: bool,
+) -> PushResult:
+    """Push after checking that there is something to push and that no held path leaves.
+
+    *branch* is the branch to push; ``None`` (only with *upstream*) is whatever ``HEAD``
+    is on. A branch with no commits, and an unpushed commit that touches a path in
+    *exclude* (a merge commit counts when it differs from either parent there), are
+    refused as ``PushFailureReason.OTHER`` before git is asked to push anything.
+    """
+    rev = "HEAD" if branch is None else f"refs/heads/{branch}"
+    tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False)
+    if tip.returncode != 0:  # a branch with no commit has nothing to push or to scan
+        what = "HEAD" if branch is None else f"branch {branch!r}"
+        return PushResult(
+            False, PushFailureReason.OTHER, f"nothing to push: {what} has no commits", 1
+        )
+    held = sorted(set(exclude))
+    if held:
+        leaked = _git_z(
+            repo,
+            "log", "--format=", "--name-only", "-z", "--no-renames", "-m",
+            rev, "--not", f"--remotes={remote}",
+            "--", *(f":(literal){p}" for p in held),
+        )
+        if leaked:
+            return PushResult(
+                False,
+                PushFailureReason.OTHER,
+                "refusing to push: unpushed commits contain held paths: "
+                + ", ".join(sorted(set(leaked))),
+                1,
+            )
+    if upstream:
+        return push_upstream(repo, remote, branch)
+    assert branch is not None
+    return push_branch(repo, branch, remote)
 
 
 # -- Sync orchestration helpers (athenaeum#2935, design note §4) -----------
@@ -612,27 +743,16 @@ def push_branch(repo: Path, branch: str, remote: str = "origin") -> PushResult:
 
 def current_branch(repo: Path) -> str | None:
     """The checked-out branch name of *repo*, or ``None`` (detached HEAD / no repo)."""
-    result = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
+    result = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False, text=True)
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     """Whether commit *ancestor* is *descendant* or reachable from it."""
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-        cwd=str(repo),
-        capture_output=True,
-    )
+    result = run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
     if result.returncode in (0, 1):
         return result.returncode == 0
-    raise subprocess.CalledProcessError(
-        result.returncode, result.args, result.stdout, result.stderr
-    )
+    raise _exit_error(result, "merge-base", "--is-ancestor", ancestor, descendant)
 
 
 def fast_forward_branch(repo: Path, branch: str, rev: str) -> None:
@@ -684,10 +804,10 @@ def read_blob(repo: Path, blob: str, path: str | None = None) -> bytes | None:
     """
     if len(blob) not in (40, 64) or any(c not in "0123456789abcdef" for c in blob):
         return None
-    cmd = ["git", "cat-file", "blob", blob]
+    cmd = ["cat-file", "blob", blob]
     if path is not None:
-        cmd = ["git", "cat-file", "--filters", f"--path={path}", blob]
-    result = subprocess.run(cmd, cwd=str(repo), capture_output=True)
+        cmd = ["cat-file", "--filters", f"--path={path}", blob]
+    result = run_git(repo, *cmd, check=False)
     return result.stdout if result.returncode == 0 else None
 
 
@@ -700,29 +820,15 @@ def write_blob(repo: Path, data: bytes, pin_ref: str | None = None) -> str:
     copy is a merge of it with the target's own edits). Raises
     ``subprocess.CalledProcessError`` when git refuses.
     """
-    blob = subprocess.run(
-        ["git", "hash-object", "-w", "--stdin"],
-        cwd=str(repo),
-        check=True,
-        capture_output=True,
-        input=data,
-    ).stdout.decode().strip()
+    blob = run_git(repo, "hash-object", "-w", "--stdin", input=data).stdout.decode().strip()
     if pin_ref is not None:
-        subprocess.run(
-            ["git", "update-ref", pin_ref, blob], cwd=str(repo), check=True, capture_output=True
-        )
+        run_git(repo, "update-ref", pin_ref, blob)
     return blob
 
 
 def blob_id_of(repo: Path, data: bytes) -> str:
     """The blob id git would give *data*; nothing is written to the object database."""
-    return subprocess.run(
-        ["git", "hash-object", "--stdin"],
-        cwd=str(repo),
-        check=True,
-        capture_output=True,
-        input=data,
-    ).stdout.decode().strip()
+    return run_git(repo, "hash-object", "--stdin", input=data).stdout.decode().strip()
 
 
 def git_dir(repo: Path) -> Path:
@@ -824,17 +930,29 @@ def _is_identity_error(exc: subprocess.CalledProcessError) -> bool:
 def _failure_reason(exc: subprocess.CalledProcessError) -> str:
     stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
     detail = (stderr or "").strip()
-    # The argv is ``git -c core.hooksPath=<devnull> <verb> <args...>``; the hooks
-    # override is plumbing, so the command shown is ``git <verb> <args...>``.
-    command = " ".join(["git", *map(str, exc.cmd[3:])]) if len(exc.cmd) > 3 else "git"
+    if isinstance(exc, GitCommandError):
+        command = exc.command
+    else:
+        # A hand-built error whose argv is ``git -c core.hooksPath=<devnull> <verb> <args...>``;
+        # the hooks override is plumbing, so the command shown is ``git <verb> <args...>``.
+        command = " ".join(["git", *map(str, exc.cmd[3:])]) if len(exc.cmd) > 3 else "git"
+    if isinstance(exc, GitTimeoutError):
+        return f"{command} timed out after {exc.timeout:g} seconds"
     return f"{command} failed" + (f": {detail}" if detail else "")
 
 
-def _git_runner(repo: Path) -> Callable[..., None]:
-    git = ["git", "-c", f"core.hooksPath={os.devnull}"]
+def _exit_error(
+    result: subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str], *asked: str
+) -> GitCommandError:
+    """The error for a git exit code that is neither of the two answers a caller reads."""
+    return GitCommandError(
+        result.returncode, ["git", *asked], result.stdout, result.stderr, argv=list(result.args)
+    )
 
+
+def _git_runner(repo: Path) -> Callable[..., None]:
     def run(*argv: str) -> None:
-        subprocess.run([*git, *argv], cwd=str(repo), check=True, capture_output=True)
+        run_git(repo, *argv)
 
     return run
 
@@ -848,20 +966,10 @@ def _stage_except(repo: Path, held: Collection[str]) -> None:
     held_set = set(held)
     specs = [e[3:] for e in _git_z(repo, *_STATUS_ARGV) if e[3:] not in held_set]
     if specs:
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                f"core.hooksPath={os.devnull}",
-                "add",
-                "-A",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            cwd=str(repo),
-            check=True,
-            capture_output=True,
-            input=("\0".join(f":(literal){p}" for p in specs) + "\0").encode(),
+        run_git(
+            repo,
+            "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
+            input="\0".join(f":(literal){p}" for p in specs) + "\0",
         )
 
 
@@ -941,6 +1049,69 @@ class GitCapabilities(Capabilities):
 
 def _has_repository(root: str) -> bool:
     return (Path(root) / ".git").exists()
+
+
+def _restore_keeping(repo: Path, rev: str, exclude: Collection[str], stash_root: Path) -> None:
+    """Return *repo* to *rev* while the held files keep their bytes.
+
+    Held files are *exclude* plus whatever the registered raw hold keeps out of a
+    commit. They are copied under *stash_root* (inside the git directory) first and
+    copied back after the reset; the copy is removed only on success, so a crash
+    leaves them recoverable there.
+    """
+    held = sorted({*exclude, *_held_raw_paths(repo)})
+    stash = stash_root / uuid.uuid4().hex
+    kept = []
+    for rel in held:
+        source = repo / rel
+        if source.is_file():
+            target = stash / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            kept.append(rel)
+    restore_repo(repo, rev)
+    for rel in kept:
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stash / rel, target)
+    shutil.rmtree(stash, ignore_errors=True)
+
+
+def _integrate_checked(
+    repo: Path,
+    branch: str,
+    base: str,
+    local: str,
+    remote: str,
+    changes: Mapping[str, bytes | None],
+    message: str,
+    exclude: Collection[str],
+) -> str:
+    """The checks of :meth:`GitSync.integrate`, then :func:`write_merge_commit`."""
+    tip = _git_out(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+    if tip.decode().strip() != local:
+        raise ConflictError(
+            f"integrate refused: {branch} is at {tip.decode().strip()}, not {local}"
+        )
+    for tip_rev in (local, remote):
+        if not is_ancestor(repo, base, tip_rev):
+            raise ConflictError(f"integrate refused: {base} is not an ancestor of {tip_rev}")
+    held = set(exclude)
+    merged: dict[str, bytes | None] = {}
+    conflicts = []
+    for path, data in changes.items():
+        if path not in held:
+            merged[path] = data
+        elif data != read_file_at_revision(repo, local, path):
+            conflicts.append(path)
+    if conflicts:
+        raise ConflictError(
+            "integrate refused: the incoming changes touch held paths whose "
+            "committed content differs: " + ", ".join(sorted(conflicts))
+        )
+    return write_merge_commit(
+        repo, branch, remote, merged, message, exclude=held, expected_local=local
+    )
 
 
 class GitHistory:
@@ -1052,22 +1223,7 @@ class GitHistory:
         after the reset; the copy is removed only on success, so a crash leaves
         them recoverable there.
         """
-        held = sorted({*exclude, *_held_raw_paths(self._repo)})
-        stash = self._backend.stash_dir() / uuid.uuid4().hex
-        kept = []
-        for rel in held:
-            source = self._repo / rel
-            if source.is_file():
-                target = stash / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-                kept.append(rel)
-        restore_repo(self._repo, rev)
-        for rel in kept:
-            target = self._repo / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(stash / rel, target)
-        shutil.rmtree(stash, ignore_errors=True)
+        _restore_keeping(self._repo, rev, exclude, self._backend.stash_dir())
 
     def read_at(self, key: Key, rev: str) -> bytes | None:
         return read_file_at_revision(self._repo, rev, self._rel(key))
@@ -1161,6 +1317,18 @@ class GitSync:
         self._fetched = fetch_remote_branch(self._repo, self._branch_name(), self._remote)
         return self._fetched
 
+    def pull(
+        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+    ) -> PullResult:
+        """``git pull`` from the remote; see :func:`pull_branch`. Never raises for a failed pull.
+
+        With no *branch* (and none named when the backend was opened) git pulls the
+        checkout's configured upstream.
+        """
+        return pull_branch(
+            self._repo, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+        )
+
     def integrate(
         self,
         base: str,
@@ -1182,68 +1350,34 @@ class GitSync:
         when the branch moved since *local* was read (checked again when the
         branch is moved), or when *base* is not an ancestor of both tips.
         """
-        branch = self._branch_name()
-        tip = _git_out(
-            self._repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"
-        ).decode().strip()
-        if tip != local:
-            raise ConflictError(f"integrate refused: {branch} is at {tip}, not {local}")
-        for tip_rev in (local, remote):
-            if not is_ancestor(self._repo, base, tip_rev):
-                raise ConflictError(f"integrate refused: {base} is not an ancestor of {tip_rev}")
-        held = set(exclude)
-        merged: dict[str, bytes | None] = {}
-        conflicts = []
-        for path, data in changes.items():
-            if path not in held:
-                merged[path] = data
-            elif data != read_file_at_revision(self._repo, local, path):
-                conflicts.append(path)
-        if conflicts:
-            raise ConflictError(
-                "integrate refused: the incoming changes touch held paths whose "
-                "committed content differs: " + ", ".join(sorted(conflicts))
-            )
-        return write_merge_commit(
-            self._repo, branch, remote, merged, message, exclude=held, expected_local=local
+        return _integrate_checked(
+            self._repo, self._branch_name(), base, local, remote, changes, message, exclude
         )
 
-    def push(self, exclude: Collection[str] = ()) -> PushResult:
+    def push(
+        self,
+        exclude: Collection[str] = (),
+        *,
+        branch: str | None = None,
+        upstream: bool = False,
+    ) -> PushResult:
         """Push the branch without force.
 
         A branch with no commits is not pushable: ``PushFailureReason.OTHER``, never an
         exception. Refuses (``PushFailureReason.OTHER``) when a commit not yet on the remote
         touches a path in *exclude* (a merge commit counts when it differs from
         either parent there): a held path must never leave the machine.
+
+        By default the branch is pushed to the remote branch of its own name. With
+        *upstream* the push is ``git push <remote> [branch]`` (:func:`push_upstream`):
+        with no *branch*, the checkout's configured upstream under ``push.default``.
         """
-        branch = self._branch_name()
-        tip = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
-            cwd=str(self._repo),
-            capture_output=True,
-        )
-        if tip.returncode != 0:  # a branch with no commit has nothing to push or to scan
-            return PushResult(
-                False,
-                PushFailureReason.OTHER,
-                f"nothing to push: branch {branch!r} has no commits",
-            )
-        held = sorted(set(exclude))
-        if held:
-            leaked = _git_z(
-                self._repo,
-                "log", "--format=", "--name-only", "-z", "--no-renames", "-m",
-                f"refs/heads/{branch}", "--not", f"--remotes={self._remote}",
-                "--", *(f":(literal){p}" for p in held),
-            )
-            if leaked:
-                return PushResult(
-                    False,
-                    PushFailureReason.OTHER,
-                    "refusing to push: unpushed commits contain held paths: "
-                    + ", ".join(sorted(set(leaked))),
-                )
-        return push_branch(self._repo, branch, self._remote)
+        if upstream:
+            named = branch or self._branch
+            checked = None if named is None else _checked_branch(named)
+            return _push_guarded(self._repo, self._remote, checked, exclude, upstream=True)
+        target = _checked_branch(branch) if branch is not None else self._branch_name()
+        return _push_guarded(self._repo, self._remote, target, exclude, upstream=False)
 
     def rewritten_since(self, last_seen: str | None) -> bool:
         """Whether the tip the last :meth:`fetch` returned lacks *last_seen*."""
@@ -1271,6 +1405,7 @@ class GitBackend(FilesBackend):
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         branch: str | None = None,
         remote: str = "origin",
+        read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
     ) -> None:
         root_text = os.fspath(root)
         if history not in _HISTORY_VALUES:
@@ -1289,6 +1424,8 @@ class GitBackend(FilesBackend):
             )
         #: What :meth:`open` did when it created the repository, else ``None``.
         self.init_result: InitResult | None = None
+        #: The hooks-and-signing setting this backend was opened with, else ``None``.
+        self.hooks_and_signing: bool | None = None
         #: HEAD right after the seed commit this backend made, else ``None``.
         self._seed_head: str | None = None
         self._journal_dir = str(git_dir(Path(root_text)) / "athenaeum" / JOURNAL)
@@ -1298,6 +1435,7 @@ class GitBackend(FilesBackend):
             sensitive=sensitive,
             hand_edited=hand_edited,
             redirects={_JOURNAL_DIRECTORY: self._journal_dir},
+            read_only_roots=read_only_roots,
         )
         self.history = GitHistory(self)
         self.sync = GitSync(self, branch=branch, remote=remote)
@@ -1322,6 +1460,7 @@ class GitBackend(FilesBackend):
         history: str = "git",
         initialize: bool = False,
         seed_message: str | None = None,
+        hooks_and_signing: bool | None = None,
         **options: object,
     ) -> GitBackend:
         """Open the location, checking the declared *history* against the repository.
@@ -1336,19 +1475,19 @@ class GitBackend(FilesBackend):
         behind and raises :class:`HistoryUnavailable`.
         """
         result: InitResult | None = None
-        if seed_message is not None and Path(root).resolve() in _RAW_HOLDS:
+        if hooks_and_signing is not None:
+            # Before any git runs, the seed commit included. ``None`` records nothing:
+            # a backend opened without a setting never changes another one's.
+            set_repo_hooks_and_signing(root, hooks_and_signing)
+        if seed_message is not None and has_raw_hold(root):
             raise ValueError(
                 "seed_message is refused while a raw hold is registered for this root: "
                 "it would commit held files; open without it and call history.seed()"
             )
         if initialize and history == "git" and not _has_repository(os.fspath(root)):
-            if seed_message is None:
-                subprocess.run(
-                    ["git", "init", "-q"], cwd=os.fspath(root), check=True, capture_output=True
-                )
-                result = InitResult(created=True)
-            else:
-                result = _create_repository(Path(root), seed_message, allow_empty=True)
+            # One path for both: a missing git or a failing init is HistoryUnavailable, and the
+            # ``.git`` this call made is removed on any failure.
+            result = _create_repository(Path(root), seed_message, allow_empty=True)
         elif seed_message is not None and not initialize:
             raise ValueError("seed_message needs initialize=True")
         try:
@@ -1358,6 +1497,7 @@ class GitBackend(FilesBackend):
                 shutil.rmtree(Path(root) / ".git", ignore_errors=True)
             raise
         backend.init_result = result
+        backend.hooks_and_signing = hooks_and_signing
         if result is not None and seed_message is not None:
             backend._seed_head = backend.history.head()
         return backend
@@ -1373,3 +1513,729 @@ class GitBackend(FilesBackend):
     def stash_dir(self) -> Path:
         """Where :meth:`GitHistory.restore` parks held files while it resets the tree."""
         return Path(self._journal_dir).parent / "restore-stash"
+
+
+# ---------------------------------------------------------------------------
+# A repository named by path (athenaeum#3519)
+# ---------------------------------------------------------------------------
+
+#: Asked before every :class:`Repository` call with the repository root and the
+#: operation (``history.read``, ``history.commit``, ``sync.fetch``, ``sync.push``),
+#: and, for a read that names where it reads, a third argument: those paths (absolute,
+#: resolved inside the repository). The facade module supplies it (it knows the stores
+#: opened in this process and their authorizers); this module must not import the facade.
+_repository_gate: Callable[..., None] | None = None
+
+#: ``(take, release)`` of the per-repository sync lease, supplied the same way.
+_repository_leases: tuple[Callable[[Path], tuple[str, str]], Callable[[Path], None]] | None = None
+
+#: The only refs :meth:`Repository.pin` writes.
+_PIN_NAMESPACE = "refs/athenaeum/"
+
+
+def set_repository_services(
+    *,
+    gate: Callable[..., None] | None,
+    leases: tuple[Callable[[Path], tuple[str, str]], Callable[[Path], None]] | None,
+) -> None:
+    """Install the authorization step and the lease of every :class:`Repository`.
+
+    Called once by :mod:`athenaeum.storage.facade` when it is imported.
+    ``athenaeum.storage.repository`` and ``athenaeum.storage.Repository`` import the
+    facade first, so a handle obtained through the package always has both.
+    """
+    global _repository_gate, _repository_leases
+    _repository_gate = gate
+    _repository_leases = leases
+
+
+def has_repository(root: str | os.PathLike[str]) -> bool:
+    """Whether a repository sits exactly at *root* (a parent's repository does not count)."""
+    return _has_repository(os.fspath(root))
+
+
+def repository_root(path: str | os.PathLike[str]) -> Path | None:
+    """The top level of the repository that contains *path*, or ``None``.
+
+    Walks up as ``git rev-parse --show-toplevel`` does, starting at the nearest
+    directory that exists (so a file, or a path yet to be created, is answered by
+    where it would live). ``None`` when no repository contains it or git is not
+    installed.
+    """
+    probe = os.path.abspath(os.fspath(path))
+    while not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        top = run_git(None, "-C", probe, "rev-parse", "--show-toplevel", check=False, text=True)
+    except FileNotFoundError:
+        return None
+    found = top.stdout.strip()
+    return Path(found) if top.returncode == 0 and found else None
+
+
+def repository(
+    path: str | os.PathLike[str], *, remote: str = "origin", branch: str | None = None
+) -> Repository | None:
+    """The :class:`Repository` that contains *path*, or ``None`` when there is none.
+
+    For the callers that hold a repository path and no knowledge root, and for a
+    surface mounted below its repository's top level. *remote* and *branch* are what
+    its sync calls use; with no *branch* they use the checked-out one.
+    """
+    remote = _checked_remote(remote)
+    if branch is not None:
+        branch = _checked_branch(branch)
+    top = repository_root(path)
+    return None if top is None else Repository._at_top_level(top, remote, branch)
+
+
+def _checked_pin_ref(ref: str) -> str:
+    rest = ref[len(_PIN_NAMESPACE) :]
+    parts = rest.split("/")
+    if (
+        not ref.startswith(_PIN_NAMESPACE)
+        or not rest
+        or any(not part or part.startswith(".") or part.endswith(".lock") for part in parts)
+        or ".." in ref
+        or any(c in ref for c in ":^~?*[\\@{ \t\n\0")
+    ):
+        raise ValueError(f"a pin ref must be under {_PIN_NAMESPACE}: {ref!r}")
+    return ref
+
+
+class Repository:
+    """History, sync and the sync lease of one git repository, named by its path.
+
+    Get one from :func:`repository`. :attr:`root` is always the repository's top
+    level: built directly from a directory inside a repository, the handle is the
+    handle of the containing repository, because that is what git acts on (and so what
+    the authorization step must be asked about). A directory in no repository is a
+    :class:`ValueError`.
+
+    Every path argument is absolute or relative to :attr:`root`. Either form is
+    resolved the way the kernel would resolve it and must stay inside the repository:
+    a path outside it, or one that leaves it through a symlink, raises
+    :class:`ValueError` before git or the filesystem is touched. A path names one file:
+    it is passed to git after ``--`` as a literal pathspec, never as a pattern (only
+    :meth:`added_paths` takes a pattern). Nothing here uses a shell or a force flag.
+
+    Authorization: when :attr:`root` is at, inside or above a location root of a storage
+    facade opened in this process (still held or not: a dropped one is reopened to be
+    asked), each call first asks that facade's authorizer, with the ambient
+    caller, about every such location: ``history.read`` for the reads,
+    ``history.commit`` for the writes, ``sync.fetch`` for :meth:`fetch`, :meth:`pull`,
+    :meth:`rewritten_since` and :meth:`remote_url`, and ``sync.push`` for :meth:`push`,
+    :meth:`integrate` and :meth:`fast_forward`. That is also what refuses a write on a
+    read-only surface. :meth:`tracked_paths` with a prefix and :meth:`read_path_at` name
+    where they read, so for a path that is in the working tree and reached through no
+    symlink they ask only about the locations that hold it (and, for a prefix, the ones
+    below it); every other call asks about the whole repository.
+    A repository no store was opened on in this process is the transitional equivalent
+    of the direct git call it replaces (until athenaeum#3225). The caller rule is the
+    facade's own: with no ambient caller the call is made as ``system:unattributed``
+    (refused outright when the store was opened with ``require_caller``) and the
+    authorizer decides, as it does for a named caller. A whole-repository call on a
+    repository that holds a location the caller may not read is therefore refused: on
+    a knowledge root, which holds the off-corpus location, do repository work inside
+    ``acting_as(...)`` as an owner caller (``cli``, ``hook`` or ``scheduled``).
+
+    Held raw files: :meth:`snapshot`, :meth:`commit_paths`, :meth:`restore` and
+    :meth:`push` consult the raw hold registered for :attr:`root`, as the functions
+    they wrap do; :meth:`remove_paths` and :meth:`move_path` refuse a held path.
+
+    Git policy: every command runs through :func:`~.gitexec.run_git` under the store's
+    one policy (no prompt, a timeout, hooks and signing only with
+    ``storage.git.hooks_and_signing``). :meth:`pull` and :meth:`push` are no exception.
+
+    Failures raise :class:`~.gitexec.HistoryError` (``athenaeum.storage.HistoryError``).
+    """
+
+    def __init__(
+        self, root: str | os.PathLike[str], *, remote: str = "origin", branch: str | None = None
+    ) -> None:
+        top = repository_root(root)
+        if top is None:
+            raise ValueError(f"{os.fspath(root)!r} is not inside a git repository")
+        self._bind(top, remote, branch)
+
+    @classmethod
+    def _at_top_level(cls, top: Path, remote: str, branch: str | None) -> Repository:
+        """The handle of the repository whose top level is *top* (already resolved by git)."""
+        handle = cls.__new__(cls)
+        handle._bind(top, remote, branch)
+        return handle
+
+    def _bind(self, top: Path, remote: str, branch: str | None) -> None:
+        self._root = top
+        self._remote = _checked_remote(remote)
+        self._branch = None if branch is None else _checked_branch(branch)
+        self._fetched: str | None = None
+
+    @property
+    def root(self) -> Path:
+        """The repository's top level (read-only: it is what every call is authorized on)."""
+        return self._root
+
+    def __repr__(self) -> str:
+        return f"Repository({str(self.root)!r})"
+
+    # -- plumbing -------------------------------------------------------------------
+
+    def _ask(self, op: str, paths: Sequence[Path] = ()) -> None:
+        if _repository_gate is None:
+            return
+        if paths:
+            _repository_gate(self.root, op, paths)
+        else:
+            _repository_gate(self.root, op)
+
+    def _ask_at(self, op: str, path: str | os.PathLike[str]) -> str:
+        """Ask about *op* on *path* and return its repository-relative form.
+
+        Git reads the tree path as it is spelled, and a location is a directory of the
+        working tree. The two name the same thing only while every part of *path* below
+        the root is there and is not a symlink: then the locations asked are the ones
+        that hold that path and any below it. Otherwise (a part is a symlink, so the
+        spelled path and the place it leads to differ, or a part is absent, so it cannot
+        be placed and its absence must not show in the kind of answer) the whole
+        repository is asked about, as for a call that names no path. A path that cannot
+        be placed in the repository at all is refused as it always was, after the whole
+        repository was asked about, so a caller the repository refuses learns nothing.
+        """
+        try:
+            rel = self._rel(path)
+        except ValueError:
+            self._ask(op)
+            raise
+        probe = os.fspath(self.root)
+        for name in [] if rel == "." else rel.split("/"):
+            probe = os.path.join(probe, name)
+            try:
+                plain = not stat.S_ISLNK(os.lstat(probe).st_mode)
+            except OSError:
+                plain = False
+            if not plain:
+                self._ask(op)
+                return rel
+        self._ask(op, [self.root / rel])
+        return rel
+
+    def _rel(self, path: str | os.PathLike[str]) -> str:
+        """The repository-relative form of *path*; :class:`ValueError` when it is outside."""
+        text = os.fspath(path)
+        if not text or "\0" in text:
+            raise ValueError(f"not a path: {text!r}")
+        # A relative path is a path below the root, and is checked exactly as an
+        # absolute one is: resolved as the kernel would, then placed by identity
+        # (storage.paths). A symlinked directory that leads out of the repository is
+        # therefore refused in either spelling.
+        absolute = text if os.path.isabs(text) else os.path.join(self.root, text)
+        try:
+            clean = paths.physical_normalize(absolute)
+            inside = paths.is_within_path(clean, self.root)
+        except paths.PathRefused as exc:
+            raise ValueError(f"{text!r} cannot be placed in the repository {self.root}") from exc
+        if not inside:
+            raise ValueError(f"{text!r} is outside the repository {self.root}")
+        # The relative part is found by identity too: a symlinked or differently cased
+        # spelling of the root is still the root.
+        probe, tail = clean, []
+        while True:
+            try:
+                if os.path.samefile(probe, self.root):
+                    break
+            except OSError:
+                pass  # this part does not exist (yet): keep walking up
+            parent, name = os.path.split(probe)
+            if parent == probe:
+                raise ValueError(f"{text!r} is outside the repository {self.root}")
+            tail.append(name)
+            probe = parent
+        return "/".join(reversed(tail)) or "."
+
+    def _rels(self, paths: Collection[str | os.PathLike[str]]) -> list[str]:
+        if isinstance(paths, (str, os.PathLike)):
+            raise TypeError("pass a list of paths, not one path")
+        return [self._rel(path) for path in paths]
+
+    def _branch_name(self) -> str:
+        branch = self._branch or current_branch(self.root)
+        if branch is None:
+            raise HistoryMismatchError(f"{self.root} has no branch checked out and none was named")
+        return branch
+
+    # -- read -----------------------------------------------------------------------
+
+    def head(self) -> str | None:
+        """The ``HEAD`` commit, or ``None`` when the repository has no commit."""
+        self._ask("history.read")
+        return repo_head(self.root)
+
+    def head_info(self) -> tuple[str, str] | None:
+        """``(committer date in strict ISO 8601, subject)`` of ``HEAD``, or ``None``."""
+        self._ask("history.read")
+        result = run_git(self.root, "log", "-1", "--format=%cI%x00%s", check=False, text=True)
+        if result.returncode != 0 or "\0" not in result.stdout:
+            return None
+        date, subject = result.stdout.rstrip("\n").split("\0", 1)
+        return date, subject
+
+    def current_branch(self) -> str | None:
+        """The checked-out branch, or ``None`` on a detached ``HEAD``."""
+        self._ask("history.read")
+        return current_branch(self.root)
+
+    def is_clean(self) -> bool:
+        """Whether nothing is modified, staged or untracked."""
+        self._ask("history.read")
+        return repo_is_clean(self.root)
+
+    def uncommitted(self, paths: Collection[str | os.PathLike[str]]) -> list[str]:
+        """The subset of *paths* (repository-relative) with a modified, staged or untracked change.
+
+        A path whose file is gone is not reported, a deleted tracked file included.
+        Every existing path is reported when git itself fails.
+        """
+        self._ask("history.read")
+        existing = [rel for rel in self._rels(paths) if os.path.lexists(self.root / rel)]
+        if not existing:
+            return []
+        try:
+            entries = _git_z(self.root, *_STATUS_ARGV, "--", *map(_literal, existing))
+        except (subprocess.CalledProcessError, OSError):
+            return existing
+        dirty = {entry[3:] for entry in entries}
+        return [rel for rel in existing if rel in dirty]
+
+    def tracked_paths(self, prefix: str = "") -> list[str]:
+        """Sorted paths git tracks now, under *prefix* when given.
+
+        With a *prefix* that is in the working tree and reached through no symlink, the
+        call is authorized on the locations that hold that directory or lie below it;
+        otherwise on every location in the repository. A location that refuses refuses
+        the call: its paths are never silently left out.
+        """
+        args = ["ls-files", "-z"]
+        if prefix:
+            args += ["--", _literal(self._ask_at("history.read", prefix))]
+        else:
+            self._ask("history.read")
+        raw = _git_out(self.root, *args)
+        return sorted(p.decode(errors="replace") for p in raw.split(b"\0") if p)
+
+    def is_ignored(self, path: str | os.PathLike[str]) -> bool:
+        """Whether an ignore rule excludes *path* (``git check-ignore``)."""
+        self._ask("history.read")
+        rel = self._rel(path)
+        result = run_git(self.root, "check-ignore", "-q", "--", rel, check=False)
+        if result.returncode in (0, 1):
+            return result.returncode == 0
+        raise _exit_error(result, "check-ignore", "-q", "--", rel)
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        """Whether commit *ancestor* is *descendant* or reachable from it."""
+        self._ask("history.read")
+        return is_ancestor(self.root, ancestor, descendant)
+
+    def merge_base(self, rev_a: str, rev_b: str) -> str | None:
+        """The best common ancestor of two revisions, or ``None`` for unrelated histories."""
+        self._ask("history.read")
+        return common_ancestor(self.root, rev_a, rev_b)
+
+    def merges_between(self, rev_a: str, rev_b: str) -> list[str]:
+        """The merge commits reachable from *rev_b* and not from *rev_a*."""
+        self._ask("history.read")
+        return merge_commits_between(self.root, rev_a, rev_b)
+
+    def changed_paths(self, rev_a: str, rev_b: str) -> list[str]:
+        """Sorted paths that differ between two revisions, whoever owns them.
+
+        Unlike the keyed ``history.changed`` of a location this drops nothing: a path
+        no namespace owns (``.gitignore``) is listed. A rename is a delete plus an add.
+        """
+        self._ask("history.read")
+        return changed_paths(self.root, rev_a, rev_b)
+
+    def list_paths_at(self, rev: str, prefix: str = "") -> list[str]:
+        """Sorted file paths at *rev* under *prefix* (the whole tree when empty)."""
+        self._ask("history.read")
+        return list_files_at_revision(self.root, rev, self._rel(prefix) if prefix else "")
+
+    def read_path_at(
+        self, path: str | os.PathLike[str], rev: str, *, missing_ok: bool = True
+    ) -> bytes | None:
+        """The bytes of *path* at *rev*, undecoded; ``None`` when the path is absent there.
+
+        The bytes are what a checkout of *rev* would write (the repository's smudge
+        filter applied, as :func:`read_file_at_revision`), so they compare and merge
+        with working-tree bytes. An unknown *rev* is ``None`` too, unless *missing_ok*
+        is false: then it raises :class:`~.gitexec.HistoryError`.
+
+        Authorized on the locations that hold *path*, not on the whole repository, when
+        *path* is in the working tree and reached through no symlink. The location is
+        decided by the working tree as it is now, whatever *rev* is: a path a location
+        holds today is that location's at every revision.
+        """
+        rel = self._ask_at("history.read", path)
+        if missing_ok:
+            known = run_git(
+                self.root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False
+            )
+            if known.returncode != 0:
+                return None
+        return read_file_at_revision(self.root, rev, rel)
+
+    def content_id(self, path: str | os.PathLike[str]) -> str:
+        """The blob id the working file's bytes have, committed or not."""
+        self._ask("history.read")
+        return blob_id(self.root / self._rel(path))
+
+    def content_id_at(self, path: str | os.PathLike[str], rev: str) -> str | None:
+        """The blob id of *path* at *rev*, or ``None`` when absent there."""
+        self._ask("history.read")
+        return blob_id_at_revision(self.root, rev, self._rel(path))
+
+    def content_id_of(self, data: bytes) -> str:
+        """The blob id git would give *data*; nothing is written."""
+        self._ask("history.read")
+        return blob_id_of(self.root, data)
+
+    def read_blob(self, blob: str, path: str | os.PathLike[str] | None = None) -> bytes | None:
+        """The bytes of blob *blob*, or ``None``; see :func:`read_blob` for when to pass *path*."""
+        self._ask("history.read")
+        return read_blob(self.root, blob, None if path is None else self._rel(path))
+
+    def first_commit(self, path: str | os.PathLike[str]) -> str | None:
+        """The earliest commit that added *path*, or ``None`` when none did."""
+        self._ask("history.read")
+        out = run_git(
+            self.root,
+            "log", "--diff-filter=A", "--format=%H", "--", _literal(self._rel(path)),
+            text=True,
+        ).stdout
+        revs = out.split()
+        return revs[-1] if revs else None
+
+    def log(self, path: str | os.PathLike[str], *, follow: bool = True) -> list[tuple[str, str]]:
+        """``(revision, the path's name at that revision)`` for each commit that changed
+        *path*, newest first. With *follow* the history continues across renames."""
+        self._ask("history.read")
+        # NUL-separated, so a name is never quoted: ``@@<rev>``, then ``<status>``
+        # followed by one path (two for a rename or copy: the old name, then the new).
+        tokens = iter(
+            _git_z(
+                self.root,
+                "log", *(["--follow"] if follow else []), "--format=@@%H", "--name-status",
+                "-z", "--", _literal(self._rel(path)),
+            )
+        )
+        found: list[tuple[str, str]] = []
+        rev: str | None = None
+        for token in tokens:
+            if token.startswith("@@"):
+                rev = token[2:].strip()
+                continue
+            status = token.strip()
+            name = next(tokens, "")
+            if status[:1] in ("R", "C"):
+                name = next(tokens, "")
+            if rev is not None and name:
+                found.append((rev, name))
+                rev = None
+        return found
+
+    def added_paths(self, pattern: str, *, all_refs: bool = True) -> list[str]:
+        """Sorted paths matching the pathspec *pattern* that some commit added.
+
+        With *all_refs* every ref is searched, so a path that has since left the
+        checked-out branch is still found; without it, only the history of ``HEAD``.
+        """
+        self._ask("history.read")
+        if not pattern:
+            raise ValueError("an empty pattern would match every path")
+        names = _git_z(
+            self.root,
+            "log", *(["--all"] if all_refs else []), "--diff-filter=A", "--name-only",
+            "--format=", "-z", "--", pattern,
+        )
+        return sorted({name.lstrip("\n") for name in names} - {""})
+
+    def deletion_messages(self, path: str | os.PathLike[str], rev_a: str, rev_b: str) -> list[str]:
+        """Full messages of the commits in ``rev_a..rev_b`` that delete *path*."""
+        self._ask("history.read")
+        return deletion_commit_messages(self.root, rev_a, rev_b, _literal(self._rel(path)))
+
+    # -- write ----------------------------------------------------------------------
+
+    def snapshot(self, label: str, *, exclude: Collection[str] = ()) -> str | None:
+        """Commit every change except *exclude* and the held raw files; the new revision,
+        or ``None`` when there was nothing to commit."""
+        self._ask("history.commit")
+        return _commit_all(self.root, label, exclude=exclude)
+
+    def commit_paths(
+        self,
+        paths: Collection[str | os.PathLike[str]],
+        message: str,
+        *,
+        allow_empty: bool = False,
+    ) -> str | None:
+        """Commit exactly *paths*, nothing else staged or modified; return the new revision.
+
+        ``None`` when nothing changed in them (unless *allow_empty*, which records a
+        commit anyway), and when every named path is a held raw file. A held path named
+        beside others is left out of the commit.
+        """
+        self._ask("history.commit")
+        rels = self._rels(paths)
+        held = set(held_raw_paths_for_commit(self.root, rels))
+        kept = [rel for rel in rels if rel not in held]
+        if not kept:
+            return None
+        if not allow_empty and not _git_z(self.root, *_STATUS_ARGV, "--", *map(_literal, kept)):
+            return None
+        targets = [Path(rel) for rel in kept]
+        return commit_paths(
+            self.root, targets, message, allow_empty=allow_empty, literal=True
+        )
+
+    def remove_paths(self, paths: Collection[str | os.PathLike[str]], message: str) -> str:
+        """``git rm`` *paths* and commit the removal; return the new revision.
+
+        All or nothing: when git refuses one path (a file with changes that are not
+        committed, a path it does not track) nothing is deleted and
+        :class:`~.gitexec.HistoryError` is raised. A held raw file is refused the same
+        way rather than skipped, because the caller is about to delete it.
+        """
+        self._ask("history.commit")
+        rels = self._rels(paths)
+        held = held_raw_paths_for_commit(self.root, rels)
+        if held:
+            raise HistoryError(
+                "refusing to remove held raw files (adopt them first): "
+                + ", ".join(sorted(held))
+            )
+        specs = [_literal(rel) for rel in rels]
+        run_git(self.root, "rm", "--quiet", "--", *specs)
+        try:
+            run_git(self.root, "commit", "-q", "-m", message, "--", *specs)
+        except GitCommandError:
+            # Put the files back: a removal that was not recorded must not stay staged.
+            run_git(self.root, "reset", "-q", "--", *specs, check=False)
+            run_git(self.root, "checkout", "--", *specs, check=False)
+            raise
+        return run_git(self.root, "rev-parse", "HEAD", text=True).stdout.strip()
+
+    def move_path(
+        self,
+        src: str | os.PathLike[str],
+        dst: str | os.PathLike[str],
+        message: str | None = None,
+    ) -> None:
+        """``git mv`` *src* to *dst*, so the file keeps its history.
+
+        An untracked *src* is added first. An existing *dst* is refused, never
+        overwritten. With *message* the move is committed (only these two paths);
+        without one it is left staged for the caller's own commit. A held raw file is
+        refused.
+
+        A refused or failed move leaves nothing behind: everything is checked before
+        anything is staged or created, and when git itself then refuses, the source
+        is unstaged again and the directories made for *dst* are removed.
+        """
+        self._ask("history.commit")
+        src_rel, dst_rel = self._rel(src), self._rel(dst)
+        if held_raw_paths_for_commit(self.root, [src_rel]):
+            raise HistoryError(f"refusing to move a held raw file (adopt it first): {src_rel}")
+        if not os.path.lexists(self.root / src_rel):
+            raise HistoryError(f"cannot move {src_rel}: there is no such file")
+        if os.path.lexists(self.root / dst_rel):
+            raise HistoryError(f"refusing to move {src_rel} onto {dst_rel}: it exists")
+        tracked = bool(_git_z(self.root, "ls-files", "-z", "--", _literal(src_rel)))
+        made: list[Path] = []
+        moved = False
+        try:
+            if not tracked:
+                run_git(self.root, "add", "--", _literal(src_rel))
+            missing = []
+            parent = (self.root / dst_rel).parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir()
+                made.append(directory)
+            run_git(self.root, "mv", "--", src_rel, dst_rel)  # plain paths: mv takes no magic
+            moved = True
+            if message is not None:
+                # A source git never tracked has no deletion to record.
+                specs = [_literal(dst_rel), *([_literal(src_rel)] if tracked else [])]
+                run_git(self.root, "commit", "-q", "-m", message, "--", *specs)
+        except HistoryError:
+            self._undo_move(src_rel, dst_rel, moved=moved, unstage=not tracked, made=made)
+            raise
+
+    def _undo_move(
+        self, src_rel: str, dst_rel: str, *, moved: bool, unstage: bool, made: list[Path]
+    ) -> None:
+        """Best effort: put a move that git refused back the way it was."""
+        try:
+            if moved:
+                run_git(self.root, "mv", "--", dst_rel, src_rel, check=False)
+            if unstage:
+                run_git(self.root, "reset", "-q", "--", _literal(src_rel), check=False)
+        except (HistoryError, OSError):
+            pass  # the original failure is the one to report
+        for directory in reversed(made):
+            try:
+                directory.rmdir()
+            except OSError:
+                break  # not empty: something else is there now; leave it
+
+    def restore(self, rev: str, *, exclude: Collection[str] = ()) -> None:
+        """Return the tree and ``HEAD`` to *rev* (``reset --hard`` and ``clean -fd``).
+
+        Files in *exclude*, and the held raw files, keep their bytes: they are parked
+        inside the git directory while the tree resets. Ignored files are left alone.
+        """
+        self._ask("history.commit")
+        stash_root = git_dir(self.root) / "athenaeum" / "restore-stash"
+        _restore_keeping(self.root, rev, exclude, stash_root)
+
+    def pin(self, data: bytes, *, ref: str | None = None) -> str:
+        """Store *data* as a blob no commit holds, kept from ``git gc``; return its id.
+
+        *ref* names the ref that keeps it; only refs under ``refs/athenaeum/`` are
+        accepted. The default is ``refs/athenaeum/pins/<blob id>``.
+        """
+        self._ask("history.commit")
+        if ref is not None:
+            return write_blob(self.root, data, pin_ref=_checked_pin_ref(ref))
+        blob = blob_id_of(self.root, data)
+        return write_blob(self.root, data, pin_ref=f"{_PIN_NAMESPACE}pins/{blob}")
+
+    # -- sync -----------------------------------------------------------------------
+
+    def remote_url(self, remote: str | None = None) -> str | None:
+        """The URL of *remote* (the handle's own by default), or ``None`` when not set."""
+        self._ask("sync.fetch")
+        return remote_url(self.root, self._remote if remote is None else _checked_remote(remote))
+
+    def fetch(self, branch: str | None = None) -> str:
+        """Fetch *branch* (the handle's by default); return its tip. The tree is untouched."""
+        self._ask("sync.fetch")
+        name = _checked_branch(branch) if branch is not None else self._branch_name()
+        self._fetched = fetch_remote_branch(self.root, name, self._remote)
+        return self._fetched
+
+    def rewritten_since(self, last_seen: str | None) -> bool:
+        """Whether the tip the last :meth:`fetch` returned lacks *last_seen*."""
+        self._ask("sync.fetch")
+        if self._fetched is None:
+            raise HistoryMismatchError("rewritten_since needs a fetch first")
+        return remote_history_rewritten(self.root, last_seen, self._fetched)
+
+    def fast_forward(self, rev: str) -> None:
+        """Move the branch forward to *rev*, a descendant of its tip. Never rewinds."""
+        self._ask("sync.push")
+        branch = self._branch_name()
+        try:
+            fast_forward_branch(self.root, branch, rev)
+        except HistoryError:
+            raise
+        except subprocess.CalledProcessError as exc:
+            raise HistoryError(
+                f"cannot fast-forward {branch} to {rev}: it does not descend from the branch tip",
+                returncode=exc.returncode,
+            ) from exc
+
+    def pull(
+        self, *, ff_only: bool = True, autostash: bool = True, branch: str | None = None
+    ) -> PullResult:
+        """``git pull [--ff-only] [--autostash] <remote> [branch]``.
+
+        With no *branch* (and none named for the handle) git pulls the checkout's
+        configured upstream. A failed pull is never raised: the result carries git's
+        exit status and what it reported. Runs under the store's git policy like every
+        other command (no hook exception).
+        """
+        self._ask("sync.fetch")
+        return pull_branch(
+            self.root, self._remote, branch or self._branch, ff_only=ff_only, autostash=autostash
+        )
+
+    def integrate(
+        self,
+        base: str,
+        local: str,
+        remote: str,
+        changes: Mapping[str, bytes | None],
+        *,
+        message: str = "Merge remote changes",
+        exclude: Collection[str] = (),
+    ) -> str:
+        """Integrate *remote* into the branch as one two-parent merge commit.
+
+        The contract of :meth:`GitSync.integrate`: *changes* maps repository paths to
+        merged bytes (``None`` deletes), and the merge is refused
+        (:class:`~athenaeum.storage.backend.ConflictError`) when the branch moved since
+        *local*, when *base* is not an ancestor of both tips, or when *changes* would
+        alter a path in *exclude*.
+        """
+        self._ask("sync.push")
+        return _integrate_checked(
+            self.root, self._branch_name(), base, local, remote, changes, message, exclude
+        )
+
+    def push(
+        self,
+        *,
+        branch: str | None = None,
+        upstream: bool = False,
+        exclude: Collection[str] = (),
+    ) -> PushResult:
+        """Push without force; the result says why a push failed and carries git's exit status.
+
+        By default the branch (*branch*, the handle's, else the checked-out one) is
+        pushed to the remote branch of its own name. With *upstream* the push is
+        ``git push <remote> [branch]``: with no branch git applies ``push.default``
+        and the checkout's configured upstream. Neither form passes a force flag, and
+        a forcing or renaming refspec in *branch* is a :class:`ValueError`.
+
+        Refused before git runs when an unpushed commit carries a path in *exclude* or
+        a held raw file. Runs under the store's git policy (no hook exception).
+        """
+        self._ask("sync.push")
+        held = {*exclude, *_held_raw_paths(self.root)}
+        named = branch or self._branch
+        checked = None if named is None else _checked_branch(named)
+        if upstream:
+            return _push_guarded(self.root, self._remote, checked, held, upstream=True)
+        return _push_guarded(
+            self.root, self._remote, checked or self._branch_name(), held, upstream=False
+        )
+
+    # -- the sync lease -------------------------------------------------------------
+
+    def lease(self) -> tuple[str, str]:
+        """Try once to take the repository's sync lease; ``(outcome, detail)``.
+
+        The outcome is ``LEASE_TAKEN`` (this call took it, or this process already
+        held it), ``LEASE_HELD`` (another process holds it: leave the repository
+        alone) or ``LEASE_NOT_TAKEN`` (no git directory or no file locking: proceed
+        unguarded). Never blocks and never raises for a held lease.
+        """
+        if _repository_leases is None:
+            raise HistoryError(
+                "the repository lease is not loaded; get the handle from "
+                "athenaeum.storage.repository()"
+            )
+        return _repository_leases[0](self.root)
+
+    def release_lease(self) -> None:
+        """Drop the sync lease if this process holds it; otherwise do nothing."""
+        if _repository_leases is not None:
+            _repository_leases[1](self.root)

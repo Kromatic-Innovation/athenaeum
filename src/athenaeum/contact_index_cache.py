@@ -86,16 +86,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from athenaeum import pii
-from athenaeum.atomic_io import atomic_write_text
-from athenaeum.erasure import ErasureKeyError, erasure_content_hash, load_or_create_erasure_key
+from athenaeum.erasure import (
+    ErasureKeyError,
+    ErasureKeySource,
+    LocalFileKeySource,
+    erasure_content_hash,
+)
+from athenaeum.storage import local, remove_file
 
 log = logging.getLogger(__name__)
 
@@ -145,12 +148,31 @@ class LoadStats:
 
 def cache_path(contacts_root: Path, cache_dir: Path) -> Path:
     """The cache file for *contacts_root*: one file per resolved surface root."""
-    digest = hashlib.sha256(str(Path(contacts_root).resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(cache_dir) / CACHE_SUBDIR / f"{digest}.json"
+    return _area(cache_dir).locate(_cache_name(contacts_root))
 
 
-def _stamp(st: os.stat_result) -> _Stamp:
-    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+def _resolved(path: Path | str) -> Path:
+    """*path* made absolute with its symlinks followed (it need not exist)."""
+    return local.probe(path).resolved
+
+
+def _area(cache_dir: Path) -> local.Area:
+    return local.area("contact_index", cache_dir=cache_dir)
+
+
+def _cache_name(contacts_root: Path) -> str:
+    digest = hashlib.sha256(str(_resolved(contacts_root)).encode("utf-8")).hexdigest()[:16]
+    return f"{digest}.json"
+
+
+def _stamp(path: Path) -> _Stamp | None:
+    """What identifies this state of the file at *path*; ``None`` when it cannot be examined."""
+    found = local.probe(path)
+    if not found.exists:
+        return None
+    assert found.mtime_ns is not None and found.ctime_ns is not None
+    assert found.size is not None and found.ino is not None
+    return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
 
 
 def _key_fingerprint(key: bytes) -> str:
@@ -166,19 +188,20 @@ def _record_key(contacts_root: Path, record_path: Path) -> str:
     path outside *contacts_root* entirely (should not happen in practice;
     never raises).
     """
-    root = Path(contacts_root).resolve()
+    root = _resolved(contacts_root)
     try:
-        return Path(record_path).resolve().relative_to(root).as_posix()
+        return _resolved(record_path).relative_to(root).as_posix()
     except ValueError:
         return Path(record_path).name
 
 
 def _read_cache(
-    path: Path, contacts_root: Path, key_fingerprint: str
+    cache_dir: Path, contacts_root: Path, key_fingerprint: str
 ) -> dict[str, tuple[_Stamp, _CachedRecord]] | None:
     """Parse the cache file, or ``None`` when missing, malformed, or built under a different key."""
+    path = cache_path(contacts_root, cache_dir)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(_area(cache_dir).read(_cache_name(contacts_root)).decode("utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -187,7 +210,7 @@ def _read_cache(
     try:
         if (
             raw["format"] != CACHE_FORMAT
-            or raw["contacts_root"] != str(Path(contacts_root).resolve())
+            or raw["contacts_root"] != str(_resolved(contacts_root))
             or raw["key_fingerprint"] != key_fingerprint
         ):
             return None
@@ -220,41 +243,27 @@ def _read_cache(
 
 
 def _write_cache(
-    path: Path,
+    cache_dir: Path,
     contacts_root: Path,
     key_fingerprint: str,
     records: dict[str, tuple[_Stamp, _CachedRecord]],
 ) -> bool:
     payload: dict[str, Any] = {
         "format": CACHE_FORMAT,
-        "contacts_root": str(Path(contacts_root).resolve()),
+        "contacts_root": str(_resolved(contacts_root)),
         "key_fingerprint": key_fingerprint,
         "records": {
             rel: [list(stamp), rec.uid, list(rec.identifier_hmacs)]
             for rel, (stamp, rec) in records.items()
         },
     }
+    path = cache_path(contacts_root, cache_dir)
     try:
-        # `mkdir(mode=...)` only applies when it actually CREATES the
-        # directory -- `exist_ok=True` leaves an already-existing (and
-        # possibly since-widened) directory's mode untouched. So the
-        # rewrite path re-narrows it explicitly every call, not just on
-        # first creation: "never wider, including on rewrite" applies to
-        # the directory exactly as much as to the file.
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
-                os.chmod(path.parent, 0o700)
-        except FileNotFoundError:
-            pass
-        # atomic_write_text keeps an existing file's mode; narrow a widened
-        # one first so the rewrite lands 0600 (a new file is created 0600).
-        try:
-            if stat.S_IMODE(path.stat().st_mode) != 0o600:
-                os.chmod(path, 0o600)
-        except FileNotFoundError:
-            pass
-        atomic_write_text(path, json.dumps(payload, separators=(",", ":")))
+        # A private area narrows its directory (0o700) and writes the file 0o600 on every call,
+        # new or rewritten: "never wider, including on rewrite".
+        _area(cache_dir).put(
+            _cache_name(contacts_root), json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        )
         return True
     except OSError as exc:
         log.warning("contact index cache %s not written (%s)", path, exc)
@@ -330,8 +339,10 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         wanted = str(uid).strip()
         if not wanted:
             return []
-        cached = [p for p in (self._cached_by_uid.get(wanted) or ()) if p.exists()]
-        extra = [p for p in (self._by_uid.get(wanted) or ()) if p.exists() and p not in cached]
+        cached = [p for p in (self._cached_by_uid.get(wanted) or ()) if local.probe(p).exists]
+        extra = [
+            p for p in (self._by_uid.get(wanted) or ()) if local.probe(p).exists and p not in cached
+        ]
         return cached + extra
 
     def all_by_identifier(self, identifier: str) -> list[Path]:
@@ -374,16 +385,24 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
                         del mapping[key]
 
 
+def _load_key(cache_dir: Path, key_source: ErasureKeySource | None) -> bytes:
+    """The erasure key, through *key_source* (the configured one) or, with none, the local file."""
+    source = key_source if key_source is not None else LocalFileKeySource(cache_dir=cache_dir)
+    return source.load_or_create()
+
+
 def load_with_stats(
-    contacts_root: Path, cache_dir: Path
+    contacts_root: Path, cache_dir: Path, *, key_source: ErasureKeySource | None = None
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
-    Re-parses only records whose ``stat`` changed since the last call.
+    Re-parses only records whose ``stat`` changed since the last call. *key_source* is the
+    configured erasure key source (:func:`athenaeum.erasure.key_source_from_config`); with
+    none the key is the local file in *cache_dir*.
     """
     contacts_root = Path(contacts_root)
     try:
-        key = load_or_create_erasure_key(cache_dir)
+        key = _load_key(cache_dir, key_source)
     # ValueError covers UnicodeDecodeError, which `load_or_create_erasure_key`
     # lets escape on a key file holding non-UTF-8 bytes; without it the
     # documented fall-back-to-uncached never happens (Seer review on PR
@@ -398,8 +417,7 @@ def load_with_stats(
         )
 
     fingerprint = _key_fingerprint(key)
-    path = cache_path(contacts_root, cache_dir)
-    cached = _read_cache(path, contacts_root, fingerprint)
+    cached = _read_cache(cache_dir, contacts_root, fingerprint)
     cache_was_valid = cached is not None
     old = cached or {}
 
@@ -409,9 +427,8 @@ def load_with_stats(
     reparsed = 0
     for fpath in pii.iter_contact_records(contacts_root):
         rel = _record_key(contacts_root, fpath)
-        try:
-            stamp = _stamp(fpath.stat())
-        except OSError:
+        stamp = _stamp(fpath)
+        if stamp is None:
             # Unstat-able (broken symlink, racing delete): the full scan's
             # read would fail too and skip it. Not cached, retried next load.
             continue
@@ -430,7 +447,7 @@ def load_with_stats(
     removed = len(set(old) - set(fresh))
     wrote = False
     if not cache_was_valid or reparsed or removed:
-        wrote = _write_cache(path, contacts_root, fingerprint, fresh)
+        wrote = _write_cache(cache_dir, contacts_root, fingerprint, fresh)
 
     uid_collisions = sum(1 for paths in by_uid.values() if len(paths) > 1)
     address_collisions = sum(1 for paths in by_digest.values() if len(paths) > 1)
@@ -447,12 +464,26 @@ def load_with_stats(
 
 
 def load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex:
-    """:func:`load_with_stats` without the stats."""
+    """:func:`load_with_stats` without the stats (local-file key; frozen signature)."""
     return load_with_stats(contacts_root, cache_dir)[0]
 
 
 def invalidate_cached_record(contacts_root: Path, cache_dir: Path, record_path: Path) -> bool:
+    """:func:`invalidate_with_key_source` with the local-file key (frozen signature)."""
+    return invalidate_with_key_source(contacts_root, cache_dir, record_path, None)
+
+
+def invalidate_with_key_source(
+    contacts_root: Path,
+    cache_dir: Path,
+    record_path: Path,
+    key_source: ErasureKeySource | None,
+) -> bool:
     """Drop *record_path*'s entry from the persisted cache file, atomically.
+
+    *key_source* is the configured erasure key source; ``None`` is the local file in
+    *cache_dir*. The cache is only readable under the key that wrote it, so an erasure
+    must pass the same source the loads use.
 
     Called by :func:`erase_contact_record` so the cache never outlives a
     deleted record. Returns ``True`` iff the cache file was rewritten.
@@ -464,22 +495,21 @@ def invalidate_cached_record(contacts_root: Path, cache_dir: Path, record_path: 
     longer lists a deleted file.
     """
     try:
-        key = load_or_create_erasure_key(cache_dir)
+        key = _load_key(cache_dir, key_source)
     # ValueError (hence UnicodeDecodeError) as above. Here it matters for
     # erasure integrity, not just robustness: this runs AFTER the record file
     # is unlinked, so an escaping exception would leave the in-memory index
     # still holding the erased identifiers.
     except (OSError, ErasureKeyError, ValueError):
         return False
-    path = cache_path(contacts_root, cache_dir)
-    cached = _read_cache(path, contacts_root, _key_fingerprint(key))
+    cached = _read_cache(cache_dir, contacts_root, _key_fingerprint(key))
     if cached is None:
         return False
     rel = _record_key(contacts_root, record_path)
     if rel not in cached:
         return False
     del cached[rel]
-    return _write_cache(path, contacts_root, _key_fingerprint(key), cached)
+    return _write_cache(cache_dir, contacts_root, _key_fingerprint(key), cached)
 
 
 def erase_contact_record(
@@ -488,6 +518,7 @@ def erase_contact_record(
     *,
     cache_dir: Path,
     index: "pii.ExcludedRecordIndex | None" = None,
+    key_source: ErasureKeySource | None = None,
 ) -> bool:
     """Delete *record_path* and invalidate the persisted cache, in one call.
 
@@ -514,10 +545,8 @@ def erase_contact_record(
     Returns ``True`` iff *record_path* existed and was deleted.
     """
     record_path = Path(record_path)
-    existed = record_path.exists()
-    if existed:
-        record_path.unlink()
-    invalidate_cached_record(contacts_root, cache_dir, record_path)
+    existed = remove_file(record_path)
+    invalidate_with_key_source(contacts_root, cache_dir, record_path, key_source)
     if index is not None:
         index.unregister(record_path)
     return existed

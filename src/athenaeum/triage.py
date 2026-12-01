@@ -232,6 +232,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from athenaeum import storage
 from athenaeum.calibration import sample_triage_decision
 from athenaeum.config import resolve_dimensions
 from athenaeum.decision_answers import (
@@ -373,10 +374,14 @@ def coordinate_request_researcher(
             return None  # page vanished/renamed; do not guess
 
         try:
-            meta_a, _ = parse_frontmatter(path_a.read_text(encoding="utf-8"))
-            meta_b, _ = parse_frontmatter(path_b.read_text(encoding="utf-8"))
-        except OSError:
+            raw_a = storage.dir_view(path_a.parent).pages.read(path_a.name)
+            raw_b = storage.dir_view(path_b.parent).pages.read(path_b.name)
+        except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
             return None
+        if raw_a is None or raw_b is None:
+            return None
+        meta_a, _ = parse_frontmatter(raw_a.decode("utf-8"))
+        meta_b, _ = parse_frontmatter(raw_b.decode("utf-8"))
 
         dims_for_pair: dict[str, dict[str, Any]] = {}
         for dim_name in dims:

@@ -38,6 +38,7 @@ from athenaeum.config import resolve_owner
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
 from athenaeum.models import EntityAction, parse_frontmatter
+from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:
     from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile
@@ -80,8 +81,11 @@ def _person_hint_description(path: Path) -> str:
     page is unreadable or carries neither.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = read_file(path)
+        if raw is None:
+            return ""
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, BackendKeyError, local.LocalRefusal):
         return ""
     meta, body = parse_frontmatter(text)
     desc = ""
@@ -122,8 +126,9 @@ def _owner_candidate(
         name, path = entry.name, entry.path
     else:
         found = index.get_by_uid(owner_uid)
-        if found is not None and found.exists():
-            meta, _ = parse_frontmatter(found.read_text(encoding="utf-8"))
+        found_raw = read_file(found) if found is not None else None
+        if found is not None and found_raw is not None:
+            meta, _ = parse_frontmatter(found_raw.decode("utf-8"))
             if isinstance(meta, dict) and str(meta.get("type", "")).strip() == "person":
                 name = str(meta.get("name", "") or "").strip()
                 path = found

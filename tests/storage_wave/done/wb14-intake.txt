@@ -1,0 +1,8 @@
+# Storage wave lane WB14: intake (athenaeum#3247).
+intake
+intake_audit
+intake_destination
+never_ingest
+session_recovery
+store_links
+wiki_write_guard

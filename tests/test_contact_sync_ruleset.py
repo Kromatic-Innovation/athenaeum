@@ -127,6 +127,14 @@ def _email_removal_record(**overrides: object) -> dict:
 
 
 def _run(tmp_path: Path):
+    # A live drop or emit counts once its raw file is retired, which needs git history.
+    if not (tmp_path / ".git").exists():
+        for args in (
+            ("init", "-b", "develop"),
+            ("config", "user.email", "test@example.com"),
+            ("config", "user.name", "Contact Sync Test"),
+        ):
+            subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     return run_shape_rule_phase(
         raw_root=tmp_path / "raw",
         wiki_root=tmp_path / "wiki",

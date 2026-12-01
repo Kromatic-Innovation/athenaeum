@@ -689,6 +689,41 @@ def test_r5_allows_storage_local_and_exported_names(source: str) -> None:
     assert _rules(source) == []
 
 
+#: Every name athenaeum#3519 exports for the wave lanes (the repository handle, its
+#: results and errors, the run lock and the legacy store names).
+_WAVE_API_NAMES = (
+    "HistoryError WorkingTreeNotCleanError HistoryMismatchError CapabilityError "
+    "ReadOnlySurfaceError PushResult PullResult PushFailureReason Repository repository "
+    "repository_root has_repository RunLock LockHeld run_lock register_known_commands "
+    "release_all_leases LEASE_TAKEN LEASE_HELD LEASE_NOT_TAKEN Store StoreKey "
+    "StoreConflictError FilesystemStore note_no_restore_point set_raw_hold has_raw_hold "
+    "DEFERRED_REPORT_SECONDS"
+).split()
+
+
+def test_repository_api_names_are_not_lint_hits() -> None:
+    """The names athenaeum#3519 exports, and the methods of a repository handle. (The
+    test named ``test_storage_api_names_are_not_lint_hits`` below covers ``storage.local``.)"""
+    imports = "".join(f"from athenaeum.storage import {name}\n" for name in _WAVE_API_NAMES)
+    assert scan_source(imports) == []
+    # A handle's methods are called on a variable, where the lint matches by method name
+    # (R2): none of them may be spelled like a ``Path`` method.
+    from athenaeum.storage.backends.git import PullResult, PushResult, Repository
+
+    methods = sorted(name for name in vars(Repository) if not name.startswith("_"))
+    assert {"pull", "push", "commit_paths", "remove_paths", "lease", "head"} <= set(methods)
+    assert not set(methods) & _R2_METHODS
+    fields = set(PullResult.__dataclass_fields__) | set(PushResult.__dataclass_fields__)
+    assert not fields & _R2_METHODS
+    calls = "from athenaeum import storage\nrepo = storage.repository('.')\n" + "".join(
+        f"repo.{name}()\n" for name in methods
+    )
+    calls += "lock = storage.run_lock('.')\nstorage.release_all_leases()\n"
+    calls += "store = storage.open_facade(None, '.')\nstore.repository('x')\n"
+    calls += "store.has_history('x')\nstore.release_all_leases()\n"
+    assert scan_source(calls) == []
+
+
 def test_r5_relative_import_from_a_package_resolves_inside_the_package() -> None:
     assert _rules("from . import store", module="schema", is_package=True) == []
     assert _rules("from .. import store", module="schema", is_package=True) == ["R5"]
@@ -777,13 +812,60 @@ def test_the_scan_covers_the_tree_and_skips_only_storage() -> None:
 
 def test_the_scan_finds_hits_in_a_known_offender() -> None:
     """Control: a tree that is never red proves nothing."""
-    assert scan_tree()["init"], "init.py touches files and git; the scan must see it"
+    assert scan_tree()["librarian"], "librarian.py touches files and git; the scan must see it"
 
 
 def test_hit_summary_adds_up() -> None:
     summary = hit_summary()
     assert summary["total"] == sum(summary["per_rule"].values())  # type: ignore[arg-type]
     assert summary["modules"] == len(modules())
+
+
+def test_dir_view_api_names_are_not_lint_hits() -> None:
+    """Lane code can call every public name of the directory view, the ``meta`` aliases
+    and ``facade_for`` (athenaeum#3517): none of them is a name R2 lists."""
+    source = """
+from athenaeum import storage
+from athenaeum.storage import (
+    ANY, DirView, Stamp, WikiView, append_file, dir_view, facade_for, read_file,
+    remove_file, wiki_view, write_file,
+)
+
+def use(root, knowledge_root, config):
+    view = dir_view(root, external_roots=[root])
+    view.root
+    view.present()
+    view.ensure_dir()
+    view.ensure_dir("d")
+    view.remove_empty_dir("d")
+    view.pages.list("p/", hidden=True)
+    view.pages.read("a.md")
+    view.pages.meta("a.md")
+    view.pages.put("a.md", b"x", expect=ANY)
+    view.pages.delete("a.md", expect=ANY)
+    view.schema.read("types.md")
+    view.schema.list("sub/")
+    view.files.read("_a.json", 10)
+    view.files.meta("_a.json")
+    view.files.stamp("_a.json")
+    view.files.list("d/", recursive=False, pattern="*.jsonl")
+    view.files.dirs("d")
+    view.files.put("_a.json", b"x", expect=None, mode=0o644, modified=1.0)
+    view.files.append("_a.jsonl", b"x", mode=0o644)
+    view.files.delete("_a.json", expect=ANY)
+    view.files.move("_a.json", "_b.json", overwrite=True)
+    read_file(root / "f", max_bytes=None)
+    write_file(root / "f", b"x", expect=ANY, mode=None)
+    append_file(root / "f", b"x", mode=0o644)
+    remove_file(root / "f")
+    storage.wiki_view(root).present()
+    store = facade_for(knowledge_root, config)
+    store.meta(store.pages.ref("a.md"), field=None)
+    store.pages.meta("a.md")
+    store.queue.meta("_pending_merges.md", location=None)
+    return isinstance(view, (DirView, WikiView)), Stamp
+"""
+    assert scan_source(source) == []
 
 
 # --------------------------------------------------------------------------
@@ -813,3 +895,112 @@ def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> No
     promptwitness_tests = [t for t in rows if Path(t).name.startswith("test_promptwitness_")]
     assert promptwitness_tests
     assert {rows[t] for t in promptwitness_tests} == {owners.SHARED_LANE}
+
+
+def test_owners_csv_lanes_match_a_fresh_build() -> None:
+    """``owners.csv`` is exactly what ``build_owners()`` derives now (athenaeum#3500).
+
+    The file-set check above misses a stale lane: dropping a test from
+    ``legacy_removal.txt`` or changing ``IMPORT_CONFIRMED_PREFIXES`` moves a file
+    to another lane without adding or removing a row. ``build_owners()`` reads the
+    committed ``module_lanes.csv`` and the test tree only, so this runs offline.
+    """
+    owners = _load_script("storage_wave_owners")
+    rows = owners.build_owners()
+    built = dict(rows)
+    committed = owners.read_owners()
+    moved = sorted(
+        f"{test}: {committed.get(test)} -> {lane}"
+        for test, lane in built.items()
+        if committed.get(test) != lane
+    )
+    gone = sorted(set(committed) - set(built))
+    assert not moved and not gone, (
+        "owners.csv is stale; run scripts/storage_wave_owners.py "
+        f"(lane differs: {moved[:5]}, no longer a test file: {gone[:5]})"
+    )
+    expected = owners.render_csv(
+        ("owning_lane", "test_file"), [(lane, test) for test, lane in rows]
+    )
+    assert owners.OWNERS.read_text(encoding="utf-8") == expected, (
+        "owners.csv has the right lanes but not the generated layout; "
+        "run scripts/storage_wave_owners.py"
+    )
+
+
+@pytest.mark.parametrize("listed", sorted(_load_script("storage_wave_owners").read_legacy_tests()))
+def test_dropping_a_legacy_removal_test_moves_its_lane(listed: str) -> None:
+    """Each test ``legacy_removal.txt`` lists gets another lane without its line, so
+    deleting that line without regenerating fails the check above (athenaeum#3500)."""
+    owners = _load_script("storage_wave_owners")
+    known = set(owners.all_modules())
+    module_lanes = owners.read_module_lanes()
+    legacy_tests = owners.read_legacy_tests()
+    path = REPO / listed
+    assert owners.owner_of(path, module_lanes, known, legacy_tests) == owners.LEGACY_LANE
+    assert owners.read_owners()[listed] == owners.LEGACY_LANE
+    without = owners.owner_of(path, module_lanes, known, legacy_tests - {listed})
+    assert without != owners.LEGACY_LANE
+
+
+# --------------------------------------------------------------------------
+# The storage API's own names are not lint hits (athenaeum#3518)
+# --------------------------------------------------------------------------
+
+#: Public methods that already shared a name with the lint's R2 list before athenaeum#3518.
+_GRANDFATHERED_R2_NAMES = frozenset({("Log", "read_text")})
+
+
+def test_storage_api_names_are_not_lint_hits() -> None:
+    """A lane calls these on a variable (``led.read_all()``), where the lint sees only the
+    method name. A public method of a ``local`` class named like a Path method would be a hit
+    in every lane that used it, so none may be (``glob`` became ``find``, ``read_text`` on a
+    ledger became ``read_all``)."""
+    import inspect
+
+    from athenaeum.storage import local
+
+    offenders: list[str] = []
+    checked = 0
+    for name in local.__all__:
+        obj = getattr(local, name)
+        if not inspect.isclass(obj):
+            continue
+        for attr, member in vars(obj).items():
+            if attr.startswith("_") or not inspect.isfunction(member):
+                continue
+            checked += 1
+            hits = scan_source(f"x.{attr}()\nx.{attr}(1)\nlocal_value.{attr}(a=1)")
+            if hits and (name, attr) not in _GRANDFATHERED_R2_NAMES:
+                offenders.append(f"{name}.{attr}: {[str(h) for h in hits]}")
+    assert checked > 40, "the scan found almost no public methods; it is not looking"
+    assert not offenders, offenders
+
+
+def test_every_public_name_of_the_local_face_is_clean_in_every_call_shape() -> None:
+    """Each name in ``local.__all__``, used the four ways a lane uses it, is not a hit."""
+    from athenaeum.storage import local
+
+    storage = storage_all() | {"local"}
+    shapes = (
+        "from athenaeum.storage import local\nlocal.{n}(a)\nlocal.{n}(a, b=1)",
+        "from athenaeum.storage import local\nx = local.{n}",
+        "from athenaeum.storage import local\ntry:\n    pass\nexcept local.{n}:\n    pass",
+        "from athenaeum.storage.local import {n}\n{n}(a)\nvalue = {n}",
+        "import athenaeum.storage.local as loc\nloc.{n}(a)",
+    )
+    offenders = []
+    for name in local.__all__:
+        for shape in shapes:
+            hits = scan_source(shape.format(n=name), storage_names=storage)
+            if hits:
+                offenders.append(f"{name}: {[str(h) for h in hits]}")
+    assert len(local.__all__) >= 60
+    assert not offenders, offenders
+
+
+def test_storage_api_name_scan_would_catch_a_path_method_name() -> None:
+    assert [h.rule for h in scan_source("x.glob('*')")] == ["R2"]
+    assert [h.rule for h in scan_source("local.ledger('a').read_text()")] == ["R2"]
+    assert scan_source("local.ledger('a').read_all()") == []
+    assert scan_source("host.find('*/x')") == []

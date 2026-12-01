@@ -38,8 +38,8 @@ discriminated by ``kind``:
   including ``scorer: "unavailable"`` plus a reason class on any fail-closed
   path.
 
-Writes use :func:`athenaeum.store.append_line_durable` (the same
-``O_APPEND`` + ``fsync`` primitive :mod:`athenaeum.spend` uses for its own
+Writes use the ``pii_hazard_shadow`` ledger kind of :mod:`athenaeum.storage.local`
+(one ``O_APPEND`` + ``fsync`` write per row, as :mod:`athenaeum.spend` does for its own
 ledger) with a tolerant reader expectation -- a crash can at worst leave a
 torn trailing line, never corrupt an already-written record.
 """
@@ -47,7 +47,6 @@ torn trailing line, never corrupt an already-written record.
 from __future__ import annotations
 
 import hashlib
-import importlib.resources
 import json
 import re
 import sys
@@ -61,7 +60,7 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 from athenaeum.yesno import (
     SubprocessYesNoScorer,
     YesNoScorer,
@@ -316,15 +315,14 @@ def load_pii_hazard_question() -> str:
     """Read the shared hazard question from its packaged prompt file.
 
     Prompt text is content, not code (``policies/prompt-text-is-content.md``)
-    -- loaded via ``importlib.resources``, the same convention
+    -- loaded via ``local.resource``, the same convention
     :func:`athenaeum.tiers._load_name_resolution_confirm_prompt` already
     established. Both production (this function) and
     ``scripts/eval_maya_pii_hazard.py`` read the SAME file, so
     ``question_sha`` in a ledger row is always comparable across the two
     (issue athenaeum#2063 AC10).
     """
-    resource = importlib.resources.files("athenaeum.prompts").joinpath("pii_hazard_question.md")
-    return resource.read_text(encoding="utf-8")
+    return local.resource("athenaeum.prompts", "pii_hazard_question.md").decode("utf-8")
 
 
 def question_sha256(question: str) -> str:
@@ -342,7 +340,7 @@ def compute_weights_id(weights_path: Path) -> str | None:
     found = False
     for name in ("config.json", "maya_config.json"):
         try:
-            digest.update((weights_path / name).read_bytes())
+            digest.update(local.export(weights_path / name).read())
             found = True
         except OSError:
             continue
@@ -350,37 +348,36 @@ def compute_weights_id(weights_path: Path) -> str | None:
 
 
 def _read_temperature(weights_path: Path) -> float:
-    # Function-level import: this module must stay importable (and this
-    # function callable with mode=none, which never calls it) with no
-    # torch/transformers in sys.modules -- `_yesno_worker`'s own module
-    # scope is stdlib-only, so this import is always cheap and safe.
-    from athenaeum._yesno_worker import read_temperature
+    # Function-level import: `yesno` imports no torch/transformers (those live
+    # only in the worker process), so this stays cheap with none installed.
+    from athenaeum.yesno import read_temperature
 
     return read_temperature(weights_path)
 
 
-def _ledger_partition_path(cache_dir: Path, *, now: datetime | None = None) -> Path:
+def _ledger_partition(cache_dir: Path, *, now: datetime | None = None) -> local.Ledger:
     when = now or datetime.now(timezone.utc)
-    return cache_dir / LEDGER_DIRNAME / f"{when:%Y-%m}.jsonl"
+    return local.ledger("pii_hazard_shadow", cache_dir=cache_dir, key=f"{when:%Y-%m}")
 
 
-def _write_ledger_line(path: Path, row: dict[str, Any]) -> None:
+def _write_ledger_line(ledger: local.Ledger, row: dict[str, Any]) -> None:
     # Fail closed, never into the caller (run_shadow_scoring's own "Never
     # raises" contract): a disk-full, permission, or read-only-filesystem
     # OSError here must not abort the gate command the classifier is wired
     # into -- it is strictly better to lose one shadow-ledger row than to
     # crash `storage lint-pii` / `merges recompare` over telemetry.
     try:
-        append_line_durable(path, (json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
+        ledger.append_line(json.dumps(row, sort_keys=True) + "\n")
     except OSError as exc:
         print(
-            f"pii hazard classifier: shadow ledger write failed ({exc.__class__.__name__}): {path}",
+            "pii hazard classifier: shadow ledger write failed "
+            f"({exc.__class__.__name__}): {LEDGER_DIRNAME}",
             file=sys.stderr,
         )
 
 
 def _write_summary_row(
-    path: Path,
+    ledger: local.Ledger,
     *,
     surface: str,
     mode: str,
@@ -395,7 +392,7 @@ def _write_summary_row(
     reason: str | None,
 ) -> None:
     _write_ledger_line(
-        path,
+        ledger,
         {
             "kind": "summary",
             "v": 1,
@@ -455,7 +452,7 @@ def run_shadow_scoring(
 
     run_id = uuid.uuid4().hex
     resolved_cache_dir = resolve_cache_dir(cache_dir)
-    ledger_path = _ledger_partition_path(resolved_cache_dir)
+    ledger_path = _ledger_partition(resolved_cache_dir)
     question = load_pii_hazard_question()
     q_sha = question_sha256(question)
 

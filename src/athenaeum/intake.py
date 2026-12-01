@@ -48,18 +48,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
+from athenaeum import storage
 from athenaeum._lint import (
     _strip_self_reference,
     _strip_self_reference_merge_rejected_with,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
     resolve_cache_dir,
@@ -107,15 +106,15 @@ from athenaeum.person_registry import PERSON_TYPE, PersonRegistry, PersonRegistr
 from athenaeum.recovery_yield import evaluate as evaluate_recovery_yield
 from athenaeum.recovery_yield import resolve_threshold as resolve_recovery_yield_threshold
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
-from athenaeum.runlock import RunLock
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.session_recovery import (
     BASIS_TIME_WINDOW,
     BASIS_WRITE_CITED,
     SessionRecoverer,
+    default_projects_root,
     written_at_from_frontmatter,
 )
-from athenaeum.storage import STORE_RAW_DIRNAME, load_config
+from athenaeum.storage import STORE_RAW_DIRNAME, RunLock, load_config, local
 from athenaeum.store_access import is_store_id
 
 log = logging.getLogger(__name__)
@@ -150,6 +149,83 @@ class OriginSessionWriteNotLocked(RuntimeError):
     the requirement at the API boundary rather than leaving it an unstated
     convention.
     """
+
+
+#: How many times an in-place frontmatter stamp re-plans against a fresh read when
+#: another writer replaced the file between its read and its write.
+_STAMP_ATTEMPTS = 3
+
+#: Errors that make a best-effort read "fail": the caller skips the file. This includes
+#: ``AccessDenied`` (a ``PermissionError``); only ``_stamp_in_place``, whose read
+#: precedes a write, lets ``AccessDenied`` and ``LocalRefusal`` propagate.
+_READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError)
+
+
+def _is_dir(path: Path) -> bool:
+    return local.probe(path).is_dir
+
+
+def _resolved(path: Path) -> Path:
+    """*path* with symlinks followed and made absolute (``Path.resolve``)."""
+    return local.probe(path).resolved
+
+
+def _raw_view(raw_root: Path) -> storage.DirView:
+    """A view of the raw tree. A scope directory under an intake root is ordinarily a
+    symlink into the Claude Code projects directory: the view follows links that lead
+    there, and only there."""
+    return storage.dir_view(raw_root, external_roots=[default_projects_root()])
+
+
+def _read_first_line(path: Path) -> str | None:
+    """The first line of *path* (a bounded read, widened until a line end shows), or
+    ``None`` when the file is absent. Read failures raise ``_READ_ERRORS``."""
+    files = storage.dir_view(path.parent).files
+    data: bytes | None = b""
+    for limit in (64 * 1024, 1024 * 1024, None):
+        data = files.read(path.name, limit)
+        if data is None:
+            return None
+        if limit is None or b"\n" in data or len(data) < limit:
+            break
+    assert data is not None
+    return data.split(b"\n", 1)[0].decode("utf-8")
+
+
+def _stamp_in_place(path: Path, plan: Callable[[str], str | None]) -> bool:
+    """Rewrite *path* with ``plan(text)`` under compare-and-swap; ``True`` iff written.
+
+    *plan* maps the file's current text to its replacement, or ``None`` for "leave it".
+    The version is read before the text and handed back to ``put``: a file replaced in
+    between is a ``ConflictError``, and the stamp is PLANNED AGAIN against a fresh read
+    (never replayed from the stale text), up to :data:`_STAMP_ATTEMPTS` times. A read
+    that fails, or a file that is gone, is ``False``; a refusal (``AccessDenied``,
+    ``LocalRefusal``) on the read or the write propagates.
+    """
+    files = storage.dir_view(path.parent).files
+    for _attempt in range(_STAMP_ATTEMPTS):
+        try:
+            found = files.meta(path.name)
+            data = files.read(path.name)
+            text = None if data is None else data.decode("utf-8")
+        except (storage.AccessDenied, local.LocalRefusal):
+            raise
+        except _READ_ERRORS:
+            return False
+        if found is None or text is None:
+            return False
+        updated = plan(text)
+        if updated is None or updated == text:
+            return False
+        try:
+            files.put(path.name, updated.encode("utf-8"), expect=found.version)
+        except storage.ConflictError:
+            continue
+        return True
+    log.warning(
+        "intake: %s kept changing under a frontmatter stamp; left unstamped this run", path
+    )
+    return False
 
 
 def persist_recovered_origin_session_id(
@@ -203,39 +279,32 @@ def persist_recovered_origin_session_id(
             "the same lock the mutating command acquired, not a fresh, "
             "unacquired RunLock instance."
         )
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    meta, _body = parse_frontmatter(text)
-    meta = meta if isinstance(meta, dict) else {}
-    existing = meta.get("originSessionId")
-    if existing is not None and str(existing).strip():
-        return False
-    match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
-    if match is None:
-        return False
-    newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
-    block_start, block_end = match.start(1), match.end(1)
-    block = text[block_start:block_end]
-    key_match = _ORIGIN_SESSION_KEY_LINE_RE.search(block)
-    if key_match is not None:
-        # A falsy key (null/empty) is already present in the block -- replace
-        # that line in place instead of appending a duplicate key.
-        new_block = (
-            block[: key_match.start()]
-            + f"originSessionId: {session_id}"
-            + block[key_match.end() :]
-        )
-        updated = text[:block_start] + new_block + text[block_end:]
-    else:
-        updated = (
-            f"{text[:block_end]}{newline}originSessionId: {session_id}{text[block_end:]}"
-        )
-    if updated == text:
-        return False
-    atomic_write_text(path, updated)
-    return True
+
+    def plan(text: str) -> str | None:
+        meta, _body = parse_frontmatter(text)
+        meta = meta if isinstance(meta, dict) else {}
+        existing = meta.get("originSessionId")
+        if existing is not None and str(existing).strip():
+            return None
+        match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
+        if match is None:
+            return None
+        newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
+        block_start, block_end = match.start(1), match.end(1)
+        block = text[block_start:block_end]
+        key_match = _ORIGIN_SESSION_KEY_LINE_RE.search(block)
+        if key_match is not None:
+            # A falsy key (null/empty) is already present in the block -- replace
+            # that line in place instead of appending a duplicate key.
+            new_block = (
+                block[: key_match.start()]
+                + f"originSessionId: {session_id}"
+                + block[key_match.end() :]
+            )
+            return text[:block_start] + new_block + text[block_end:]
+        return f"{text[:block_end]}{newline}originSessionId: {session_id}{text[block_end:]}"
+
+    return _stamp_in_place(path, plan)
 
 
 class WitnessedSourceWriteNotLocked(RuntimeError):
@@ -330,34 +399,31 @@ def persist_witnessed_source(
         )
     if not session_id:
         return False
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
-    if match is None:
-        return False
-    meta, _body = parse_frontmatter(text)
-    meta = meta if isinstance(meta, dict) else {}
-    if not _witnessed_rewrite_eligible(meta.get("source")):
-        return False
-    block_start, block_end = match.start(1), match.end(1)
-    block = text[block_start:block_end]
-    new_block = apply_frontmatter_scalars(
-        block,
-        witnessed_source_fields(
-            session_id=session_id,
-            origin_turn=origin_turn,
-            witness_ref=witness_ref,
-        ),
-    )
-    if new_block == block:
-        return False
-    updated = text[:block_start] + new_block + text[block_end:]
-    if updated == text:
-        return False
-    atomic_write_text(path, updated)
-    return True
+
+    def plan(text: str) -> str | None:
+        match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
+        if match is None:
+            return None
+        meta, _body = parse_frontmatter(text)
+        meta = meta if isinstance(meta, dict) else {}
+        if not _witnessed_rewrite_eligible(meta.get("source")):
+            return None
+        block_start, block_end = match.start(1), match.end(1)
+        block = text[block_start:block_end]
+        new_block = apply_frontmatter_scalars(
+            block,
+            witnessed_source_fields(
+                session_id=session_id,
+                origin_turn=origin_turn,
+                witness_ref=witness_ref,
+            ),
+        )
+        if new_block == block:
+            return None
+        return text[:block_start] + new_block + text[block_end:]
+
+    return _stamp_in_place(path, plan)
+
 
 # Raw file naming: {timestamp}-{uuid8}.md or (issue athenaeum#797) {timestamp}-{uuid8}.jsonl
 # -- the same filename convention a correction batch uses
@@ -474,7 +540,7 @@ def _raise_if_knowledge_root_is_actually_raw_root(
             continue  # nothing to shift for a single-segment or absolute entry
         shifted = knowledge_root / entry.name
         intended = knowledge_root / entry
-        if shifted.is_dir() and not intended.is_dir():
+        if _is_dir(shifted) and not _is_dir(intended):
             raise ValueError(
                 f"knowledge_root={knowledge_root!r} looks like the raw-intake "
                 f"root itself, not the knowledge root: found "
@@ -507,10 +573,10 @@ def _raise_if_raw_root_is_actually_knowledge_root(
     empty-backlog call that existing callers rely on returning ``[]``,
     never raising.
     """
-    if not raw_root.is_dir():
+    if not _is_dir(raw_root):
         return
     for marker in ("wiki", "raw"):
-        if (raw_root / marker).is_dir():
+        if _is_dir(raw_root / marker):
             raise ValueError(
                 f"{param_name}={raw_root!r} looks like a knowledge_root (it "
                 f"has a '{marker}/' child) -- pass the raw-intake directory "
@@ -545,7 +611,7 @@ def _record_recovery_yield(
     recovery paths already apply to their own failure modes.
     """
     try:
-        cache_dir = resolve_cache_dir().resolve()
+        cache_dir = _resolved(resolve_cache_dir())
         write_recovery_yield_state(
             cache_dir,
             uncited=uncited,
@@ -713,6 +779,9 @@ def discover_auto_memory_files(
     # Issue athenaeum#1452: one recoverer per pass, so a scope's transcripts are
     # scanned once no matter how many of its memories need a session.
     recoverer = SessionRecoverer(projects_root)
+    # A scope directory under an intake root is ordinarily a symlink into the Claude
+    # Code projects directory: the view follows links that lead there, and only there.
+    external_roots = [projects_root if projects_root is not None else default_projects_root()]
     recovered_origins = 0
     uncited = 0
     # Issue athenaeum#1453: basis split of `recovered_origins` — which rung
@@ -730,16 +799,19 @@ def discover_auto_memory_files(
 
     files: list[AutoMemoryFile] = []
     for root in roots:
-        if not root.is_dir():
+        root_view = storage.dir_view(root, external_roots=external_roots)
+        if not root_view.present():
             continue
         # Directory-only iteration at the root level. This is how we
         # skip _migration-log.jsonl and any other non-scope sibling
         # files without relying on the .md glob alone.
-        for scope_dir in sorted(root.iterdir()):
-            if not scope_dir.is_dir():
-                continue
-            scope = scope_dir.name
-            for fpath in sorted(scope_dir.glob("*.md")):
+        for scope in sorted(root_view.files.dirs()):
+            scope_dir = root / scope
+            scope_names = sorted(
+                m.key.name.rpartition("/")[2]
+                for m in root_view.files.list(f"{scope}/", recursive=False, pattern="*.md")
+            )
+            for fpath in (scope_dir / name for name in scope_names):
                 if fpath.name in _AUTO_MEMORY_SKIP_NAMES:
                     continue
                 m = AUTO_MEMORY_FILE_RE.match(fpath.name)
@@ -749,8 +821,11 @@ def discover_auto_memory_files(
                     # by the entity tier's own discovery, not auto-memory's.
                     continue
                 try:
-                    text = fpath.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
+                    data = root_view.files.read(f"{scope}/{fpath.name}")
+                    text = None if data is None else data.decode("utf-8")
+                except _READ_ERRORS:
+                    continue
+                if text is None:
                     continue
                 meta, _body = parse_frontmatter(text)
                 if m is not None:
@@ -1006,11 +1081,10 @@ def _is_claimed_correction_batch(fpath: Path) -> bool:
     disappears.
     """
     try:
-        with fpath.open("r", encoding="utf-8") as fh:
-            first_line = fh.readline()
-    except (OSError, UnicodeDecodeError):
+        first_line = _read_first_line(fpath)
+    except _READ_ERRORS:
         return False
-    if not first_line.strip():
+    if first_line is None or not first_line.strip():
         return False
     return parse_batch_envelope(first_line) is not None
 
@@ -1037,7 +1111,14 @@ def _discover_raw_files_in_dir(
     it lives here once rather than being duplicated per call site.
     """
     files: list[RawFile] = []
-    candidates = sorted({*scan_dir.glob("*.md"), *scan_dir.glob("*.jsonl")})
+    scan_view = storage.dir_view(scan_dir)
+    candidates = sorted(
+        {
+            scan_dir / m.key.name
+            for pattern in ("*.md", "*.jsonl")
+            for m in scan_view.files.list(recursive=False, pattern=pattern)
+        }
+    )
     for fpath in candidates:
         if fpath.name == ".gitkeep":
             continue
@@ -1102,15 +1183,13 @@ def discover_store_raw_dirs(raw_root: Path) -> tuple[dict[str, Path], list[str]]
     stores: dict[str, Path] = {}
     invalid: list[str] = []
     base = raw_root / STORE_RAW_DIRNAME
-    if not base.is_dir():
+    if not _is_dir(base):
         return stores, invalid
-    for entry in sorted(base.iterdir()):
-        if not entry.is_dir():
-            continue
-        if is_store_id(entry.name):
-            stores[entry.name] = entry
+    for entry in sorted(storage.dir_view(base).files.dirs()):
+        if is_store_id(entry):
+            stores[entry] = base / entry
         else:
-            invalid.append(entry.name)
+            invalid.append(entry)
     return stores, invalid
 
 
@@ -1188,7 +1267,8 @@ def discover_raw_files(
     only the knowledge root, never a genuine raw root, ever has.
     """
     files: list[RawFile] = []
-    if not raw_root.exists():
+    raw_view = _raw_view(raw_root)
+    if not raw_view.present():
         return files
     _raise_if_raw_root_is_actually_knowledge_root(raw_root, param_name="raw_root")
 
@@ -1208,13 +1288,11 @@ def discover_raw_files(
     # base with no configured extras, or none of the extras existing on
     # disk yet, excludes nothing new).
     extra_intake_roots = {
-        p.resolve() for p in resolve_extra_intake_roots(raw_root.parent, config)
+        _resolved(p) for p in resolve_extra_intake_roots(raw_root.parent, config)
     }
 
-    for source_dir in sorted(raw_root.iterdir()):
-        if not source_dir.is_dir():
-            continue
-        source = source_dir.name
+    for source in sorted(raw_view.files.dirs()):
+        source_dir = raw_root / source
         # Issue athenaeum#843: an operator-excluded source dir holds a tool's
         # own operational artifacts, not memory content. Skip it at the source
         # level like `answers` below — before any glob/regex work, so a
@@ -1249,7 +1327,7 @@ def discover_raw_files(
         # extra-intake-root (default: `raw/auto-memory`) already has its OWN
         # nested-subdirectory discovery function -- see the docstring's
         # "one exception" paragraph. Never descend into it here.
-        if source_dir.resolve() in extra_intake_roots:
+        if _resolved(source_dir) in extra_intake_roots:
             continue
         # Issue athenaeum#974: one level below the source directory -- direct
         # subdirectories only, never a recursive walk. Each subdirectory is
@@ -1265,10 +1343,7 @@ def discover_raw_files(
         # (in the common case) zero extra syscalls beyond the directory read
         # itself, rather than one wasted `stat()` per ordinary file just to
         # learn "not a directory".
-        for entry in sorted(os.scandir(source_dir), key=lambda e: e.name):
-            if not entry.is_dir():
-                continue
-            subdir = Path(entry.path)
+        for subdir in (raw_root / name for name in sorted(raw_view.files.dirs(source))):
             files.extend(
                 _discover_raw_files_in_dir(
                     subdir,
@@ -1438,7 +1513,8 @@ def discover_shape_rule_extra_intake_files(
     naming ``raw_root`` under the same condition.
     """
     files: list[RawFile] = []
-    if not raw_root.exists():
+    raw_view = _raw_view(raw_root)
+    if not raw_view.present():
         return files
     _raise_if_raw_root_is_actually_knowledge_root(raw_root, param_name="raw_root")
 
@@ -1446,23 +1522,18 @@ def discover_shape_rule_extra_intake_files(
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
     exempt_refs = load_exempt(raw_root.parent)
     extra_intake_roots = {
-        p.resolve() for p in resolve_extra_intake_roots(raw_root.parent, config)
+        _resolved(p) for p in resolve_extra_intake_roots(raw_root.parent, config)
     }
 
-    for source_dir in sorted(raw_root.iterdir()):
-        if not source_dir.is_dir():
-            continue
-        source = source_dir.name
+    for source in sorted(raw_view.files.dirs()):
+        source_dir = raw_root / source
         if source in non_intake:
             continue
         if source == "answers":
             continue
-        if source_dir.resolve() not in extra_intake_roots:
+        if _resolved(source_dir) not in extra_intake_roots:
             continue
-        for entry in sorted(os.scandir(source_dir), key=lambda e: e.name):
-            if not entry.is_dir():
-                continue
-            subdir = Path(entry.path)
+        for subdir in (raw_root / name for name in sorted(raw_view.files.dirs(source))):
             files.extend(
                 _discover_raw_files_in_dir(
                     subdir,
@@ -1498,10 +1569,9 @@ def discover_raw_backlog_bytes(
     """
     total = 0
     for raw in discover_raw_files(raw_root, config, reader=reader):
-        try:
-            total += raw.path.stat().st_size
-        except OSError:
-            continue
+        size = local.probe(raw.path).size
+        if size is not None:
+            total += size
     return total
 
 
@@ -1566,30 +1636,19 @@ def check_raw_retention(
     max_source_bytes = resolve_raw_retention_max_source_bytes(config)
     if max_file_bytes is None and max_source_bytes is None:
         return summary
-    if not raw_root.exists():
+    # Plain view: ``os.walk`` never entered a symlinked directory, so neither does this.
+    raw_view = storage.dir_view(raw_root)
+    if not raw_view.present():
         return summary
     _raise_if_raw_root_is_actually_knowledge_root(raw_root, param_name="raw_root")
 
-    for source_dir in sorted(raw_root.iterdir()):
-        if not source_dir.is_dir():
-            continue
-        source = source_dir.name
+    for source in sorted(raw_view.files.dirs()):
         source_total = 0
-        for dirpath, _dirnames, filenames in os.walk(source_dir):
-            for filename in filenames:
-                fpath = Path(dirpath) / filename
-                try:
-                    size = fpath.stat().st_size
-                except OSError:
-                    continue
-                source_total += size
-                if max_file_bytes is not None and size >= max_file_bytes:
-                    summary["oversize_files"].append(
-                        {
-                            "path": fpath.relative_to(raw_root).as_posix(),
-                            "bytes": size,
-                        }
-                    )
+        for found in raw_view.files.list(f"{source}/"):
+            size = found.size
+            source_total += size
+            if max_file_bytes is not None and size >= max_file_bytes:
+                summary["oversize_files"].append({"path": found.key.name, "bytes": size})
         if max_source_bytes is not None and source_total >= max_source_bytes:
             summary["oversize_sources"].append({"source": source, "bytes": source_total})
 
@@ -1672,7 +1731,8 @@ def tier0_passthrough(
 
     filename = f"{uid}-{slugify(name)}.md"
     out_path = target_root / filename
-    if out_path.exists():
+    target_view = storage.dir_view(target_root)
+    if target_view.files.meta(filename) is not None:
         # Filename collision with a different uid would be a real bug,
         # but a same-uid existing file is already covered by the index
         # check above. Defer to Tier 1/2/3 rather than overwrite blindly.
@@ -1727,10 +1787,7 @@ def tier0_passthrough(
     if dry_run:
         return entity
 
-    atomic_write_text(
-        out_path,
-        render_frontmatter(meta) + "\n" + body,
-    )
+    target_view.pages.put(filename, (render_frontmatter(meta) + "\n" + body).encode("utf-8"))
     if target_registry is not None:
         target_registry.register(
             PersonRegistryEntry(
@@ -1810,9 +1867,10 @@ def is_structured_jsonl_raw_file(raw: RawFile) -> bool:
     if raw.path.suffix.lower() != ".jsonl":
         return False
     try:
-        with raw.path.open("r", encoding="utf-8") as fh:
-            first_line = fh.readline()
-    except (OSError, UnicodeDecodeError):
+        first_line = _read_first_line(raw.path)
+    except _READ_ERRORS:
+        return True
+    if first_line is None:
         return True
     stripped = first_line.strip()
     if not stripped:
