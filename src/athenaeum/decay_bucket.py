@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum._retry import with_retry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -65,6 +64,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
+from athenaeum.storage import BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -301,8 +301,17 @@ def stamp_decay_bucket(
     write path.
     """
     try:
-        content = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        raw = read_file(path)
+        if raw is None:
+            raise FileNotFoundError(f"no such file: {path}")
+        # Text-mode read, as ``Path.read_text`` did: universal newlines.
+        content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (
+        OSError,
+        UnicodeDecodeError,
+        local.LocalRefusal,
+        BackendKeyError,
+    ) as exc:
         log.warning("decay_bucket: cannot read %s (%s); unbucketed", path, exc)
         return ""
     meta, body = parse_frontmatter(content)
@@ -320,8 +329,8 @@ def stamp_decay_bucket(
     meta["bucket"] = bucket
     rendered = render_frontmatter(meta) + body
     try:
-        atomic_write_text(path, rendered)
-    except OSError as exc:
+        write_file(path, rendered.encode("utf-8"))
+    except (OSError, BackendKeyError) as exc:
         log.warning("decay_bucket: cannot write %s (%s); leaving unbucketed", path, exc)
         return ""
     log.info("decay_bucket: stamped %s on %s", bucket, path.name)

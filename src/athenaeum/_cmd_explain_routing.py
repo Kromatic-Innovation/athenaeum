@@ -42,7 +42,7 @@ import json
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, local
 
 
 def add_explain_routing_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -152,7 +152,7 @@ def _format_table(rows: list[dict[str, object]]) -> str:
 
 
 def cmd_explain_routing(args: argparse.Namespace) -> int:
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
     rows = resolve_routing_table(config)
     if args.json:

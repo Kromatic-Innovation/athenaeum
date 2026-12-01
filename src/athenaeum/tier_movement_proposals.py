@@ -67,8 +67,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local as _local_storage
 from athenaeum.usage_report import ClaimUsage, compute_usage_report
 
 log = logging.getLogger(__name__)
@@ -124,7 +125,7 @@ def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
 
 
 def read_tier_movement_proposals_ledger(
@@ -136,12 +137,13 @@ def read_tier_movement_proposals_ledger(
         if ledger_path is not None
         else default_tier_movement_proposals_ledger_path(wiki_root)
     )
-    if not target.exists():
-        return []
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError:
+        raw_bytes = storage.read_file(target)
+    except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return []
+    if raw_bytes is None:
+        return []
+    raw_text = raw_bytes.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()

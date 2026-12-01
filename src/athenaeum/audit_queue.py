@@ -90,6 +90,7 @@ from athenaeum.audit import (
     render_audit_prompt,
 )
 from athenaeum.models import TokenUsage, parse_frontmatter
+from athenaeum.storage import BackendKeyError, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -117,8 +118,16 @@ def _read(path: Path) -> str | None:
     modules.
     """
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
+        data = dir_view(path.parent).pages.read(path.name)
+        if data is None:
+            raise FileNotFoundError(path.name)
+        return data.decode("utf-8")
+    except (
+        OSError,
+        UnicodeDecodeError,
+        local.LocalRefusal,
+        BackendKeyError,
+    ) as exc:  # pragma: no cover - defensive
         log.warning("audit-queue: unreadable page %s: %s", path, exc)
         return None
 

@@ -38,8 +38,8 @@ mechanism (token text never touches argv or a log); an offline host-side
 eval script has no such exposure, so -- mirroring the PII-hazard sibling's
 own choice after the same seam landed -- this script still loads Maya
 in-process for direct per-pair latency control, but reuses the SAME
-calibration primitives the seam ships: ``athenaeum._yesno_worker.
-read_temperature`` and ``p_yes_from_logits`` (issue athenaeum#2063 AC9: "one
+calibration primitives the seam ships: ``athenaeum.yesno.
+read_temperature`` and ``athenaeum._yesno_worker.p_yes_from_logits`` (issue athenaeum#2063 AC9: "one
 shared scoring function... eval and production can no longer disagree on
 the weights' own ``maya_config.json`` temperature"). Concretely, this
 script imports the PII-hazard sibling's own :class:`MayaAdapter` (via
@@ -411,7 +411,7 @@ def render_markdown(
         f"- Fixture count: {metrics.n} ({metrics.n_positive} same-person / "
         f"{metrics.n_negative} different-person)",
         f"- Temperature applied: {temperature} "
-        "(athenaeum._yesno_worker.read_temperature -- the same value "
+        "(athenaeum.yesno.read_temperature -- the same value "
         "production's YesNoScorer worker applies)",
         "",
         "## Ranking (ordering only -- never a merge decision)",
@@ -525,7 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("refusing to run: no fixture rows loaded", file=sys.stderr)
         return 2
 
-    from athenaeum._yesno_worker import read_temperature
+    from athenaeum.yesno import read_temperature
 
     temperature = read_temperature(weights_path)
     scorer = _build_scorer(weights_path)

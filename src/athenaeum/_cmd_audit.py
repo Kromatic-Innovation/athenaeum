@@ -25,9 +25,10 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 
 def _load_cache_config_env() -> None:
@@ -41,12 +42,12 @@ def _load_cache_config_env() -> None:
     """
     from athenaeum.config import resolve_cache_dir
 
-    config_env_path = resolve_cache_dir() / "config.env"
     try:
-        if not config_env_path.is_file():
+        raw = local.secret("config_env", cache_dir=resolve_cache_dir()).read()
+        if raw is None:
             return
-        lines = config_env_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        lines = raw.decode("utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
         return
     for raw_line in lines:
         line = raw_line.strip()
@@ -61,7 +62,8 @@ def _load_cache_config_env() -> None:
 
 def _read_uids_file(path: Path) -> list[str]:
     uids = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    raw = local.export(path).read()
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             uids.append(line)
@@ -75,7 +77,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"error: no wiki directory at {wiki_root}", file=sys.stderr)
         return 1
 
@@ -85,7 +87,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     uids: list[str] | None = None
     if args.uids is not None:
         uids_path = Path(args.uids)
-        if not uids_path.is_file():
+        if not local.probe(uids_path).is_file:
             print(f"error: --uids file not found: {uids_path}", file=sys.stderr)
             return 1
         uids = _read_uids_file(uids_path)

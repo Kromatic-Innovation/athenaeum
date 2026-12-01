@@ -332,6 +332,23 @@ def test_erasing_an_entity_removes_its_record_from_every_later_target(tmp_path: 
     assert other.exists()
 
 
+def test_erasure_never_deletes_through_a_symlink(tmp_path: Path) -> None:
+    """A linked directory in a target is not entered; a linked file goes, the target stays."""
+    root = _knowledge(tmp_path)
+    cfg = _cfg(tmp_path, [FIELD_RULE])
+    _apply(root, cfg, "add", "emails", "alex@example.org")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    beyond = outside / f"{UID}.md"
+    beyond.write_text(f"---\nuid: {UID}\n---\n")
+    (root / "vault_b" / "linked").symlink_to(outside, target_is_directory=True)
+    report = RetireRunReport()
+    _erase_secondary_targets(root, {UID}, cfg, report)
+    assert report.secondary_erased == 1
+    assert not (root / "vault_b" / f"{UID}.md").exists()
+    assert beyond.exists()
+
+
 def test_erasure_treats_a_missing_target_root_as_empty(tmp_path: Path) -> None:
     root = _knowledge(tmp_path)
     cfg = _cfg(tmp_path, [{**FIELD_RULE, "to": ["vault_a", "vault_b", "vault_git"]}])

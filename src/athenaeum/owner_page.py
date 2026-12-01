@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_owner, write_owner_config
 from athenaeum.models import (
     WikiEntity,
@@ -32,9 +31,12 @@ from athenaeum.models import (
     parse_frontmatter,
     render_frontmatter,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import ConflictError, dir_view, load_config, read_file
 
 OWNER_PAGE_ACCESS = "personal"
+
+#: Attempts at creating or updating the page when it changes between the read and the write.
+_ATTEMPTS = 3
 
 
 @dataclass
@@ -61,8 +63,26 @@ def single_word_alias_warning(alias: str) -> str:
 
 
 def _find_page(wiki_root: Path, uid: str) -> Path | None:
-    matches = sorted(wiki_root.glob(f"{uid}-*.md"))
-    return matches[0] if matches else None
+    # Direct children only: the nested pages of a ``wiki/`` sub-directory are not matches.
+    names = sorted(
+        meta.key.name
+        for meta in dir_view(wiki_root).pages.list(f"{uid}-", hidden=True)
+        if "/" not in meta.key.name
+    )
+    return wiki_root / names[0] if names else None
+
+
+def _read_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of *path*; the text is what ``Path.read_text(encoding="utf-8")``
+    returned (universal newlines), and the version is read before the bytes so a write
+    that names it never replaces a page that changed in between. A missing file raises
+    :class:`FileNotFoundError`."""
+    files = dir_view(path.parent).files
+    meta = files.meta(path.name)
+    data = files.read(path.name)
+    if meta is None or data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), meta.version
 
 
 def set_owner(
@@ -79,18 +99,19 @@ def set_owner(
             extra.append(a)
 
     wiki_root = Path(knowledge_root) / "wiki"
-    wiki_root.mkdir(parents=True, exist_ok=True)
+    dir_view(wiki_root).ensure_dir()
 
     # ``load_config`` tolerates a malformed ``athenaeum.yaml`` (it falls back to
     # defaults), which here would read as "no owner yet" and mint a fresh uid
     # and person page on every run, orphaning the previous one. Refuse before
     # writing anything instead (Seer review on PR athenaeum#2677).
     config_path = Path(knowledge_root) / "athenaeum.yaml"
-    if config_path.exists():
+    config_bytes = read_file(config_path)
+    if config_bytes is not None:
         import yaml
 
         try:
-            yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            yaml.safe_load(config_bytes.decode("utf-8"))
         except yaml.YAMLError as exc:
             raise ValueError(
                 f"{config_path} is not valid YAML ({exc.__class__.__name__}); "
@@ -100,36 +121,56 @@ def set_owner(
     uid = (owner or {}).get("uid") or generate_uid()
     warnings = [single_word_alias_warning(a) for a in [name, *extra] if len(a.split()) < 2]
 
-    page = _find_page(wiki_root, uid)
-    result = OwnerSetResult(uid=uid, page_path=page or wiki_root, warnings=warnings)
-    if page is None:
-        today = date.today().isoformat()
-        entity = WikiEntity(
-            uid=uid,
-            type="person",
-            name=name,
-            aliases=extra,
-            access=OWNER_PAGE_ACCESS,
-            created=today,
-            updated=today,
-            body=f"# {name}\n\nThe owner of this knowledge base.\n",
-            source="manual:athenaeum-owner-set",
-        )
-        page = wiki_root / entity.filename
-        atomic_write_text(page, entity.render())
+    result = OwnerSetResult(uid=uid, page_path=wiki_root, warnings=warnings)
+    for _ in range(_ATTEMPTS):
+        page = _find_page(wiki_root, uid)
+        result.page_path = page or wiki_root
+        if page is None:
+            today = date.today().isoformat()
+            entity = WikiEntity(
+                uid=uid,
+                type="person",
+                name=name,
+                aliases=extra,
+                access=OWNER_PAGE_ACCESS,
+                created=today,
+                updated=today,
+                body=f"# {name}\n\nThe owner of this knowledge base.\n",
+                source="manual:athenaeum-owner-set",
+            )
+            page = wiki_root / entity.filename
+            try:
+                # Create only: a page that appeared since the lookup is found again.
+                dir_view(wiki_root).files.put(
+                    entity.filename, entity.render().encode("utf-8"), expect=None
+                )
+            except ConflictError:
+                continue
+            result.page_path = page
+            result.page_created = True
+            break
         result.page_path = page
-        result.page_created = True
-    else:
-        result.page_path = page
-        meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
+        versioned = _read_versioned(page)
+        meta, body = parse_frontmatter(versioned[0])
         have = meta.get("aliases")
         have_list = [str(a) for a in have] if isinstance(have, list) else []
         missing = [a for a in extra if a not in have_list]
-        if missing:
-            meta["aliases"] = have_list + missing
-            meta["updated"] = date.today().isoformat()
-            atomic_write_text(page, render_frontmatter(meta) + "\n" + body.lstrip("\n"))
-            result.page_aliases_added = missing
+        if not missing:
+            break
+        meta["aliases"] = have_list + missing
+        meta["updated"] = date.today().isoformat()
+        try:
+            dir_view(wiki_root).files.put(
+                page.name,
+                (render_frontmatter(meta) + "\n" + body.lstrip("\n")).encode("utf-8"),
+                expect=versioned[1],
+            )
+        except ConflictError:
+            continue
+        result.page_aliases_added = missing
+        break
+    else:
+        raise ConflictError(f"the owner page for {uid} kept changing; nothing more was written")
 
     result.config_changed = write_owner_config(
         Path(knowledge_root), uid=uid, aliases=[name, *extra]

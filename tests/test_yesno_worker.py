@@ -2,9 +2,9 @@
 """Tests for the self-contained ``_yesno_worker`` subprocess (issue athenaeum#2063).
 
 No test here imports torch or transformers -- the shared pure transform
-(:func:`p_yes_from_logits`) and :func:`read_temperature` are plain stdlib
-math/json, and the real-model load path is exercised only by invoking the
-worker as a SUBPROCESS with THIS test venv's interpreter, which has no
+(:func:`p_yes_from_logits`) is plain stdlib math, and the real-model load path is
+exercised only by invoking the worker as a SUBPROCESS with THIS test venv's
+interpreter, which has no
 ``torch``/``transformers`` installed (the ``maya-eval`` extra is
 deliberately absent from the default install) -- so that invocation proves
 the "import failed" fail-closed path, not the real model.
@@ -50,31 +50,6 @@ class TestPYesFromLogits:
             _yesno_worker.p_yes_from_logits(1.0, 0.0, temperature=-1.0)
 
 
-class TestReadTemperature:
-    def test_defaults_to_one_when_file_absent(self, tmp_path: Path) -> None:
-        assert _yesno_worker.read_temperature(tmp_path) == 1.0
-
-    def test_reads_declared_temperature(self, tmp_path: Path) -> None:
-        (tmp_path / "maya_config.json").write_text(
-            json.dumps({"temperature": 1.65}), encoding="utf-8"
-        )
-        assert _yesno_worker.read_temperature(tmp_path) == 1.65
-
-    def test_malformed_json_defaults_to_one(self, tmp_path: Path) -> None:
-        (tmp_path / "maya_config.json").write_text("{not json", encoding="utf-8")
-        assert _yesno_worker.read_temperature(tmp_path) == 1.0
-
-    def test_non_positive_declared_temperature_defaults_to_one(self, tmp_path: Path) -> None:
-        (tmp_path / "maya_config.json").write_text(json.dumps({"temperature": 0}), encoding="utf-8")
-        assert _yesno_worker.read_temperature(tmp_path) == 1.0
-
-    def test_non_numeric_declared_temperature_defaults_to_one(self, tmp_path: Path) -> None:
-        (tmp_path / "maya_config.json").write_text(
-            json.dumps({"temperature": "hot"}), encoding="utf-8"
-        )
-        assert _yesno_worker.read_temperature(tmp_path) == 1.0
-
-
 class TestNoAthenaeumImport:
     def test_ast_scan_finds_no_athenaeum_import(self) -> None:
         # Issue athenaeum#2063 AC8: this file must run standalone in an
@@ -98,7 +73,14 @@ class TestNoAthenaeumImport:
 class TestMainSubprocess:
     def test_missing_weights_dir_exits_nonzero_with_one_stderr_line(self, tmp_path: Path) -> None:
         proc = subprocess.run(
-            [sys.executable, "-I", str(_WORKER_PATH), str(tmp_path / "nope")],
+            [
+                sys.executable,
+                "-I",
+                str(_WORKER_PATH),
+                str(tmp_path / "nope"),
+                "--temperature",
+                "1.0",
+            ],
             input="",
             capture_output=True,
             text=True,
@@ -107,6 +89,36 @@ class TestMainSubprocess:
         assert proc.returncode != 0
         assert proc.stdout == ""
         assert "yesno worker" in proc.stderr
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            [],
+            ["--temperature"],
+            ["--temperature", "hot"],
+            ["--temperature", "0"],
+            ["--temperature", "nan"],
+        ],
+    )
+    def test_missing_or_bad_temperature_exits_two(self, tmp_path: Path, extra: list[str]) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(_WORKER_PATH), str(tmp_path), *extra],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 2
+        assert "--temperature" in proc.stderr
+
+    def test_worker_reads_no_file_of_its_own(self) -> None:
+        # athenaeum#3520: the temperature is an argument, so no file read is left to lint.
+        tree = ast.parse(_WORKER_PATH.read_text(encoding="utf-8"))
+        names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        assert not names & {"read_text", "read_bytes", "open"}
+        assert "read_temperature" not in {
+            n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+        }
 
     def test_no_weights_dir_arg_exits_two(self) -> None:
         proc = subprocess.run(
@@ -125,7 +137,7 @@ class TestMainSubprocess:
         weights_dir = tmp_path / "weights"
         weights_dir.mkdir()
         proc = subprocess.run(
-            [sys.executable, "-I", str(_WORKER_PATH), str(weights_dir)],
+            [sys.executable, "-I", str(_WORKER_PATH), str(weights_dir), "--temperature", "1.65"],
             input=json.dumps({"q": "is this contact info?", "t": "hello"}) + "\n",
             capture_output=True,
             text=True,

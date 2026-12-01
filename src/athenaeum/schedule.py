@@ -92,14 +92,14 @@ from __future__ import annotations
 import os
 import platform
 import shlex
-import shutil
 import string
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
+
+from athenaeum.storage import local
 
 
 #: One loader subprocess call's outcome: (returncode, stdout, stderr).
@@ -124,9 +124,7 @@ LoaderFn = Callable[[list[str], "str | None"], LoaderResult]
 
 def _default_loader(argv: list[str], input_text: str | None = None) -> LoaderResult:
     try:
-        proc = subprocess.run(
-            argv, input=input_text, capture_output=True, text=True, check=False
-        )
+        proc = local.run(argv, input=input_text, capture_output=True, text=True, check=False)
     except OSError as exc:
         # The platform's own loader binary is missing (e.g. a dev container
         # with no `crontab`) -- report it as a failed call rather than
@@ -180,14 +178,14 @@ def _read_cached_config_env(cache_dir: Path) -> dict[str, str]:
     module's own docstring for why a fourth reader is cheaper than an
     import across L4 siblings here.
     """
-    path = cache_dir / "config.env"
     out: dict[str, str] = {}
     try:
-        if not path.is_file():
-            return out
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = local.secret("config_env", cache_dir=cache_dir).read()
     except OSError:
         return out
+    if raw is None:
+        return out
+    lines = raw.decode("utf-8").splitlines()
     for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -218,10 +216,10 @@ def resolve_key_source(config: dict[str, Any] | None, cache_dir: Path) -> KeySou
                 f"llm.provider is claude-cli but it cannot run: {error}"
             )
         bin_name = os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude"
-        resolved = shutil.which(bin_name) or bin_name
+        resolved = local.which(bin_name, executable=True) or bin_name
         return KeySource(
             kind="claude_cli",
-            env={"ATHENAEUM_CLAUDE_CLI_BIN": str(Path(resolved).resolve())},
+            env={"ATHENAEUM_CLAUDE_CLI_BIN": str(local.probe(resolved).resolved)},
         )
 
     # provider == "api"
@@ -261,7 +259,7 @@ def detect_platform(
         available = (
             systemctl_available
             if systemctl_available is not None
-            else shutil.which("systemctl") is not None
+            else local.which("systemctl", executable=True) is not None
         )
         return "systemd" if available else "cron"
     raise UnsupportedPlatformError(
@@ -271,7 +269,7 @@ def detect_platform(
 
 
 def _is_runnable_file(path: Path) -> bool:
-    return path.is_file() and os.access(path, os.X_OK)
+    return local.which(str(path), executable=True) is not None
 
 
 def resolve_athenaeum_binary() -> Path:
@@ -295,14 +293,14 @@ def resolve_athenaeum_binary() -> Path:
         and argv0.parent != Path(".")
         and _is_runnable_file(argv0)
     ):
-        return argv0.resolve()
+        return local.probe(argv0).resolved
     beside = Path(sys.executable).parent / "athenaeum"
     if _is_runnable_file(beside):
-        return beside.resolve()
-    found = shutil.which("athenaeum")
+        return local.probe(beside).resolved
+    found = local.which("athenaeum", executable=True)
     if found:
-        return Path(found).resolve()
-    return beside.resolve()
+        return local.probe(found).resolved
+    return local.probe(beside).resolved
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +372,31 @@ _NO_PRIOR_CRONTAB_MARKER = "schedule-no-prior-crontab"
 
 def _no_prior_crontab_marker_path(home: Path) -> Path:
     return _state_log_path(home).parent / _NO_PRIOR_CRONTAB_MARKER
+
+
+# The paths above name where each file is (for the generated units and the results);
+# every read, write and removal goes through the host kind of the same location.
+
+
+def _host_file(kind: str, home: Path, *, honour_xdg: bool = False) -> local.HostFile:
+    """The host file of *kind* under *home*; *honour_xdg* lets the XDG variables apply."""
+    return local.host_file(kind, home=None if honour_xdg else home)
+
+
+def _is_file(host_file: local.HostFile) -> bool:
+    return host_file.probe().is_file
+
+
+def _unlink_if_present(host_file: local.HostFile) -> bool:
+    """Remove the file, or the link itself; ``False`` when nothing was there to remove.
+
+    A directory at the name is left alone, as it always was.
+    """
+    found = host_file.probe()
+    if found.is_file or found.is_symlink:
+        host_file.remove()
+        return True
+    return False
 
 
 #: Characters that render unquoted in a systemd unit's word-split settings
@@ -599,8 +622,7 @@ def _clear_orphaned_systemd_stamp(
     if units_installed:
         return None
     stamp_path = _systemd_timer_stamp_path(home, honour_xdg=honour_xdg)
-    if stamp_path.is_file() or stamp_path.is_symlink():
-        stamp_path.unlink()
+    if _unlink_if_present(_host_file("schedule_systemd_stamp", home, honour_xdg=honour_xdg)):
         return stamp_path
     return None
 
@@ -629,19 +651,19 @@ def install(
     from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or _default_loader
-    resolved_home = (home or Path.home()).expanduser().resolve()
-    resolved_cache_dir = resolve_cache_dir(cache_dir).resolve()
+    resolved_home = local.probe((home or Path.home()).expanduser()).resolved
+    resolved_cache_dir = local.probe(resolve_cache_dir(cache_dir)).resolved
     key_source = resolve_key_source(config, resolved_cache_dir)  # may raise NoKeySourceError
     # athenaeum#2584: the unit must run against the same cache directory the
     # key was read from. Embedded only when it is not the default, so a
     # default install's unit is unchanged.
-    if resolved_cache_dir != DEFAULT_CACHE_DIR.expanduser().resolve():
+    if resolved_cache_dir != local.probe(DEFAULT_CACHE_DIR.expanduser()).resolved:
         key_source = replace(
             key_source, env={**key_source.env, "ATHENAEUM_CACHE_DIR": str(resolved_cache_dir)}
         )
     plat = platform_override or detect_platform()
     bin_path = athenaeum_bin or resolve_athenaeum_binary()
-    resolved_knowledge_root = Path(knowledge_root).expanduser().resolve()
+    resolved_knowledge_root = local.probe(Path(knowledge_root).expanduser()).resolved
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)
@@ -654,7 +676,7 @@ def install(
             minute=minute,
             log_path=log_path,
         )
-        _write(plist_path, content)
+        _host_file("schedule_launchd_plist", resolved_home).write(content)
         result = loader_fn(["launchctl", "load", "-w", str(plist_path)], None)
         return InstallResult(
             plat, (plist_path,), result.returncode, result.output, bin_path
@@ -667,7 +689,10 @@ def install(
         cleared_stamp = _clear_orphaned_systemd_stamp(
             resolved_home,
             honour_xdg=home is None,
-            units_installed=service_path.is_file() or timer_path.is_file(),
+            units_installed=(
+                _is_file(_host_file("schedule_systemd_service", resolved_home))
+                or _is_file(_host_file("schedule_systemd_timer", resolved_home))
+            ),
         )
         # Finding athenaeum#2408 review (HIGH): `StandardOutput=append:` does
         # not create a missing directory -- without this, the unit fails
@@ -675,14 +700,15 @@ def install(
         # `mkdir(parents=True, exist_ok=True)` for the unit files themselves
         # (via `atomic_write_text`); the log path needs the same treatment
         # explicitly since nothing else ever opens it for writing here.
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        _write(
-            service_path,
+        local.host_dir("schedule_state_dir", home=resolved_home).ensure()
+        _host_file("schedule_systemd_service", resolved_home).write(
             generate_systemd_service(
                 bin_path, resolved_knowledge_root, key_source, log_path=log_path
-            ),
+            )
         )
-        _write(timer_path, generate_systemd_timer(hour=hour, minute=minute))
+        _host_file("schedule_systemd_timer", resolved_home).write(
+            generate_systemd_timer(hour=hour, minute=minute)
+        )
         reload_result = loader_fn(["systemctl", "--user", "daemon-reload"], None)
         enable_result = loader_fn(
             ["systemctl", "--user", "enable", "--now", f"{SYSTEMD_UNIT_NAME}.timer"], None
@@ -702,17 +728,17 @@ def install(
     # Finding athenaeum#2408 review (HIGH): the shell's own `>> {log_path}`
     # redirect fails if the directory is missing, same reasoning as the
     # systemd branch above.
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    local.host_dir("schedule_state_dir", home=resolved_home).ensure()
     listing = loader_fn(["crontab", "-l"], None)
-    marker = _no_prior_crontab_marker_path(resolved_home)
+    marker = _host_file("schedule_no_prior_crontab", resolved_home)
     if (
         listing.returncode != 0
         and "no crontab" in listing.output.lower()
-        and not marker.exists()
+        and not marker.probe().exists
     ):
         # athenaeum#2596: the user had no crontab before this install --
         # remember it so `remove` can delete the crontab it would leave empty.
-        _write(marker, "athenaeum created this user's crontab\n")
+        marker.write("athenaeum created this user's crontab\n")
     existing = [
         line
         for line in (listing.stdout.splitlines() if listing.returncode == 0 else [])
@@ -734,18 +760,21 @@ def _remove_logs(home: Path, plat: Platform) -> tuple[Path, ...]:
     shared directories and are never removed."""
     removed: list[Path] = []
     if plat == "launchd":
-        candidates = [_launchd_log_path(home)]
+        candidates = [(_launchd_log_path(home), "schedule_launchd_log")]
         log_dir = None
     else:
-        candidates = [_state_log_path(home), _no_prior_crontab_marker_path(home)]
+        candidates = [
+            (_state_log_path(home), "schedule_run_log"),
+            (_no_prior_crontab_marker_path(home), "schedule_no_prior_crontab"),
+        ]
         log_dir = _state_log_path(home).parent
-    for path in candidates:
-        if path.is_file() or path.is_symlink():
-            path.unlink()
+    for path, kind in candidates:
+        if _unlink_if_present(_host_file(kind, home)):
             removed.append(path)
-    if log_dir is not None and log_dir.is_dir() and not any(log_dir.iterdir()):
-        log_dir.rmdir()
-        removed.append(log_dir)
+    if log_dir is not None:
+        state_dir = local.host_dir("schedule_state_dir", home=home)
+        if state_dir.probe().is_dir and state_dir.remove_if_empty():
+            removed.append(log_dir)
     return tuple(removed)
 
 
@@ -778,16 +807,17 @@ def remove(
     ``install`` does not inherit a stale "missed run" and fire at once.
     """
     loader_fn = loader or _default_loader
-    resolved_home = (home or Path.home()).expanduser().resolve()
+    resolved_home = local.probe((home or Path.home()).expanduser()).resolved
     plat = platform_override or detect_platform()
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)
-        had = plist_path.is_file()
+        plist = _host_file("schedule_launchd_plist", resolved_home)
+        had = _is_file(plist)
         if not had:
             return RemoveResult(plat, (), 0, "", False)
         result = loader_fn(["launchctl", "unload", str(plist_path)], None)
-        plist_path.unlink()
+        plist.remove()
         logs: tuple[Path, ...] = () if keep_logs else _remove_logs(resolved_home, plat)
         return RemoveResult(
             plat, (plist_path,), result.returncode, result.output, True, logs
@@ -796,7 +826,9 @@ def remove(
     if plat == "systemd":
         service_path = _systemd_service_path(resolved_home)
         timer_path = _systemd_timer_path(resolved_home)
-        had = service_path.is_file() or timer_path.is_file()
+        service = _host_file("schedule_systemd_service", resolved_home)
+        timer = _host_file("schedule_systemd_timer", resolved_home)
+        had = _is_file(service) or _is_file(timer)
         if not had:
             return RemoveResult(plat, (), 0, "", False)
         disable_result = loader_fn(
@@ -814,10 +846,10 @@ def remove(
             None,
         )
         stamp_path = _systemd_timer_stamp_path(resolved_home, honour_xdg=home is None)
+        stamp = _host_file("schedule_systemd_stamp", resolved_home, honour_xdg=home is None)
         removed = []
-        for path in (service_path, timer_path, stamp_path):
-            if path.is_file() or path.is_symlink():
-                path.unlink()
+        for path, host_file in ((service_path, service), (timer_path, timer), (stamp_path, stamp)):
+            if _unlink_if_present(host_file):
                 removed.append(path)
         reload_result = loader_fn(["systemctl", "--user", "daemon-reload"], None)
         rc = disable_result.returncode or reload_result.returncode
@@ -837,8 +869,8 @@ def remove(
     if not had:
         return RemoveResult(plat, (), 0, "", False)
     filtered = [line for line in existing if CRON_TAG not in line]
-    marker = _no_prior_crontab_marker_path(resolved_home)
-    delete_crontab = marker.is_file() and not any(line.strip() for line in filtered)
+    marker = _host_file("schedule_no_prior_crontab", resolved_home)
+    delete_crontab = _is_file(marker) and not any(line.strip() for line in filtered)
     if delete_crontab:
         result = loader_fn(["crontab", "-r"], None)
     else:
@@ -847,20 +879,14 @@ def remove(
     if keep_logs:
         # The marker is athenaeum's own bookkeeping, not a log: once the
         # schedule is gone it is stale either way.
-        if marker.is_file():
-            marker.unlink()
+        if _is_file(marker):
+            marker.remove()
         logs = ()
     else:
         logs = _remove_logs(resolved_home, plat)
     return RemoveResult(
         plat, (), result.returncode, result.output, True, logs, delete_crontab
     )
-
-
-def _write(path: Path, content: str) -> None:
-    from athenaeum.atomic_io import atomic_write_text
-
-    atomic_write_text(path, content)
 
 
 # ---------------------------------------------------------------------------
@@ -884,7 +910,7 @@ def status(
     """Read-only: does a schedule this module would recognize exist right
     now (issue athenaeum#2304 AC4)? Never writes anything -- the cron branch
     only LISTS the crontab (``crontab -l``)."""
-    resolved_home = (home or Path.home()).expanduser().resolve()
+    resolved_home = local.probe((home or Path.home()).expanduser()).resolved
     try:
         plat = platform_override or detect_platform()
     except UnsupportedPlatformError as exc:
@@ -892,13 +918,13 @@ def status(
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)
-        if plist_path.is_file():
+        if _is_file(_host_file("schedule_launchd_plist", resolved_home)):
             return ScheduleStatus(True, plat, f"launchd plist present at {plist_path}")
         return ScheduleStatus(False, plat, f"no launchd plist at {plist_path}")
 
     if plat == "systemd":
         timer_path = _systemd_timer_path(resolved_home)
-        if timer_path.is_file():
+        if _is_file(_host_file("schedule_systemd_timer", resolved_home)):
             return ScheduleStatus(True, plat, f"systemd timer present at {timer_path}")
         return ScheduleStatus(False, plat, f"no systemd timer at {timer_path}")
 
