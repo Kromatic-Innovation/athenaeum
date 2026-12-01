@@ -162,7 +162,7 @@ dev = [
     # on ci.yml's `Run tests` step). Deliberately NOT in `addopts`: a plain
     # local `pytest` stays serial unless the contributor passes `-n`.
     "pytest-xdist>=3.5,<4",
-    "ruff==0.17.3",
+    "ruff==0.17.6",
     # athenaeum#1954: kept identical to the `mcp` extra above -- see that
     # block for why `mcp` stays declared, why its bound is a 2.0 floor, and
     # why fastmcp's floor is 4.0.0.
