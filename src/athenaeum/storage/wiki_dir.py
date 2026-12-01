@@ -6,10 +6,11 @@
 ``dir_view`` and ``WikiView`` is ``DirView``. Addressing is lexical and relative to
 the directory. Building a view registers nothing and creates nothing.
 
-``pages``   ``.md`` pages: ``list``, ``read``, ``meta``, ``put``, ``delete``
+``pages``   ``.md`` pages: ``list``, ``read``, ``read_versioned``, ``meta``, ``put``,
+            ``delete``
 ``schema``  files under ``_schema/``: ``read``, ``list``
 ``files``   any relative name (``_``- and ``.``-prefixed, any extension): ``read``,
-            ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``, ``delete``,
+            ``read_versioned``, ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``, ``delete``,
             ``move``
 ``present()``, ``ensure_dir(name)``, ``remove_empty_dir(name)``
 
@@ -42,6 +43,10 @@ Writes
     version, ``expect=ANY`` (the default) writes unconditionally; a refusal is a
     :class:`~athenaeum.storage.backend.ConflictError`. An existing file keeps its mode;
     a new one is ``0600`` (``files.put(mode=...)`` says otherwise), before the umask.
+    ``read_versioned`` returns ``(bytes, version)`` for a read-modify-write that
+    replaces with ``put(expect=version)``. ``files.stamp`` carries the permission bits
+    (``mode``) and the modified time (``mtime_ns``), so a copy that must keep both
+    passes them to ``put(mode=, modified=)``.
     ``files.append`` is one ``O_APPEND`` write and an ``fsync``; a new file is ``0644``
     unless *mode* is given (a sensitive location overrides both, see Binding).
     ``delete`` removes a regular file, or a symlink itself,
@@ -172,6 +177,8 @@ class Stamp:
     mtime_ns: int
     ctime_ns: int
     ino: int
+    #: The permission bits (``st_mode & 0o7777``); ``None`` where the location has none.
+    mode: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +487,9 @@ class _Disk:
                 return None
         if not stat_mod.S_ISREG(st.st_mode):
             return None
-        return Stamp(st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        return Stamp(
+            st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, stat_mod.S_IMODE(st.st_mode)
+        )
 
     def listing(
         self, prefix: str, accepts: Callable[[str], bool], descends: Callable[[str], bool]
@@ -790,6 +799,12 @@ class _Pages:
         _page_name(name)
         return self._view._access("read", name).engine.read(name, None)
 
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        """``(bytes, version)`` of the page, or ``None`` when there is none; see
+        :meth:`_Files.read_versioned`."""
+        _page_name(name)
+        return _read_versioned(self._view, name)
+
     def meta(self, name: str) -> Meta | None:
         """What is known about the page, or ``None`` when there is no such page."""
         _page_name(name)
@@ -806,6 +821,15 @@ class _Pages:
         """Remove the page; ``False`` when there was none."""
         _page_name(name)
         return self._view._access("delete", name).engine.delete(name, expect)
+
+
+def _read_versioned(view: DirView, name: str) -> tuple[bytes, str] | None:
+    engine = view._access("read", name).engine
+    found = engine.meta(name)
+    if found is None:
+        return None
+    data = engine.read(name, None)
+    return None if data is None else (data, found.version)
 
 
 class _Schema:
@@ -836,6 +860,17 @@ class _Files:
         """The file's bytes (at most *max_bytes* of them), or ``None`` when there is none."""
         _checked(name)
         return self._view._access("read", name).engine.read(name, max_bytes)
+
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        """``(bytes, version)`` of the file, or ``None`` when there is none.
+
+        The version is taken BEFORE the bytes, so a write landing between the two
+        steps makes the version older than the bytes: a read-modify-write that
+        passes it as ``put(expect=version)`` then fails with a
+        :class:`~athenaeum.storage.backend.ConflictError` instead of losing that write.
+        """
+        _checked(name)
+        return _read_versioned(self._view, name)
 
     def meta(self, name: str) -> Meta | None:
         """Version, size and modified time of the file, or ``None`` when there is none."""

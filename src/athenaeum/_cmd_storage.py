@@ -607,6 +607,11 @@ def _apply_move_plan(
         f"moved {len(record.moved)} page(s) of type {record.entity_type!r} to "
         f"{record.target_name!r}; both repositories committed."
     )
+    if record.skipped:
+        print(
+            f"left {len(record.skipped)} page(s) in place because they changed during the "
+            f"move: {', '.join(record.skipped)}"
+        )
     for role, info in record.repos.items():
         print(f"  {role} repo {info['repo']}: before {info['before']} after {info['after']}")
     print(f"record: {storage_move.record_path(record.record_id, cache_dir)}")

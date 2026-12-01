@@ -50,6 +50,7 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
     BackendKeyError,
+    ConflictError,
     HistoryError,
     PageLocator,
     ReadOnlySurfaceError,
@@ -120,6 +121,8 @@ class MoveRecord:
     #: ``{"wiki"|"target": {"repo": path, "before": sha, "after": sha}}``
     repos: dict[str, dict[str, str]]
     moved: tuple[str, ...]
+    #: Pages left in place because they changed between being read and being moved.
+    skipped: tuple[str, ...] = ()
 
     def to_json(self) -> str:
         return json.dumps(
@@ -130,6 +133,7 @@ class MoveRecord:
                 "created_at": self.created_at,
                 "repos": self.repos,
                 "moved": list(self.moved),
+                "skipped": list(self.skipped),
             },
             indent=2,
             sort_keys=True,
@@ -145,6 +149,7 @@ class MoveRecord:
             created_at=raw["created_at"],
             repos=raw["repos"],
             moved=tuple(raw["moved"]),
+            skipped=tuple(raw.get("skipped", ())),
         )
 
 
@@ -312,18 +317,34 @@ def apply_move(
         before[role] = sha
     done = f"athenaeum: storage move-type {plan.entity_type} -> {plan.target_name}"
     after: dict[str, str] = {}
+    skipped: list[str] = []
     try:
         # One page at a time: written to the target (create-only, so a page that
         # appeared there since the plan is never overwritten), then removed from
         # the source. A failure part-way is undone by the restore below.
-        target_pages = dir_view(plan.target.root).pages
+        target_files = dir_view(plan.target.root).files
         for m in plan.moves:
-            source_pages = dir_view(m.src.parent).pages
-            data = source_pages.read(m.src.name)
-            if data is None:
+            source_files = dir_view(m.src.parent).files
+            found = source_files.read_versioned(m.src.name)
+            stamp = source_files.stamp(m.src.name)
+            if found is None or stamp is None:
                 raise FileNotFoundError(2, "No such file or directory", str(m.src))
-            target_pages.put(m.dst.name, data, expect=None)
-            source_pages.delete(m.src.name)
+            data, version = found
+            # The copy keeps the source's mode and modified time.
+            copied = target_files.put(
+                m.dst.name,
+                data,
+                expect=None,
+                mode=stamp.mode,
+                modified=stamp.mtime_ns / 1_000_000_000,
+            )
+            try:
+                source_files.delete(m.src.name, expect=version)
+            except ConflictError:
+                # The page was written after it was read: that write is not ours to
+                # discard. Take the copy back and leave the page where it is.
+                target_files.delete(m.dst.name, expect=copied)
+                skipped.append(m.src.name)
         for role, history in histories.items():
             history.snapshot(done)
             head = history.head()
@@ -347,7 +368,8 @@ def apply_move(
             role: {"repo": str(repo), "before": before[role], "after": after[role]}
             for role, repo in repos.items()
         },
-        moved=tuple(m.src.name for m in plan.moves),
+        moved=tuple(m.src.name for m in plan.moves if m.src.name not in skipped),
+        skipped=tuple(skipped),
     )
     local.area(MOVE_RECORD_DIR_NAME, cache_dir=cache_dir).put(
         f"{record.record_id}.json", (record.to_json() + "\n").encode("utf-8")
