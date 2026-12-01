@@ -85,7 +85,6 @@ import logging
 import os
 import re
 import signal
-import subprocess
 import sys
 import time
 from collections import Counter
@@ -102,10 +101,10 @@ from athenaeum import (
     raw_screening,
     spend,
     sync_integrate,
-    sync_lease,
     zero_yield,
 )
 from athenaeum import drops as drops_mod
+from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError
 from athenaeum.adapter_provenance import record_adapter_provenance_for_pages
@@ -341,6 +340,7 @@ from athenaeum.storage import (
     target_root,
     vault_page_counts,
 )
+from athenaeum.storage import local as _storage_local
 from athenaeum.store import FilesystemStore  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
 from athenaeum.store_access_evidence import record_fetch, record_push
 from athenaeum.store_links import admit_page_write
@@ -907,7 +907,10 @@ def _maybe_pull_before_run(
         if surface_sync is not None
         else set()
     )
-    if (knowledge_root / ".git").exists() and knowledge_root.resolve() not in integrated:
+    if (
+        _storage.repository(knowledge_root) is not None
+        and _resolved(knowledge_root) not in integrated
+    ):
         git_pull(
             knowledge_root,
             remote=resolve_push_remote(config),
@@ -916,7 +919,7 @@ def _maybe_pull_before_run(
     if surface_sync is None:
         return
     for repo, surfaces in _surface_sync_repos(knowledge_root, config, surface_sync).items():
-        if repo.resolve() in integrated:
+        if _resolved(repo) in integrated:
             continue
         # branch=None: a surface repo syncs its OWN current branch/upstream.
         # ``librarian.push_branch`` names the knowledge repo's branch and must
@@ -934,7 +937,7 @@ def _maybe_push_after_run(*args: Any, **kwargs: Any) -> None:
     try:
         _push_after_run(*args, **kwargs)
     finally:
-        sync_lease.release_all_leases()
+        _storage.release_all_leases()
 
 
 def _push_after_run(
@@ -975,7 +978,7 @@ def _push_after_run(
         _push_surface_repos(
             knowledge_root, config=config, surface_sync=surface_sync, skip=integrated
         )
-    if knowledge_root.resolve() in integrated:
+    if _resolved(knowledge_root) in integrated:
         return  # pushed (or reported) by the integrate sequence, athenaeum#2935
     if head_at_start is None:
         log.info(
@@ -1009,7 +1012,7 @@ def _push_surface_repos(
     for repo, surfaces in _surface_sync_repos(
         knowledge_root, config, surface_sync, for_push=True
     ).items():
-        if skip and repo.resolve() in skip:
+        if skip and _resolved(repo) in skip:
             continue
         start = surface_sync.heads_at_start.get(repo)
         if start is None:
@@ -1060,6 +1063,11 @@ def _report_sync(
         surface_sync.record((plan.label,), "uid-reminted", "ok", str(reminted))
 
 
+def _resolved(path: Path) -> Path:
+    """*path* with symlinks followed and made absolute (no filesystem read)."""
+    return _storage_local.probe(path).resolved
+
+
 def _integrate_before_compile(
     knowledge_root: Path, config: dict | None, surface_sync: SurfaceSyncState
 ) -> set[Path]:
@@ -1087,7 +1095,7 @@ def _integrate_before_compile(
             surface_sync.record((plan.label,), "sync-mode", "skipped", "local-setting-ignored")
         if not plan.decision.integrate:
             continue
-        handled.add(plan.repo.resolve())
+        handled.add(_resolved(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "integrate", "skipped", "detached-head")
             continue
@@ -1117,7 +1125,7 @@ def _settings_with_held_filing(
         roots = plan.settings.page_roots
         declaration = None
         for root in roots:
-            declaration = load_store_declaration((plan.repo / root.rel).resolve())
+            declaration = load_store_declaration(_resolved(plan.repo / root.rel))
             if isinstance(declaration, StoreDeclaration):
                 break
         if not isinstance(declaration, StoreDeclaration):
@@ -1159,7 +1167,7 @@ def _filing_checks_after_push(
         roots = plan.settings.page_roots
         declaration = None
         for root in roots:
-            declaration = load_store_declaration((plan.repo / root.rel).resolve())
+            declaration = load_store_declaration(_resolved(plan.repo / root.rel))
             if isinstance(declaration, StoreDeclaration):
                 break
         if not isinstance(declaration, StoreDeclaration):
@@ -1190,7 +1198,7 @@ def _integrate_push(
     """
     handled: set[Path] = set()
     for plan in _integrate_plans(knowledge_root, config, surface_sync):
-        handled.add(plan.repo.resolve())
+        handled.add(_resolved(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "push", "skipped", "detached-head")
             continue
@@ -1202,7 +1210,7 @@ def _integrate_push(
         _report_sync(surface_sync, plan, report)
         if outcome.ok:
             log.info("Pushed %s to %s", plan.label, plan.settings.remote)
-            if plan.repo.resolve() == knowledge_root.resolve():
+            if _resolved(plan.repo) == _resolved(knowledge_root):
                 push_state.write_state(_resolve_cache_dir(None), consecutive=0, last_reason="")
         else:
             detail = f": {outcome.detail}" if outcome.detail else ""
@@ -1210,7 +1218,7 @@ def _integrate_push(
                 plan.settings.remote,
                 plan.branch,
                 f"push: failed, reason: {outcome.reason}{detail}",
-                track_failure_streak=plan.repo.resolve() == knowledge_root.resolve(),
+                track_failure_streak=_resolved(plan.repo) == _resolved(knowledge_root),
             )
     return handled
 
@@ -1222,17 +1230,16 @@ def _capture_head(knowledge_root: Path) -> str | None:
     produced any commit across librarian / retire / future commit sites
     without threading a flag through each one.
     """
-    if not (knowledge_root / ".git").exists():
+    repo = _storage.repository(knowledge_root)
+    if repo is None:
         return None
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
+    try:
+        return repo.head()
+    except _storage.HistoryError:
         return None
-    return result.stdout.strip() or None
+    except _storage.AccessDenied as exc:
+        log.warning("cannot read HEAD of %s (%s); treating it as unreadable", knowledge_root, exc)
+        return None
 
 
 def _report_push_failure(
@@ -1322,27 +1329,16 @@ def git_push(
     forever for the SAME reason was previously invisible, not that a single
     failure needs to become an error.
     """
-    if not (knowledge_root / ".git").exists():
-        log.warning("No .git in %s — skipping git push", knowledge_root)
+    repo = _storage.repository(knowledge_root, remote=remote)
+    if repo is None:
+        log.warning("No git repository at %s — skipping git push", knowledge_root)
         return False
 
-    cmd = ["git", "push", remote]
-    if branch:
-        cmd.append(branch)
-    result = subprocess.run(
-        cmd,
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-    )
+    result = repo.push(branch=branch, upstream=True)
     _push_cache_dir = _resolve_cache_dir(None)
-    record_push(
-        knowledge_root, remote, result.returncode == 0, result.stderr or result.stdout or ""
-    )
-    if result.returncode != 0:
-        reason = (
-            result.stderr or result.stdout or ""
-        ).strip() or f"exit {result.returncode}"
+    record_push(knowledge_root, remote, result.ok, result.detail)
+    if not result.ok:
+        reason = result.detail.strip() or f"exit {result.returncode}"
         _report_push_failure(
             remote,
             branch,
@@ -1389,21 +1385,14 @@ def git_pull(
     upstream for the current branch. Passing an explicit branch makes the
     refspec deterministic.
     """
-    if not (knowledge_root / ".git").exists():
-        log.warning("No .git in %s — skipping git pull", knowledge_root)
+    repo = _storage.repository(knowledge_root, remote=remote)
+    if repo is None:
+        log.warning("No git repository at %s — skipping git pull", knowledge_root)
         return False
 
-    cmd = ["git", "pull", "--ff-only", "--autostash", remote]
-    if branch:
-        cmd.append(branch)
-    result = subprocess.run(
-        cmd,
-        cwd=str(knowledge_root),
-        capture_output=True,
-        text=True,
-    )
-    record_fetch(knowledge_root, remote, result.returncode == 0)
-    if result.returncode != 0:
+    result = repo.pull(ff_only=True, autostash=True, branch=branch)
+    record_fetch(knowledge_root, remote, result.ok)
+    if not result.ok:
         # Non-fatal: surface the failure with a distinct log line so an
         # operator (or the routine watching the run) can see exactly which
         # remote/branch failed to fast-forward and why. The run proceeds
@@ -1414,7 +1403,7 @@ def git_pull(
             remote,
             f" {branch}" if branch else "",
             result.returncode,
-            (result.stderr or result.stdout or "").strip(),
+            result.detail.strip(),
         )
         return False
     log.info(

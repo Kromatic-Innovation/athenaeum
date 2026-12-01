@@ -107,6 +107,22 @@ def origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 # ---------------------------------------------------------------------------
 
 
+def _capture_pull(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, bool, bool]]:
+    """Replace the storage pull with a recorder: ``(remote, branch, ff_only, autostash)``."""
+    from athenaeum.storage.backends import git as storage_git
+
+    captured: list[tuple[str, str | None, bool, bool]] = []
+
+    def fake_pull(
+        root: Path, remote: str, branch: str | None, *, ff_only: bool, autostash: bool
+    ) -> Any:
+        captured.append((remote, branch, ff_only, autostash))
+        return storage_git.PullResult(ok=True, returncode=0)
+
+    monkeypatch.setattr(storage_git, "pull_branch", fake_pull)
+    return captured
+
+
 class TestGitPullUnit:
     def test_returns_false_without_git_repo(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -136,34 +152,20 @@ class TestGitPullUnit:
     ) -> None:
         from athenaeum import librarian
 
-        captured: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-            captured.append(list(cmd))
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        monkeypatch.setattr(librarian.subprocess, "run", fake_run)
+        captured = _capture_pull(monkeypatch)
         ok = librarian.git_pull(pull_root, remote="backup", branch="develop")
         assert ok is True
-        assert captured == [
-            ["git", "pull", "--ff-only", "--autostash", "backup", "develop"]
-        ]
+        assert captured == [("backup", "develop", True, True)]
 
     def test_default_remote_and_no_branch(
         self, pull_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum import librarian
 
-        captured: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-            captured.append(list(cmd))
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        monkeypatch.setattr(librarian.subprocess, "run", fake_run)
+        captured = _capture_pull(monkeypatch)
         ok = librarian.git_pull(pull_root)
         assert ok is True
-        assert captured == [["git", "pull", "--ff-only", "--autostash", "origin"]]
+        assert captured == [("origin", None, True, True)]
 
     def test_real_fast_forward_pull_succeeds(
         self, origin_and_clone: tuple[Path, Path]
