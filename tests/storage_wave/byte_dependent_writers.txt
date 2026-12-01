@@ -8,11 +8,16 @@
 #   no-change           the writer is right as it is once screening is on
 #   use-stored-version  the writer must use the version `put` returns, or re-read, and
 #                       measure what was stored rather than what it gave
-#   treatment-corrected the artifact's declared treatment was wrong and is corrected in
-#                       the artifact registry
+#   treatment-corrected the artifact's declared treatment is wrong for what it holds and
+#                       is corrected in the artifact registry before the switch
 # A module owned by a storage-wave lane is changed only after that lane merges; every
-# `use-stored-version` row is applied with athenaeum#3225, because until the switch the
-# stored bytes are the given bytes and the change cannot be observed.
+# `use-stored-version` and `treatment-corrected` row is applied with athenaeum#3225: until
+# the switch the stored bytes are the given bytes, so the change cannot be observed.
+#
+# The group rows come from two audit runs: the end-to-end suite
+# (tests/storage_wave/e2e with privacy_audit_plugin), and the default suite with the same
+# plugin, which reaches far more view writes. A row with a placeholder (`<id>`, `*`)
+# stands for every object of that shape.
 #
 # Writer lines:  writer <module>:<symbol> | <resolution> | <basis>
 # Group lines:   group <namespace>:<artifact> <outcome> | <resolution> | <basis>
@@ -31,4 +36,15 @@ writer athenaeum.raise_supersede:_apply_supersede | no-change | Its three-way me
 writer athenaeum.sync_integrate:_merge_one_page | no-change | Merged pages are written by write_merge_commit as git objects, not through a directory view, so view screening never rewrites them. The blob ids in a page conflict record name the objects it commits.
 writer athenaeum.pending_merges:_apply_fold_into_existing | use-stored-version | Found by this audit; not in the original list. canonical_content_hash is hashed from final_target_text, the text it gave, and recorded in the merge provenance as the basis unfold compares against. Hash the target page as stored.
 
+group :vault/sensitivity/<class>/<id>.md would_refuse | treatment-corrected | A vault record written by sensitivity_routing.atomic_write_text through a view of a vault directory that is not a declared location of the open store. The name falls in no namespace, so it reads as an undeclared verify object, and every record (a private value by design) would be refused. A vault record is never screened when the facade writes it (_store_vault_record), nor when its directory is a declared vault location, where the audit reads unchanged. Declare that directory, or give a vault record outside a declared location its own treatment.
+group :intake/<source>/*.md would_refuse | treatment-corrected | A raw note under an intake root placed elsewhere in the tree is outside the raw namespace of the owning location, so it reads as an undeclared verify object, not as raw (route). Once screening is on, a private value in such a note would be refused instead of routed. Map a declared intake root's notes to the raw treatment.
+group state:_stuck_files.json would_refuse | no-change | The stuck-files manifest holds file names and counts. The audit classifier's phone pattern matched digits in it; no value was found. verify is right for a machine record.
+group ledgers:_verdicts/<month>.jsonl would_refuse | no-change | No class found: test fixtures append a line that is not JSON to a verdict-shard name. A real verdict row is JSON. Refusing bytes that are not rows is what screen_ledger does today.
+group ledgers:_log.jsonl would_refuse | no-change | No class found: a test fixture writes bytes that are not JSON rows to this name. Same reasoning as the verdict shard.
+group state:_index.md would_refuse | no-change | Tests plant a private value in a machine record. verify, which refuses it, is the declared treatment.
+group ledgers:_raise_acceptance.jsonl would_refuse | no-change | Tests plant a private value in a ledger with no declared free text. Refusal is right, and its writer records ids and hashes only.
+group pages:*.md would_rewrite | no-change | Pages are free text, so route is right. Their byte-dependent writers are listed above.
+group raw:sessions/*.md would_rewrite | no-change | Raw notes are free text, so route is right. Rows come from tests that plant values; no writer found here compares stored bytes with given ones (not traced past the audit).
+group queue:_pending_questions.md would_rewrite | no-change | A free-text queue, so route is right. Rows come from tests that plant values (not traced past the audit).
+group ledgers:_drops.jsonl would_rewrite | no-change | excerpt and reason are declared free text, so a value there is routed. The row is re-serialised as Ledger does.
 group queue:_pending_merges.md would_rewrite | no-change | The merge queue is free text (candidate names, reasons), so route is the right treatment. Its writer re-reads with read_versioned and replaces with expect=version, so it never assumes the stored bytes equal the bytes it gave. The phone class here is the audit classifier matching timestamps, not a value.
