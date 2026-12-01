@@ -118,21 +118,15 @@ def test_audit_row_never_contains_a_value(tmp_path: Path) -> None:
     del store
 
 
-@pytest.mark.parametrize("where", ["ledger", "classifier"])
 def test_audit_failure_does_not_fail_the_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    class Broken(PlantedClassifier):
-        def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]:
-            raise RuntimeError(f"classifier broke on {text}")
+    store = bound(tmp_path)
 
-    store = bound(tmp_path, Broken() if where == "classifier" else None)
-    if where == "ledger":
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise OSError(f"disk full writing {PLANTED}")
 
-        def refuse(*_a: Any, **_k: Any) -> Any:
-            raise OSError("disk full")
-
-        monkeypatch.setattr(wiki_dir.local, "ledger", refuse)
+    monkeypatch.setattr(wiki_dir.local, "ledger", refuse)
     wiki = tmp_path / "knowledge" / "wiki"
     with acting_as(Caller.system("cli")), caplog.at_level("WARNING"):
         version = storage.dir_view(wiki).pages.put("met.md", NOTE)
@@ -141,7 +135,27 @@ def test_audit_failure_does_not_fail_the_write(
     assert (wiki / "met.md").read_bytes() == NOTE
     assert (wiki / "_drops.jsonl").read_bytes() == b'{"excerpt": "x"}\n'
     assert "privacy audit" in caplog.text
-    assert PLANTED not in caplog.text  # the log names the failure, never the bytes
+    assert PLANTED not in caplog.text  # the log names the failure, never its text
+    del store
+
+
+def test_a_classifier_that_raises_is_recorded_as_a_refusal_and_the_write_succeeds(
+    tmp_path: Path,
+) -> None:
+    """The facade's own write raises out of the same classifier, so the switch would refuse."""
+
+    class Broken(PlantedClassifier):
+        def classify(self, text: str, *, page_type: str | None, source: str | None) -> list[Span]:
+            raise RuntimeError(f"classifier broke on {text}")
+
+    store = bound(tmp_path, Broken())
+    wiki = tmp_path / "knowledge" / "wiki"
+    with acting_as(Caller.system("cli")):
+        assert storage.dir_view(wiki).pages.put("met.md", NOTE)
+    assert (wiki / "met.md").read_bytes() == NOTE
+    (row,) = rows(tmp_path)
+    assert (row["outcome"], row["classes"]) == ("would_refuse", [])
+    assert PLANTED not in json.dumps(row)
     del store
 
 

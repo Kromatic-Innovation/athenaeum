@@ -1843,7 +1843,9 @@ class StorageFacade:
         it; another ``route`` object as :meth:`_screen_job` builds its job; a ``verify``
         object is refused when the classifier finds anything in it (the refusal
         athenaeum#3225 switches on); an ``opaque`` one is never classified. Bytes that are
-        not UTF-8 text cannot be screened, so they would be refused, with no class.
+        not UTF-8 text cannot be screened, so they would be refused, with no class; so
+        would any write whose screening decision raises (a classifier failing closed, a
+        routing configuration it cannot read), because :meth:`_write` raises the same.
         Pure: it classifies, and never stores, authorizes or audits.
         """
         if self._classifier is None or treatment == _registry.OPAQUE:
@@ -1888,7 +1890,11 @@ class StorageFacade:
                 changed = False
         except UnicodeDecodeError:
             return PRIVACY_WOULD_REFUSE, []
-        except ScreeningError:
+        except Exception:  # noqa: BLE001 - whatever stops the decision stops the write
+            # A refusal of the screen (ScreeningError), a classifier that fails closed
+            # (sensitivity_routing.SensitivityRoutingError) or a routing configuration it
+            # cannot read (StorageConfigError): :meth:`_write` raises each of these out of
+            # the same calls, so once screening is on the write would be refused.
             return PRIVACY_WOULD_REFUSE, sorted(seen.found)
         return (PRIVACY_WOULD_REWRITE if changed else PRIVACY_UNCHANGED), sorted(seen.found)
 
