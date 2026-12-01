@@ -50,8 +50,8 @@ from pathlib import Path
 from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
-from athenaeum.recovery_yield import STATE_NAME, evaluate, load_state, resolve_threshold
-from athenaeum.storage import load_config
+from athenaeum.recovery_yield import evaluate, load_state, resolve_threshold
+from athenaeum.storage import dir_view, load_config, local
 
 
 def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -91,7 +91,7 @@ def _scan_corpus(knowledge_root: Path) -> dict[str, object]:
     legitimate corpus reading.
     """
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         return {
             "auto_memory_pages": None,
             "auto_memory_pages_empty_sources": None,
@@ -99,10 +99,14 @@ def _scan_corpus(knowledge_root: Path) -> dict[str, object]:
         }
     total = 0
     empty_sources = 0
+    pages = dir_view(wiki_root).pages
     for path in discover_auto_pages(wiki_root):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            raw = pages.read(path.name)
+            text = raw.decode("utf-8") if raw is not None else None
+        except (OSError, UnicodeDecodeError, local.LocalRefusal):
+            continue
+        if text is None:
             continue
         meta, _body = parse_frontmatter(text)
         if not isinstance(meta, dict) or meta.get("type") != AUTO_MEMORY_TYPE:
@@ -128,8 +132,8 @@ def _scan_corpus(knowledge_root: Path) -> dict[str, object]:
 
 def cmd_recovery_yield(args: argparse.Namespace) -> int:
     """Print one JSON document: the signal state + evaluation + AC4 corpus scan."""
-    knowledge_root = args.path.expanduser().resolve()
-    cache_dir = resolve_cache_dir(args.cache_dir).resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
+    cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
     state = load_state(cache_dir)
     # ``load_config`` fails open to defaults for a missing/unreadable
@@ -163,13 +167,13 @@ def _load_updated(cache_dir: Path) -> str | None:
     the timestamp (it is presentation, not state the evaluator needs) — this
     reads it the same fail-open way, missing/corrupt -> ``None``.
     """
-    path = cache_dir / STATE_NAME
-    if not path.exists():
-        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        stored = local.state("recovery_yield_state", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return None
+    if stored is None:
+        return None
+    data = stored.value
     if not isinstance(data, dict):
         return None
     updated = data.get("updated")

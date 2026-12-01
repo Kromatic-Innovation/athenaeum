@@ -3247,7 +3247,7 @@ class TestReservationLedgerPathMigration:
         def _boom(*_args: object, **_kwargs: object) -> str:
             raise OSError("simulated read failure")
 
-        monkeypatch.setattr(Path, "read_text", _boom)
+        monkeypatch.setattr("athenaeum.storage.wiki_dir._Files.read", _boom)
         resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
         monkeypatch.undo()
 
@@ -3280,7 +3280,7 @@ class TestReservationLedgerPathMigration:
         def _boom(*_args: object, **_kwargs: object) -> None:
             raise OSError("simulated append failure")
 
-        monkeypatch.setattr(spend, "append_line_durable", _boom)
+        monkeypatch.setattr("athenaeum.storage.local.Ledger.append_line", _boom)
         resolved = spend.reservation_ledger_path(wiki_root, cache_dir=cache_dir)
         monkeypatch.undo()
 
