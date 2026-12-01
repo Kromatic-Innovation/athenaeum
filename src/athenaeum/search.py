@@ -2323,21 +2323,14 @@ def _vector_write_lock(cache_dir: Path) -> Iterator[None]:
         yield
 
 
-def _allocated_bytes(path: Path) -> int:
-    """Bytes actually allocated on disk for *path* (``st_blocks``, not ``st_size``).
+def _segment_allocated(cache_dir: Path, segment: str) -> dict[str, int]:
+    """Bytes allocated on disk per file in one vector segment (``st_blocks``, not ``st_size``).
 
     HNSW's ``link_lists.bin`` is a sparse file, so ``st_size`` is meaningless
-    for the runaway guard. ``0`` when the file does not exist.
-
-    The one direct file access left in this module: storage reports allocated
-    bytes only for the top-level entries of a directory kind
-    (:func:`athenaeum.storage.local.dir_info`), and the guard needs them per file
-    inside each segment directory.
+    for the runaway guard. Storage reports them (``dir_info`` with ``child``).
     """
-    try:
-        return os.stat(path).st_blocks * 512
-    except OSError:
-        return 0
+    listing = local.dir_info(_VECTOR_KIND, cache_dir=cache_dir, child=segment)
+    return {c.name: c.allocated_bytes for c in listing.children}
 
 
 def _runaway_segment_reason(vector_dir: Path) -> str | None:
@@ -2349,10 +2342,11 @@ def _runaway_segment_reason(vector_dir: Path) -> str | None:
     listing = local.dir_info(_VECTOR_KIND, cache_dir=Path(vector_dir).parent)
     children = [vector_dir / c.name for c in listing.children if c.is_dir]
     for seg in children:
-        links = _allocated_bytes(seg / "link_lists.bin")
+        sizes = _segment_allocated(Path(vector_dir).parent, seg.name)
+        links = sizes.get("link_lists.bin", 0)
         if links <= _VECTOR_RUNAWAY_FLOOR_BYTES:
             continue
-        base = _allocated_bytes(seg / "data_level0.bin")
+        base = sizes.get("data_level0.bin", 0)
         if links > _VECTOR_RUNAWAY_RATIO * max(base, 1):
             return (
                 f"segment {seg.name}: link_lists.bin allocates {links} bytes "

@@ -187,10 +187,10 @@ def test_manifest_without_index_forces_full_rebuild(
 
 
 def _stub_sizes(monkeypatch: pytest.MonkeyPatch, links: int, level0: int) -> None:
-    def fake(path: Path) -> int:
-        return links if path.name == "link_lists.bin" else level0
+    def fake(cache_dir: Path, segment: str) -> dict[str, int]:
+        return {"link_lists.bin": links, "data_level0.bin": level0}
 
-    monkeypatch.setattr(search_module, "_allocated_bytes", fake)
+    monkeypatch.setattr(search_module, "_segment_allocated", fake)
 
 
 def test_runaway_reason_thresholds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
