@@ -2,7 +2,7 @@
 """The check that no machine-local file is tracked in a shared repository (athenaeum#2994).
 
 Slice S6b of ``docs/design/federation-multi-writer-sync.md``, the machine-local row
-of section 5. The artifact registry (:data:`athenaeum.store.ARTIFACT_REGISTRY`)
+of section 5. The artifact registry (:data:`athenaeum.storage.ARTIFACT_REGISTRY`)
 marks some files ``operational`` with scope ``machine-local``: state that belongs
 to one machine. In a repository several machines write, a tracked copy would merge
 one machine's state into every other.
@@ -20,8 +20,7 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from athenaeum.storage import HistoryError, repository
-from athenaeum.store import ARTIFACT_REGISTRY
+from athenaeum.storage import ARTIFACT_REGISTRY, HistoryError, repository
 
 __all__ = ["find_tracked_machine_local", "machine_local_file_names"]
 

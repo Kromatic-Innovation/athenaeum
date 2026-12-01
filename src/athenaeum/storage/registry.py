@@ -921,6 +921,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         hand_edited=True,
         owners=(
             "store_access.py:DECLARATION_RELPATH",
+            "storage/declaration.py:DECLARATION_RELPATH",
         ),
     ),
     ArtifactDeclaration(
