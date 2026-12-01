@@ -548,3 +548,38 @@ class TestNoBehaviourChange:
         assert refuse_read_only_write(target, tmp_path) is None
         target.write_text("written\n", encoding="utf-8")
         assert target.read_text(encoding="utf-8") == "written\n"
+
+
+# -- the loader reads through storage.local's ungated reader (athenaeum#3269) -------------
+
+
+def test_loader_absent_declaration_is_none(tmp_path) -> None:
+    from athenaeum.store_access import load_store_declaration
+
+    assert load_store_declaration(tmp_path) is None
+
+
+def test_loader_undecodable_declaration_is_invalid(tmp_path) -> None:
+    from athenaeum.store_access import StoreDeclarationInvalid, load_store_declaration
+
+    (tmp_path / "_store").mkdir()
+    (tmp_path / "_store" / "access.yaml").write_bytes(b"\xff\xfe\x00bad")
+    assert isinstance(load_store_declaration(tmp_path), StoreDeclarationInvalid)
+
+
+def test_loader_dangling_symlink_is_invalid_not_absent(tmp_path) -> None:
+    import pytest
+
+    from athenaeum.store_access import StoreDeclarationInvalid, load_store_declaration
+
+    (tmp_path / "_store").mkdir()
+    try:
+        (tmp_path / "_store" / "access.yaml").symlink_to(tmp_path / "missing")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert isinstance(load_store_declaration(tmp_path), StoreDeclarationInvalid)
+
+
+def test_store_access_uses_the_ungated_reader() -> None:
+    source = inspect.getsource(store_access)
+    assert "local.read_store_declaration(" in source
