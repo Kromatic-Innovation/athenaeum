@@ -85,7 +85,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
@@ -93,6 +93,7 @@ from athenaeum.decision_framing import (
     validate_answer,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import local
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
     from anthropic.types import MessageParam, TextBlockParam, ThinkingConfigParam
@@ -100,9 +101,68 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a hard import
     from athenaeum.answers import PendingQuestion
     from athenaeum.models import TokenUsage
     from athenaeum.provider import LLMBackend
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
+
+#: Bound on the re-plan loops: a read-modify-write that loses the race this many
+#: times in a row gives up and says so rather than looping forever.
+_RMW_ATTEMPTS = 5
+
+#: How many ``-N`` suffixes a colliding answer file name tries before giving up.
+_MAX_ANSWER_NAME_ATTEMPTS = 1000
+
+
+def _files_of(path: Path):
+    """The files door of the directory view over *path*'s parent directory."""
+    return storage.dir_view(path.parent).files
+
+
+def _file_present(path: Path) -> bool:
+    return _files_of(path).meta(path.name) is not None
+
+
+def _dir_present(path: Path) -> bool:
+    return storage.dir_view(path).present()
+
+
+def _md_files(directory: Path) -> list[Path]:
+    """The ``*.md`` files directly inside *directory*, sorted (``glob("*.md")``)."""
+    found = storage.dir_view(directory).files.list(pattern="*.md", recursive=False)
+    return sorted(directory / m.key.name for m in found)
+
+
+def _read_text(path: Path) -> str:
+    """The UTF-8 text of *path*; ``FileNotFoundError`` when there is no such file."""
+    data = _files_of(path).read(path.name)
+    if data is None:
+        raise FileNotFoundError(str(path))
+    return data.decode("utf-8")
+
+
+def _read_versioned(path: Path) -> tuple[str, str | None]:
+    """``(text, version)`` of *path*, the version read before the bytes.
+
+    A write that lands in between makes the version older than the text, so a
+    later ``put(expect=version)`` conflicts and the caller re-plans rather than
+    overwriting the newer bytes. ``FileNotFoundError`` when there is no file.
+    """
+    files = _files_of(path)
+    found = files.meta(path.name)
+    data = files.read(path.name)
+    if data is None:
+        raise FileNotFoundError(str(path))
+    return data.decode("utf-8"), None if found is None else found.version
+
+
+def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
+    """Write *text* to *path* atomically (parents are created); returns the version."""
+    return _files_of(path).put(path.name, text.encode("utf-8"), expect=expect)
+
+
+def _append_bytes(path: Path, payload: bytes) -> None:
+    """Append *payload* to *path* exactly as given (no screening of the text)."""
+    _files_of(path).append(path.name, payload)
 
 #: Registered decision types. ``proposed-rule`` is registered per athenaeum#908's
 #: D6 — schema-only, fails closed on apply. ``coordinate`` (issue athenaeum#1993)
@@ -693,7 +753,6 @@ def write_decision_answer(
             raise CoordinateAnswerRefused(error_code, message)
 
     answers_dir = raw_root / "answers"
-    answers_dir.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)
     iso_ts = now_iso(now)
@@ -715,13 +774,15 @@ def write_decision_answer(
     )
 
     stem = f"{filename_ts}-{decision_type}-{decision_id}"
+    # Create-only: a colliding name takes the next counter, never replaces a record.
     candidate = answers_dir / f"{stem}.md"
-    counter = 1
-    while candidate.exists():
-        candidate = answers_dir / f"{stem}-{counter}.md"
-        counter += 1
-    atomic_write_text(candidate, text)
-    return candidate
+    for counter in range(1, _MAX_ANSWER_NAME_ATTEMPTS + 1):
+        try:
+            _write_text(candidate, text, expect=None)
+            return candidate
+        except storage.ConflictError:
+            candidate = answers_dir / f"{stem}-{counter}.md"
+    raise storage.ConflictError(f"no free decision-answer file name under {answers_dir}")
 
 
 # ---------------------------------------------------------------------------
@@ -738,7 +799,7 @@ def preflight_question(pending_path: Path, decision_id: str) -> tuple[bool, str 
     """
     from athenaeum.answers import parse_pending_questions
 
-    if not pending_path.exists():
+    if not _file_present(pending_path):
         msg = f"pending questions file not found: {pending_path}"
         return False, "file_missing", msg
     target = next(
@@ -771,7 +832,7 @@ def preflight_merge(
 
     from athenaeum.pending_merges import parse_pending_merges
 
-    if not merges_path.exists():
+    if not _file_present(merges_path):
         msg = f"pending merges file not found: {merges_path}"
         return False, "file_missing", msg
     target = next(
@@ -1058,7 +1119,7 @@ def _decision_is_open(wiki_root: Path, decision_type: str, decision_id: str) -> 
         if error_code != "id_not_found":
             return error_code != "already_answered"
         archive_path = wiki_root / "_pending_questions_archive.md"
-        if archive_path.exists():
+        if _file_present(archive_path):
             from athenaeum.answers import parse_pending_questions
 
             if any(pq.id == decision_id for pq in parse_pending_questions(archive_path)):
@@ -1068,7 +1129,7 @@ def _decision_is_open(wiki_root: Path, decision_type: str, decision_id: str) -> 
         from athenaeum.pending_merges import parse_pending_merges
 
         merges_path = wiki_root / "_pending_merges.md"
-        if not merges_path.exists():
+        if not _file_present(merges_path):
             return True
         pm = next((p for p in parse_pending_merges(merges_path) if p.id == decision_id), None)
         if pm is None:
@@ -1110,7 +1171,7 @@ def scan_unapplied_answers(
         raise ValueError("scan_unapplied_answers requires exactly one of decision_id, page_id")
 
     answers_dir = raw_root / "answers"
-    if not answers_dir.exists():
+    if not _dir_present(answers_dir):
         return []
 
     merge_sources_by_id: dict[str, list[str]] = {}
@@ -1118,7 +1179,7 @@ def scan_unapplied_answers(
         from athenaeum.pending_merges import parse_pending_merges
 
         merges_path = wiki_root / "_pending_merges.md"
-        if merges_path.exists():
+        if _file_present(merges_path):
             merge_sources_by_id = {
                 pm.id: pm.sources for pm in parse_pending_merges(merges_path)
             }
@@ -1151,7 +1212,7 @@ def scan_unapplied_answers(
         return False
 
     out: list[UnappliedAnswerRecord] = []
-    for path in sorted(answers_dir.glob("*.md")):
+    for path in _md_files(answers_dir):
         try:
             answer = _load_decision_answer(path)
         except MalformedDecisionAnswer:
@@ -1190,21 +1251,21 @@ def scan_overlapping_merge_proposals(
     changes what the other would actually be folding.
     """
     answers_dir = raw_root / "answers"
-    if not answers_dir.exists():
+    if not _dir_present(answers_dir):
         return []
 
     from athenaeum.pending_merges import parse_pending_merges
 
     merges_path = wiki_root / "_pending_merges.md"
     sources_by_id: dict[str, set[str]] = {}
-    if merges_path.exists():
+    if _file_present(merges_path):
         sources_by_id = {
             pm.id: set(pm.sources) for pm in parse_pending_merges(merges_path)
         }
     target_sources = set(sources)
 
     out: list[UnappliedAnswerRecord] = []
-    for path in sorted(answers_dir.glob("*.md")):
+    for path in _md_files(answers_dir):
         try:
             answer = _load_decision_answer(path)
         except MalformedDecisionAnswer:
@@ -1248,7 +1309,7 @@ def check_pending_conflicts(
         from athenaeum.pending_merges import parse_pending_merges
 
         merges_path = wiki_root / "_pending_merges.md"
-        if merges_path.exists():
+        if _file_present(merges_path):
             pm = next(
                 (p for p in parse_pending_merges(merges_path) if p.id == decision_id),
                 None,
@@ -1282,8 +1343,8 @@ def _load_decision_answer(path: Path) -> DecisionAnswer | None:
             batch loop (athenaeum#908 D5/AC6).
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        text = _read_text(path)
+    except (OSError, local.LocalRefusal, storage.BackendKeyError) as exc:
         raise MalformedDecisionAnswer(f"{path}: unreadable ({exc})") from exc
 
     meta, _body = parse_frontmatter(text)
@@ -1406,7 +1467,7 @@ def _apply_question_answer(pending_path: Path, answer: DecisionAnswer) -> Decisi
     # text is refused here rather than recorded, because the fold-apply path
     # will read the recorded answer back as a coordinate value.
     matched_pq: "PendingQuestion | None" = None
-    if pending_path.exists():
+    if _file_present(pending_path):
         for pq in parse_pending_questions(pending_path):
             if pq.id != answer.decision_id or pq.answered:
                 continue
@@ -1478,19 +1539,25 @@ def _attach_short_name_observation(
     """
     from athenaeum.schemas import validate_wiki_meta
 
-    text = page_path.read_text(encoding="utf-8")
-    meta, body = parse_frontmatter(text)
     today = date.today().isoformat()
     note = (
         f"\n\n- {today}: parked observation attached (short-name collision "
         f"resolution, decision {decision_id}, issue athenaeum#2526):\n\n"
         f"{observation.strip()}\n"
     )
-    new_body = body.rstrip("\n") + note
-    merged_meta = dict(meta)
-    merged_meta["updated"] = today
-    validate_wiki_meta(merged_meta)
-    atomic_write_text(page_path, render_frontmatter(merged_meta) + new_body)
+    for _attempt in range(_RMW_ATTEMPTS):
+        text, version = _read_versioned(page_path)
+        meta, body = parse_frontmatter(text)
+        new_body = body.rstrip("\n") + note
+        merged_meta = dict(meta)
+        merged_meta["updated"] = today
+        validate_wiki_meta(merged_meta)
+        try:
+            _write_text(page_path, render_frontmatter(merged_meta) + new_body, expect=version)
+        except storage.ConflictError:
+            continue  # the page changed since it was read: re-read and re-append
+        return
+    raise storage.ConflictError(f"{page_path} kept changing; the observation was not attached")
 
 
 def _apply_short_name_escalated_answer(
@@ -2332,8 +2399,8 @@ def _page_recompile_live_hash(wiki_root: Path, uid: str) -> tuple[str, str]:
     if path is None:
         return "", f"no page with uid {uid}"
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        text = _read_text(path)
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendKeyError) as exc:
         return "", f"unreadable page {uid}: {exc}"
     _meta, body = parse_frontmatter(text)
     return page_content_hash(body), ""
@@ -2426,8 +2493,6 @@ def _apply_dimension_proposal_answer(
         read_dimension_proposals_ledger,
     )
     from athenaeum.dimensions import DimensionRegistryError
-    from athenaeum.store import append_line_durable
-
 
     def _refuse(error_code: str, message: str) -> DecisionAnswerOutcome:
         return DecisionAnswerOutcome(
@@ -2483,9 +2548,7 @@ def _apply_dimension_proposal_answer(
             "answered_at": now_iso(),
             "note": answer.note,
         }
-        append_line_durable(
-            ledger_target, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-        )
+        _append_bytes(ledger_target, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
         rejected_name = str(proposal.get("name", ""))
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -2549,9 +2612,7 @@ def _apply_dimension_proposal_answer(
         "name": name,
         "note": answer.note,
     }
-    append_line_durable(
-        ledger_target, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    )
+    _append_bytes(ledger_target, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
 
     return DecisionAnswerOutcome(
         path=answer.path,
@@ -2584,7 +2645,8 @@ def _find_page_path_by_id(wiki_root: Path, page_id: str) -> Path | None:
     """
     from athenaeum.verdicts import page_id_for_path
 
-    for candidate in sorted(wiki_root.rglob("*.md")):
+    listed = storage.dir_view(wiki_root).pages.list(hidden=True)
+    for candidate in sorted(wiki_root / m.key.name for m in listed):
         if candidate.name.startswith("_"):
             continue
         if page_id_for_path(candidate) == page_id:
@@ -3115,73 +3177,88 @@ def _apply_coordinate_answer(
         )
 
     recompared: list[str] = []
-    for pair_key, path_a, path_b, id_a, id_b, dims_for_pair in plan:
-        meta_a, body_a = parse_frontmatter(path_a.read_text(encoding="utf-8"))
-        meta_b, body_b = parse_frontmatter(path_b.read_text(encoding="utf-8"))
-        meta_a = dict(meta_a) if isinstance(meta_a, dict) else {}
-        meta_b = dict(meta_b) if isinstance(meta_b, dict) else {}
-        for dim_name, values in dims_for_pair.items():
-            dimension = registry.get(dim_name)
-            if dimension is None:  # pragma: no cover - already refused above
-                continue
-            if id_a in values:
-                _write_coordinate(meta_a, dimension, values[id_a])
-            if id_b in values:
-                _write_coordinate(meta_b, dimension, values[id_b])
+    for pair_key, path_a, path_b, id_a, id_b, planned_dims in plan:
+        for _attempt in range(_RMW_ATTEMPTS):
+            text_a, version_a = _read_versioned(path_a)
+            text_b, version_b = _read_versioned(path_b)
+            meta_a, body_a = parse_frontmatter(text_a)
+            meta_b, body_b = parse_frontmatter(text_b)
+            # Fresh per attempt: the scope step below adds a key to it.
+            dims_for_pair = dict(planned_dims)
+            meta_a = dict(meta_a) if isinstance(meta_a, dict) else {}
+            meta_b = dict(meta_b) if isinstance(meta_b, dict) else {}
+            for dim_name, values in dims_for_pair.items():
+                dimension = registry.get(dim_name)
+                if dimension is None:  # pragma: no cover - already refused above
+                    continue
+                if id_a in values:
+                    _write_coordinate(meta_a, dimension, values[id_a])
+                if id_b in values:
+                    _write_coordinate(meta_b, dimension, values[id_b])
 
-        # Issue athenaeum#2515: a "same subject" answer with scope still
-        # Gate-1 UNKNOWN is exactly the shape a LATER, LLM-backed comparator
-        # sweep rediscovers and escalates as a FRESH "same scope?"
-        # coordinate item for this pair, a day after the human already
-        # answered once. Make that ONE model judgement HERE, in the same
-        # pass: either the scope coordinate is written now (alongside the
-        # subject write, same atomic_write_text calls below) or a scope item
-        # is raised right now (``pending_scope_item``), never on a later
-        # tick.
-        scope_dim = registry.get("scope")
-        pending_scope_item: dict[str, Any] | None = None
-        scope_model_decided = False
-        subject_values = dims_for_pair.get("subject")
-        same_subject_answer = bool(
-            subject_values
-            and id_a in subject_values
-            and id_b in subject_values
-            and subject_values[id_a] == subject_values[id_b]
-        )
-        if scope_dim is not None and same_subject_answer and "scope" not in dims_for_pair:
-            rels_now = gate1_separator_relations(registry, meta_a, meta_b, subject_ratified=True)
-            if rels_now.get("scope") == Relation.UNKNOWN:
-                page_a_for_judge = ComparatorPage(id=id_a, text="", meta=meta_a, body=body_a)
-                page_b_for_judge = ComparatorPage(id=id_b, text="", meta=meta_b, body=body_b)
-                judged = _judge_scope_sameness(
-                    page_a_for_judge, page_b_for_judge, client, config=config, usage=usage
+            # Issue athenaeum#2515: a "same subject" answer with scope still
+            # Gate-1 UNKNOWN is exactly the shape a LATER, LLM-backed comparator
+            # sweep rediscovers and escalates as a FRESH "same scope?"
+            # coordinate item for this pair, a day after the human already
+            # answered once. Make that ONE model judgement HERE, in the same
+            # pass: either the scope coordinate is written now (alongside the
+            # subject write, same page writes below) or a scope item
+            # is raised right now (``pending_scope_item``), never on a later
+            # tick.
+            scope_dim = registry.get("scope")
+            pending_scope_item: dict[str, Any] | None = None
+            scope_model_decided = False
+            subject_values = dims_for_pair.get("subject")
+            same_subject_answer = bool(
+                subject_values
+                and id_a in subject_values
+                and id_b in subject_values
+                and subject_values[id_a] == subject_values[id_b]
+            )
+            if scope_dim is not None and same_subject_answer and "scope" not in dims_for_pair:
+                rels_now = gate1_separator_relations(
+                    registry, meta_a, meta_b, subject_ratified=True
                 )
-                chosen_value = None
-                if judged.relation == ScopeSameness.SAME:
-                    chosen_value = _older_scope_value(meta_a, meta_b, id_a, id_b, scope_dim)
-                if chosen_value is not None:
-                    _write_coordinate(meta_a, scope_dim, chosen_value)
-                    _write_coordinate(meta_b, scope_dim, chosen_value)
-                    dims_for_pair["scope"] = {id_a: chosen_value, id_b: chosen_value}
-                    scope_model_decided = True
-                else:
-                    # Judge said "different"/"unclear", or was unavailable
-                    # (no client, a failed call, or a malformed response) —
-                    # issue athenaeum#2515 AC2/AC4: raise the scope item
-                    # NOW, in this same pass, instead of guessing or waiting
-                    # for a later tick to rediscover the same gap.
-                    pending_scope_item = {
-                        "pair_key": pair_key,
-                        "request": build_coordinate_request(
-                            page_a_for_judge,
-                            page_b_for_judge,
-                            CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"]),
-                        ),
-                        "conflict_type": "ambiguous",
-                    }
+                if rels_now.get("scope") == Relation.UNKNOWN:
+                    page_a_for_judge = ComparatorPage(id=id_a, text="", meta=meta_a, body=body_a)
+                    page_b_for_judge = ComparatorPage(id=id_b, text="", meta=meta_b, body=body_b)
+                    judged = _judge_scope_sameness(
+                        page_a_for_judge, page_b_for_judge, client, config=config, usage=usage
+                    )
+                    chosen_value = None
+                    if judged.relation == ScopeSameness.SAME:
+                        chosen_value = _older_scope_value(meta_a, meta_b, id_a, id_b, scope_dim)
+                    if chosen_value is not None:
+                        _write_coordinate(meta_a, scope_dim, chosen_value)
+                        _write_coordinate(meta_b, scope_dim, chosen_value)
+                        dims_for_pair["scope"] = {id_a: chosen_value, id_b: chosen_value}
+                        scope_model_decided = True
+                    else:
+                        # Judge said "different"/"unclear", or was unavailable
+                        # (no client, a failed call, or a malformed response) —
+                        # issue athenaeum#2515 AC2/AC4: raise the scope item
+                        # NOW, in this same pass, instead of guessing or waiting
+                        # for a later tick to rediscover the same gap.
+                        pending_scope_item = {
+                            "pair_key": pair_key,
+                            "request": build_coordinate_request(
+                                page_a_for_judge,
+                                page_b_for_judge,
+                                CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"]),
+                            ),
+                            "conflict_type": "ambiguous",
+                        }
 
-        atomic_write_text(path_a, render_frontmatter(meta_a) + body_a)
-        atomic_write_text(path_b, render_frontmatter(meta_b) + body_b)
+            try:
+                _write_text(path_a, render_frontmatter(meta_a) + body_a, expect=version_a)
+                _write_text(path_b, render_frontmatter(meta_b) + body_b, expect=version_b)
+            except storage.ConflictError:
+                continue  # a page changed since it was read: re-read both and re-plan the pair
+            break
+        else:
+            raise storage.ConflictError(
+                f"pages for pair {pair_key} kept changing; the coordinate answer was not applied"
+            )
 
         # The write above just changed this pair's CLAIM coordinates, but
         # athenaeum.verdicts' staleness sweep (mark_pairs_stale /
@@ -3814,11 +3891,9 @@ def _acquire_answer_run_lock(
         resolve_lock_timeout,
         resolve_lock_warn_stale_after,
     )
-    from athenaeum.runlock import LockHeld, RunLock
-
     if wait is None:
         wait = resolve_lock_timeout(config)
-    lock = RunLock(
+    lock = storage.RunLock(
         knowledge_root,
         wait=wait,
         break_stale_after=resolve_lock_break_stale_after(config),
@@ -3827,7 +3902,7 @@ def _acquire_answer_run_lock(
     )
     try:
         lock.acquire()
-    except LockHeld:
+    except storage.LockHeld:
         return None
     return lock
 
@@ -4048,7 +4123,7 @@ def apply_decision_answers(
     """
     report = ApplyReport()
     answers_dir = raw_root / "answers"
-    if not answers_dir.exists():
+    if not _dir_present(answers_dir):
         return report
 
     # Issue athenaeum#2514 (AC5): load the whole batch BEFORE dispatching any
@@ -4057,7 +4132,7 @@ def apply_decision_answers(
     # already happened once per file either way, so this costs nothing but
     # the batch held in memory — which the loop below already implied.
     loaded: list[tuple[Path, DecisionAnswer | None, MalformedDecisionAnswer | None]] = []
-    for path in sorted(answers_dir.glob("*.md")):
+    for path in _md_files(answers_dir):
         try:
             parsed = _load_decision_answer(path)
         except MalformedDecisionAnswer as exc:
