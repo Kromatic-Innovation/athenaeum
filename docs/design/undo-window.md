@@ -41,7 +41,7 @@ The test is what the retained thing is for.
 | | Example | Under the rule? |
 |---|---|---|
 | **Undo copy** | The bytes of a raw file kept after it is retired, a dropped file moved aside, the pre-image of a merged page, kept "in case" someone wants it back | **Yes.** It goes in the undo area and ages out with the window. It is not committed and it does not live in the tree forever. |
-| **Correctness or privacy metadata** | An erasure tombstone or keyed hash that stops erased content being ingested again, a ledger row recording that something was screened, dropped or swept, a `folded_into` redirect stub, a decision record | **No.** The product behaves wrongly or leaks without it, so it is not a copy of content. It is out of scope of the window and is not purged by it. |
+| **Correctness or privacy metadata** | An erasure tombstone or keyed hash that stops erased content being ingested again, a ledger row recording that something was screened, dropped or swept, a `folded_into` redirect stub, a decision record (who decided what, and why) | **No.** The product behaves wrongly or leaks without it, so it is not a copy of content. It is out of scope of the window and is not purged by it. |
 
 Two cases that look alike:
 
@@ -50,6 +50,13 @@ Two cases that look alike:
   falls under the rule.
 - A ledger row that says *that* something happened and *why* is metadata. The same row used as
   the only place a lost file's text survives is acting as an undo copy and is treated as one.
+- A decision log (resolved merge proposals, answered questions) is metadata, but only the decision
+  is. A proposed draft body copied into the log is a retained copy of content and is not kept
+  there.
+
+Merging pages follows the same line: the `folded_into` redirect stays in the tree, and the
+folded page's body goes to the undo area, so a merge can be undone in-product within the window
+and through the medium after it.
 
 ## What this means for new work
 
@@ -58,8 +65,11 @@ Two cases that look alike:
 2. If a short-lived recovery copy is genuinely needed (for example a store with no history at
    all, or a file that cannot be committed yet), write it to the shared undo area and let the
    shared purge remove it.
-3. Do not add a second window setting. Read the shared one.
-4. Before keeping content "in case", ask whether it is an undo copy. If it is, the answer above
+3. Do not refuse work just because the store has no history (a synced folder rather than git).
+   Copy what would be lost into the undo area, then remove it. Recovery after the window is the
+   medium's own version history.
+4. Do not add a second window setting. Read the shared one.
+5. Before keeping content "in case", ask whether it is an undo copy. If it is, the answer above
    applies. If it is metadata a correct or private result depends on, say so in the design note
    next to it.
 
