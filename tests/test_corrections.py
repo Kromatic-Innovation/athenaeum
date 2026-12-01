@@ -2461,7 +2461,7 @@ class TestStorageConflicts:
         return process_correction_record(
             record,
             _envelope(submitter="enrichment-service"),
-            index=load_entity_index(tmp_path / "wiki"),
+            index=load_entity_index(tmp_path / "wiki", reader=reader_over(tmp_path)),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -2960,7 +2960,7 @@ class TestRetireHeldBatch:
             raw_root=root / "raw",
             wiki_root=wiki,
             knowledge_root=root,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=reader_over(root)),
             config=config,
             escalate_one=lambda result, outcome: False,
         )
