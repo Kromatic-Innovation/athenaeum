@@ -900,6 +900,12 @@ def record_push(
     or slow the live recall path, but a silent failure here would produce the
     same "reads as zero forever" hazard athenaeum#568 fixed for the spend ledger.
 
+    The one exception is a refusal from the storage seam (a *cache_dir* inside a
+    store location): that is a misconfiguration, not a disk failure, so
+    :class:`~athenaeum.storage.local.LocalRefusal` propagates. Every in-repo caller
+    (``record_hook_push``, ``context.record_context_push``, the MCP ``recall`` path)
+    wraps this call in its own best-effort guard, so recall is unaffected.
+
     *wiki_root*, when supplied, routes through
     :func:`durable_push_records_path`. Since issue athenaeum#1591 that
     resolves to the cache dir either way — both branches below now yield the
@@ -1399,7 +1405,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Every record of the ledger at *path*; a torn or stray line is skipped, never raised."""
     try:
         return _ledger_at(path).read(tolerant=True)
-    except OSError:
+    except (OSError, local.LocalRefusal):
         return []
 
 
@@ -2081,7 +2087,8 @@ def record_reference_result(
     *,
     cache_dir: Path | None = None,
 ) -> bool:
-    """Append one reference-determination record. Best-effort, never raises."""
+    """Append one reference-determination record. Best-effort: a disk failure is logged and
+    returns ``False``; a storage refusal (a *cache_dir* inside a store) propagates."""
     try:
         path = reference_records_path(cache_dir)
         _append_line(path, json.dumps(result.to_dict(), separators=(",", ":")) + "\n")
