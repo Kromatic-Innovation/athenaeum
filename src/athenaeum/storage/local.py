@@ -499,7 +499,6 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("fts5_manifest", "fts5-manifest.json"),
     ("vector_manifest", "vector-manifest.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
-    ("repair_debt_counters", "repair_debt_counters.json"),
     ("store_access_evidence", "store_access_evidence.json"),
 )
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
@@ -510,6 +509,11 @@ register_kind(
 # Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
 register_kind(
     "import_memory_state", private=True, relpath="import_memory_state.json", apis=("state",)
+)
+# Private: its writer (``atomic_write_text`` via mkstemp) created the file ``0600``, and
+# file modes never loosen (Kromatic-Innovation/athenaeum#3579, epic #3221).
+register_kind(
+    "repair_debt_counters", private=True, relpath="repair_debt_counters.json", apis=("state",)
 )
 for _name, _relpath in _STATE_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("state",))
