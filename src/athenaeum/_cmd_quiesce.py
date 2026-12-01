@@ -70,7 +70,7 @@ from athenaeum.quiesce import (
     release_quiesce,
     write_quiesce,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import load_config, local
 
 
 def _parse_duration(value: str) -> timedelta:
@@ -122,7 +122,7 @@ def _default_holder() -> str:
     return f"{user}@{socket.gethostname()}"
 
 
-def _read_on_disk_holder(path: Path) -> str | None:
+def _read_on_disk_holder(knowledge_root: Path) -> str | None:
     """Best-effort ``holder`` read for a refusal report (issue athenaeum#1965).
 
     Tolerant like :func:`athenaeum.quiesce.read_quiesce_state`'s own parse,
@@ -132,7 +132,8 @@ def _read_on_disk_holder(path: Path) -> str | None:
     ``holder`` field to report it, without re-deriving activity/expiry.
     """
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        text = local.text("quiesce_marker", root=knowledge_root).read()
+        raw = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
     if isinstance(raw, dict):
@@ -144,7 +145,9 @@ def _read_on_disk_holder(path: Path) -> str | None:
 
 def cmd_quiesce(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum quiesce``'s three mutually exclusive modes."""
-    knowledge_root = args.path.expanduser().resolve() if args.path else DEFAULT_KNOWLEDGE_ROOT
+    knowledge_root = (
+        local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
+    )
 
     # --status is read-only and takes no identity/scope arguments at all
     # (issue athenaeum#1965 adds --force to that list; --holder was already
@@ -176,7 +179,7 @@ def cmd_quiesce(args: argparse.Namespace) -> int:
     if args.release:
         holder = args.holder or _default_holder()
         path = quiesce_path(knowledge_root)
-        existed_before = path.is_file()
+        existed_before = local.probe(path).is_file
         released = release_quiesce(knowledge_root, holder=holder, force=args.force)
         # The library's `False` is ambiguous by design (issue athenaeum#1965)
         # -- and NOT just between "nothing was there" and "refused": a
@@ -188,14 +191,14 @@ def cmd_quiesce(args: argparse.Namespace) -> int:
         # conflict, including the nonsensical "held by X, not X" when the
         # caller's own sentinel hit a permissions error). Resolve ALL of
         # that here, never in the library:
-        refused = existed_before and not released and path.is_file()
+        refused = existed_before and not released and local.probe(path).is_file
         payload: dict[str, object] = {
             "command": "quiesce",
             "action": "release",
             "released": released,
         }
         if refused:
-            on_disk_holder = _read_on_disk_holder(path)
+            on_disk_holder = _read_on_disk_holder(knowledge_root)
             # A holder conflict requires the on-disk holder to be KNOWN and
             # to actually DIFFER from this invocation's -- and `force`
             # bypasses the holder check entirely in `release_quiesce`, so a

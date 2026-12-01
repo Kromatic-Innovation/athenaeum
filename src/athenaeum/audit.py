@@ -132,6 +132,7 @@ from typing import Any, Callable
 
 from athenaeum import schema_migrations
 from athenaeum.models import TokenUsage, cache_usage_counts, parse_frontmatter, render_frontmatter
+from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 log = logging.getLogger(__name__)
 
@@ -786,15 +787,38 @@ def audit_pages_via_batch(
 
 def discover_wiki_pages(wiki_root: Path) -> list[Path]:
     """Every ``.md`` page under *wiki_root*, sorted, infra ledgers excluded."""
-    return sorted(p for p in wiki_root.rglob("*.md") if p.is_file() and not p.name.startswith("_"))
+    listed = dir_view(wiki_root).pages.list(hidden=True)
+    return sorted(
+        wiki_root / m.key.name for m in listed if not m.key.name.rpartition("/")[2].startswith("_")
+    )
+
+
+def _read_page(path: Path) -> tuple[str, str] | None:
+    """The page's text and the version it was read at, or ``None`` when unreadable.
+
+    The version is taken before the bytes, so a page replaced in between makes the
+    ``put(expect=version)`` that follows a conflict instead of a lost update.
+    """
+    try:
+        pages = dir_view(path.parent).pages
+        found = pages.meta(path.name)
+        data = pages.read(path.name)
+        if found is None or data is None:
+            raise FileNotFoundError(path.name)
+        return data.decode("utf-8"), found.version
+    except (
+        OSError,
+        UnicodeDecodeError,
+        local.LocalRefusal,
+        BackendKeyError,
+    ) as exc:  # pragma: no cover
+        log.warning("audit: unreadable page %s: %s", path, exc)
+        return None
 
 
 def _read(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:  # pragma: no cover - defensive
-        log.warning("audit: unreadable page %s: %s", path, exc)
-        return None
+    read = _read_page(path)
+    return None if read is None else read[0]
 
 
 def _stratified_sample(
@@ -877,7 +901,7 @@ def identity_key(path: Path, meta: dict[str, Any], wiki_root: Path) -> str:
     if isinstance(uid_value, str) and uid_value.strip():
         return uid_value.strip()
     try:
-        return path.resolve().relative_to(wiki_root.resolve()).as_posix()
+        return local.probe(path).resolved.relative_to(local.probe(wiki_root).resolved).as_posix()
     except ValueError:  # pragma: no cover - defensive: path outside wiki_root
         return path.name
 
@@ -1533,20 +1557,36 @@ def apply_audit_report(report: AuditReport, wiki_root: Path) -> int:
     by another writer between scan and apply is silently skipped, never
     clobbered.
     """
-    from athenaeum.atomic_io import atomic_write_text
-
     changed = 0
     for verdict in report.audited:
-        text = _read(verdict.path)
-        if text is None:
-            continue
+        if _apply_verdict(verdict, wiki_root):
+            changed += 1
+    return changed
+
+
+#: Read-modify-write attempts per verdict before it is skipped (athenaeum#3257).
+_APPLY_ATTEMPTS = 3
+
+
+def _apply_verdict(verdict: AuditVerdict, wiki_root: Path) -> bool:
+    """Write one verdict; ``True`` only when a write landed.
+
+    The page is read at a version and written back only at that version. When
+    another writer replaced it in between, the plan is rebuilt from a fresh
+    read (every check re-run against what is on disk now) rather than replayed.
+    """
+    for _ in range(_APPLY_ATTEMPTS):
+        read = _read_page(verdict.path)
+        if read is None:
+            return False
+        text, version = read
         meta, body = parse_frontmatter(text)
         if not meta:
-            continue
+            return False
 
         current_identity = identity_key(verdict.path, meta, wiki_root)
         if current_identity != verdict.uid:
-            continue
+            return False
 
         uid_value = meta.get("uid")
         has_uid = isinstance(uid_value, str) and bool(uid_value.strip())
@@ -1560,13 +1600,20 @@ def apply_audit_report(report: AuditReport, wiki_root: Path) -> int:
                 or meta.get("name") != verdict.scan_name
                 or meta.get("cluster_id") != verdict.scan_cluster_id
             ):
-                continue
+                return False
 
         apply_verdict_to_meta(meta, verdict)
 
-        atomic_write_text(verdict.path, render_frontmatter(meta) + "\n" + body)
-        changed += 1
-    return changed
+        rendered = render_frontmatter(meta) + "\n" + body
+        try:
+            dir_view(verdict.path.parent).pages.put(
+                verdict.path.name, rendered.encode("utf-8"), expect=version
+            )
+        except ConflictError:
+            continue
+        return True
+    log.warning("audit: page %s kept changing under the write; verdict skipped", verdict.path)
+    return False
 
 
 __all__ = [
