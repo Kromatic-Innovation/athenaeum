@@ -37,6 +37,7 @@ from athenaeum.rules import (
     record_key_fingerprint,
     run_shape_rule_phase,
 )
+from athenaeum.storage.wiki_dir import _Files
 from tests.conftest import FakeLLMClient
 
 _NOW = datetime(2026, 8, 21, 12, 0, 0, tzinfo=timezone.utc)
@@ -913,3 +914,32 @@ class TestMiscBranches:
             encoding="utf-8"
         )
         assert "pre-existing" in pre_existing
+
+
+class TestApproveCreateOnly:
+    def test_a_rule_file_that_appears_before_the_write_is_never_clobbered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proposal = TestApprove()._proposed(tmp_path)
+        knowledge_root = tmp_path / "knowledge"
+        rules_dir = knowledge_root / "rules"
+        taken = rules_dir / f"{proposal['rule_name']}.yaml"
+        real_put = _Files.put
+        raced: list[int] = []
+
+        def racing_put(self, name, data, **kwargs):
+            if not raced:
+                raced.append(1)  # an operator hand-authors the same stem after any check
+                rules_dir.mkdir(parents=True, exist_ok=True)
+                taken.write_text("version: 1\nname: hand-authored\n", encoding="utf-8")
+            return real_put(self, name, data, **kwargs)
+
+        monkeypatch.setattr(_Files, "put", racing_put)
+
+        record = approve_rule_proposal(
+            knowledge_root, tmp_path / "wiki", proposal_id=proposal["id"], now=_NOW
+        )
+
+        assert proposal["id"] in record["rule_path"]
+        assert "hand-authored" in taken.read_text(encoding="utf-8")
+        assert (knowledge_root / record["rule_path"]).is_file()
