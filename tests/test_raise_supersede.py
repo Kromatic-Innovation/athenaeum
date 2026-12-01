@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from athenaeum import raise_supersede as rs
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.raise_acceptance import Outcome, accept_raise, submit_raise
 from athenaeum.raise_acceptance_ledger import (
@@ -525,10 +526,10 @@ def test_a_failed_commit_restores_the_copy(env: Env, monkeypatch: pytest.MonkeyP
     before = env.copy_path().read_text(encoding="utf-8")
 
     def boom(*a: object, **k: object) -> None:
-        raise subprocess.CalledProcessError(1, "git")
+        raise storage.HistoryError("git refused the commit")
 
-    monkeypatch.setattr(rs, "commit_paths", boom)
-    with pytest.raises(subprocess.CalledProcessError):
+    monkeypatch.setattr(storage.Repository, "commit_paths", boom)
+    with pytest.raises(storage.HistoryError):
         env.supersede(body=NEW_BODY)
     assert env.copy_path().read_text(encoding="utf-8") == before
     assert disposition_of(env.cache, _mid(1)) is None
