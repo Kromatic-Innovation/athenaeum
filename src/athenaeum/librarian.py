@@ -78,7 +78,7 @@ baseline at ``[]``. Do not reintroduce a cycle.
 from __future__ import annotations
 
 import contextlib
-import glob as glob_mod
+import functools
 import hashlib
 import json
 import logging
@@ -91,7 +91,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, TypeVar
 
 from athenaeum import (
@@ -108,7 +108,6 @@ from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError
 from athenaeum.adapter_provenance import record_adapter_provenance_for_pages
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.authority import AuthorityManifest, load_authority_manifest
 from athenaeum.bounce_contract import (
@@ -319,6 +318,7 @@ from athenaeum.sensitivity_routing import (
     screen_raw_for_compile,
 )
 from athenaeum.storage import (
+    FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
     ReadOnlySurfaceError,
     StorageConfigError,
     StorageTargetError,
@@ -341,7 +341,6 @@ from athenaeum.storage import (
     vault_page_counts,
 )
 from athenaeum.storage import local as _storage_local
-from athenaeum.store import FilesystemStore  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
 from athenaeum.store_access_evidence import record_fetch, record_push
 from athenaeum.store_links import admit_page_write
 from athenaeum.structured_upsert import (
@@ -371,6 +370,94 @@ from athenaeum.tiers import (
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
 
 log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# One-path storage helpers (athenaeum#3272 to athenaeum#3274). Code that holds
+# only a path reaches it through the storage package: metadata through
+# ``local.probe``, bytes through ``storage.read_file`` / ``write_file`` /
+# ``remove_file``. Every refusal a storage door can raise is an ``OSError`` here,
+# so the ``except OSError`` guards that wrapped the old direct calls still hold.
+# ---------------------------------------------------------------------------
+
+_STORAGE_REFUSALS = (
+    _storage.BackendKeyError,
+    _storage.ConflictError,
+    _storage_local.LocalRefusal,
+)
+
+
+def _path_exists(path: Path) -> bool:
+    """Whether *path* exists (symlinks followed)."""
+    return _storage_local.probe(path).exists
+
+
+def _path_is_file(path: Path) -> bool:
+    """Whether *path* is a regular file (symlinks followed)."""
+    return _storage_local.probe(path).is_file
+
+
+def _path_is_dir(path: Path) -> bool:
+    """Whether *path* is a directory (symlinks followed)."""
+    return _storage_local.probe(path).is_dir
+
+
+def _file_stamp(path: Path) -> Any:
+    """The ``size`` / ``mtime_ns`` stamp of the regular file at *path*; ``OSError`` if none."""
+    try:
+        found = _storage.dir_view(path.parent).files.stamp(path.name)
+    except _STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+    if found is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return found
+
+
+def _read_bytes(path: Path) -> bytes:
+    """The bytes of the file at *path*; ``OSError`` when it is absent or refused."""
+    try:
+        data = _storage.read_file(path)
+    except _STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+    if data is None:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return data
+
+
+def _read_text(path: Path) -> str:
+    """The text of the file at *path* (UTF-8, universal newlines, as ``read_text``)."""
+    text = _read_bytes(path).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n") if "\r" in text else text
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Atomically replace the file at *path* with *text* (parents created)."""
+    try:
+        _storage.write_file(path, text.encode("utf-8"))
+    except _STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _write_page_text(path: Path, text: str) -> None:
+    """Atomically replace the page at *path* with *text*, byte for byte."""
+    name = path.name
+    if not name.endswith(".md") or name.startswith(("_", ".")):
+        _write_text(path, text)
+        return
+    try:
+        _storage.dir_view(path.parent).pages.put(name, text.encode("utf-8"))
+    except _STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _remove_path(path: Path) -> None:
+    """Remove the file at *path*; a missing file is an error as for ``unlink``."""
+    try:
+        removed = _storage.remove_file(path)
+    except _STORAGE_REFUSALS as exc:
+        raise OSError(str(exc)) from exc
+    if not removed:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
 
 
 # Defaults — can be overridden via CLI args or the run() API.
@@ -714,11 +801,14 @@ def rebuild_index(wiki_root: Path) -> None:
     from datetime import date
 
     by_type: dict[str, list[tuple[str, str, str]]] = {}
-    for fpath in sorted(wiki_root.glob("*.md")):
+    for _listed in _storage.dir_view(wiki_root).files.list(
+        "", recursive=False, pattern="*.md"
+    ):
+        fpath = wiki_root / _listed.key.name
         if fpath.name.startswith("_"):
             continue
         try:
-            text = fpath.read_text(encoding="utf-8")
+            text = _read_text(fpath)
         except (OSError, UnicodeDecodeError):
             continue
         # Issue athenaeum#2178: only uid/name/type feed this scan (unlike
@@ -751,7 +841,7 @@ def rebuild_index(wiki_root: Path) -> None:
             lines.append(f"- {label}[{name}]({filename})")
         lines.append("")
 
-    atomic_write_text(wiki_root / "_index.md", "\n".join(lines))
+    _storage.dir_view(wiki_root).files.put("_index.md", "\n".join(lines).encode("utf-8"))
     log.info(
         "Rebuilt _index.md with %d entities", sum(len(v) for v in by_type.values())
     )
@@ -1522,7 +1612,7 @@ def tier0_handle_upsert(
             existing_path = _entry.path if _entry is not None else None
         else:
             existing_path = index.get_by_uid(uid)
-        if existing_path is None or not existing_path.exists():
+        if existing_path is None or not _path_exists(existing_path):
             # New entity — tier0_passthrough owns it; nothing to upsert onto.
             return None
     else:
@@ -1546,7 +1636,7 @@ def tier0_handle_upsert(
                 )
                 return None
             uid, existing_path = registry_resolved.uid, registry_resolved.path
-            if not existing_path.exists():
+            if not _path_exists(existing_path):
                 log.warning(
                     "  T0 handle-upsert: seed for %r (%s) matched person-registry "
                     "entry %s, but that page no longer exists on disk — source "
@@ -1576,7 +1666,7 @@ def tier0_handle_upsert(
             resolved_uid, existing_path = resolved.uid, resolved.path
             if (
                 not resolved_uid
-                or not existing_path.exists()
+                or not _path_exists(existing_path)
                 or not index.has_entity_format(existing_path)
             ):
                 # Matched a name-only (non-entity-format) page — no uid to key on and
@@ -1593,7 +1683,7 @@ def tier0_handle_upsert(
             uid = resolved_uid
 
     existing_meta, existing_body = parse_frontmatter(
-        existing_path.read_text(encoding="utf-8")
+        _read_text(existing_path)
     )
     if not existing_meta:
         return None
@@ -1668,7 +1758,7 @@ def tier0_handle_upsert(
         existing_path, wiki_root.parent, config, op="tier-0 page update"
     )
 
-    atomic_write_text(
+    _write_page_text(
         existing_path,
         render_frontmatter(merged_meta) + "\n" + existing_body,
     )
@@ -1845,7 +1935,7 @@ def tier0_bounce_verdict_mark(
     pinned_uid = str(meta.get("uid", "") or "").strip()
     if pinned_uid:
         existing_path = index.get_by_uid(pinned_uid)
-        if existing_path is None or not existing_path.exists():
+        if existing_path is None or not _path_exists(existing_path):
             log.warning(
                 "  T0 bounce-verdict: note pins uid %r but it does not "
                 "resolve to an existing page — mark NOT placed; falling "
@@ -1870,7 +1960,7 @@ def tier0_bounce_verdict_mark(
         resolved_uid, existing_path = resolved.uid, resolved.path
         if (
             not resolved_uid
-            or not existing_path.exists()
+            or not _path_exists(existing_path)
             or not index.has_entity_format(existing_path)
         ):
             log.warning(
@@ -1882,7 +1972,7 @@ def tier0_bounce_verdict_mark(
             return None
 
     existing_meta, existing_body = parse_frontmatter(
-        existing_path.read_text(encoding="utf-8")
+        _read_text(existing_path)
     )
     if not existing_meta:
         return None
@@ -1945,7 +2035,7 @@ def tier0_bounce_verdict_mark(
         existing_path, wiki_root.parent, config, op="tier-0 page update"
     )
 
-    atomic_write_text(
+    _write_page_text(
         existing_path,
         render_frontmatter(merged_meta) + "\n" + existing_body,
     )
@@ -2022,7 +2112,7 @@ def tier0_do_not_email_mark(
     pinned_uid = str(meta.get("uid", "") or "").strip()
     if pinned_uid:
         existing_path = index.get_by_uid(pinned_uid)
-        if existing_path is None or not existing_path.exists():
+        if existing_path is None or not _path_exists(existing_path):
             log.warning(
                 "  T0 do-not-email: statement pins uid %r but it does not "
                 "resolve to an existing page — mark NOT placed; falling "
@@ -2048,7 +2138,7 @@ def tier0_do_not_email_mark(
         resolved_uid, existing_path = resolved.uid, resolved.path
         if (
             not resolved_uid
-            or not existing_path.exists()
+            or not _path_exists(existing_path)
             or not index.has_entity_format(existing_path)
         ):
             log.warning(
@@ -2060,7 +2150,7 @@ def tier0_do_not_email_mark(
             return None
 
     existing_meta, existing_body = parse_frontmatter(
-        existing_path.read_text(encoding="utf-8")
+        _read_text(existing_path)
     )
     if not existing_meta:
         return None
@@ -2123,7 +2213,7 @@ def tier0_do_not_email_mark(
         existing_path, wiki_root.parent, config, op="tier-0 page update"
     )
 
-    atomic_write_text(
+    _write_page_text(
         existing_path,
         render_frontmatter(merged_meta) + "\n" + existing_body,
     )
@@ -2557,11 +2647,11 @@ def _record_correspondent_contact(
         # written to each; a failure raises naming the target, it is not logged
         # and skipped. The target the write above already used is not repeated.
         if _address_route is not None and len(_address_route.targets) > 1:
-            _done = contacts_root.resolve()
+            _done = _resolved(contacts_root)
 
             def _mirror(name: str) -> None:
                 _root = target_root(name, config, wiki_root.parent)
-                if _root.resolve() != _done:
+                if _resolved(_root) != _done:
                     record_observed_contact_value(
                         _root,
                         ref.address,
@@ -2764,7 +2854,7 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             continue
-        atomic_write_text(_update_path, _update_content)
+        _write_page_text(_update_path, _update_content)
         if _update_idx < len(updated_uids):
             _admitted_updated_uids.append(updated_uids[_update_idx])
 
@@ -2895,7 +2985,7 @@ def _apply_tier3_results(
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
             continue
-        atomic_write_text(page_path, rendered)
+        _write_page_text(page_path, rendered)
         if _create_vault is None:
             index.register(entity, root=_create_root)
         else:
@@ -3398,8 +3488,8 @@ def process_one(
     uid_bound_action: EntityAction | None = None
     if uid_bind_value:
         bound_path = index.get_by_uid(uid_bind_value)
-        if bound_path is not None and bound_path.exists():
-            bound_meta, _ = parse_frontmatter(bound_path.read_text(encoding="utf-8"))
+        if bound_path is not None and _path_exists(bound_path):
+            bound_meta, _ = parse_frontmatter(_read_text(bound_path))
             bound_name = str((bound_meta or {}).get("name", "") or "").strip()
             file_name = str(raw_meta.get("name", "") or "").strip()
             # AC3: the merge still binds by uid even when the names differ --
@@ -4407,7 +4497,7 @@ def _run_reresolve_pass(
     from athenaeum.tiers import reresolve_open_questions
 
     pending_path = knowledge_root / "wiki" / "_pending_questions.md"
-    if not pending_path.exists():
+    if not _path_exists(pending_path):
         return 0
     try:
         return reresolve_open_questions(
@@ -5168,8 +5258,8 @@ def _quarantine_content_hash(raw: Any, *, bound: str) -> str:
     """
     if bound == "bytes":
         try:
-            st = raw.path.stat()
-            payload = f"{st.st_size}:{st.st_mtime_ns}"
+            st = _file_stamp(raw.path)
+            payload = f"{st.size}:{st.mtime_ns}"
         except OSError:
             payload = ""
     else:
@@ -5187,10 +5277,10 @@ def _load_quarantine_candidates(wiki_root: Path) -> dict[str, dict[str, Any]]:
     run — a parse error is treated as "no violations known", so at worst a
     genuinely-over-bound file gets one more run before it quarantines."""
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
-    if not path.exists():
+    if not _path_exists(path):
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(path))
     except (OSError, ValueError):
         return {}
     files = data.get("files") if isinstance(data, dict) else None
@@ -5213,11 +5303,11 @@ def _write_quarantine_candidates(
     ledger removes the file so a recovered corpus leaves no stale record."""
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
     if not ledger:
-        if path.exists():
-            path.unlink()
+        if _path_exists(path):
+            _remove_path(path)
         return
     payload = {"updated": now_iso(), "files": ledger}
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _record_bound_violation(
@@ -5682,8 +5772,8 @@ def _clear_stale_deferred_manifest(wiki_root: Path) -> None:
     described.
     """
     stale = wiki_root / DEFERRED_MANIFEST_NAME
-    if stale.exists():
-        stale.unlink()
+    if _path_exists(stale):
+        _remove_path(stale)
 
 
 def _spend_ceiling_keys() -> list[str]:
@@ -5817,7 +5907,7 @@ def _write_deferred_manifest(
             *[f"- {ref}" for ref in failed_refs],
             "",
         ]
-    atomic_write_text(path, "\n".join(lines))
+    _write_text(path, "\n".join(lines))
     return path
 
 
@@ -7469,7 +7559,7 @@ def _run_preconditions(ctx: RunContext) -> int | None:
             _degraded_phases_without_key(),
         )
 
-    if not ctx.wiki_root.exists() and not ctx.skip_entity_tiers:
+    if not _path_exists(ctx.wiki_root) and not ctx.skip_entity_tiers:
         log.error("Wiki root does not exist: %s", ctx.wiki_root)
         return 1
 
@@ -8999,7 +9089,7 @@ def _entity_page_type(entity_path: Path | None) -> str:
     if entity_path is None:
         return ""
     try:
-        meta, _ = parse_frontmatter(entity_path.read_text(encoding="utf-8"))
+        meta, _ = parse_frontmatter(_read_text(entity_path))
     except (OSError, UnicodeDecodeError):
         return ""
     return str(meta.get("type") or "").strip()
@@ -9031,7 +9121,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
     """
     pending_path = ctx.wiki_root / "_pending_questions.md"
     max_escalations = resolve_corrections_max_escalations_per_run(ctx.config)
-    if pending_path.exists():
+    if _path_exists(pending_path):
         # Issue athenaeum#1850: the parse now happens HERE, not inside
         # corrections.open_correction_ids — that function used to import
         # athenaeum.answers itself, but answers now imports corrections
@@ -9254,7 +9344,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     (``record["phases"]["name-collisions"]``), same as every other phase's
     entry.
     """
-    if not ctx.wiki_root.is_dir():
+    if not _path_is_dir(ctx.wiki_root):
         return
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
@@ -9329,7 +9419,7 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     failed), which flows into the run summary and the durable
     ledger record like every other phase's entry.
     """
-    if not ctx.wiki_root.is_dir():
+    if not _path_is_dir(ctx.wiki_root):
         return
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
@@ -9372,7 +9462,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     short-circuit ``run()`` when the deadline trips immediately after this
     phase, or ``None`` to continue.
     """
-    if ctx.wiki_root.is_dir():
+    if _path_is_dir(ctx.wiki_root):
         _wiki_dedup_start = time.monotonic()
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
@@ -9701,13 +9791,13 @@ def _prioritize_caller_scoped_raw(
     resolved: set[Path] = set()
     for p in changed or ():
         try:
-            resolved.add(p.resolve())
+            resolved.add(_resolved(p))
         except OSError:  # pragma: no cover - defensive (unresolvable path)
             continue
 
     def _is_callers(raw: RawFile) -> bool:
         try:
-            return raw.path.resolve() in resolved
+            return _resolved(raw.path) in resolved
         except OSError:  # pragma: no cover - defensive
             return raw.path in resolved
 
@@ -9723,7 +9813,7 @@ def _prioritize_caller_scoped_raw(
 def _raw_target_ref(raw_root: Path, path: Path) -> str:
     """The display ref for a named raw path: POSIX, relative to *raw_root* (athenaeum#3223)."""
     try:
-        return path.resolve().relative_to(raw_root.resolve()).as_posix()
+        return _resolved(path).relative_to(_resolved(raw_root)).as_posix()
     except (ValueError, OSError):
         return str(path)
 
@@ -9965,11 +10055,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             ctx.raw_files, _ = _prioritize_caller_scoped_raw(
                 ctx.raw_files, ctx.entity_changed_paths, targeted=True
             )
-            _discovered = {r.path.resolve() for r in _targeted_named}
+            _discovered = {_resolved(r.path) for r in _targeted_named}
             for _named in sorted(ctx.entity_changed_paths or ()):
-                if _named.resolve() in _discovered:
+                if _resolved(_named) in _discovered:
                     continue
-                if _named.is_file():
+                if _path_is_file(_named):
                     ctx.note_outcome(
                         _named,
                         "not-entity-intake",
@@ -11159,7 +11249,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 drops_mod.quarantine_raw_file(_drops_cache_dir, raw)
                                 log.info("  Quarantined (dropped): %s", raw.path)
                             else:
-                                raw.path.unlink()
+                                _remove_path(raw.path)
                                 log.info("  Deleted: %s", raw.path)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
@@ -13263,6 +13353,24 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
             }
 
 
+def _acting_as_librarian(fn: Callable[..., int]) -> Callable[..., int]:
+    """Run *fn* as ``Caller.system("librarian")`` (athenaeum#3272).
+
+    The nightly compile reads and rewrites every vault, so its caller is a system
+    caller the authorizer treats as the install's owner: every storage call the run
+    makes, and its audit row, names ``system:librarian``. The wrap is the run's own,
+    so a CLI ``system:cli`` caller set around it is replaced for the run's duration.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> int:
+        with _storage.acting_as(_storage.Caller.system("librarian")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_acting_as_librarian
 def run(
     raw_root: Path = DEFAULT_RAW_ROOT,
     wiki_root: Path = DEFAULT_WIKI_ROOT,
@@ -13842,6 +13950,36 @@ class RawTargetError(ValueError):
 _GLOB_META = frozenset("*?[")
 
 
+def _glob_raw_names(root: Path, prefix: str, rest: Sequence[str]) -> list[str]:
+    """Names under *root* that glob *rest* matches below the directory *prefix*.
+
+    ``*`` and ``?`` stay inside one path segment and ``**`` spans directories, as in
+    ``glob``; a hidden segment matches only a pattern segment that starts with a dot.
+    The names come from the storage listing, so a symlink leading out of *root* is not
+    listed (a target that names such a link literally is checked by its caller).
+    """
+    if not rest:
+        return []
+    pattern = "/".join(rest)
+    start = "" if prefix in ("", ".") else prefix.rstrip("/") + "/"
+    wants_hidden = any(seg.startswith(".") for seg in rest)
+    deep = "**" in rest or len(rest) > 1
+    found: list[str] = []
+    try:
+        listed = _storage.dir_view(root).files.list(start, recursive=deep)
+    except _STORAGE_REFUSALS:
+        return []
+    for meta in listed:
+        name = meta.key.name
+        relative = name[len(start) :]
+        if not PurePosixPath(relative).full_match(pattern, case_sensitive=True):
+            continue
+        if not wants_hidden and any(seg.startswith(".") for seg in relative.split("/")):
+            continue
+        found.append(name)
+    return sorted(found)
+
+
 def resolve_raw_targets(
     raw_root: Path, targets: Sequence[str]
 ) -> tuple[list[Path], list[str]]:
@@ -13858,7 +13996,7 @@ def resolve_raw_targets(
     glob character (which cannot be checked before expansion), or a match whose
     real path (symlinks followed) lies outside.
     """
-    root = raw_root.resolve()
+    root = _resolved(raw_root)
     files: set[Path] = set()
     unmatched: list[str] = []
     for target in targets:
@@ -13884,7 +14022,7 @@ def resolve_raw_targets(
         # athenaeum#3311); a relative one is lexically normalised first, so a
         # ``..`` that climbs out is refused even when it would land back inside.
         checked = (
-            anchored.resolve() if base.is_absolute() else Path(os.path.normpath(anchored))
+            _resolved(anchored) if base.is_absolute() else Path(os.path.normpath(anchored))
         )
         try:
             checked.relative_to(root)
@@ -13893,20 +14031,22 @@ def resolve_raw_targets(
                 f"--raw target {target!r} is outside the raw root ({root}); only "
                 "files under the raw root can be compiled on demand"
             ) from None
-        pattern = target if Path(target).is_absolute() else os.path.join(
-            glob_mod.escape(str(root)), target
-        )
         # A file whose literal name holds a glob character (``notes[1].md``)
         # names itself; it is not a pattern (Seer review on PR athenaeum#3311).
         literal_hit = Path(target) if Path(target).is_absolute() else root / target
         hits = (
             [str(literal_hit)]
-            if literal_hit.is_file()
-            else sorted(glob_mod.glob(pattern, recursive=True))
+            if _path_is_file(literal_hit)
+            else [
+                str(root / name)
+                for name in _glob_raw_names(
+                    root, checked.relative_to(root).as_posix(), parts[len(literal) :]
+                )
+            ]
         )
         matched: list[Path] = []
         for hit in hits:
-            real = Path(hit).resolve()
+            real = _resolved(Path(hit))
             try:
                 real.relative_to(root)
             except ValueError:
@@ -13914,7 +14054,7 @@ def resolve_raw_targets(
                     f"--raw target {target!r} resolves to {hit!r}, outside the "
                     f"raw root ({root})"
                 ) from None
-            if real.is_file():
+            if _path_is_file(real):
                 matched.append(real)
         if matched:
             files.update(matched)
@@ -13966,8 +14106,8 @@ def _ingest_raw_targets(
     if files:
         for fpath in files:
             try:
-                rel = fpath.relative_to(knowledge_root.resolve()).as_posix()
-                before[rel] = hashlib.sha256(fpath.read_bytes()).hexdigest()
+                rel = fpath.relative_to(_resolved(knowledge_root)).as_posix()
+                before[rel] = hashlib.sha256(_read_bytes(fpath)).hexdigest()
             except (ValueError, OSError):
                 continue
         run_stats: dict[str, Any] = {}
@@ -13996,7 +14136,7 @@ def _ingest_raw_targets(
                     "reason": "run ended before this file",
                 }
             )
-    processed = [rel for rel in before if not (knowledge_root.resolve() / rel).exists()]
+    processed = [rel for rel in before if not _path_exists(_resolved(knowledge_root) / rel)]
     if exit_code == 0 and not dry_run and processed:
         stamp = dict(_load_ingest_manifest(manifest_path) or {})
         stamp_stats = dict(_load_ingest_manifest_stats(manifest_path))
@@ -14050,18 +14190,21 @@ def _raw_hash_snapshot(
     for every included file so the caller can persist it for the next run.
     """
     snapshot: dict[str, str] = {}
-    if not raw_root.exists():
+    if not _path_exists(raw_root):
         return snapshot
-    for fpath in sorted(raw_root.rglob("*.md")):
-        if not fpath.is_file():
-            continue
+    raw_view = _storage.dir_view(raw_root)
+    for fpath in sorted(
+        raw_root / _listed.key.name
+        for _listed in raw_view.files.list("", pattern="*.md")
+        if _listed.key.name.endswith(".md")
+    ):
         if fpath.name == ".gitkeep" or fpath.name in _AUTO_MEMORY_SKIP_NAMES:
             continue
         try:
-            st = fpath.stat()
+            st = _file_stamp(fpath)
         except OSError:
             continue
-        mtime_ns, size = st.st_mtime_ns, st.st_size
+        mtime_ns, size = st.mtime_ns, st.size
         try:
             rel = fpath.relative_to(knowledge_root).as_posix()
         except ValueError:
@@ -14079,7 +14222,7 @@ def _raw_hash_snapshot(
                 out_stats[rel] = (mtime_ns, size)
             continue
         try:
-            data = fpath.read_bytes()
+            data = _read_bytes(fpath)
         except OSError:
             continue
         if session is not None:
@@ -14099,11 +14242,8 @@ def _load_ingest_manifest(path: Path) -> dict[str, str] | None:
     prior successful ingest — the incremental gate must NOT no-op), or the
     ``{relpath: hash}`` map (possibly empty) when a stamp exists.
     """
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = _read_state(path)
+    if data is None:
         return None
     if not isinstance(data, dict):
         return None
@@ -14120,11 +14260,8 @@ def _load_ingest_manifest_stats(path: Path) -> dict[str, tuple[int, int]]:
     forces a one-time full read+hash of every raw file and upgrades the manifest
     to v2 on the next stamp. Rows that do not parse are skipped, never crashing.
     """
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = _read_state(path)
+    if data is None:
         return {}
     if not isinstance(data, dict):
         return {}
@@ -14140,6 +14277,35 @@ def _load_ingest_manifest_stats(path: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
+#: The state kind of each cache-dir stamp this module keeps (named ``<cache_dir>/<name>``).
+_STATE_KINDS: dict[str, str] = {
+    "ingest-manifest.json": "ingest_manifest",
+    "auto-memory-manifest.json": "auto_memory_manifest",
+    "full-compile-stamp.json": "full_compile_stamp",
+    "reasoning-trigger-stamp.json": "reasoning_trigger_stamp",
+    "spend-limit-notice.json": "spend_limit_notice",
+}
+
+
+def _state_for(path: Path) -> _storage_local.State:
+    """The state kind behind the cache-dir stamp at *path*."""
+    return _storage_local.state(_STATE_KINDS[Path(path).name], cache_dir=Path(path).parent)
+
+
+def _read_state(path: Path) -> Any | None:
+    """The JSON value of the stamp at *path*; ``None`` when absent, unreadable or malformed."""
+    try:
+        found = _state_for(path).get()
+    except (OSError, ValueError, _storage_local.LocalRefusal):
+        return None
+    return None if found is None else found.value
+
+
+def _write_state(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically replace the stamp at *path* with *payload* (insertion-ordered JSON)."""
+    _state_for(path).put(payload, expect=_storage.ANY, sort_keys=False)
+
+
 def _write_ingest_manifest(
     path: Path,
     hashes: dict[str, str],
@@ -14151,12 +14317,11 @@ def _write_ingest_manifest(
     run's stat pre-filter can skip re-reading unchanged raw files. Bumped to
     ``version: 2`` when stats are written; ``hashes`` stays present for readers.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     version = 2 if stats is not None else 1
     payload: dict[str, Any] = {"version": version, "hashes": hashes}
     if stats is not None:
         payload["stats"] = {k: [v[0], v[1]] for k, v in stats.items()}
-    atomic_write_text(path, json.dumps(payload))
+    _write_state(path, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -14200,7 +14365,7 @@ def _auto_memory_hash_snapshot(
     snapshot: dict[str, str] = {}
     for am in auto_memory_files:
         try:
-            data = am.path.read_bytes()
+            data = _read_bytes(am.path)
         except OSError:
             continue
         try:
@@ -14219,11 +14384,8 @@ def _load_auto_memory_manifest(path: Path) -> dict[str, str] | None:
     ``{relpath: hash}`` map (possibly empty) when a stamp exists. Mirrors
     :func:`_load_ingest_manifest`.
     """
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = _read_state(path)
+    if data is None:
         return None
     if not isinstance(data, dict):
         return None
@@ -14238,9 +14400,8 @@ def _write_auto_memory_manifest(path: Path, hashes: dict[str, str]) -> None:
 
     Mirrors :func:`_write_ingest_manifest`.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {"version": 1, "hashes": hashes}
-    atomic_write_text(path, json.dumps(payload))
+    _write_state(path, payload)
 
 
 def _auto_memory_changed_paths(
@@ -14272,10 +14433,10 @@ def _auto_memory_changed_paths(
     for rel, h in current.items():
         prior_h = stored.get(rel)
         if prior_h is None or prior_h != h:
-            changed.add((knowledge_root / rel).resolve())
+            changed.add(_resolved(knowledge_root / rel))
     for rel in stored:
         if rel not in current:
-            changed.add((knowledge_root / rel).resolve())
+            changed.add(_resolved(knowledge_root / rel))
     return changed
 
 
@@ -14286,11 +14447,8 @@ def _load_full_compile_stamp(path: Path) -> dict[str, Any] | None:
     by the caller as "never full-compiled" (a full compile is due). ``head``
     defaults to ``None`` when absent (pre-existing / hand-edited stamp).
     """
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = _read_state(path)
+    if data is None:
         return None
     if not isinstance(data, dict):
         return None
@@ -14309,12 +14467,11 @@ def _write_full_compile_stamp(path: Path, at: datetime, head: str | None) -> Non
     et al.); ``head`` is the knowledge_root git HEAD sha (or ``None``) for
     audit purposes only — the cadence itself is timestamp-driven.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "at": now_iso(at),
         "head": head,
     }
-    atomic_write_text(path, json.dumps(payload))
+    _write_state(path, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -14348,11 +14505,8 @@ def _load_timestamp_stamp(path: Path) -> datetime | None:
     absent/unreadable/malformed/missing ``at``/an unparsable ``at`` —
     treated by every caller as "never recorded".
     """
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = _read_state(path)
+    if data is None:
         return None
     if not isinstance(data, dict):
         return None
@@ -14371,11 +14525,10 @@ def _write_timestamp_stamp(path: Path, at: datetime) -> None:
     mirrors :func:`_write_full_compile_stamp`'s atomic-write shape minus the
     audit-only ``head`` field that stamp carries.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "at": now_iso(at)
     }
-    atomic_write_text(path, json.dumps(payload))
+    _write_state(path, payload)
 
 
 def ingest(
@@ -14540,11 +14693,11 @@ def ingest(
     # simply never match and no exclusion logic is duplicated here.
     entity_changed: set[Path] = set()
     for rel in (*added, *changed):
-        abspath = (knowledge_root / rel).resolve()
+        abspath = _resolved(knowledge_root / rel)
         entity_changed.add(abspath)
         for root in extra_roots:
             try:
-                abspath.relative_to(root.resolve())
+                abspath.relative_to(_resolved(root))
             except ValueError:
                 continue
             auto_changed.add(abspath)
@@ -14677,7 +14830,7 @@ def reindex(
     if config is None:
         config = load_config(knowledge_root)
     resolved_cache = _resolve_cache_dir(cache_dir)
-    resolved_cache.mkdir(parents=True, exist_ok=True)
+    _storage_local.ensure_cache_root(resolved_cache)
     # Issue athenaeum#2458: one resolution rule, `resolve_search_backend`
     # (yaml > shipped default) — the old inline `fts5` fallback fired for
     # every library caller that hand-built a config dict.
@@ -15040,7 +15193,7 @@ def _reindex_would_change(
         _scan_prior,
     )
 
-    if not wiki_root.is_dir():
+    if not _path_is_dir(wiki_root):
         return None
     resolved_cache, backend_name, stored, blocker = _index_reuse_state(
         cache_dir, config=config, backend=backend

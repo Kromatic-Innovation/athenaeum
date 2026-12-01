@@ -20,8 +20,6 @@ from tests.storage_wave.support import (
     memory_config,
 )
 
-pytestmark = pytest.mark.storage_wave
-
 LANE = "wl1-wl3-librarian"
 
 
