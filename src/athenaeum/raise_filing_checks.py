@@ -38,11 +38,11 @@ Layering: L3. Imports :mod:`athenaeum.filing_checks` (L3), :mod:`athenaeum.page_
 from __future__ import annotations
 
 import logging
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from athenaeum import storage
 from athenaeum.filing_checks import (
     FilingFinding,
     PageRecord,
@@ -51,7 +51,7 @@ from athenaeum.filing_checks import (
     page_record,
 )
 from athenaeum.page_merge import page_units
-from athenaeum.store import list_files_at_revision, read_file_at_revision
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -105,19 +105,46 @@ class _Pages:
     def __init__(self, root: Path, rev: str | None) -> None:
         self._root, self._rev = root, rev
         self._records: list[PageRecord] | None = None
+        self._repo = storage.repository(root) if rev is not None else None
+        self._prefix = ""
+        if self._repo is not None:
+            try:
+                self._prefix = (
+                    Path(local.probe(root).resolved).relative_to(self._repo.root).as_posix()
+                )
+            except ValueError:
+                self._prefix = ""
+            if self._prefix == ".":
+                self._prefix = ""
+
+    def _history(self) -> storage.Repository:
+        if self._repo is None:
+            raise ValueError(f"{self._root} is not inside a git repository")
+        return self._repo
 
     def _paths(self) -> list[str]:
         if self._rev is not None:
-            return [p for p in list_files_at_revision(self._root, self._rev) if _is_page(p)]
-        found = (p.relative_to(self._root).as_posix() for p in self._root.rglob("*.md"))
-        return sorted(p for p in found if _is_page(p))
+            head = self._prefix + "/" if self._prefix else ""
+            found = self._history().list_paths_at(self._rev, self._prefix)
+            return [p[len(head) :] for p in found if _is_page(p[len(head) :])]
+        view = storage.dir_view(self._root)
+        return sorted(m.key.name for m in view.pages.list() if _is_page(m.key.name))
 
     def read(self, path: str) -> str | None:
         if self._rev is not None:
-            return _decode(read_file_at_revision(self._root, self._rev, path))
+            return _decode(
+                self._history().read_path_at(self._root / path, self._rev, missing_ok=False)
+            )
         try:
-            return (self._root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            view = storage.dir_view(self._root)
+            try:
+                raw = view.pages.read(path)
+            except storage.BackendKeyError:
+                raw = view.files.read(path)
+            if raw is None:
+                return None
+            return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, UnicodeDecodeError, local.LocalRefusal, storage.BackendError):
             return None
 
     def records(self) -> list[PageRecord]:
@@ -135,9 +162,12 @@ def _before(root: Path, commit: str | None, path: str) -> str | None:
     """The copy at the parent of *commit*, or ``None`` (created there, or no parent)."""
     if commit is None:
         return None
+    repo = storage.repository(root)
+    if repo is None:
+        return None
     try:
-        return _decode(read_file_at_revision(root, f"{commit}^", path))
-    except subprocess.CalledProcessError:
+        return _decode(repo.read_path_at(root / path, f"{commit}^", missing_ok=False))
+    except storage.HistoryError:
         return None  # a root commit has no parent: the copy was created by it
 
 
@@ -155,7 +185,7 @@ def run_filing_checks(
     into a crashed result.
     """
     root = Path(target_root)
-    rel = Path(copy_path).resolve().relative_to(root.resolve()).as_posix()
+    rel = Path(local.probe(copy_path).resolved).relative_to(local.probe(root).resolved).as_posix()
     pages = _Pages(root, commit)
     after = pages.read(rel)
     if after is None and commit is not None:

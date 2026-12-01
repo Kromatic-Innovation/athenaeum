@@ -392,9 +392,10 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(
                 "LLM provider: claude-cli (Claude Code subscription login) — "
                 "compiles draw on your Claude Code plan's usage limits.\n"
-                "  Measured on 0.28.0 (2026-11-20) and 0.29.0 (2026-11-21): about "
-                "2-3 model calls, 3,200-7,000 tokens (in+out) and 18-50 s per note; "
-                "3 notes in one run took 7 calls, about 9,200 tokens and 51 s.\n"
+                "  Measured on 0.28.0 (2026-11-20), 0.29.0 (2026-11-21) and 0.32.0 "
+                "(2026-12-01): about 2-3 model calls, 2,800-7,000 tokens (in+out) "
+                "and 17-50 s per note; 3 notes in one run took 7-9 calls, about "
+                "9,200-11,200 tokens and 51-67 s.\n"
                 "  Per-run caps: `athenaeum run` stops at 50 files / 800 API calls, "
                 "`athenaeum session-end` at 20 files / 100 API calls."
             )

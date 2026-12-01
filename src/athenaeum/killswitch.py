@@ -85,8 +85,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import resolve_cache_dir
+from athenaeum.storage import local
 
 SCOPE_ALL = "all"
 SCOPE_COMPILE = "compile"
@@ -141,7 +141,7 @@ def _env_scope() -> str | None:
     return None  # off / empty / unrecognised -> defer to the file
 
 
-def _read_file_state(path: Path) -> DisabledState | None:
+def _read_file_state(cache_dir: Path | None) -> DisabledState | None:
     """Read a file-backed state, or ``None`` when no (readable) file exists.
 
     Tolerant by design: a present-but-empty or hand-created file counts as
@@ -150,9 +150,11 @@ def _read_file_state(path: Path) -> DisabledState | None:
     JSON this module writes or a plain first-line scope token.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None  # missing / unreadable -> not disabled by file
+        raw = local.text("kill_switch", cache_dir=cache_dir).read()
+    except (OSError, local.LocalRefusal):
+        return None  # unreadable -> not disabled by file
+    if raw is None:
+        return None  # missing -> not disabled by file
 
     scope = SCOPE_ALL
     since: str | None = None
@@ -184,7 +186,7 @@ def current_state(cache_dir: Path | None = None) -> DisabledState:
     env = _env_scope()
     if env is not None:
         return DisabledState(disabled=True, scope=env, source="env")
-    file_state = _read_file_state(state_path(cache_dir))
+    file_state = _read_file_state(cache_dir)
     if file_state is not None:
         return file_state
     return DisabledState(disabled=False)
@@ -237,14 +239,13 @@ def disable(
     """
     if scope not in VALID_SCOPES:
         raise ValueError(f"scope must be one of {VALID_SCOPES}, got {scope!r}")
-    path = state_path(cache_dir)
     payload = {
         "scope": scope,
         "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "reason": reason,
     }
-    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
-    return path
+    local.text("kill_switch", cache_dir=cache_dir).write(json.dumps(payload, indent=2) + "\n")
+    return state_path(cache_dir)
 
 
 def enable(*, cache_dir: Path | None = None) -> bool:
@@ -254,12 +255,7 @@ def enable(*, cache_dir: Path | None = None) -> bool:
     should check :func:`current_state` afterwards and warn if the env still
     forces a disabled state.
     """
-    path = state_path(cache_dir)
-    try:
-        path.unlink()
-        return True
-    except FileNotFoundError:
-        return False
+    return local.text("kill_switch", cache_dir=cache_dir).delete()
 
 
 def format_status_line(cache_dir: Path | None = None) -> str:

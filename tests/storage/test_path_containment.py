@@ -511,7 +511,8 @@ def test_only_a_write_that_renames_onto_the_name_asks_for_its_stored_spelling(
     backend: FilesBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The lookup costs an open of the entry (or a listing), so it is made only where the
-    answer is used: ``put`` replaces the entry by rename and must keep the stored name."""
+    answer is used: ``put`` replaces the entry by rename and must keep the stored name, and
+    ``stat`` reports the stored spelling in ``Meta.key`` (athenaeum#3513)."""
     asked: list[bool] = []
     real = files_mod.paths.resolve_beneath
 
@@ -524,12 +525,16 @@ def test_only_a_write_that_renames_onto_the_name_asks_for_its_stored_spelling(
     assert asked == [True]
     asked.clear()
     backend.read(PAGE)
-    backend.stat(PAGE)
     b"".join(backend.read_stream(PAGE))
     backend.append(Key("raw", "log.jsonl"), b"x\n")
     backend.move(PAGE, Key("pages", "people/bob.md"))
     backend.delete(Key("pages", "people/bob.md"))
     assert asked and not any(asked), asked
+    asked.clear()
+    backend.put(PAGE, b"one")
+    asked.clear()
+    backend.stat(PAGE)
+    assert asked == [True]
 
 
 def test_a_directory_is_never_made_or_removed_through_a_symlinked_parent(

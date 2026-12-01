@@ -147,7 +147,6 @@ librarian call the SAME summary rather than each computing its own.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -155,6 +154,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import transcript_receipts, witness_attestation
 from athenaeum.config import resolve_cache_dir
+from athenaeum.storage import local
 
 if TYPE_CHECKING:
     # Issue athenaeum#3306: promptwitness is optional, so it is imported
@@ -265,33 +265,16 @@ else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _read_jsonl_tolerant(path: Path) -> list[dict[str, Any]]:
-    """Every well-formed JSON object line in *path*; missing file -> ``[]``.
+def _read_hook_errors(cache_dir: Path) -> list[dict[str, Any]]:
+    """Every well-formed JSON object line of ``witness_hook_errors.jsonl``; none -> ``[]``.
 
-    A module-local copy on purpose: this is the repo's established posture
-    for a tolerantly-read sidecar ledger (``transcript_receipts.py``,
-    ``receipt_sealers.py`` and ``verdicts.py`` each hold their own), and
-    importing another module's private helper would couple this module to
-    a name that is not part of that module's API.
+    A torn trailing write from a hook that died mid-append is skipped. A module-local
+    reader on purpose: the other tolerantly-read sidecar ledgers hold their own.
     """
-    if not path.exists():
-        return []
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError:
+        return local.ledger("witness_hook_errors", cache_dir=cache_dir).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return []
-    out: list[dict[str, Any]] = []
-    for line in raw_text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            record = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue  # torn trailing write from a hook that died mid-append
-        if isinstance(record, dict):
-            out.append(record)
-    return out
 
 
 def _reason_bucket(reason: str) -> str:
@@ -633,7 +616,7 @@ def _witness_side(
 def _hook_error_counts(cache_dir: Path, since: str | None) -> dict[str, int]:
     """``{exception class name: count}`` from ``witness_hook_errors.jsonl``."""
     counts: dict[str, int] = {}
-    for record in _read_jsonl_tolerant(cache_dir.joinpath(HOOK_ERROR_FILENAME)):
+    for record in _read_hook_errors(cache_dir):
         ts = record.get("ts")
         if not _in_window(str(ts)[:7] if isinstance(ts, str) else "", since):
             continue

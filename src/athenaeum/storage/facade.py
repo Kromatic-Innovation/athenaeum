@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import threading
 import weakref
 from collections import OrderedDict
@@ -43,7 +44,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
 from athenaeum.request_context import (
     Caller,
@@ -265,7 +266,16 @@ def _build_location(
     return _Location(name, adapter, built, os.fspath(root), layout, declared)
 
 
-_Created = tuple[Path, str]  # a directory this open made, and the location it belongs to
+class _Created(NamedTuple):
+    """A directory this open made, the location it belongs to, and its pinned identity.
+
+    ``ident`` is the ``(st_dev, st_ino)`` read right after its own ``mkdir``: a discard
+    removes only that directory, never another one that has taken its name since.
+    """
+
+    path: Path
+    location: str
+    ident: tuple[int, int]
 
 
 def _make_root(root: Path, location: str, created: list[_Created]) -> Path:
@@ -292,7 +302,8 @@ def _make_root(root: Path, location: str, created: list[_Created]) -> Path:
             os.mkdir(level)
         except FileExistsError:
             continue
-        created.append((level, location))
+        made = os.lstat(level)
+        created.append(_Created(level, location, (made.st_dev, made.st_ino)))
     if not os.path.isdir(root):
         raise FileExistsError(errno.EEXIST, "not a directory", os.fspath(root))
     return root
@@ -326,7 +337,12 @@ def _preflight_created_dirs(dirs: Sequence[Path]) -> None:
             raise ConflictError(f"{path} is not empty; nothing is removed")
 
 
-def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> None:
+def _remove_created_dirs(
+    dirs: Sequence[Path],
+    *,
+    preflight: bool = True,
+    idents: Mapping[Path, tuple[int, int]] | None = None,
+) -> None:
     """Remove *dirs* (deepest first) each only if empty; never recursive.
 
     Refused before anything is removed, with :class:`ConflictError`, when one is a
@@ -334,10 +350,25 @@ def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> Non
     *preflight*, when one holds anything that is not itself being removed. Otherwise
     stops at the first non-empty directory with :class:`ConflictError` naming it. A
     directory already gone is fine; one that is a file now is a ``ConflictError``.
+    With *idents* (path to the ``(st_dev, st_ino)`` pinned at creation) a directory that
+    is another directory now (renamed away and recreated) is refused the same way,
+    before anything is removed and again at its own removal.
     """
+    idents = idents or {}
     for path in dirs:
         if os.path.islink(path):
             raise ConflictError(f"{path} is a symlink now; the created directories are not removed")
+        pinned = idents.get(path)
+        if pinned is not None:
+            try:
+                now = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISDIR(now.st_mode) and (now.st_dev, now.st_ino) != pinned:
+                raise ConflictError(
+                    f"{path} is not the directory this open created; "
+                    "the created directories are not removed"
+                )
     if preflight:
         _preflight_created_dirs(dirs)
     recorded = set(dirs)
@@ -356,8 +387,15 @@ def _remove_created_dirs(dirs: Sequence[Path], *, preflight: bool = True) -> Non
             raise ConflictError(f"{anchor} is not a directory now; {path} is not removed") from exc
         try:
             _paths.remove_empty_dirs_under(
-                anchor_fd, path.relative_to(anchor).parts, last_only=True
+                anchor_fd,
+                path.relative_to(anchor).parts,
+                last_only=True,
+                expect_identity=idents.get(path),
             )
+        except _paths.DirectoryReplaced as exc:
+            raise ConflictError(
+                f"{path} is not the directory this open created; it is not removed"
+            ) from exc
         except _paths.PathRefused as exc:
             raise ConflictError(
                 f"{path} is behind a symlink now; the created directories are not removed"
@@ -560,8 +598,11 @@ def open_store(
             if made is not None and made.created and built.root is not None:
                 shutil.rmtree(Path(built.root) / ".git", ignore_errors=True)
         try:
+            made_dirs = _deepest_first(created_dirs)
             _remove_created_dirs(
-                [d for d, _ in _deepest_first(created_dirs)], preflight=False
+                [c.path for c in made_dirs],
+                preflight=False,
+                idents={c.path: c.ident for c in made_dirs},
             )
         except (ConflictError, OSError):
             pass  # best effort: the original failure is the one to report
@@ -885,7 +926,16 @@ _BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "ca
 
 
 def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Whether two sets of open options are the same: objects by identity, values by value."""
+    """Whether two sets of open options are the same: objects by identity, values by value.
+
+    Identity, not equality, on purpose: a looser authorizer must never pass for a stricter
+    one (athenaeum#3554). The cost falls on callers that build a fresh callable per open
+    (a new ``vault_read_allowed`` lambda on every call): each open is then a new
+    description, about 32 such opens push older ones out of the
+    :data:`_DESCRIBED_MAX`-entry table, and their roots stay refused by directory views
+    until the process restarts. Pass a stable, module- or instance-level callable when
+    the same store is opened repeatedly (athenaeum#3513).
+    """
     for key in a.keys() | b.keys():
         left, right = a.get(key), b.get(key)
         if key in _BY_IDENTITY:
@@ -2319,7 +2369,7 @@ class StorageFacade:
         root made inside it. Empty when everything already existed, or after
         :meth:`discard_created_root`.
         """
-        return tuple(path for path, _ in self._created_root_dirs)
+        return tuple(c.path for c in self._created_root_dirs)
 
     def discard_created_root(self) -> None:
         """Remove exactly the directories :meth:`created_root_dirs` lists, each only if empty.
@@ -2339,12 +2389,14 @@ class StorageFacade:
         self._gate(
             self._caller(),
             "delete",
-            sorted({DEFAULT_ADAPTER_NAME, *(loc for _, loc in recorded)}),
+            sorted({DEFAULT_ADAPTER_NAME, *(c.location for c in recorded)}),
         )
         try:
-            _remove_created_dirs([d for d, _ in recorded])
+            _remove_created_dirs(
+                [c.path for c in recorded], idents={c.path: c.ident for c in recorded}
+            )
         finally:
-            self._created_root_dirs = tuple(c for c in recorded if os.path.lexists(c[0]))
+            self._created_root_dirs = tuple(c for c in recorded if os.path.lexists(c.path))
 
     def init_result(self, location: str) -> Any:
         """What opening *location* with ``create`` did: an ``InitResult``, else ``None``.

@@ -73,14 +73,14 @@ Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance_ledger` (L3),
 
 from __future__ import annotations
 
+import hashlib
 import json
-import os
-import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.models import (
     asserter_identity_key,
     parse_frontmatter,
@@ -120,7 +120,6 @@ from athenaeum.raise_provenance import (
     parse_raised_from,
     raise_source_ref,
 )
-from athenaeum.store import blob_id, commit_paths, repo_head
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
@@ -329,17 +328,46 @@ def run_checks(
 # -- the page at the derived uid --------------------------------------------
 
 
+#: What a storage call on a file can raise short of a bug: the filesystem, a refusal by the
+#: local face or a backend, and a name the view will not take.
+_STORAGE_ERRORS = (
+    OSError,
+    storage.local.LocalRefusal,
+    storage.BackendError,
+    storage.ConflictError,
+)
+
+
+def _read_text(path: Path | str) -> str:
+    """The text of the file at *path*, as ``Path.read_text`` gave it (universal newlines).
+
+    Raises :class:`FileNotFoundError` for a missing file and the errors of
+    :data:`_STORAGE_ERRORS` or :class:`UnicodeDecodeError` otherwise.
+    """
+    raw = storage.read_file(path)
+    if raw is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace the file at *path* with *text* (an existing file keeps its mode)."""
+    storage.write_file(path, text.encode("utf-8"))
+
+
 def _pages_at_uid(root: Path, uid: str) -> list[Path]:
     """Every page of the store whose file stem is the uid or ``<uid>-<slug>``."""
     found: list[Path] = []
     try:
-        for hit in sorted(root.rglob(f"{uid}*.md")):
-            parts = hit.relative_to(root).parts
-            if "_store" in parts or ".git" in parts or not hit.is_file():
+        for meta in storage.dir_view(root).pages.list(hidden=True):
+            name = meta.key.name
+            parts = name.split("/")
+            if "_store" in parts[:-1] or not parts[-1].startswith(uid):
                 continue
-            if hit.stem == uid or hit.stem.startswith(uid + "-"):
-                found.append(hit)
-    except OSError:
+            stem = parts[-1][: -len(".md")]
+            if stem == uid or stem.startswith(uid + "-"):
+                found.append(Path(root) / name)
+    except _STORAGE_ERRORS:
         return found
     return found
 
@@ -347,9 +375,9 @@ def _pages_at_uid(root: Path, uid: str) -> list[Path]:
 def _raise_id_of(path: Path) -> str | None:
     """The ``raise_id`` of the page at *path*, or ``None`` (no block, or a bad one)."""
     try:
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+        meta, _ = parse_frontmatter(_read_text(path))
         block = parse_raised_from(meta) if isinstance(meta, dict) else None
-    except (OSError, UnicodeDecodeError, ValueError, RaisedFromError):
+    except (*_STORAGE_ERRORS, UnicodeDecodeError, ValueError, RaisedFromError):
         return None
     return block.raise_id if block is not None else None
 
@@ -560,9 +588,18 @@ def _message_dict(msg: RaiseMessage) -> dict[str, Any]:
 
 def _create_exclusive(path: Path, text: str) -> None:
     """Create *path* and fail rather than replace an existing file."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    try:
+        storage.write_file(path, text.encode("utf-8"), expect=None, mode=0o644)
+    except storage.ConflictError:
+        raise FileExistsError(str(path)) from None
+
+
+def _blob_id(repo: storage.Repository | None, path: Path) -> str:
+    """The git blob id of the copy at *path*: the repository's, else git's own hash of its bytes."""
+    if repo is not None:
+        return repo.content_id(path)
+    data = storage.read_file(path) or b""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 def _find_decision(knowledge_root: Path, store_id: str, decision_id: str) -> dict:
@@ -699,6 +736,7 @@ def accept_raise(
     text = render_frontmatter(meta) + body
 
     existing = _pages_at_uid(Path(target_root), uid)
+    repo = storage.repository(Path(target_root))
     commit: str | None = None
     if existing:
         # A copy of this very raise is already there (a crash after the commit,
@@ -726,13 +764,13 @@ def accept_raise(
             )
             return Outcome(HELD, "uid_taken", held, row, uid)
         try:
-            commit = commit_paths(
-                Path(target_root),
-                [path],
-                f"Accept a raised page ({uid})\n\n{commit_line(msg.raise_id, msg.seq)}\n",
-            )
-        except (subprocess.CalledProcessError, OSError):
-            path.unlink(missing_ok=True)  # we created it a moment ago; no half-accept
+            if repo is not None:
+                commit = repo.commit_paths(
+                    [path],
+                    f"Accept a raised page ({uid})\n\n{commit_line(msg.raise_id, msg.seq)}\n",
+                )
+        except (storage.HistoryError, *_STORAGE_ERRORS):
+            storage.remove_file(path)  # we created it a moment ago; no half-accept
             raise
     row = record_acceptance(
         cache_dir,
@@ -747,7 +785,7 @@ def accept_raise(
         location=location,
         payload_hash=msg.content_hash,
         adjustment=adjustment,
-        blob_id=blob_id(path),
+        blob_id=_blob_id(repo, path),
         now=now,
     )
     resolve_decision(
@@ -763,7 +801,7 @@ def accept_raise(
         target_store_id=target_store_id,
         target_root=Path(target_root),
         copy_path=path,
-        commit=commit or repo_head(Path(target_root)),
+        commit=commit or (repo.head() if repo is not None else None),
         raise_id=msg.raise_id,
         created=True,  # also after a crash: the copy found at the uid is this raise's
         mounts=mounts,
@@ -786,8 +824,8 @@ def consume_raw_file(path: Path | str, cache_dir: Path) -> bool:
     """
     target = Path(path)
     try:
-        lines = [ln for ln in target.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    except (OSError, UnicodeDecodeError):
+        lines = [ln for ln in _read_text(target).splitlines() if ln.strip()]
+    except (*_STORAGE_ERRORS, UnicodeDecodeError):
         return False
     if not lines:
         return False
@@ -802,8 +840,8 @@ def consume_raw_file(path: Path | str, cache_dir: Path) -> bool:
         if row is None or row.disposition not in (DISPOSITION_ACCEPTED, DISPOSITION_REJECTED):
             return False
     try:
-        target.unlink()
-    except OSError:
+        storage.remove_file(target)
+    except _STORAGE_ERRORS:
         return False
     return True
 

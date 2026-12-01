@@ -66,14 +66,13 @@ cycle).
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
+from athenaeum.storage import ANY, local
 
 log = logging.getLogger(__name__)
 
@@ -137,13 +136,13 @@ def load_state(cache_dir: Path) -> RecoveryYieldState:
         "write_cited": 0,
         "time_window": 0,
     }
-    path = cache_dir / STATE_NAME
-    if not path.exists():
-        return fresh
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        stored = local.state("recovery_yield_state", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return fresh
+    if stored is None:
+        return fresh
+    data = stored.value
     if not isinstance(data, dict):
         return fresh
     return {
@@ -170,7 +169,6 @@ def write_state(
     own (truthful, zeroed) counters, and the next reader is never looking at
     a stale prior pass's numbers.
     """
-    path = cache_dir / STATE_NAME
     payload = {
         "updated": now_iso(),
         "uncited": uncited,
@@ -178,7 +176,9 @@ def write_state(
         "write_cited": write_cited,
         "time_window": time_window,
     }
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    local.state("recovery_yield_state", cache_dir=cache_dir).put(
+        payload, expect=ANY, indent=2, trailing_newline=True
+    )
 
 
 def resolve_threshold(config: dict[str, object] | None = None) -> float:

@@ -210,11 +210,11 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
     Exit codes: 0 clean run; 1 wiki root missing.
     """
     from athenaeum.page_recompile import find_recompile_candidates
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
@@ -239,9 +239,11 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
 
 def _wiki_root_or_error(args: argparse.Namespace) -> Path | None:
     """``<knowledge>/wiki``, or ``None`` after printing the error (exit 1)."""
-    knowledge_root = args.path.expanduser().resolve()
+    from athenaeum.storage import local
+
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return None
     return wiki_root
@@ -259,12 +261,12 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.provider import build_llm_client
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
         return 1
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     client = build_llm_client(config, aspect="compile", knob="page_recompile")
@@ -340,12 +342,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_apply import write_apply
     from athenaeum.provider import build_llm_client
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
         return 1
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     # A client is only ever USED when the plan carries a `merge` group
@@ -421,12 +423,12 @@ def _cmd_undo(args: argparse.Namespace) -> int:
         UNDO_QUEUED,
         write_undo,
     )
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
         return 1
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     acquired = _acquire_or_exit(knowledge_root, args, config)
