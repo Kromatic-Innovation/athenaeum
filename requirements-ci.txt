@@ -110,7 +110,7 @@ httpx-sse==0.4.3
 httpx==0.28.1
 huggingface_hub==1.26.0
 idna==3.18
-importlib_metadata==9.0.0
+importlib_metadata==10.2.0
 importlib_resources==7.1.0
 iniconfig==2.3.0
 jaraco.classes==3.4.0
