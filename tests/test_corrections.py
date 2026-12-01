@@ -32,6 +32,7 @@ from athenaeum.corrections import (
     process_batch_file,
     process_correction_record,
     resolve_target,
+    _retire_batch,
     resolve_target_for_apply,
     retire_batch,
     run_correction_phase,
@@ -40,7 +41,7 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import facade_for, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
 
@@ -2597,8 +2598,8 @@ class TestRetireHeldBatch:
         batch.parent.mkdir(parents=True)
         batch.write_text(json.dumps({"record": "correction"}) + "\n")
         raw_screening.install_raw_hold(config, root)
-        hold = raw_screening.make_raw_hold(root, config)
-        assert hold(root, [f"raw/delivery-monitor/{batch.name}"])
+        # The hold install_raw_hold registered keeps the batch out of history.
+        assert facade_for(root, config).raw.unadopted() == [f"delivery-monitor/{batch.name}"]
         return batch
 
     @staticmethod
@@ -2612,7 +2613,7 @@ class TestRetireHeldBatch:
     ) -> None:
         batch = self._batch(tmp_path, self._FIELD_ROUTE)
         root = batch.parents[2]
-        assert retire_batch(root, batch, config=self._FIELD_ROUTE) is True
+        assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is True
         assert not batch.exists()
         log = self._history(root)
         assert "provenance snapshot" in log and "retired" in log
@@ -2623,7 +2624,7 @@ class TestRetireHeldBatch:
         batch = self._batch(tmp_path, self._WHOLE_TYPE)
         root = batch.parents[2]
         with caplog.at_level("WARNING"):
-            assert retire_batch(root, batch, config=self._WHOLE_TYPE) is False
+            assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
         assert batch.exists()
         assert "held by the raw screen" in caplog.text
         history = self._history(root)
@@ -2641,7 +2642,7 @@ class TestRetireHeldBatch:
             RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
         )
         with caplog.at_level("WARNING"):
-            assert retire_batch(root, batch, config=self._FIELD_ROUTE) is False
+            assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is False
         assert batch.exists()
         assert "held by the raw screen" in caplog.text
         history = self._history(root)
@@ -2656,7 +2657,7 @@ class TestRetireHeldBatch:
         root = batch.parents[2]
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
         injected = open_store({}, root)
-        assert retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
+        assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
         assert batch.exists()
         history = self._history(root)
         assert "retired" not in history and "provenance" not in history

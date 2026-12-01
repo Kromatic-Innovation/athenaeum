@@ -3753,6 +3753,18 @@ def retire_batch(
     batch_path: Path,
     *,
     store: Store | None = None,
+) -> bool:
+    """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
+    signature is frozen until athenaeum#3225, so the run's config travels through the
+    private helper, which :func:`run_correction_phase` calls directly."""
+    return _retire_batch(knowledge_root, batch_path, store=store, config=None)
+
+
+def _retire_batch(
+    knowledge_root: Path,
+    batch_path: Path,
+    *,
+    store: Store | None = None,
     config: dict[str, Any] | None = None,
 ) -> bool:
     """§5.4: once every record in a batch is terminal, retire it — a
@@ -4534,7 +4546,7 @@ def run_correction_phase(
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
-            retire_batch(knowledge_root, path, config=config)
+            _retire_batch(knowledge_root, path, config=config)
         else:
             summary["batches_carried_over"] += 1
 
