@@ -896,7 +896,10 @@ def _park(context: pii_attribution.AttributionContext, verdict: object, *, shado
 
 
 class TestStorageConflicts:
-    """Read-modify-write on the contacts surface re-plans against a fresh read (Kromatic-Innovation/athenaeum#3259)."""
+    """Read-modify-write on the contacts surface re-plans against a fresh read.
+
+    Kromatic-Innovation/athenaeum#3259.
+    """
 
     def test_park_suspect_replans_when_the_file_changes_under_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

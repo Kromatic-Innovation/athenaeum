@@ -524,7 +524,12 @@ def _read_text_at(path: Path) -> str | None:
 
 def _append_row(path: Path, row: dict[str, Any]) -> None:
     """Append *row* to the JSON-lines ledger at *path* as one durable line."""
-    append_file(path, (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+    # The attribution log and memo are registered private (memo rows carry a verbatim quote).
+    append_file(
+        path,
+        (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
+        mode=0o600,
+    )
 
 
 def _read_modify_write(path: Path, plan: Callable[[str | None], str | None]) -> bool:
