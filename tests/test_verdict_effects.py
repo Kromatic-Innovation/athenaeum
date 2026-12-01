@@ -1348,3 +1348,32 @@ class TestEF11CoordinateBatching:
         self,
     ) -> None:
         assert parse_coordinate_batch_members("just a plain description, no marker") == []
+
+
+def test_frontmatter_edit_re_plans_when_the_page_changes_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page edited between our read and our put keeps the other writer's change."""
+    from athenaeum.models import render_frontmatter
+    from athenaeum.storage import wiki_dir
+    from athenaeum.verdict_effects import write_contested_flag
+
+    page = tmp_path / "page.md"
+    page.write_text(render_frontmatter({"name": "page"}) + "body\n", encoding="utf-8")
+    real_put = wiki_dir._Pages.put
+    calls = {"n": 0}
+
+    def racing_put(self: Any, name: str, data: bytes, **kwargs: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            page.write_text(
+                render_frontmatter({"name": "page", "tag": "kept"}) + "body\n", encoding="utf-8"
+            )
+        return real_put(self, name, data, **kwargs)
+
+    monkeypatch.setattr(wiki_dir._Pages, "put", racing_put)
+    write_contested_flag(page)
+    meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert calls["n"] == 2
+    assert meta["tag"] == "kept"
+    assert meta["contradictions_detected"] is True

@@ -88,9 +88,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_quiesce_max_hours
+from athenaeum.storage import local
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,11 @@ def quiesce_path(knowledge_root: Path) -> Path:
     return knowledge_root / QUIESCE_FILENAME
 
 
+def _marker(knowledge_root: Path) -> local.Text:
+    """The sentinel file, through the ``quiesce_marker`` kind (athenaeum#3257)."""
+    return local.text("quiesce_marker", root=knowledge_root)
+
+
 def read_quiesce_state(
     knowledge_root: Path, *, now: datetime | None = None
 ) -> QuiesceState | None:
@@ -166,11 +171,9 @@ def read_quiesce_state(
     own docstring ("Expiry is read-time, not write-time") for why an expired
     sentinel is left on disk rather than unlinked here.
     """
-    path = quiesce_path(knowledge_root)
-    if not path.is_file():
-        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = _marker(knowledge_root).read()
+        data = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
@@ -277,9 +280,7 @@ def write_quiesce(
         "created_at": now_iso(state.created_at),
         "expires_at": now_iso(state.expires_at),
     }
-    path = quiesce_path(knowledge_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _marker(knowledge_root).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return state
 
 
@@ -323,13 +324,18 @@ def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -
     itself, not merely to stop it from being honored.
     """
     path = quiesce_path(knowledge_root)
-    if not path.is_file():
-        return False
-
+    marker = _marker(knowledge_root)
     on_disk_holder: str | None = None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = marker.read()
+    except OSError:
+        # A directory (or an unreadable entry) is not a sentinel file.
+        return False
+    if text is None:
+        return False
+    try:
+        raw = json.loads(text)
+    except ValueError:
         raw = None
     if isinstance(raw, dict):
         candidate = raw.get("holder")
@@ -363,13 +369,10 @@ def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -
         )
 
     try:
-        path.unlink()
-    except FileNotFoundError:
-        return False
+        return marker.delete()
     except OSError as exc:
         logger.warning("failed to remove quiesce sentinel %s: %s", path, exc)
         return False
-    return True
 
 
 def _parse_timestamp(value: str) -> datetime:

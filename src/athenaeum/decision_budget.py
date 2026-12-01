@@ -71,9 +71,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.metrics import percentile
-from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ def record_decision_answered(
     so this is the last point it is cheaply available). ``answered_at``
     defaults to the current instant.
 
-    Durable append via :func:`athenaeum.store.append_line_durable` — the
+    Durable append via :func:`athenaeum.storage.append_file` — the
     single ``O_APPEND`` + ``fsync`` primitive every other ledger in this
     codebase uses (issue athenaeum#980).
     """
@@ -140,10 +140,12 @@ def record_decision_answered(
     }
     target = events_path if events_path is not None else default_events_path(wiki_root)
     try:
-        append_line_durable(
+        storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
         )
     except OSError as exc:  # pragma: no cover - defensive; must never break a resolve
+        if isinstance(exc, storage.AccessDenied):
+            raise
         log.warning("decision_budget: failed to record answer event: %s", exc)
     return record
 
@@ -159,10 +161,11 @@ def read_decision_budget_events(
     TRAILING line) is skipped, never a fatal error for the whole file.
     """
     target = events_path if events_path is not None else default_events_path(wiki_root)
-    if not target.exists():
+    raw = storage.read_file(target)
+    if raw is None:
         return []
     out: list[dict[str, Any]] = []
-    for line in target.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -360,10 +363,12 @@ def record_overflow_shapes(
     }
     target = shapes_path if shapes_path is not None else default_shapes_path(wiki_root)
     try:
-        append_line_durable(
+        storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
         )
     except OSError as exc:  # pragma: no cover - defensive
+        if isinstance(exc, storage.AccessDenied):
+            raise
         log.warning("decision_budget: failed to record overflow shape: %s", exc)
         return None
     return record

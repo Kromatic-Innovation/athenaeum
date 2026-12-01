@@ -21,7 +21,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.runlock import RunLock
+from athenaeum.storage import RunLock
 
 
 def add_quarantine_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -52,11 +52,11 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
     to requeue; 75 the run lock is held (--apply only).
     """
     from athenaeum.quarantine import requeue_legacy_quarantine
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, local
 
-    knowledge_root = args.path.expanduser().resolve()
+    knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
-    if not wiki_root.is_dir():
+    if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 

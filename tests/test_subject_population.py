@@ -19,6 +19,7 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.subject_population import (
     UNDETERMINABLE,
     PageDecision,
+    SubjectPopulationReport,
     SubjectRegistry,
     build_subject_population_report,
     build_tier2_confirm,
@@ -692,3 +693,152 @@ class TestSubjectRegistryConfirmerRan:
         assert registry.subjects["subject-000005"] == ["u1"]
         new_id = registry.mint("u2")
         assert new_id == "subject-000006"
+
+
+class _RacingFiles:
+    """The ``files`` face of a directory view, changing the page under the write.
+
+    *race* runs once before each of the first *times* ``put`` calls, after the caller
+    has read the page and its version.
+    """
+
+    def __init__(self, real, race, times: int) -> None:
+        self._real = real
+        self._race = race
+        self._left = times
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+    def put(self, name: str, data: bytes, **kw):
+        if self._left > 0:
+            self._left -= 1
+            self._race()
+        return self._real.put(name, data, **kw)
+
+
+def _race_on_pages(monkeypatch: pytest.MonkeyPatch, race, times: int) -> None:
+    import athenaeum.subject_population as module
+
+    real_dir_view = module.dir_view
+
+    def racing(root, **kw):
+        view = real_dir_view(root, **kw)
+        return type("View", (), {"files": _RacingFiles(view.files, race, times)})()
+
+    monkeypatch.setattr(module, "dir_view", racing)
+
+
+class TestRewriteReplansOnConflict:
+    """A page changed between the read and the write is re-planned from a fresh read."""
+
+    def test_apply_keeps_the_concurrent_edit_and_still_stamps(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.subject_population import apply_subject_population
+
+        wiki = tmp_path / "wiki"
+        page = _page(wiki, "a.md", uid="u1", name="Casey Rivera")
+        decision = PageDecision(
+            uid="u1",
+            name="Casey Rivera",
+            type="concept",
+            path=page,
+            subject="subject-000001",
+            reason="minted",
+        )
+        report = SubjectPopulationReport(scanned=1, decisions=[decision])
+
+        def race() -> None:
+            page.write_text(page.read_text(encoding="utf-8") + "Edited meanwhile.\n")
+
+        _race_on_pages(monkeypatch, race, times=1)
+        changed = apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+
+        text = page.read_text(encoding="utf-8")
+        assert changed == 1
+        assert "Edited meanwhile." in text  # the stale edit did not replace the page
+        assert parse_frontmatter(text)[0].get("subject") == "subject-000001"
+
+    def test_a_concurrent_stamp_of_the_same_page_is_not_counted_as_ours(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.subject_population import apply_subject_population
+
+        wiki = tmp_path / "wiki"
+        page = _page(wiki, "a.md", uid="u1", name="Casey Rivera")
+        decision = PageDecision(
+            uid="u1",
+            name="Casey Rivera",
+            type="concept",
+            path=page,
+            subject="subject-000001",
+            reason="minted",
+        )
+        report = SubjectPopulationReport(scanned=1, decisions=[decision])
+        other = page.read_text(encoding="utf-8").replace(
+            "name: Casey", "subject: other\nname: Casey"
+        )
+
+        _race_on_pages(monkeypatch, lambda: page.write_text(other, encoding="utf-8"), times=1)
+        changed = apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+
+        assert changed == 0  # the re-plan saw a subject already set and wrote nothing
+        assert parse_frontmatter(page.read_text(encoding="utf-8"))[0]["subject"] == "other"
+
+    def test_a_page_that_keeps_changing_is_reported_not_dropped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.storage import ConflictError
+        from athenaeum.subject_population import apply_subject_population
+
+        wiki = tmp_path / "wiki"
+        page = _page(wiki, "a.md", uid="u1", name="Casey Rivera")
+        decision = PageDecision(
+            uid="u1",
+            name="Casey Rivera",
+            type="concept",
+            path=page,
+            subject="subject-000001",
+            reason="minted",
+        )
+        report = SubjectPopulationReport(scanned=1, decisions=[decision])
+
+        def race() -> None:
+            page.write_text(page.read_text(encoding="utf-8") + "x\n", encoding="utf-8")
+
+        _race_on_pages(monkeypatch, race, times=99)
+        with pytest.raises(ConflictError):
+            apply_subject_population(report, SubjectRegistry(), wiki_root=wiki)
+
+    def test_raw_stamp_replans_and_reports_what_was_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.subject_population import _stamp_raw_subject
+
+        raw = tmp_path / "feedback_one.md"
+        raw.write_text("---\nname: One\n---\nBody.\n", encoding="utf-8")
+
+        def race() -> None:
+            raw.write_text(raw.read_text(encoding="utf-8") + "More.\n", encoding="utf-8")
+
+        _race_on_pages(monkeypatch, race, times=1)
+        assert _stamp_raw_subject(raw, "subject-000002") is True
+        text = raw.read_text(encoding="utf-8")
+        assert "More." in text
+        assert parse_frontmatter(text)[0]["subject"] == "subject-000002"
+
+    def test_raw_stamp_that_cannot_land_is_left_unstamped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.subject_population import _stamp_raw_subject
+
+        raw = tmp_path / "feedback_one.md"
+        raw.write_text("---\nname: One\n---\nBody.\n", encoding="utf-8")
+
+        def race() -> None:
+            raw.write_text(raw.read_text(encoding="utf-8") + "x\n", encoding="utf-8")
+
+        _race_on_pages(monkeypatch, race, times=99)
+        assert _stamp_raw_subject(raw, "subject-000002") is False
+        assert "subject:" not in raw.read_text(encoding="utf-8")

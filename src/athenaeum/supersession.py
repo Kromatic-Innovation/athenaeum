@@ -144,12 +144,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.asserter_authority import (
     compare_authority,
     strictly_greater_authority,
     treated_as_equal_authority,
 )
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     ComparatorPage,
@@ -183,7 +183,6 @@ from athenaeum.models import (
     parse_superseded_by,
     render_frontmatter,
 )
-from athenaeum.store import append_line_durable
 
 log = logging.getLogger(__name__)
 
@@ -652,6 +651,10 @@ def decide_supersession(
 # ---------------------------------------------------------------------------
 
 
+#: Bounded retries for the read-modify-write in :func:`enact_supersession`.
+_ENACT_ATTEMPTS = 5
+
+
 def enact_supersession(
     decision: SupersessionDecision,
     *,
@@ -663,7 +666,7 @@ def enact_supersession(
 ) -> Path:
     """Enact *decision* by retiring the loser's page. Never returns ``None``.
 
-    Writes, atomically (:func:`athenaeum.atomic_io.atomic_write_text`), on
+    Writes, atomically (a page ``put`` through :func:`athenaeum.storage.dir_view`), on
     the LOSER page's frontmatter ONLY -- ``superseded_by``,
     ``superseded_claim`` (the located passage(s), never the whole page --
     see module docstring's "claim-level retirement on a page-level file"),
@@ -697,25 +700,39 @@ def enact_supersession(
         raise SupersessionNotEnactable("decision has no resolved winner_id/loser_id")
 
     loser_path = Path(loser_path)
-    try:
-        text = loser_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SupersessionNotEnactable(f"cannot read loser page {loser_path}: {exc}") from exc
-
-    meta, body = parse_frontmatter(text)
-    meta = dict(meta) if meta else {}
+    pages = storage.dir_view(loser_path.parent).pages
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     stamped_at = now_dt.isoformat(timespec="seconds")
 
-    meta["superseded_by"] = winner_id
-    meta["superseded_claim"] = list(decision.located_passages)
-    meta["superseded_at"] = stamped_at
-    rendered = render_frontmatter(meta) + body
-
-    try:
-        atomic_write_text(loser_path, rendered)
-    except OSError as exc:
-        raise SupersessionNotEnactable(f"cannot write loser page {loser_path}: {exc}") from exc
+    for _attempt in range(_ENACT_ATTEMPTS):
+        # Each attempt plans from a fresh read of the page: a page edited since
+        # the last read is re-stamped from its new content, never overwritten.
+        try:
+            found = pages.meta(loser_path.name)
+            raw = pages.read(loser_path.name) if found is not None else None
+        except (OSError, storage.BackendKeyError, storage.local.LocalRefusal) as exc:
+            raise SupersessionNotEnactable(f"cannot read loser page {loser_path}: {exc}") from exc
+        if found is None or raw is None:
+            raise SupersessionNotEnactable(f"cannot read loser page {loser_path}: no such page")
+        meta, body = parse_frontmatter(raw.decode("utf-8"))
+        meta = dict(meta) if meta else {}
+        meta["superseded_by"] = winner_id
+        meta["superseded_claim"] = list(decision.located_passages)
+        meta["superseded_at"] = stamped_at
+        rendered = render_frontmatter(meta) + body
+        try:
+            pages.put(loser_path.name, rendered.encode("utf-8"), expect=found.version)
+        except storage.ConflictError:
+            continue
+        except OSError as exc:
+            if isinstance(exc, storage.AccessDenied):
+                raise
+            raise SupersessionNotEnactable(f"cannot write loser page {loser_path}: {exc}") from exc
+        except storage.BackendKeyError as exc:
+            raise SupersessionNotEnactable(f"cannot write loser page {loser_path}: {exc}") from exc
+        break
+    else:
+        raise SupersessionNotEnactable(f"cannot write loser page {loser_path}: it kept changing")
 
     record: dict[str, Any] = {
         "action": SUPERSESSION_APPLIED,
@@ -743,7 +760,7 @@ def append_supersession_record(wiki_root: Path, record: dict[str, Any]) -> Path:
     """Append *record* (any JSON-serializable dict) to the audit ledger.
 
     Durable ``O_APPEND`` + fsync via
-    :func:`athenaeum.store.append_line_durable` -- the shared primitive
+    :func:`athenaeum.storage.append_file` -- the shared primitive
     every other JSONL ledger in this repo (e.g.
     :func:`athenaeum.verdicts.append_verdict`) already routes through, so a
     crash mid-write can at worst leave a torn TRAILING line, never corrupt an
@@ -751,7 +768,7 @@ def append_supersession_record(wiki_root: Path, record: dict[str, Any]) -> Path:
     """
     path = _ledger_path(wiki_root)
     line = json.dumps(record, separators=(",", ":")) + "\n"
-    append_line_durable(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"))
     return path
 
 
@@ -763,12 +780,13 @@ def read_supersession_records(wiki_root: Path) -> list[dict[str, Any]]:
     :mod:`athenaeum.verdicts`'s ``_read_jsonl_tolerant`` posture.
     """
     path = _ledger_path(wiki_root)
-    if not path.exists():
-        return []
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError:
+        raw = storage.read_file(path)
+    except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
         return []
+    if raw is None:
+        return []
+    raw_text = raw.decode("utf-8")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()

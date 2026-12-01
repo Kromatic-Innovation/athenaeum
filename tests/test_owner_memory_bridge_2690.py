@@ -24,10 +24,13 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.owner_memory_bridge import (
     BRIDGE_SOURCE,
     ROUTED_KEY,
+    _read_versioned,
+    _stamp_routed,
+    body_hash,
     bridge_owner_memories,
     restrict_to_owner,
 )
-from athenaeum.storage import load_config
+from athenaeum.storage import dir_view, load_config
 
 OWNER_NAME = "Riley Quill"
 FACT_BODY = "The user said: I prefer oat milk in coffee.\n"
@@ -478,3 +481,30 @@ def test_unparseable_frontmatter_is_left_untouched(
     meta, body = parse_frontmatter(good.read_text(encoding="utf-8"))
     assert meta.get(ROUTED_KEY) and body == FACT_BODY
     assert len(list((raw_root / BRIDGE_SOURCE).glob("*.md"))) == 1
+
+
+def _stamp_after_edit(tmp_path: Path, edited: str) -> tuple[Path, str]:
+    """Read a memory file, let it be edited, then stamp it (the read version is stale)."""
+    path = tmp_path / "note.md"
+    path.write_text("---\nname: n\n---\n" + FACT_BODY, encoding="utf-8")
+    files = dir_view(tmp_path).files
+    version, text = _read_versioned(files, path.name)
+    meta, body = parse_frontmatter(text)
+    path.write_text(edited, encoding="utf-8")  # a concurrent edit after the read
+    _stamp_routed(files, path, meta, body, body_hash(body), version)
+    return path, body_hash(body)
+
+
+def test_stamp_replans_against_a_concurrent_frontmatter_edit(tmp_path: Path) -> None:
+    edited = "---\nname: n\nextra: kept\n---\n" + FACT_BODY
+    path, digest = _stamp_after_edit(tmp_path, edited)
+    meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    assert meta.get("extra") == "kept"  # the concurrent edit survives
+    assert meta.get(ROUTED_KEY) == digest
+    assert body == FACT_BODY
+
+
+def test_stamp_is_skipped_when_the_body_changed_meanwhile(tmp_path: Path) -> None:
+    edited = "---\nname: n\n---\n" + FACT_BODY + "A new sentence.\n"
+    path, _digest = _stamp_after_edit(tmp_path, edited)
+    assert path.read_text(encoding="utf-8") == edited  # nothing stale written over it

@@ -100,7 +100,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import importlib.resources
 import json
 import logging
 import os
@@ -124,12 +123,16 @@ from athenaeum.config import (
 )
 from athenaeum.models import slugify
 from athenaeum.provenance import SourceRef, parse_source
-from athenaeum.storage import local, paths
-from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME, available_adapters
-from athenaeum.store import append_line_durable, commit_paths
+from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
+    available_adapters,
+    local,
+    remove_file,
+    repository,
+)
 
 if TYPE_CHECKING:
-    from athenaeum.storage.facade import StorageFacade
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -498,7 +501,7 @@ def _refuse_key_beside_the_ledger(
 
     A key kept beside the fingerprints it protects reaches that store's history, and purging
     it would no longer shred. Decides by file identity
-    (:func:`athenaeum.storage.paths.is_within_path`: case aliases, symlinks and ``..`` cannot
+    (:func:`athenaeum.storage.local.is_within`: case aliases, symlinks and ``..`` cannot
     slip past, and a path the kernel cannot resolve counts as inside) against every store
     location root of *config* under *knowledge_root*, for the cache default as well as a
     named ``path``. Does not rely on the local face's refusal, which
@@ -513,8 +516,8 @@ def _refuse_key_beside_the_ledger(
             roots.append(adapter.resolve_root(knowledge_root))
     for root in roots:
         try:
-            inside = paths.is_within_path(key_path, root)
-        except paths.PathRefused:
+            inside = local.is_within(key_path, root)
+        except local.LocalRefusal:
             # A path the kernel cannot resolve is not provably outside the store.
             inside = True
         if inside:
@@ -835,8 +838,7 @@ def _pack_from_dict(name: str, data: dict[str, Any]) -> RetentionPack:
 
 def _load_packaged_pack(name: str) -> dict[str, Any]:
     """Read one packaged pack YAML file via ``importlib.resources`` (never a Path literal)."""
-    resource = importlib.resources.files("athenaeum.retention_packs").joinpath(f"{name}.yaml")
-    raw = resource.read_text(encoding="utf-8")
+    raw = local.resource("athenaeum.retention_packs", f"{name}.yaml").decode("utf-8")
     loaded = yaml.safe_load(raw) or {}
     if not isinstance(loaded, dict):
         raise RetentionPackError(f"packaged retention pack {name!r} did not parse to a mapping")
@@ -1254,8 +1256,8 @@ def append_redaction_ledger(
     audited and the ledger travels with the store; a *store* is then required, and none
     is a :class:`RedactionLedgerError`, never a silent write to the cache. With
     ``machine`` the rows go to the cache file (:func:`redaction_ledger_path`) via
-    :func:`athenaeum.store.append_line_durable` (``O_APPEND`` + ``fsync``, the single
-    shared primitive every other ledger in this codebase uses —
+    the ``redaction_ledger`` kind of :mod:`athenaeum.storage.local` (``O_APPEND`` +
+    ``fsync``, the shared primitive every other ledger in this codebase uses —
     `docs/extending/whole-store-adapter-design.md` §2.4/§6.2). Raises on
     failure, matching :func:`athenaeum.decay_sweep.write_sweep_ledger`'s
     posture rather than the best-effort ``record_merge_provenance``/
@@ -1272,7 +1274,7 @@ def append_redaction_ledger(
         assert store is not None  # _ledger_location refused None
         store.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"))
         return
-    append_line_durable(redaction_ledger_path(cache_dir), lines.encode("utf-8"))
+    local.ledger("redaction_ledger", cache_dir=resolve_cache_dir(cache_dir)).append_line(lines)
 
 
 def read_redaction_ledger(
@@ -1290,15 +1292,14 @@ def read_redaction_ledger(
     location = _ledger_location(config, store)
     if location == "store":
         assert store is not None  # _ledger_location refused None
-        if store.ledgers.stat(REDACTION_LEDGER_FILENAME) is None:
+        if store.ledgers.meta(REDACTION_LEDGER_FILENAME) is None:
             return []
         text = store.ledgers.read(REDACTION_LEDGER_FILENAME).decode("utf-8", errors="replace")
     else:
-        path = redaction_ledger_path(cache_dir)
-        if not path.is_file():
-            return []
         try:
-            text = path.read_text(encoding="utf-8")
+            text = local.ledger(
+                "redaction_ledger", cache_dir=resolve_cache_dir(cache_dir)
+            ).read_all()
         except OSError:
             return []
     out: list[dict[str, Any]] = []
@@ -1360,9 +1361,10 @@ def erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> s
     lines = [erasure_commit_line(uid) for _, uid in pages]  # validate before any delete
     paths = [Path(p) for p, _ in pages]
     for path in paths:
-        path.unlink(missing_ok=True)
+        remove_file(path)
     message = "athenaeum: erasure\n\n" + "\n".join(lines) + "\n"
-    return commit_paths(root, paths, message)
+    repo = repository(root)
+    return None if repo is None else repo.commit_paths(paths, message)
 
 
 __all__ = [
