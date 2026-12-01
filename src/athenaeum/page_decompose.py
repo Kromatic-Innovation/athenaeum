@@ -91,7 +91,7 @@ from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import load_entity_index, local, read_file, write_file
+from athenaeum.storage import dir_view, load_entity_index, local
 
 log = logging.getLogger(__name__)
 
@@ -622,7 +622,7 @@ def already_present(raw: str, definition: Definition | None, target_body: str) -
 def _read_text(path: Path) -> str:
     """The page's text, as ``Path.read_text(encoding="utf-8")`` returned it
     (universal newlines); a missing page raises :class:`FileNotFoundError`."""
-    data = read_file(path)
+    data = dir_view(path.parent).pages.read(path.name)
     if data is None:
         raise FileNotFoundError(f"no such page: {path}")
     return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -630,7 +630,7 @@ def _read_text(path: Path) -> str:
 
 def _write_text(path: Path, text: str) -> None:
     """Replace the page atomically (an existing page keeps its mode)."""
-    write_file(path, text.encode("utf-8"))
+    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
 
 
 def _read_page(path: Path) -> tuple[dict[str, object], str]:

@@ -191,6 +191,11 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"error: writing the report failed: {exc}", file=sys.stderr)
         return 1
+    except local.LocalRefusal as exc:
+        # The report target is inside a store: a refusal, not a crash.
+        message = " ".join(str(exc).split())
+        print(f"error: the report cannot be written to {args.report}: {message}", file=sys.stderr)
+        return 1
 
     # Counts only. The per-bullet detail — subjects, uids, filenames — is in
     # the report file, deliberately out of anything a lane might paste.

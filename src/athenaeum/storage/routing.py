@@ -70,6 +70,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
+import athenaeum.storage.registry as _registry
 from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     HISTORY_VALUES,
@@ -1657,8 +1658,9 @@ def resolve(
 ) -> list[tuple[str, Any]] | Discard:
     """Where *ref* (or one *field* of it) is stored: ``[(location, Key)]`` or :class:`Discard`.
 
-    Pure, from today's :func:`route_for` tables. Only a page of a known page
-    type is routed; every other namespace lives in the default location. A
+    Pure, from today's :func:`route_for` tables. Only an artifact whose declaration
+    places it by page type (:func:`athenaeum.storage.registry.placement`: a page) of a
+    known page type is routed; every other namespace lives in the default location. A
     value :func:`route_for` keeps on the page (no targets, no rule) resolves to
     the default location; a rule with several targets resolves to all of them,
     in order.
@@ -1666,7 +1668,11 @@ def resolve(
     from athenaeum.storage.backend import Key
 
     key = Key(ref.namespace, ref.name)
-    routed = ref.namespace == "pages" and ref.page_type is not None
+    # The artifact's declaration, not the caller, says whether its page type places it.
+    routed = (
+        _registry.placement(ref.namespace, ref.name) == _registry.PLACEMENT_BY_PAGE_TYPE
+        and ref.page_type is not None
+    )
     if not routed and field is not None and ref.location is not None:
         raise ValueError("a field cannot be routed without a page type; drop the pinned location")
     if not routed:

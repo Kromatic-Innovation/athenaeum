@@ -27,6 +27,7 @@ from typing import Any
 
 __all__ = [
     "ANY",
+    "ARTIFACT_REGISTRY",
     "BUILTIN_BACKING_STORES",
     "CorpusPolicy",
     "DEFAULT_ADAPTER_NAME",
@@ -287,6 +288,7 @@ _FACADE = "athenaeum.storage.facade"
 #: ``isinstance`` check or a ``lock: RunLock`` annotation keeps working. The legacy
 #: store names go with athenaeum#3225.
 _WAVE_NAMES: dict[str, str] = {
+    "ARTIFACT_REGISTRY": "athenaeum.storage.registry",
     "HistoryError": "athenaeum.storage.backends.gitexec",
     # Read-only: whether git hooks and commit signing run for a store, resolved in
     # gitexec's order (env, config override, registered repo, default off). The init

@@ -28,7 +28,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -162,32 +165,84 @@ def error_detail(exc: BaseException) -> str:
     return detail[:_ERROR_DETAIL_MAX_CHARS]
 
 
+#: The version each manifest had when this process last read or wrote it, keyed by
+#: ``(absolute wiki root, manifest name)``; ``None`` means it was absent. The public
+#: ``load_*``/``write_*`` signatures carry no version, so the load leaves it here for the
+#: write that follows: a write then replaces only the version that was loaded
+#: (athenaeum#3554). A write with no load before it stays unconditional.
+_LOADED: dict[tuple[str, str], str | None] = {}
+_LOADED_LOCK = threading.Lock()
+
+
+def _loaded_key(wiki_root: Path, name: str) -> tuple[str, str]:
+    return (os.path.abspath(os.fspath(wiki_root)), name)
+
+
 def _read_manifest(wiki_root: Path, name: str) -> Any:
     """The parsed JSON of manifest *name* beside *wiki_root*; ``None`` when missing/unreadable.
 
     Every read failure (an absent file, a refused path, malformed JSON) degrades to
     ``None``: the callers' documented stance is that a corrupt ledger never wedges them.
+    The version read is remembered for the write that follows (see :data:`_LOADED`).
     """
     from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
+    key = _loaded_key(wiki_root, name)
     try:
-        raw = dir_view(wiki_root).files.read(name)
-        return None if raw is None else json.loads(raw.decode("utf-8"))
+        found = dir_view(wiki_root).files.read_versioned(name)
     except (OSError, ValueError, local.LocalRefusal, BackendKeyError, ConflictError):
+        with _LOADED_LOCK:
+            _LOADED.pop(key, None)
+        return None
+    with _LOADED_LOCK:
+        _LOADED[key] = None if found is None else found[1]
+    if found is None:
+        return None
+    try:
+        return json.loads(found[0].decode("utf-8"))
+    except ValueError:
         return None
 
 
 def _write_manifest(wiki_root: Path, name: str, ledger: dict[str, dict[str, Any]]) -> None:
-    """Persist *ledger* as manifest *name* beside *wiki_root*, or remove it when empty."""
-    from athenaeum.clock import now_iso
-    from athenaeum.storage import dir_view
+    """Persist *ledger* as manifest *name* beside *wiki_root*, or remove it when empty.
 
+    Replaces only the version this process last loaded. When the file changed since, the
+    write is skipped with a warning and the other writer's file is kept: the ledger is
+    advisory state (a missed update costs a stuck file one more retry), never worth
+    discarding someone else's write for.
+    """
+    from athenaeum.clock import now_iso
+    from athenaeum.storage import ANY, ConflictError, dir_view
+
+    key = _loaded_key(wiki_root, name)
+    with _LOADED_LOCK:
+        expect: Any = _LOADED.get(key, ANY)
     files = dir_view(wiki_root).files
-    if not ledger:
-        files.delete(name)
+    try:
+        if not ledger:
+            if expect is None:
+                return  # absent when loaded: nothing to remove
+            files.delete(name, expect=expect)
+            with _LOADED_LOCK:
+                _LOADED[key] = None
+            return
+        payload = {"updated": now_iso(), "files": ledger}
+        version = files.put(
+            name,
+            (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+            expect=expect,
+        )
+    except ConflictError:
+        logging.getLogger(__name__).warning(
+            "%s changed since it was loaded; not overwriting it (the next run rebuilds it)",
+            name,
+        )
+        with _LOADED_LOCK:
+            _LOADED.pop(key, None)
         return
-    payload = {"updated": now_iso(), "files": ledger}
-    files.put(name, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    with _LOADED_LOCK:
+        _LOADED[key] = version
 
 
 def load_stuck_ledger(wiki_root: Path) -> dict[str, dict[str, Any]]:

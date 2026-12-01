@@ -341,6 +341,7 @@ wb25-ops-host,tests/test_env_docs.py
 wa1-config,tests/test_ephemeral_classifier.py
 wb10-merge-dedupe,tests/test_ephemeral_intake.py
 wb09-retire-erasure,tests/test_erasure.py
+wb09-retire-erasure,tests/test_erasure_key_path_guards.py
 wb09-retire-erasure,tests/test_erasure_key_source.py
 wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
@@ -733,6 +734,7 @@ legacy-removal,tests/test_store_sync_write.py
 legacy-removal,tests/test_store_uncommitted_paths.py
 wb13-page-structure,tests/test_structured_upsert.py
 wb15-raw-recovery,tests/test_stuck_ledger_retired_entries.py
+wb15-raw-recovery,tests/test_stuck_ledger_versioned_write.py
 wb27-cli-ledgers,tests/test_subject_backfill.py
 wb22-subjects-owner,tests/test_subject_population.py
 wb07-decisions-verdicts,tests/test_supersession.py

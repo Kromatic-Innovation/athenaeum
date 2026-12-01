@@ -88,7 +88,7 @@ import signal
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -174,6 +174,7 @@ from athenaeum.config import (
     resolve_signal_mining_enabled,
 )
 from athenaeum.config import resolve_cache_dir as _resolve_cache_dir_config
+from athenaeum.config import resolve_non_intake_sources as _resolve_non_intake_sources
 from athenaeum.corrections import (
     discard_pending_value,
     find_open_pending_ref,
@@ -6207,6 +6208,10 @@ class RunContext:
     #: the intake down to them (instead of only moving them to the front), and
     #: every corpus-wide phase is skipped -- see ``run(targeted=...)``.
     targeted: bool = False
+    #: Issue athenaeum#3399: the cache directory the caller resolved (``--cache-dir``),
+    #: ``None`` for the default/env resolution. Only the wiki-dedup embedding cache
+    #: reads it so far.
+    cache_dir: Path | None = None
     #: Issue athenaeum#3223: one row per named raw file, ``{"ref", "outcome",
     #: "reason"}``, filled where the entity loop decides each file's fate (and
     #: where the window / hold-out drop a named file before the loop). Only
@@ -9588,7 +9593,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 max_api_calls=ctx.max_api_calls,
                 deadline=ctx.run_deadline,
                 out_stop=_wiki_dedup_stop,
-                cache_dir=_resolve_cache_dir(None),
+                cache_dir=_resolve_cache_dir(ctx.cache_dir),
             )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -13436,6 +13441,7 @@ def run(
     run_type: str | None = None,
     staged_import: bool = False,
     targeted: bool = False,
+    cache_dir: Path | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -13653,6 +13659,7 @@ def run(
     # dataclass untouched.
     ctx.entity_changed_paths = entity_changed_paths
     ctx.targeted = targeted
+    ctx.cache_dir = cache_dir
     # Issue athenaeum#1135: same "set after construction" rationale as
     # ``entity_changed_paths`` above.
     ctx.allow_degraded = allow_degraded
@@ -13936,7 +13943,9 @@ class IngestResult:
     """Summary of an :func:`ingest` invocation (issue athenaeum#349).
 
     ``new_or_changed`` is the count of raw files added/changed versus the
-    last ingest stamp (scoped to ``session`` when given). ``compiled`` is the
+    last ingest stamp (scoped to ``session`` when given); compile intake only --
+    ``raw/answers/`` and ``librarian.non_intake_sources`` are not counted (issue
+    athenaeum#3399). ``compiled`` is the
     number of raw files actually consumed (compiled into the wiki and removed
     from the intake queue) this run. ``noop`` is True when an incremental run
     found nothing new and skipped the compile entirely. ``exit_code``
@@ -14200,6 +14209,11 @@ def _resolve_cache_dir(cache_dir: Path | None) -> Path:
     return _resolve_cache_dir_config(cache_dir)
 
 
+#: Issue athenaeum#3399: raw source directories that are not compile intake (see
+#: :func:`_raw_hash_snapshot`). Mirrors ``intake.discover_raw_files``'s hardcoded skip.
+_RAW_SNAPSHOT_SKIP_SOURCES: frozenset[str] = frozenset({"answers"})
+
+
 def _raw_hash_snapshot(
     raw_root: Path,
     knowledge_root: Path,
@@ -14207,8 +14221,16 @@ def _raw_hash_snapshot(
     session: str | None = None,
     prior_stats: dict[str, tuple[int, int, str]] | None = None,
     out_stats: dict[str, tuple[int, int]] | None = None,
+    skip_sources: Collection[str] = _RAW_SNAPSHOT_SKIP_SOURCES,
 ) -> dict[str, str]:
     """Map ``relpath -> sha256`` for every raw intake ``*.md`` under *raw_root*.
+
+    Issue athenaeum#3399: files under a ``raw/<source>/`` directory named in
+    *skip_sources* are not listed. The default skips ``answers`` -- decision-answer
+    records that ``discover_raw_files`` never feeds to a compile and that
+    ``apply_decision_answers`` consumes in place and never deletes, so they could
+    never be stamped and made ``new_or_changed`` a permanent ~4,400. ``ingest``
+    also passes the operator's ``librarian.non_intake_sources``.
 
     Keys are POSIX paths relative to *knowledge_root* so the stamp manifest is
     stable regardless of the absolute checkout location. ``.gitkeep`` and
@@ -14236,6 +14258,10 @@ def _raw_hash_snapshot(
     ):
         if fpath.name == ".gitkeep" or fpath.name in _AUTO_MEMORY_SKIP_NAMES:
             continue
+        if skip_sources:
+            _parts = fpath.relative_to(raw_root).parts
+            if len(_parts) > 1 and _parts[0] in skip_sources:
+                continue
         try:
             st = _file_stamp(fpath)
         except OSError:
@@ -14654,12 +14680,17 @@ def ingest(
     # both the stamp we persist and the consumed-file (``compiled``) count.
     # ``before_all_stats`` collects the unscoped (mtime_ns, size) for the stamp.
     before_all_stats: dict[str, tuple[int, int]] = {}
+    # Issue athenaeum#3399: only compile intake is counted. ``raw/answers/`` and
+    # the operator's ``non_intake_sources`` are never compiled or drained, so
+    # leaving them in made ``new_or_changed`` unable to reach zero.
+    skip_sources = _RAW_SNAPSHOT_SKIP_SOURCES | frozenset(_resolve_non_intake_sources(config))
     before = _raw_hash_snapshot(
         raw_root,
         knowledge_root,
         session=session,
         prior_stats=raw_prior,
         out_stats=(before_all_stats if session is None else None),
+        skip_sources=skip_sources,
     )
     before_all = (
         before
@@ -14669,6 +14700,7 @@ def ingest(
             knowledge_root,
             prior_stats=raw_prior,
             out_stats=before_all_stats,
+            skip_sources=skip_sources,
         )
     )
 
@@ -14754,10 +14786,11 @@ def ingest(
         changed_paths=auto_changed,
         entity_changed_paths=entity_changed,
         out_run_stats=run_stats,
+        cache_dir=cache_dir,
         **run_kwargs,
     )
 
-    after_all = _raw_hash_snapshot(raw_root, knowledge_root)
+    after_all = _raw_hash_snapshot(raw_root, knowledge_root, skip_sources=skip_sources)
     # Issue athenaeum#895: the per-file drained set. A raw file that was present before
     # the compile and is gone after it is one this run actually PROCESSED — the
     # entity loop unlinks each file it compiles, and the move-then-retire pass

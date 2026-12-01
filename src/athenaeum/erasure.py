@@ -241,6 +241,14 @@ class LocalFileKeySource:
 
     def purge(self) -> bool:
         secret = self._secret()
+        if local.probe(self.path).is_symlink:
+            # Unlinking a link removes the link and leaves the key it points at, so the
+            # purge would report a shred that did not happen. Fail closed; follow nothing.
+            raise ErasureKeyError(
+                f"erasure key path {self.path} is a symlink: refusing to purge, because "
+                "that would remove the link and leave the key behind. Point "
+                "erasure.key_source.path at the key file itself and purge again"
+            )
         existed = secret.read() is not None
         secret.delete()
         return existed

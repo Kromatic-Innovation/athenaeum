@@ -6,11 +6,12 @@
 ``dir_view`` and ``WikiView`` is ``DirView``. Addressing is lexical and relative to
 the directory. Building a view registers nothing and creates nothing.
 
-``pages``   ``.md`` pages: ``list``, ``read``, ``meta``, ``put``, ``delete``
+``pages``   ``.md`` pages: ``list``, ``read``, ``read_versioned``, ``meta``, ``put``,
+            ``delete``
 ``schema``  files under ``_schema/``: ``read``, ``list``
 ``files``   any relative name (``_``- and ``.``-prefixed, any extension): ``read``,
-            ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``, ``delete``,
-            ``move``
+            ``read_versioned``, ``meta``, ``stamp``, ``list``, ``dirs``, ``put``, ``append``,
+            ``delete``, ``move``
 ``present()``, ``ensure_dir(name)``, ``remove_empty_dir(name)``
 
 No method is called ``exists``, ``stat``, ``rename`` or any other name the storage
@@ -42,6 +43,10 @@ Writes
     version, ``expect=ANY`` (the default) writes unconditionally; a refusal is a
     :class:`~athenaeum.storage.backend.ConflictError`. An existing file keeps its mode;
     a new one is ``0600`` (``files.put(mode=...)`` says otherwise), before the umask.
+    ``read_versioned`` returns ``(bytes, version)`` for a read-modify-write that
+    replaces with ``put(expect=version)``. ``files.stamp`` carries the permission bits
+    (``mode``) and the modified time (``mtime_ns``), so a copy that must keep both
+    passes them to ``put(mode=, modified=)``.
     ``files.append`` is one ``O_APPEND`` write and an ``fsync``; a new file is ``0644``
     unless *mode* is given (a sensitive location overrides both, see Binding).
     ``delete`` removes a regular file, or a symlink itself,
@@ -118,6 +123,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import athenaeum.storage.registry as _registry
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import local, paths
 from athenaeum.storage.backend import (
@@ -135,7 +141,6 @@ from athenaeum.storage.backends.files import (
     NamespaceLayout,
     wiki_class,
 )
-from athenaeum.storage.ledger_text import free_text_fields
 
 __all__ = [
     "DirView",
@@ -156,12 +161,12 @@ _LOOSE = "loose"
 _SCHEMA_DIR = "_schema"
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
 
-#: The treatments :func:`_privacy_treatment` gives: free text that is screened once the
-#: switch is on; a machine record that is checked and refused, never rewritten; not text.
-ROUTE = "route"
-VERIFY = "verify"
-OPAQUE = "opaque"
-_ROUTED_CLASSES = frozenset({"pages", "queue", "quarantine"})
+#: The treatments :func:`_privacy_treatment` gives, declared in the artifact registry
+#: (athenaeum#3521): free text that is screened once the switch is on; a machine record
+#: that is checked and refused, never rewritten; not text.
+ROUTE = _registry.ROUTE
+VERIFY = _registry.VERIFY
+OPAQUE = _registry.OPAQUE
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,8 @@ class Stamp:
     mtime_ns: int
     ctime_ns: int
     ino: int
+    #: The permission bits (``st_mode & 0o7777``); ``None`` where the location has none.
+    mode: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -234,10 +241,8 @@ def _nothing(_name: str) -> bool:
 def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None = None) -> str:
     """The treatment of the object called *name*: decided by what it is.
 
-    Minimal until athenaeum#3521 replaces it with the registry table. Pages, queue
-    files and quarantined pages are :data:`ROUTE`; a ledger is :data:`ROUTE` when it
-    declares free-text fields and :data:`VERIFY` otherwise; every other name is
-    :data:`VERIFY`.
+    The answer is :func:`athenaeum.storage.registry.privacy_treatment`, the one reader
+    of the artifact registry's declarations; this function only finds the namespace.
 
     With *layout* (a bound view) *name* is relative to the owning location and that
     location's layout names the namespace, so the same object gets the same treatment
@@ -253,11 +258,7 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
         # not on disk yet names the same file on a folding volume, so it gets the
         # treatment of the name it folds to rather than none.
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
-    if owner in _ROUTED_CLASSES:
-        return ROUTE
-    if owner == "ledgers" and free_text_fields(inner):
-        return ROUTE
-    return VERIFY
+    return _registry.privacy_treatment(owner or "", inner)
 
 
 def _privacy_step(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
@@ -480,7 +481,9 @@ class _Disk:
                 return None
         if not stat_mod.S_ISREG(st.st_mode):
             return None
-        return Stamp(st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        return Stamp(
+            st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, stat_mod.S_IMODE(st.st_mode)
+        )
 
     def listing(
         self, prefix: str, accepts: Callable[[str], bool], descends: Callable[[str], bool]
@@ -790,6 +793,12 @@ class _Pages:
         _page_name(name)
         return self._view._access("read", name).engine.read(name, None)
 
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        """``(bytes, version)`` of the page, or ``None`` when there is none; see
+        :meth:`_Files.read_versioned`."""
+        _page_name(name)
+        return _read_versioned(self._view, name)
+
     def meta(self, name: str) -> Meta | None:
         """What is known about the page, or ``None`` when there is no such page."""
         _page_name(name)
@@ -806,6 +815,15 @@ class _Pages:
         """Remove the page; ``False`` when there was none."""
         _page_name(name)
         return self._view._access("delete", name).engine.delete(name, expect)
+
+
+def _read_versioned(view: DirView, name: str) -> tuple[bytes, str] | None:
+    engine = view._access("read", name).engine
+    found = engine.meta(name)
+    if found is None:
+        return None
+    data = engine.read(name, None)
+    return None if data is None else (data, found.version)
 
 
 class _Schema:
@@ -836,6 +854,17 @@ class _Files:
         """The file's bytes (at most *max_bytes* of them), or ``None`` when there is none."""
         _checked(name)
         return self._view._access("read", name).engine.read(name, max_bytes)
+
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        """``(bytes, version)`` of the file, or ``None`` when there is none.
+
+        The version is taken BEFORE the bytes, so a write landing between the two
+        steps makes the version older than the bytes: a read-modify-write that
+        passes it as ``put(expect=version)`` then fails with a
+        :class:`~athenaeum.storage.backend.ConflictError` instead of losing that write.
+        """
+        _checked(name)
+        return _read_versioned(self._view, name)
 
     def meta(self, name: str) -> Meta | None:
         """Version, size and modified time of the file, or ``None`` when there is none."""

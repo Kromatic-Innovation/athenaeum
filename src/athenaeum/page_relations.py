@@ -93,10 +93,8 @@ from athenaeum.storage import (
     BackendKeyError,
     dir_view,
     local,
-    read_file,
     require_writable_paths,
     resolve_locator_surfaces,
-    write_file,
 )
 
 #: The four origins a relation can be set from (issue athenaeum#2535 AC1).
@@ -115,7 +113,7 @@ _LEGACY_ROLE_CHILD_NAMES_PARENT = "split-from"
 def _read_text(path: Path) -> str:
     """The page's text, as ``Path.read_text(encoding="utf-8")`` returned it
     (universal newlines); a missing page raises :class:`FileNotFoundError`."""
-    data = read_file(path)
+    data = dir_view(path.parent).pages.read(path.name)
     if data is None:
         raise FileNotFoundError(f"no such page: {path}")
     return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -123,7 +121,7 @@ def _read_text(path: Path) -> str:
 
 def _write_text(path: Path, text: str) -> None:
     """Replace the page atomically (an existing page keeps its mode)."""
-    write_file(path, text.encode("utf-8"))
+    dir_view(path.parent).pages.put(path.name, text.encode("utf-8"))
 
 
 #: What a degrading read swallows: the old ``OSError`` plus the storage refusals
