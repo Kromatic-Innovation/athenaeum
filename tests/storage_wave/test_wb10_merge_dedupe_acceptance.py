@@ -157,11 +157,32 @@ def test_apply_rename_reslug_refuses_a_target_that_appeared_since_the_preview(
     assert page.exists()
 
 
-def _person(wiki: Path, uid: str, name: str, extra: str = "") -> Path:
+def test_apply_rename_reslug_that_never_settles_leaves_no_second_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.entity_rename import apply_rename, build_rename_preview
+    from athenaeum.storage import ConflictError
+
+    wiki = tmp_path / "wiki"
+    page = _page(wiki, "company-x-acme.md", "uid: company-x\ntype: company\nname: acme\n")
+    preview = build_rename_preview(wiki, "company-x", "Acme Project", reslug=True)
+    assert preview.new_page_path is not None
+    attempts = _inject(monkeypatch, "delete", page, _append(page, "x\n"), always=True)
+
+    with pytest.raises(ConflictError):
+        apply_rename(wiki, preview, by="tester")
+
+    assert len(attempts) == 5
+    assert not preview.new_page_path.exists()  # no second page with the same uid
+    assert "Acme Project" not in page.read_text(encoding="utf-8")
+    assert not (wiki / "_rename_provenance.jsonl").exists()
+
+
+def _person(wiki: Path, uid: str, name: str, extra: str = "", body: str = "Body.") -> Path:
     wiki.mkdir(parents=True, exist_ok=True)
     path = wiki / f"{uid}-{name.lower()}.md"
     path.write_text(
-        f"---\nuid: {uid}\ntype: person\nname: {name}\napollo_id: apo-1\n{extra}---\n\nBody.\n",
+        f"---\nuid: {uid}\ntype: person\nname: {name}\napollo_id: apo-1\n{extra}---\n\n{body}\n",
         encoding="utf-8",
     )
     return path
@@ -219,6 +240,46 @@ def test_person_merge_that_never_settles_reports_it_and_deletes_nothing(
     assert absorbed.read_text(encoding="utf-8") == before
     assert "a@example.org" not in canonical.read_text(encoding="utf-8")
     assert not other_absorbed.exists()
+
+
+def test_person_merge_replans_when_the_absorbed_page_changes_before_its_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.dedupe import merge_duplicate_persons
+
+    wiki = tmp_path / "wiki"
+    canonical = _person(wiki, "aaaa1111", "Alice", body="Canonical body.")
+    absorbed = _person(wiki, "bbbb2222", "Alicia", body="Absorbed body.")
+    attempts = _inject(monkeypatch, "delete", absorbed, _append(absorbed, "late absorbed line\n"))
+
+    report = merge_duplicate_persons([_pair(canonical, absorbed)], apply=True)
+
+    assert len(attempts) == 2
+    assert report.merged == 1 and not report.errors
+    assert not absorbed.exists()
+    final = canonical.read_text(encoding="utf-8")
+    assert final.count("## Merged from bbbb2222") == 1  # not merged twice
+    assert final.count("Absorbed body.") == 1
+    assert "late absorbed line" in final  # the fresh absorbed content was carried over
+
+
+def test_person_merge_whose_absorbed_page_never_settles_leaves_the_canonical_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.dedupe import merge_duplicate_persons
+
+    wiki = tmp_path / "wiki"
+    canonical = _person(wiki, "aaaa1111", "Alice", body="Canonical body.")
+    absorbed = _person(wiki, "bbbb2222", "Alicia", body="Absorbed body.")
+    original = canonical.read_bytes()
+    attempts = _inject(monkeypatch, "delete", absorbed, _append(absorbed, "x\n"), always=True)
+
+    report = merge_duplicate_persons([_pair(canonical, absorbed)], apply=True)
+
+    assert len(attempts) == 5
+    assert report.merged == 0 and len(report.errors) == 1
+    assert absorbed.exists()
+    assert canonical.read_bytes() == original  # the merge that landed was taken back
 
 
 def _reference_scenario(wiki: Path) -> tuple[Path, Path]:

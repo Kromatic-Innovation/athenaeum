@@ -35,6 +35,7 @@ that stays a cwc-side script, per the module's own note above.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -66,8 +67,8 @@ def _decode(raw: bytes) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _read_page(path: Path) -> tuple[str, str]:
-    """``(version, text)`` of the page at *path*; the version is taken before the bytes.
+def _read_page_raw(path: Path) -> tuple[str, bytes]:
+    """``(version, bytes)`` of the page at *path*; the version is taken before the bytes.
 
     A write that names the version refuses when the page changed after this read.
     :class:`FileNotFoundError` when there is no such page, as ``read_text`` raised.
@@ -77,7 +78,13 @@ def _read_page(path: Path) -> tuple[str, str]:
     raw = pages.read(path.name)
     if found is None or raw is None:
         raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(path)!r}")
-    return found.version, _decode(raw)
+    return found.version, raw
+
+
+def _read_page(path: Path) -> tuple[str, str]:
+    """``(version, text)`` of the page at *path* (see :func:`_read_page_raw`)."""
+    version, raw = _read_page_raw(path)
+    return version, _decode(raw)
 
 
 # Honorifics + suffixes to drop before name matching.
@@ -874,9 +881,21 @@ def _perform_merge(
     dropped: dict[str, int] | None = None,
     wiki_root: Path | None = None,
 ) -> str:
+    canonical_pages = dir_view(canonical_path.parent).pages
+    absorbed_pages = dir_view(absorbed_path.parent).pages
+    # The canonical as it stood before this call wrote anything, and the version of what
+    # this call last wrote to it (``None`` until a write landed).
+    canonical_version, canonical_raw = _read_page_raw(canonical_path)
+    written: str | None = None
+    merged_outcome = ""
     for _attempt in range(_REWRITE_ATTEMPTS):
-        canonical_version, canonical_text = _read_page(canonical_path)
-        absorbed_version, absorbed_text = _read_page(absorbed_path)
+        try:
+            absorbed_version, absorbed_text = _read_page(absorbed_path)
+        except FileNotFoundError:
+            if written is not None:
+                return merged_outcome  # another writer removed it: the merge is complete
+            raise
+        canonical_text = _decode(canonical_raw)
         cmeta, cbody = parse_frontmatter(canonical_text)
         ameta, abody = parse_frontmatter(absorbed_text)
         if not cmeta or not ameta:
@@ -909,20 +928,31 @@ def _perform_merge(
         ):
             _add_counts(dropped, plan_dropped)
             return f"REFUSED_STORE_LINK:{absorbed_uid}->{canonical_uid}"
+        merged_outcome = f"MERGED:{absorbed_uid}->{canonical_uid}"
         try:
-            dir_view(canonical_path.parent).pages.put(
-                canonical_path.name, new_text.encode("utf-8"), expect=canonical_version
-            )
-            dir_view(absorbed_path.parent).pages.delete(
-                absorbed_path.name, expect=absorbed_version
+            written = canonical_pages.put(
+                canonical_path.name,
+                new_text.encode("utf-8"),
+                expect=canonical_version if written is None else written,
             )
         except ConflictError:
-            # A page changed under the merge: plan it again from what is there now. The
-            # merge is idempotent, so a canonical that already holds the absorbed page's
-            # content is not merged twice.
+            # The canonical changed under the merge: plan again from what is there now.
+            canonical_version, canonical_raw = _read_page_raw(canonical_path)
+            written = None
+            continue
+        try:
+            absorbed_pages.delete(absorbed_path.name, expect=absorbed_version)
+        except ConflictError:
+            # The absorbed page changed after it was read: plan again from the canonical
+            # as it stood BEFORE this call wrote (never from the merged text, which would
+            # carry the old absorbed body a second time) and the absorbed page as it is.
             continue
         _add_counts(dropped, plan_dropped)
-        return f"MERGED:{absorbed_uid}->{canonical_uid}"
+        return merged_outcome
+    if written is not None:
+        # Nothing of this merge may stay behind when the absorbed page is not removed.
+        with contextlib.suppress(ConflictError):
+            canonical_pages.put(canonical_path.name, canonical_raw, expect=written)
     raise ConflictError(
         f"{canonical_path.name} or {absorbed_path.name} kept changing under the merge"
     )

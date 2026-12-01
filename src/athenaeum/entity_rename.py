@@ -50,6 +50,7 @@ docstring for the precedent).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -348,6 +349,11 @@ def _write_renamed_page(preview: RenamePreview, new_page_path: Path) -> None:
                     return  # the old path is already gone: nothing is left to remove
                 raise
             text, base = fresh
+    if moved and created is not None:
+        # The rename is abandoned: the page it created at the new path must not stay as a
+        # second page with the same uid beside the untouched old one.
+        with contextlib.suppress(ConflictError):
+            new.delete(new_page_path.name, expect=created)
     raise ConflictError(f"{preview.page_path} kept changing under the rename")
 
 
