@@ -1116,3 +1116,43 @@ class TestStorageConflicts:
         assert source.read_text(encoding="utf-8") == source_before
         assert "Beta deal" not in target.read_text(encoding="utf-8")
         assert not previously_applied(wiki, "b-race-never")
+
+    @pytest.mark.parametrize(
+        ("bullet", "text"),
+        [(BID_3, "Jamie also closed the Beta deal."), (BID_2, "Someone else entirely")],
+        ids=["cited", "uncited"],
+    )
+    def test_a_retry_after_a_half_applied_batch_moves_the_bullet_once(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, bullet: str, text: str
+    ) -> None:
+        from athenaeum.storage import ConflictError
+
+        wiki = workspace / "wiki"
+        source = wiki / f"{SOURCE_UID}-jamie.md"
+        target = wiki / f"{TARGET_UID}-jordan.md"
+        quiet: list[bool] = []
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if name == source.name and not quiet:
+                count.append(name)
+                _bump(source, "name: Jamie\n", f"edit_{len(count)}: x")
+
+        _race_on_put(monkeypatch, other_writer)
+        batch_path = _write_batch(
+            workspace,
+            "b-half-applied",
+            [{"bullet_id": bullet, "action": "move", "target_uid": TARGET_UID}],
+        )
+        with pytest.raises(ConflictError):
+            apply_batch(wiki, load_batch(batch_path))
+        assert target.read_text(encoding="utf-8").count(text) == 1  # landed
+        assert text in source.read_text(encoding="utf-8")  # source still has it
+        assert not previously_applied(wiki, "b-half-applied")
+
+        quiet.append(True)  # the source writer has stopped
+        outcome = apply_batch(wiki, load_batch(batch_path))
+        assert [r.disposition for r in outcome.results] == ["moved"]
+        assert target.read_text(encoding="utf-8").count(text) == 1
+        assert text not in source.read_text(encoding="utf-8")
+        assert previously_applied(wiki, "b-half-applied")

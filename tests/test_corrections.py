@@ -41,7 +41,7 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import facade_for, load_entity_index
+from athenaeum.storage import facade_for, has_raw_hold, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
 
@@ -2808,7 +2808,9 @@ class TestRetireHeldBatch:
         batch.parent.mkdir(parents=True)
         batch.write_text(json.dumps({"record": "correction"}) + "\n")
         raw_screening.install_raw_hold(config, root)
-        # The hold install_raw_hold registered keeps the batch out of history.
+        # The hold is registered for this root, and the batch is unscreened: the hold
+        # (not the absence of one) is what keeps it out of history.
+        assert raw_screening.hold_active(config) and has_raw_hold(root)
         assert facade_for(root, config).raw.unadopted() == [f"delivery-monitor/{batch.name}"]
         return batch
 
@@ -2868,6 +2870,76 @@ class TestRetireHeldBatch:
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
         injected = open_store({}, root)
         assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        history = self._history(root)
+        assert "retired" not in history and "provenance" not in history
+
+    def test_public_retire_batch_reads_the_on_disk_config_not_the_run_config(
+        self, tmp_path: Path
+    ) -> None:
+        """Negative control: the frozen public ``retire_batch`` has no config, so with
+        no hold in the on-disk config it screens and retires the batch the run config
+        holds. That is why ``run_correction_phase`` must call ``_retire_batch`` with
+        the run's config."""
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        (root / "athenaeum.yaml").write_text("librarian: {}\n")
+        assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
+        assert batch.exists()
+        assert retire_batch(root, batch) is True
+        assert not batch.exists()
+
+    def test_run_correction_phase_keeps_an_unscreenable_held_batch(self, tmp_path: Path) -> None:
+        """With the raw hold on in the run's config, a batch that cannot be screened
+        without being processed is applied but NOT retired: it stays on disk and no
+        snapshot or removal commit reaches history."""
+        root = tmp_path / "knowledge"
+        root.mkdir()
+        _git_init(root)
+        wiki = root / "wiki"
+        _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
+        config = {
+            **self._WHOLE_TYPE,
+            "librarian": {
+                "hold_unscreened_raw": True,
+                "corrections": {
+                    "fields": {
+                        "current_title": {"shape": "scalar", "writers": ["enrichment-service"]}
+                    }
+                },
+            },
+        }
+        raw = root / "raw" / "enrichment-service"
+        raw.mkdir(parents=True)
+        batch = raw / "20260806T140211Z-9f3ac1d2.jsonl"
+        batch.write_text(
+            _corrections_batch(
+                {
+                    "record": "correction",
+                    "target": {"uid": "person-a"},
+                    "op": "set",
+                    "field": "current_title",
+                    "value": "VP Engineering",
+                    "source": "api:enrichment-vendor",
+                    "observed_at": "2026-08-06T05:58:40Z",
+                },
+                submitter="enrichment-service",
+                batch_id="20260806T140211Z-9f3ac1d2",
+            )
+        )
+        from athenaeum import raw_screening
+
+        raw_screening.install_raw_hold(config, root)
+        assert has_raw_hold(root)
+        summary = run_correction_phase(
+            raw_root=root / "raw",
+            wiki_root=wiki,
+            knowledge_root=root,
+            index=load_entity_index(wiki),
+            config=config,
+            escalate_one=lambda result, outcome: False,
+        )
+        assert summary["dispositions"] == {"applied": 1}
         assert batch.exists()
         history = self._history(root)
         assert "retired" not in history and "provenance" not in history

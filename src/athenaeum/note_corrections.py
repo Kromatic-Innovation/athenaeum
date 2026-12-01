@@ -966,6 +966,22 @@ def apply_batch(
     )
 
 
+def _already_on_target(
+    target_body: str, raw: str, definition_text: str | None, transport_marker: str
+) -> bool:
+    """Whether a move of the bullet *raw* is already on the target body. An uncited
+    bullet carries a transport footnote naming its batch and bullet id; a cited one
+    carries its own definition, so it counts as moved when the target has the same
+    bullet text and that definition."""
+    if definition_text is None:
+        return transport_marker in target_body
+    bare = INLINE_MARKER_RE.sub("", raw).strip()
+    has_line = any(INLINE_MARKER_RE.sub("", ln).strip() == bare for ln in target_body.splitlines())
+    return has_line and any(
+        ln.endswith(f"]: {definition_text}") for ln in target_body.splitlines()
+    )
+
+
 def _plan_and_commit(
     wiki_root: Path,
     envelope: BatchEnvelope,
@@ -1000,9 +1016,11 @@ def _plan_and_commit(
     # page_decompose.py.
     target_cache: dict[Path, tuple[dict[str, object], str]] = {}
     target_versions: dict[Path, str] = {}
+    original_bodies: dict[Path, str] = {}
     for target_path in set(resolution.move_targets.values()) - landed:
         t_meta, t_body, target_versions[target_path] = _read_page_versioned(target_path)
         target_cache[target_path] = (t_meta, t_body)
+        original_bodies[target_path] = t_body
 
     invalid: list[str] = []
     for target_path, (t_meta, t_body) in target_cache.items():
@@ -1043,6 +1061,17 @@ def _plan_and_commit(
         t_meta, t_body = target_cache[target_path]
 
         carried = _carry_footnote(raw, definitions)
+        # A move an earlier call wrote onto this target before it failed on the
+        # source is not written again (the ledger is only written on success).
+        marker = (
+            f"moved from {envelope.source_uid} by note-correction "
+            f"{envelope.batch_id}/{rec.bullet_id} on "
+        )
+        if _already_on_target(
+            original_bodies[target_path], raw, None if carried is None else carried[1], marker
+        ):
+            results.append(RecordResult(bullet_id=rec.bullet_id, disposition="moved"))
+            continue
         if carried is not None:
             _old_label, text = carried
             new_label = _next_numeric_label(t_body)

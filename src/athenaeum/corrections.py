@@ -3558,7 +3558,10 @@ def save_parked_corrections(wiki_root: Path, store: dict[str, dict[str, Any]]) -
 
 
 def _update_parked_corrections(
-    wiki_root: Path, edit: Callable[[dict[str, dict[str, Any]]], None]
+    wiki_root: Path,
+    edit: Callable[[dict[str, dict[str, Any]]], None],
+    *,
+    skip_if_unchanged: bool = False,
 ) -> None:
     """Apply *edit* to the parked-corrections store and write it back only while the
     file is still the version that was read. A store that changed meanwhile is read
@@ -3575,7 +3578,10 @@ def _update_parked_corrections(
         except (*_READ_ERRORS, ValueError):
             raw = {}
         store: dict[str, dict[str, Any]] = raw if isinstance(raw, dict) else {}
+        before = json.dumps(store, sort_keys=True) if skip_if_unchanged else ""
         edit(store)
+        if skip_if_unchanged and json.dumps(store, sort_keys=True) == before:
+            return
         try:
             if not store:
                 if version is not None:
@@ -3609,7 +3615,7 @@ def _park_new_results(
     def _add(store: dict[str, dict[str, Any]]) -> None:
         _add_parked_rows(store, parked_results, envelope=envelope, outcome=outcome, today=today)
 
-    _update_parked_corrections(wiki_root, _add)
+    _update_parked_corrections(wiki_root, _add, skip_if_unchanged=True)
 
 
 def _add_parked_rows(
