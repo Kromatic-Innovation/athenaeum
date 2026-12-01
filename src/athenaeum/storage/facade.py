@@ -60,6 +60,7 @@ from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
+    OWNER_CALLERS,
     AccessDenied,
     Authorizer,
     Decision,
@@ -170,7 +171,7 @@ _Names = list[str]
 #: Maps a caller to the role set a class ``read_policy`` is checked against; ``None`` is the owner.
 CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
-_OWNER_SYSTEM_CALLERS = frozenset({"cli", "hook", "scheduled"})
+_OWNER_SYSTEM_CALLERS = OWNER_CALLERS
 
 
 @dataclass(frozen=True)
