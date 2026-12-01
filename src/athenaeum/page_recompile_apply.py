@@ -186,6 +186,7 @@ from athenaeum.page_recompile import (
     SegmentResult,
     check_conservation,
     check_marker_resolution,
+    decode_page_text,
     segment_page,
 )
 from athenaeum.page_recompile_plan import (
@@ -292,7 +293,7 @@ def _read_page_versioned(path: Path) -> tuple[str, str]:
     raw = files.read(path.name)
     if meta is None or raw is None:
         raise FileNotFoundError(str(path))
-    return raw.decode("utf-8"), meta.version
+    return decode_page_text(raw), meta.version
 
 
 def _reread_page(path: Path) -> str:
@@ -300,7 +301,7 @@ def _reread_page(path: Path) -> str:
     raw = read_file(path)
     if raw is None:
         raise FileNotFoundError(str(path))
-    return raw.decode("utf-8")
+    return decode_page_text(raw)
 
 
 def _put_page(path: Path, text: str, *, expect: str | None) -> str:
@@ -411,7 +412,7 @@ def rollback_stale_journal(wiki_root: Path) -> dict[str, Any] | None:
     if journal_bytes is None:
         return None
     try:
-        raw = json.loads(journal_bytes.decode("utf-8"))
+        raw = json.loads(decode_page_text(journal_bytes))
     except json.JSONDecodeError:
         raw = None
     data = raw if isinstance(raw, dict) else None
@@ -427,7 +428,7 @@ def rollback_stale_journal(wiki_root: Path) -> dict[str, Any] | None:
                 raise
             except OSError:
                 parent_bytes = None
-            text = None if parent_bytes is None else parent_bytes.decode("utf-8")
+            text = None if parent_bytes is None else decode_page_text(parent_bytes)
             if text is not None:
                 _, body = parse_frontmatter(text)
                 if page_content_hash(body) != pre_hash:

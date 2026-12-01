@@ -281,6 +281,16 @@ def classify_page_text(
     )
 
 
+def decode_page_text(raw: bytes) -> str:
+    """*raw* as ``Path.read_text(encoding="utf-8")`` returned it: UTF-8, universal newlines.
+
+    Every page read in the recompile modules goes through this, so a page that carries
+    CRLF line ends hashes, segments and diffs exactly as it did before the reads moved
+    behind the storage seam.
+    """
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def find_recompile_candidates(
     wiki_root: Path, config: dict[str, Any] | None = None
 ) -> CandidateScan:
@@ -305,7 +315,7 @@ def find_recompile_candidates(
             raw = view.pages.read(name)
             if raw is None:
                 raise FileNotFoundError(name)
-            text = raw.decode("utf-8")
+            text = decode_page_text(raw)
         except AccessDenied:
             raise
         except (OSError, UnicodeDecodeError):

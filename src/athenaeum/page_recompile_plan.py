@@ -94,7 +94,7 @@ from athenaeum.config import (
 from athenaeum.footnote_markers import INLINE_MARKER_RE, parse_footnote_definitions
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import EntityIndex, TokenUsage, cache_usage_counts
-from athenaeum.page_recompile import SegmentResult, Unit, check_conservation
+from athenaeum.page_recompile import SegmentResult, Unit, check_conservation, decode_page_text
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
 from athenaeum.storage import AccessDenied, append_file, load_entity_index, local, read_file
@@ -110,7 +110,7 @@ log = logging.getLogger(__name__)
 
 def _load_prompt(filename: str) -> str:
     """Read one packaged prompt from ``athenaeum/prompts/`` (AC3)."""
-    return local.resource("athenaeum.prompts", filename).decode("utf-8")
+    return decode_page_text(local.resource("athenaeum.prompts", filename))
 
 
 #: Module-level constants so ``prompt_registry._resolve`` can ``getattr``
@@ -772,7 +772,7 @@ def resolve_standalone_groups(plan: RecompilePlan, index: EntityIndex) -> Recomp
             page_bytes = read_file(path)
             if page_bytes is None:
                 raise FileNotFoundError(str(path))
-            parsed, _body = parse_frontmatter(page_bytes.decode("utf-8"))
+            parsed, _body = parse_frontmatter(decode_page_text(page_bytes))
         except AccessDenied:
             raise
         except (OSError, UnicodeDecodeError):
@@ -1215,7 +1215,7 @@ def read_page_recompile_ledger(
         return []
     if raw_bytes is None:
         return []
-    raw_text = raw_bytes.decode("utf-8")
+    raw_text = decode_page_text(raw_bytes)
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         stripped = line.strip()
@@ -1977,7 +1977,7 @@ def plan_page(
         page_bytes = read_file(path)
         if page_bytes is None:
             raise FileNotFoundError(str(path))
-        text = page_bytes.decode("utf-8")
+        text = decode_page_text(page_bytes)
     except AccessDenied:
         raise
     except (OSError, UnicodeDecodeError) as exc:

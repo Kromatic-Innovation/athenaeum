@@ -1556,3 +1556,19 @@ class TestConcurrentChange:
         assert (wiki / "page0001.md").read_text(encoding="utf-8") == state["last"]
         assert [p.name for p in wiki.glob("*.md")] == ["page0001.md"]
         assert not (wiki / JOURNAL_FILENAME).exists()
+
+
+class TestPagesAreReadWithUniversalNewlines:
+    """Storage wave (athenaeum#3268): reads moved behind the storage seam keep what
+    ``Path.read_text`` did with a page that carries CRLF line ends."""
+
+    def test_a_crlf_page_applies_as_it_did_before(self, wiki: Path) -> None:
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        page.write_bytes(page.read_bytes().replace(b"\n", b"\r\n"))
+        _simple_plan(wiki)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok, (outcome.reason, outcome.issues)
+        assert not outcome.post_write_issues, outcome.post_write_issues
+        assert b"\r" not in page.read_bytes()

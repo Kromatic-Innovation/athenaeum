@@ -168,6 +168,7 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
+from athenaeum.page_recompile import decode_page_text
 from athenaeum.page_recompile_apply import APPLY_KIND, _git_blob_id
 from athenaeum.page_recompile_plan import (
     PAGE_RECOMPILE_LEDGER_VERSION,
@@ -1039,7 +1040,7 @@ def _read_text(path: Path) -> str:
     raw = read_file(path)
     if raw is None:
         raise FileNotFoundError(str(path))
-    return raw.decode("utf-8")
+    return decode_page_text(raw)
 
 
 def _put_page(path: Path, text: str, *, expect: str) -> str:

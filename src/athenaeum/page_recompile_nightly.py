@@ -121,7 +121,11 @@ from athenaeum.config import (
     resolve_page_recompile_opening_max_pages_per_run,
     resolve_page_size_threshold_chars,
 )
-from athenaeum.page_recompile import RecompileCandidate, find_recompile_candidates
+from athenaeum.page_recompile import (
+    RecompileCandidate,
+    decode_page_text,
+    find_recompile_candidates,
+)
 from athenaeum.page_recompile_plan import (
     SCOPE_STRUCTURE_ONLY,
     invalid_plan_skip_reason,
@@ -723,7 +727,7 @@ def _read_meta_and_body(path: Path) -> tuple[dict[str, Any] | None, str | None]:
         raw = read_file(path)
         if raw is None:
             return None, None
-        text = raw.decode("utf-8")
+        text = decode_page_text(raw)
     except AccessDenied:
         raise
     except (OSError, UnicodeDecodeError):
