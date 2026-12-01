@@ -926,7 +926,16 @@ _BY_IDENTITY = ("authorizer", "stamper", "vault_read_allowed", "classifier", "ca
 
 
 def _same_options(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Whether two sets of open options are the same: objects by identity, values by value."""
+    """Whether two sets of open options are the same: objects by identity, values by value.
+
+    Identity, not equality, on purpose: a looser authorizer must never pass for a stricter
+    one (athenaeum#3554). The cost falls on callers that build a fresh callable per open
+    (a new ``vault_read_allowed`` lambda on every call): each open is then a new
+    description, about 32 such opens push older ones out of the
+    :data:`_DESCRIBED_MAX`-entry table, and their roots stay refused by directory views
+    until the process restarts. Pass a stable, module- or instance-level callable when
+    the same store is opened repeatedly (athenaeum#3513).
+    """
     for key in a.keys() | b.keys():
         left, right = a.get(key), b.get(key)
         if key in _BY_IDENTITY:
