@@ -126,7 +126,7 @@ corrections.process_batch_file(path: Path, envelope: dict[str, Any], source: str
 corrections.process_correction_record(raw_record: dict[str, Any], envelope: dict[str, Any], *, index: EntityIndex, knowledge_root: Path, registry_entities: dict[str, Any], config: dict[str, Any] | None, dry_run: bool=False, dry_run_pages: DryRunPageOverlay | None=None, ratified_source: Any | None=None, attribution_context: 'AttributionContext | None'=None) -> CorrectionRecordResult
 corrections.resolve_pending_value(parsed: EscalatedCorrection, knowledge_root: Path, config: dict[str, Any] | None, *, vault_read_allowed: Callable[[str], bool] | None=None) -> 'EscalatedCorrection | str'
 corrections.resolve_target(target: Any, *, index: EntityIndex, registry_entities: dict[str, Any], knowledge_root: Path | None=None, config: dict[str, Any] | None=None, excluded_index: Any | None=None, dry_run_pages: DryRunPageOverlay | None=None) -> Path | None
-corrections.retire_batch(knowledge_root: Path, batch_path: Path, *, store: Store | None=None) -> bool
+corrections.retire_batch(knowledge_root: Path, batch_path: Path, *, store: Store | None=None, config: dict[str, Any] | None=None) -> bool
 corrections.run_correction_phase(*, raw_root: Path, wiki_root: Path, knowledge_root: Path, index: EntityIndex, config: dict[str, Any] | None, escalate_one: Callable[[CorrectionRecordResult, BatchOutcome], bool], deadline_check: Callable[[], bool] | None=None, dry_run: bool=False, now: date | None=None) -> dict[str, Any]
 corrections.run_trust_dryrun(*, raw_root: Path, wiki_root: Path, knowledge_root: Path, config: dict[str, Any] | None) -> TrustDryRunReport
 corrections.store_pending_value(knowledge_root: Path, config: dict[str, Any] | None, uid: str, ref: str, *, targets: Sequence[str], field_name: str, op: str, value: Any, source: Any, observed_at: Any, schema_version: Any) -> None
@@ -438,6 +438,7 @@ raw_screening.emit_hold_messages(config: dict[str, Any] | None, knowledge_root: 
 raw_screening.hold_messages(config: dict[str, Any] | None, knowledge_root: Path) -> list[HoldMessage]
 raw_screening.install_raw_hold(config: dict[str, Any] | None, knowledge_root: Path) -> None
 raw_screening.knowledge_dir_is_git_repo(knowledge_root: Path) -> bool
+raw_screening.make_raw_hold(knowledge_root: Path, config: dict[str, Any] | None) -> RawHold
 raw_screening.mark_processed(knowledge_root: Path, config: dict[str, Any] | None, path: Path, *, cache_dir: Path | None=None) -> bool
 raw_screening.raw_in_git_tree(knowledge_root: Path) -> bool
 raw_screening.register_raw_root(knowledge_root: Path, raw_root: Path | None) -> None
