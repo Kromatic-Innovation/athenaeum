@@ -284,7 +284,7 @@ class TestWriteAndReadRunSummaryLedger:
         def _boom(*_a, **_k):
             raise OSError("disk full (simulated)")
 
-        monkeypatch.setattr("athenaeum.run_summary_log.append_line_durable", _boom)
+        monkeypatch.setattr("athenaeum.storage.local.Ledger.append_line", _boom)
         wrote = write_run_summary_record(_PROFILE, ledger_path=tmp_path / "x.jsonl")
         assert wrote is False
 

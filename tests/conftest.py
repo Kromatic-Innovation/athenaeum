@@ -693,7 +693,9 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _isolate_cache_dir(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
     """Point ``resolve_cache_dir(cache_dir=None)`` at a per-test tmp dir (athenaeum#750).
 
     Without this, any test that resolves the cache dir with no explicit
@@ -721,8 +723,17 @@ def _isolate_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     observation ledger that env switch gated — nothing outside
     ``athenaeum.llm_schemas``'s own tests ever read that ledger, and the
     switch itself is gone.
+
+    The directory is a sibling of ``tmp_path``, never inside it (athenaeum#3266).
+    Most tests use ``tmp_path`` (or a directory under it) as a knowledge root,
+    and a storage facade opened there registers that root as a store location;
+    the local face then refuses every machine-local kind inside it, the
+    access-audit ledger included. A cache inside ``tmp_path`` therefore made any
+    audited directory-view write fail once a facade over ``tmp_path`` was alive,
+    a state no deployment is in (the cache defaults to ``~/.cache/athenaeum``,
+    outside every knowledge root).
     """
-    cache_dir = tmp_path / ".cache-athenaeum"
+    cache_dir = tmp_path_factory.mktemp("cache-athenaeum")
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
     monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(cache_dir / "spend.jsonl"))
     return cache_dir

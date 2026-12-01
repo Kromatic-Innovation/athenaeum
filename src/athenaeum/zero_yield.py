@@ -29,7 +29,7 @@ cross-run bookkeeping written from a point in the run where a git commit
 isn't natural, so both live under the cache dir
 (:func:`athenaeum.config.resolve_cache_dir`) rather than the knowledge repo.
 
-**Layering:** L2 leaf. Imports only :mod:`athenaeum.atomic_io` (L0). Consumed
+**Layering:** L2 leaf. Imports only :mod:`athenaeum.storage` (the local face). Consumed
 by the L4 :mod:`athenaeum.librarian` finalize phase (write side) and the L4
 :mod:`athenaeum.status` module (read side) — routing BOTH through this small
 leaf, rather than having ``status.py`` import ``librarian.py`` for the
@@ -41,13 +41,12 @@ function-local imports).
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import TypedDict
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.clock import now_iso
+from athenaeum.storage import ANY, local
 
 log = logging.getLogger(__name__)
 
@@ -79,13 +78,13 @@ def load_state(cache_dir: Path) -> ZeroYieldState:
     :func:`athenaeum.librarian._load_stuck_ledger`'s fail-open contract.
     """
     fresh: ZeroYieldState = {"consecutive": 0, "deferred_refs": []}
-    path = cache_dir / STATE_NAME
-    if not path.exists():
-        return fresh
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        stored = local.state("zero_yield_state", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal):
         return fresh
+    if stored is None:
+        return fresh
+    data = stored.value
     if not isinstance(data, dict):
         return fresh
     consecutive = data.get("consecutive")
@@ -115,10 +114,11 @@ def write_state(
     empty) deferred set, so the NEXT run's "no progress" comparison is always
     against THIS run's outcome, never a stale one.
     """
-    path = cache_dir / STATE_NAME
     payload = {
         "updated": now_iso(),
         "consecutive": consecutive,
         "deferred_refs": sorted(deferred_refs),
     }
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    local.state("zero_yield_state", cache_dir=cache_dir).put(
+        payload, expect=ANY, indent=2, trailing_newline=True
+    )

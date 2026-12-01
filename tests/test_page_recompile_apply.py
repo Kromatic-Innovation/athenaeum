@@ -1081,16 +1081,16 @@ class TestAC10AllOrNothing:
 
         import athenaeum.page_recompile_apply as apply_mod
 
-        real_write = apply_mod.atomic_write_text
+        real_write = apply_mod._put_page
         calls = {"n": 0}
 
-        def _failing_write(path: Path, text: str, **kwargs: object) -> None:
+        def _failing_write(path: Path, text: str, **kwargs: object) -> str:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise OSError("simulated failure")
-            real_write(path, text, **kwargs)  # type: ignore[arg-type]
+            return real_write(path, text, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(apply_mod, "atomic_write_text", _failing_write)
+        monkeypatch.setattr(apply_mod, "_put_page", _failing_write)
         with pytest.raises(OSError):
             write_apply(wiki, uid="page0001", client=None, config=None)
 
@@ -1107,16 +1107,16 @@ class TestAC10AllOrNothing:
 
         import athenaeum.page_recompile_apply as apply_mod
 
-        real_write = apply_mod.atomic_write_text
+        real_write = apply_mod._put_page
         calls = {"n": 0}
 
-        def _failing_write(path: Path, text: str, **kwargs: object) -> None:
+        def _failing_write(path: Path, text: str, **kwargs: object) -> str:
             calls["n"] += 1
             if calls["n"] == 2:  # the parent is written LAST (second call)
                 raise OSError("simulated failure on parent write")
-            real_write(path, text, **kwargs)  # type: ignore[arg-type]
+            return real_write(path, text, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(apply_mod, "atomic_write_text", _failing_write)
+        monkeypatch.setattr(apply_mod, "_put_page", _failing_write)
         with pytest.raises(OSError):
             write_apply(wiki, uid="page0001", client=None, config=None)
 
@@ -1456,3 +1456,119 @@ class TestOversizeNoticeArchivedOnApply:
         pending = wiki / "_pending_questions.md"
         assert "oversize_page" in pending.read_text(encoding="utf-8")
         assert not (wiki / "_pending_questions_archive.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# Storage wave (athenaeum#3268): every page write is a compare-and-swap.
+# ---------------------------------------------------------------------------
+
+
+def _edit_frontmatter(path: Path, tick: int) -> str:
+    """A concurrent writer's frontmatter-only edit (the body hash is unchanged); the file
+    size changes on every tick, so the storage version always changes with it."""
+    text = path.read_text(encoding="utf-8")
+    head, rest = text.split("\n", 1)
+    edited = f"{head}\nconcurrent_edit: {'x' * tick}\n{rest}"
+    path.write_text(edited, encoding="utf-8")
+    return edited
+
+
+class TestConcurrentChange:
+    """The parent is written with ``expect=<version read first>``: a change in between is
+    re-planned against the fresh content, never overwritten."""
+
+    def _race(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        wiki: Path,
+        *,
+        times: int,
+        edit: Any = _edit_frontmatter,
+    ) -> dict[str, Any]:
+        import athenaeum.page_recompile_apply as apply_mod
+
+        real_put = apply_mod._put_page
+        state: dict[str, Any] = {"puts": 0, "edits": 0, "last": ""}
+
+        def racing(path: Path, text: str, *, expect: str | None) -> str:
+            if path.name == "page0001.md":
+                state["puts"] += 1
+                if state["edits"] < times:
+                    state["edits"] += 1
+                    state["last"] = edit(path, state["edits"])
+            return real_put(path, text, expect=expect)
+
+        monkeypatch.setattr(apply_mod, "_put_page", racing)
+        return state
+
+    def test_a_concurrent_edit_is_kept_and_the_plan_is_applied_on_top_of_it(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        _simple_plan(wiki)
+        state = self._race(monkeypatch, wiki, times=1)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok, (outcome.reason, outcome.issues)
+        assert state["puts"] == 2  # the refused write, then the re-planned one
+        assert "concurrent_edit" in (wiki / "page0001.md").read_text(encoding="utf-8")
+        assert len(outcome.created_uids) == 1
+        assert len(list(wiki.glob("*.md"))) == 2  # the parent and ONE sub-page, no orphan
+        assert not (wiki / JOURNAL_FILENAME).exists()
+
+    def test_a_concurrent_body_edit_makes_the_plan_stale_and_keeps_the_edit(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        _simple_plan(wiki)
+
+        def edit_body(path: Path, tick: int) -> str:
+            edited = path.read_text(encoding="utf-8") + "\nA late addition.\n"
+            path.write_text(edited, encoding="utf-8")
+            return edited
+
+        state = self._race(monkeypatch, wiki, times=1, edit=edit_body)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok is False
+        assert outcome.reason.startswith("stale")
+        assert (wiki / "page0001.md").read_text(encoding="utf-8") == state["last"]
+        assert [p.name for p in wiki.glob("*.md")] == ["page0001.md"]
+        assert not (wiki / JOURNAL_FILENAME).exists()
+
+    def test_a_page_set_that_never_settles_writes_nothing(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import athenaeum.page_recompile_apply as apply_mod
+
+        _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        _simple_plan(wiki)
+        state = self._race(monkeypatch, wiki, times=10_000)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok is False
+        assert outcome.reason.startswith(apply_mod.REASON_CONFLICT)
+        assert state["puts"] == apply_mod._MAX_APPLY_ATTEMPTS
+        # Every page is byte-identical to what the concurrent writer last left.
+        assert (wiki / "page0001.md").read_text(encoding="utf-8") == state["last"]
+        assert [p.name for p in wiki.glob("*.md")] == ["page0001.md"]
+        assert not (wiki / JOURNAL_FILENAME).exists()
+
+
+class TestPagesAreReadWithUniversalNewlines:
+    """Storage wave (athenaeum#3268): reads moved behind the storage seam keep what
+    ``Path.read_text`` did with a page that carries CRLF line ends."""
+
+    def test_a_crlf_page_applies_as_it_did_before(self, wiki: Path) -> None:
+        page = _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        page.write_bytes(page.read_bytes().replace(b"\n", b"\r\n"))
+        _simple_plan(wiki)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok, (outcome.reason, outcome.issues)
+        assert not outcome.post_write_issues, outcome.post_write_issues
+        assert b"\r" not in page.read_bytes()

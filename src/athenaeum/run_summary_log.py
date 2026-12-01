@@ -27,7 +27,7 @@ phase logic, ordering, or exit code):
 * **Durable ledger** (athenaeum#1102, new): :func:`write_run_summary_record` appends
   ONE JSONL record per run to a durable, machine-readable ledger under the
   athenaeum cache dir — mirroring :mod:`athenaeum.spend`'s
-  ``append_line_durable`` + :func:`athenaeum.config.resolve_cache_dir`
+  ``local.ledger`` + :func:`athenaeum.config.resolve_cache_dir`
   convention exactly (see :func:`default_run_summary_ledger_path`'s docstring
   for why the CACHE dir, not ``wiki_root`` — the same reasoning
   :mod:`athenaeum.zero_yield` documents for its own state file).
@@ -64,7 +64,7 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
-from athenaeum.store import append_line_durable
+from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
 
@@ -171,10 +171,10 @@ def parse_run_summary_log(path: Path) -> list[RunSummaryRecord]:
     read-only instrument raises.
     """
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        raw = local.export(path).read()
+    except (OSError, local.LocalRefusal):
         return []
-    return parse_run_summary_text(text)
+    return parse_run_summary_text(raw.decode("utf-8", errors="replace"))
 
 
 def entity_phase_wall_clock_per_file(
@@ -436,8 +436,8 @@ def write_run_summary_record(
             if ledger_path is not None
             else default_run_summary_ledger_path(cache_dir)
         )
-        append_line_durable(
-            target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+        local.ledger("run_summary", override=target).append_line(
+            json.dumps(record, separators=(",", ":")) + "\n"
         )
         return True
     except Exception as exc:  # noqa: BLE001 — a ledger write must never break a run
@@ -748,11 +748,9 @@ def read_run_summary_ledger(
     filter by ``ts`` (inclusive lower, exclusive upper); a record with an
     unparseable ``ts`` is dropped when a bound is given.
     """
-    if not ledger_path.exists():
-        return []
     try:
-        raw_text = ledger_path.read_text(encoding="utf-8")
-    except OSError:
+        raw_text = local.ledger("run_summary", override=ledger_path).read_all()
+    except (OSError, local.LocalRefusal):
         return []
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():

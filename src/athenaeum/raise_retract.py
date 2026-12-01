@@ -59,12 +59,11 @@ Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.retire_pages` (L4),
 
 from __future__ import annotations
 
-import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from athenaeum.atomic_io import atomic_write_text
+from athenaeum import storage
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -72,6 +71,7 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.raise_acceptance import (
+    _STORAGE_ERRORS,
     ASKED,
     COMMIT_LINE_KEY,
     DECISION_KIND_HELD,
@@ -82,6 +82,8 @@ from athenaeum.raise_acceptance import (
     RaiseAcceptRefused,
     _message_dict,
     _pages_at_uid,
+    _read_text,
+    _write_text,
 )
 from athenaeum.raise_acceptance_ledger import (
     DISPOSITION_ACCEPTED,
@@ -109,7 +111,6 @@ from athenaeum.retire_pages import (
     describe_protection,
     find_policy_protected,
 )
-from athenaeum.store import commit_paths, repo_head
 from athenaeum.store_decisions import file_decision, load_queue, resolve_decision
 from athenaeum.store_intake_dispatch import (
     HandlerResult,
@@ -177,9 +178,9 @@ def _locate(root: Path, uid: str, raise_id: str) -> _Found | str | None:
         return "other"
     path = pages[0]
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
         meta, body = parse_frontmatter(text)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (*_STORAGE_ERRORS, UnicodeDecodeError, ValueError):
         return "other"
     if not isinstance(meta, dict):
         return "other"
@@ -460,7 +461,8 @@ def _remove(
     if report.errors or not report.committed:
         # Nothing is recorded: the message is read again and the removal retried.
         raise RuntimeError("retract removal failed: " + "; ".join(report.errors or ["no commit"]))
-    return repo_head(root)
+    repo = storage.repository(root)
+    return repo.head() if repo is not None else None
 
 
 def _withdraw(
@@ -572,16 +574,17 @@ def answer_retract(
             block = dict(meta["raised_from"])
             block["watch"] = "ended"
             meta["raised_from"] = block
-            atomic_write_text(found.path, render_frontmatter(meta) + found.body)
+            _write_text(found.path, render_frontmatter(meta) + found.body)
             try:
-                commit = commit_paths(
-                    root,
-                    [found.path],
-                    f"Keep a retracted raised page as the store's own ({uid})\n\n"
-                    f"{COMMIT_LINE_KEY}: {msg.raise_id} seq={msg.seq} keep\n",
-                )
-            except (subprocess.CalledProcessError, OSError):
-                atomic_write_text(found.path, found.text)
+                repo = storage.repository(root)
+                if repo is not None:
+                    commit = repo.commit_paths(
+                        [found.path],
+                        f"Keep a retracted raised page as the store's own ({uid})\n\n"
+                        f"{COMMIT_LINE_KEY}: {msg.raise_id} seq={msg.seq} keep\n",
+                    )
+            except (storage.HistoryError, *_STORAGE_ERRORS):
+                _write_text(found.path, found.text)
                 raise
         row = _record(
             cache_dir, msg, target_store_id, location,

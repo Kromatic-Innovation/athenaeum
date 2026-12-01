@@ -157,6 +157,125 @@ no second live implementation to switch back to. The previous
 shell-only implementation is recoverable from this repo's git history if
 it is ever needed again.
 
+## I want the session-start, session-end and pre-compact hooks as entry points
+
+The other Claude Code hooks ship as one console script,
+`athenaeum-claude-lifecycle`, with a subcommand per hook. Installing the
+package puts it on the `PATH` next to `athenaeum-claude-hook`. A deployment
+registers these commands instead of keeping its own shell copies of the
+same logic.
+
+| Subcommand | Event | What it does |
+|---|---|---|
+| `index-check` | `SessionStart` | Warns about broken `~/.claude/projects/*/memory` symlinks, runs `drift-check`, rewrites `config.env` from `athenaeum.yaml` (keeping cached credential lines), caches the stopword list, fetches missing credentials, and reports the index page count and staleness. It never rebuilds in the foreground. When there is no index it starts a detached `rebuild` and says recall is unavailable this session. |
+| `drift-check` | `SessionStart` | Lists memory files under `raw/auto-memory/`, `raw/retros/` and `wiki/` that are untracked or modified in the knowledge store's git repository. Read-only: it changes nothing, and its status read does not refresh the git index. A librarian run holding `.athenaeum.lock` with a live PID silences it. A lock with a dead or unreadable holder does not, and the report names it. |
+| `sidecar` | `SessionStart` | Lists up to three wiki pages whose first 30 lines match a keyword from the working directory. |
+| `precompact` | `PreCompact` | Reminds the model to call `remember` before the context is compacted. |
+| `session-end` | `SessionEnd` | Reads `session_id` from the hook's stdin, starts a detached `rebuild` and returns at once. |
+| `rebuild` | none (worker) | See below. Run it yourself with `--force` to force a full ingest and reindex. |
+
+`index-check` already runs the drift check. Register `drift-check` on its
+own only when you do not use `index-check`.
+
+`rebuild` does these steps in order:
+
+1. Reference determination: `athenaeum session-end --references-only` for
+   the ending session. It always runs, before any gate, and a failure is
+   logged, never fatal.
+2. A change gate: skip when nothing under `wiki/` (`*.md`) or `raw/` is newer
+   than the last successful build (`rebuild.stamp` in the cache). `--force`
+   bypasses it.
+3. A single-flight lock (`rebuild.lock/` in the cache). A live holder makes
+   the run skip. A dead holder's lock is reclaimed, and what it left running
+   is stopped.
+4. `athenaeum session-end`, the incremental ingest and reindex. Exit `75` (a
+   graceful stop) falls back to `athenaeum reindex`. Any other failure also
+   falls back, but the stamp is then not advanced, so the next trigger
+   retries the ingest.
+5. For the `vector` backend, the FTS5 index hybrid recall also reads is
+   refreshed when the corpus is newer than its own stamp
+   (`fts5-secondary.stamp`).
+
+Every step is logged to `rebuild.log` in the cache. The log is rotated to
+`rebuild.log.1` when it is larger than `KNOWLEDGE_REBUILD_LOG_MAX_BYTES`.
+
+The hooks that return context print Claude Code's hook JSON:
+`hookSpecificOutput.additionalContext` for `SessionStart`, and
+`systemMessage` for `PreCompact`. Notices for the operator (drift, index
+freshness) go to stderr. Every hook exits `0` on any problem, so a hook never
+fails a session start or end. The exception is `rebuild`, which exits `1` when
+a rebuild aborted.
+
+Register them in `~/.claude/settings.json`:
+
+```json
+"hooks": {
+  "SessionStart": [
+    {
+      "matcher": "",
+      "hooks": [
+        { "type": "command", "command": "athenaeum-claude-lifecycle index-check", "timeout": 30 },
+        { "type": "command", "command": "athenaeum-claude-lifecycle sidecar", "timeout": 5 }
+      ]
+    }
+  ],
+  "SessionEnd": [
+    {
+      "matcher": "",
+      "hooks": [
+        { "type": "command", "command": "athenaeum-claude-lifecycle session-end", "timeout": 10 }
+      ]
+    }
+  ],
+  "PreCompact": [
+    {
+      "matcher": "",
+      "hooks": [
+        { "type": "command", "command": "athenaeum-claude-lifecycle precompact" }
+      ]
+    }
+  ]
+}
+```
+
+Use the full path to the console script if the venv that installed
+`athenaeum` is not on the `PATH` Claude Code's hook subprocess inherits.
+
+The knobs these hooks read:
+
+| Variable | Default | Used by |
+|---|---|---|
+| `KNOWLEDGE_ROOT` | `~/knowledge` | all |
+| `KNOWLEDGE_WIKI_PATH` | `$KNOWLEDGE_ROOT/wiki` | `index-check`, `sidecar`, `rebuild` |
+| `KNOWLEDGE_RAW_PATH` | `$KNOWLEDGE_ROOT/raw` | `rebuild` change gate |
+| `ATHENAEUM_CACHE_DIR` | `~/.cache/athenaeum` | `index-check`, `rebuild` |
+| `KNOWLEDGE_LOCK_PATH` | `$KNOWLEDGE_ROOT/.athenaeum.lock` | `drift-check` |
+| `KNOWLEDGE_DRIFT_TIMEOUT` | `10` (seconds) | `drift-check` |
+| `KNOWLEDGE_DRIFT_MAX_LIST` | `20` | `drift-check` |
+| `KNOWLEDGE_STALE_SECONDS` | `86400` | `index-check` |
+| `ATHENAEUM_OP_KEY_PATH` | unset (skipped) | `index-check`: 1Password reference for `ANTHROPIC_API_KEY` |
+| `ATHENAEUM_OP_JEV_KEY_PATH` | unset (skipped) | `index-check`: 1Password reference for `JEV_API_KEY` |
+| `ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE` | unset (skipped) | `index-check`: keychain item holding `OP_SERVICE_ACCOUNT_TOKEN` |
+| `ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT` | `service-account-token` | `index-check` |
+| `OP_TOKEN_PREFER_ENV` | unset | `index-check`: `1` keeps an inherited `OP_SERVICE_ACCOUNT_TOKEN` |
+| `OP_READ_TIMEOUT_SEC` | `15` | `index-check`: bound on one `op read` |
+| `OP_RATE_LIMIT_MAX_RETRIES` | `3` | `index-check` |
+| `OP_RATE_LIMIT_BASE_DELAY_SEC` | `2` | `index-check` |
+| `KNOWLEDGE_REBUILD_TIMEOUT` | `900` (seconds) | `rebuild`: bound on each ingest or reindex |
+| `KNOWLEDGE_REFERENCES_TIMEOUT` | `120` (seconds) | `rebuild`: bound on reference determination |
+| `KNOWLEDGE_REBUILD_LOG_MAX_BYTES` | `10485760` | `rebuild` |
+| `KNOWLEDGE_SESSION_ID` | `$CLAUDE_CODE_SESSION_ID` | `rebuild`: scopes the ingest to one session (`--session`) |
+| `KNOWLEDGE_REFERENCES_SESSION_ID` | the ingest session | `rebuild`: session for reference determination (`--references-session`) |
+| `KNOWLEDGE_REBUILD_SETSID` | unset | `rebuild`: `1` starts a new session first |
+| `ATHENAEUM_BIN` | the `athenaeum` script next to the interpreter | `rebuild` |
+| `ATHENAEUM_PYTHON` | the running interpreter | `rebuild`, when `ATHENAEUM_BIN` is unset |
+
+A credential is fetched only when it is not already in the environment, an
+`op` CLI is on the `PATH`, its reference variable is set, and
+`OP_SERVICE_ACCOUNT_TOKEN` is set (an interactive `op` would hang the session
+start). Values are written only to `config.env`, which is `0600`, and are
+never printed.
+
 ## I want to understand why `remember` didn't make something recallable
 
 Athenaeum has two phases:

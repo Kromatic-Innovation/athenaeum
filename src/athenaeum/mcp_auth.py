@@ -175,6 +175,7 @@ class _IdentityAllowlistVerifier(JWTVerifier):
         if self._audit_log_path is None:
             return
         from athenaeum.audit_log import record_tool_call
+        from athenaeum.storage.local import LocalRefusal
 
         try:
             record_tool_call(
@@ -184,7 +185,10 @@ class _IdentityAllowlistVerifier(JWTVerifier):
                 claims=claims,
                 reason=reason,
             )
-        except OSError:
+        except (OSError, LocalRefusal):
+            # LocalRefusal: the local face refused the append (the log sits in a store
+            # location, or has another hard link, athenaeum#3513). The request is
+            # refused either way, for the same reason as an OSError above.
             logger.error(
                 "Failed to append a remote-audit-log refusal record to %s "
                 "(reason=%r): the audit log is unwritable (full disk, "

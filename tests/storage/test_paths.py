@@ -267,6 +267,24 @@ def test_is_within_path_handles_a_root_that_does_not_exist_yet(tmp_path: Path) -
     assert not paths.is_within_path(tmp_path / "later" / "other", store)
 
 
+def test_is_within_path_absent_root_compares_the_existing_ancestor_by_identity(
+    tmp_path: Path,
+) -> None:
+    """The same trailing names under a different existing directory are outside.
+
+    The root ``a/later/store`` does not exist; its deepest existing ancestor is ``a``. A path
+    ``b/later/store/k`` has the same not-yet-existing names below a *different* existing
+    directory ``b``. Only the identity comparison of the two existing ancestors tells them apart
+    (athenaeum#3513 item 8: dropping it from the absent-root branch must fail this test).
+    """
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    store = tmp_path / "a" / "later" / "store"
+    assert paths.is_within_path(tmp_path / "a" / "later" / "store" / "k", store)
+    assert not paths.is_within_path(tmp_path / "b" / "later" / "store" / "k", store)
+    assert not paths.is_within_path(tmp_path / "b" / "later" / "store", store)
+
+
 # -- on-disk spelling -------------------------------------------------------------------
 
 

@@ -67,8 +67,8 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import config
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.spend import _migrate_legacy_ledger
+from athenaeum.storage import ANY, BackendError, local, read_file
 
 log = logging.getLogger(__name__)
 
@@ -215,8 +215,10 @@ def content_hash(path: Path) -> str:
     claim time.
     """
     try:
-        payload = Path(path).read_bytes()
-    except OSError:
+        payload = read_file(path)
+    except (OSError, BackendError, local.LocalRefusal):
+        return ""
+    if payload is None:
         return ""
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -297,12 +299,12 @@ def load(cache_dir: Path) -> dict[str, PendingBatch]:
     intended; a raising store would wedge the run this sidecar exists to
     protect.
     """
-    path = store_path(cache_dir)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
+        stored = local.state("pending_batches", cache_dir=cache_dir).get()
+        if stored is None:
+            return {}
+        raw = stored.value
+    except (OSError, ValueError, local.LocalRefusal) as exc:
         log.warning(
             "pending-batch store unreadable (%s: %s) — treating as empty; "
             "leased raw files may be re-claimed early",
@@ -341,13 +343,11 @@ def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> None:
     warns and returns rather than breaking the run. An empty store is REMOVED
     so a fully-collected machine leaves no stale residue behind (AC7).
     """
-    path = store_path(cache_dir)
+    store = local.state("pending_batches", cache_dir=cache_dir)
     if not handles:
         try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
+            store.delete()
+        except (OSError, local.LocalRefusal) as exc:
             log.warning(
                 "pending-batch store removal failed (%s: %s)", type(exc).__name__, exc
             )
@@ -360,9 +360,8 @@ def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> None:
         },
     }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    except OSError as exc:  # never break a run over a marker write
+        store.put(payload, expect=ANY, indent=2, trailing_newline=True)
+    except (OSError, local.LocalRefusal) as exc:  # never break a run over a marker write
         log.warning(
             "pending-batch store write failed (%s: %s) — an in-flight batch's "
             "raw files are unleased and may be re-submitted next run",
@@ -427,7 +426,7 @@ def record_handle(
             # resolves to the process CWD, which would record a lease against
             # a file that has nothing to do with this batch.
             continue
-        absolute = Path(path).resolve()
+        absolute = local.probe(path).resolved
         records[custom_id] = RefRecord(
             ref=ref, path=str(absolute), content_hash=content_hash(absolute)
         )
@@ -666,10 +665,10 @@ def record_reconciliation(
     }
     path = reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
-    except OSError as exc:
+        local.ledger("batch_reconcile", cache_dir=path.parent).append_line(
+            json.dumps(record, sort_keys=True) + "\n"
+        )
+    except (OSError, local.LocalRefusal) as exc:
         log.warning(
             "could not append the batch-reconciliation record for %s (%s: %s) "
             "— wasted batch spend for %d ref(s) will not be visible after the "
@@ -694,10 +693,8 @@ def read_reconcile_ledger(
     """
     path = reconcile_ledger_path(wiki_root, cache_dir=cache_dir)
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
+        text = local.ledger("batch_reconcile", cache_dir=path.parent).read_all()
+    except (OSError, local.LocalRefusal) as exc:
         log.warning("batch-reconciliation ledger unreadable (%s) — reading empty", exc)
         return []
     out: list[dict[str, Any]] = []
