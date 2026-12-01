@@ -20,6 +20,7 @@ from athenaeum.corrections import (
     BatchOutcome,
     CorrectionRecordResult,
     TargetResolution,
+    _retire_batch,
     build_ledger_record,
     compute_correction_id,
     decide_verdict,
@@ -32,7 +33,6 @@ from athenaeum.corrections import (
     process_batch_file,
     process_correction_record,
     resolve_target,
-    _retire_batch,
     resolve_target_for_apply,
     retire_batch,
     run_correction_phase,
@@ -2373,6 +2373,216 @@ class TestSchemaEvolution:
         # Frontmatter's own custom_attr key was NOT written -- it went to
         # body prose, not the field.
         assert "custom_attr:" not in page.read_text()
+
+
+class _RacingFiles:
+    """The files view of a directory, with a concurrent writer that acts just before
+    each ``put`` -- after the code under test has read, before it writes."""
+
+    def __init__(self, files: Any, before_put: Any) -> None:
+        self._files = files
+        self._before_put = before_put
+
+    def put(self, name: str, data: bytes, **kwargs: Any) -> Any:
+        self._before_put(name)
+        return self._files.put(name, data, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._files, name)
+
+
+class _RacingView:
+    def __init__(self, view: Any, before_put: Any) -> None:
+        self._view = view
+        self.files = _RacingFiles(view.files, before_put)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._view, name)
+
+
+def _race_on_put(monkeypatch: pytest.MonkeyPatch, module: Any, before_put: Any) -> None:
+    real = module.dir_view
+    monkeypatch.setattr(module, "dir_view", lambda root: _RacingView(real(root), before_put))
+
+
+class TestStorageConflicts:
+    """A write names the version it read. A page another writer changed between the
+    read and the write is read again and the record decided again; one that never
+    settles is handed off (``raised-tier``), never overwritten."""
+
+    def _config(self) -> dict:
+        return {
+            "librarian": {
+                "corrections": {
+                    "fields": {
+                        "current_title": {"shape": "scalar", "writers": ["enrichment-service"]},
+                        "custom_attr": {"shape": "scalar", "writers": ["enrichment-service"]},
+                    },
+                    "schema_slots": {"custom_attr": {"prose": True}},
+                }
+            }
+        }
+
+    def _record(self, field: str = "current_title", value: str = "VP Engineering") -> dict:
+        return {
+            "record": "correction",
+            "target": {"uid": "person-a"},
+            "op": "set",
+            "field": field,
+            "value": value,
+            "source": "api:enrichment-vendor",
+            "observed_at": "2026-08-06T05:58:40Z",
+        }
+
+    def _apply(self, tmp_path: Path, record: dict) -> CorrectionRecordResult:
+        return process_correction_record(
+            record,
+            _envelope(submitter="enrichment-service"),
+            index=load_entity_index(tmp_path / "wiki"),
+            knowledge_root=tmp_path,
+            registry_entities={},
+            config=self._config(),
+        )
+
+    @staticmethod
+    def _bump(page: Path, line: str) -> None:
+        page.write_text(page.read_text().replace("name: A\n", f"name: A\n{line}\n", 1))
+
+    def test_a_concurrent_edit_is_merged_not_overwritten(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                self._bump(page, "nickname: Al")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record())
+        assert result.disposition == "applied"
+        text = page.read_text()
+        assert "current_title: VP Engineering" in text
+        assert "nickname: Al" in text  # the other writer's edit survived
+
+    def test_a_page_that_never_settles_is_handed_off_untouched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        attempts: list[str] = []
+
+        def other_writer(name: str) -> None:
+            attempts.append(name)
+            self._bump(page, f"edit_{len(attempts)}: x")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record())
+        assert result.disposition == "raised-tier"
+        assert "kept changing" in result.reason
+        assert len(attempts) == 5
+        assert "current_title" not in page.read_text()
+
+    def test_prose_write_merges_a_concurrent_edit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                self._bump(page, "nickname: Al")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record("custom_attr", "some-value"))
+        assert result.disposition == "recorded-as-prose"
+        text = page.read_text()
+        assert "some-value" in text and "nickname: Al" in text
+
+    def test_prose_write_that_never_settles_is_handed_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+
+        page = _write_page(
+            tmp_path / "wiki", "p.md", {"uid": "person-a", "type": "person", "name": "A"}
+        )
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            count.append(name)
+            self._bump(page, f"edit_{len(count)}: x")
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        result = self._apply(tmp_path, self._record("custom_attr", "some-value"))
+        assert result.disposition == "raised-tier"
+        assert "some-value" not in page.read_text()
+
+    def test_parked_store_edit_merges_a_row_parked_meanwhile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+        from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        store_path = wiki / PARKED_CORRECTIONS_FILENAME
+        store_path.write_text(json.dumps({"old": {"attempts": 0}, "kept": {"attempts": 0}}))
+        raced: list[str] = []
+
+        def other_writer(name: str) -> None:
+            if not raced:
+                raced.append(name)
+                rows = json.loads(store_path.read_text())
+                rows["parked-meanwhile"] = {"attempts": 0}
+                store_path.write_text(json.dumps(rows))
+
+        def edit(rows: dict) -> None:
+            rows.pop("old", None)
+            rows["kept"]["attempts"] = 1
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        _update_parked_corrections(wiki, edit)
+        assert json.loads(store_path.read_text()) == {
+            "kept": {"attempts": 1},
+            "parked-meanwhile": {"attempts": 0},
+        }
+
+    def test_parked_store_that_never_settles_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import corrections
+        from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
+        from athenaeum.storage import ConflictError
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        store_path = wiki / PARKED_CORRECTIONS_FILENAME
+        store_path.write_text(json.dumps({"row": {"attempts": 0}}))
+        count: list[str] = []
+
+        def other_writer(name: str) -> None:
+            count.append(name)
+            store_path.write_text(json.dumps({"row": {"attempts": 0}, f"n{len(count)}": {}}))
+
+        _race_on_put(monkeypatch, corrections, other_writer)
+        with pytest.raises(ConflictError):
+            _update_parked_corrections(wiki, lambda rows: rows.setdefault("added", {}))
+        assert len(count) == 5
+        assert "added" not in json.loads(store_path.read_text())
 
 
 # ---------------------------------------------------------------------------

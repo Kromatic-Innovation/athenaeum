@@ -152,6 +152,7 @@ from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import (
     PREVIOUS_READ_MAPPING,
     BackendKeyError,
+    ConflictError,
     HistoryError,
     StorageConfigError,
     Store,
@@ -211,6 +212,30 @@ def _read_text(path: Path) -> str:
 def _write_text(path: Path, text: str) -> None:
     """Replace the file at *path* with *text* through storage's atomic write."""
     write_file(path, text.encode("utf-8"))
+
+
+#: A file that changed between its read and its write is read again and the edit
+#: planned afresh, this many times in all, before the write is given up on.
+_REPLAN_ATTEMPTS = 5
+
+
+def _read_versioned(path: Path) -> tuple[str, str]:
+    """``(text, version)`` of the file at *path*. The version is read before the bytes,
+    so a write that names it never replaces a file that changed in between. A missing
+    file is the ``FileNotFoundError`` it always was."""
+    files = dir_view(path.parent).files
+    page = files.meta(path.name)
+    data = files.read(path.name)
+    if page is None or data is None:
+        raise FileNotFoundError(f"no such file: {path}")
+    return data.decode("utf-8"), page.version
+
+
+def _write_if_unchanged(path: Path, text: str, version: str | None) -> None:
+    """Replace the file at *path* with *text* only while it is still at *version*;
+    :class:`~athenaeum.storage.ConflictError` when another writer got there first."""
+    assert version is not None, "a write to a page that was read carries its version"
+    dir_view(path.parent).files.put(path.name, text.encode("utf-8"), expect=version)
 
 
 def _exists(path: Path) -> bool:
@@ -1530,8 +1555,10 @@ def _record_as_prose(
     value: Any,
     source: Any,
     note: str,
+    version: str | None,
 ) -> None:
-    """§7.2 case 3: no schema slot, one-off — append the fact as body prose."""
+    """§7.2 case 3: no schema slot, one-off — append the fact as body prose. Raises
+    :class:`~athenaeum.storage.ConflictError` when the page is no longer at *version*."""
     today = date.today().isoformat()
     lines = [
         f"- {today}: `{field_name}` = {value!r} (source: {source}"
@@ -1542,7 +1569,7 @@ def _record_as_prose(
     merged_meta = dict(existing_meta)
     merged_meta["updated"] = today
     validate_wiki_meta(merged_meta)
-    _write_text(entity_path, render_frontmatter(merged_meta) + "\n" + new_body)
+    _write_if_unchanged(entity_path, render_frontmatter(merged_meta) + "\n" + new_body, version)
 
 
 def _build_created_entity_meta(
@@ -1643,6 +1670,40 @@ def process_correction_record(
     dry_run_pages: DryRunPageOverlay | None = None,
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
+) -> CorrectionRecordResult:
+    """Process one correction record against a target entity (the tier-0 applier);
+    see :func:`_process_correction_record` for the full contract. Never raises for a
+    non-conformant record. The page is written only if it is still the version that was
+    read: a page that changed is read again and the record re-decided (5 attempts), and
+    a page that never settles ends ``raised-tier`` (the §8 hand-off), never overwritten."""
+    return _process_correction_record(
+        raw_record,
+        envelope,
+        index=index,
+        knowledge_root=knowledge_root,
+        registry_entities=registry_entities,
+        config=config,
+        dry_run=dry_run,
+        dry_run_pages=dry_run_pages,
+        ratified_source=ratified_source,
+        attribution_context=attribution_context,
+        replans=_REPLAN_ATTEMPTS,
+    )
+
+
+def _process_correction_record(
+    raw_record: dict[str, Any],
+    envelope: dict[str, Any],
+    *,
+    index: EntityIndex,
+    knowledge_root: Path,
+    registry_entities: dict[str, Any],
+    config: dict[str, Any] | None,
+    dry_run: bool,
+    dry_run_pages: DryRunPageOverlay | None,
+    ratified_source: Any | None,
+    attribution_context: "AttributionContext | None",
+    replans: int,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
     applier. Never raises for a non-conformant record; every failure mode
@@ -1945,6 +2006,27 @@ def process_correction_record(
         return _raised("ratified correction target no longer resolves to an existing page")
 
     just_created = False
+    read_version: str | None = None
+
+    def _replan() -> CorrectionRecordResult:
+        """The page changed between its read and its write: decide the record again
+        against what is there now, or hand it off once the page will not settle."""
+        if replans <= 1:
+            return _raised("target page kept changing; nothing was written")
+        return _process_correction_record(
+            raw_record,
+            envelope,
+            index=index,
+            knowledge_root=knowledge_root,
+            registry_entities=registry_entities,
+            config=config,
+            dry_run=dry_run,
+            dry_run_pages=dry_run_pages,
+            ratified_source=ratified_source,
+            attribution_context=attribution_context,
+            replans=replans - 1,
+        )
+
     if resolution.kind == "existing":
         entity_path = resolution.path
         assert entity_path is not None
@@ -1961,7 +2043,7 @@ def process_correction_record(
             existing_meta, existing_body = overlaid
         else:
             try:
-                existing_text = _read_text(entity_path)
+                existing_text, read_version = _read_versioned(entity_path)
             except _READ_ERRORS:
                 return _raised("target page unreadable")
             existing_meta, existing_body = parse_frontmatter(existing_text)
@@ -2053,7 +2135,8 @@ def process_correction_record(
             # create path in this repo follows (batch.py/librarian.py):
             # downstream code sees exactly the on-disk bytes, not the
             # in-memory dict that produced them.
-            existing_meta, existing_body = parse_frontmatter(_read_text(entity_path))
+            created_text, read_version = _read_versioned(entity_path)
+            existing_meta, existing_body = parse_frontmatter(created_text)
 
         # Keep the in-run registry AND index views current for BOTH the
         # real write and a dry-run preview (issues athenaeum#865 / athenaeum#873): the
@@ -2119,15 +2202,19 @@ def process_correction_record(
             )
         elif slot.get("prose"):
             if not dry_run:
-                _record_as_prose(
-                    entity_path,
-                    existing_meta,
-                    existing_body,
-                    field_name=field_name,
-                    value=value,
-                    source=source,
-                    note=note,
-                )
+                try:
+                    _record_as_prose(
+                        entity_path,
+                        existing_meta,
+                        existing_body,
+                        field_name=field_name,
+                        value=value,
+                        source=source,
+                        note=note,
+                        version=read_version,
+                    )
+                except ConflictError:
+                    return _replan()
             return _result(
                 "recorded-as-prose", f"no schema slot for {field_name!r}; recorded as prose"
             )
@@ -2610,7 +2697,12 @@ def process_correction_record(
         or sorted(KNOWN_TYPES),
         config=config,
     )
-    _write_text(entity_path, render_frontmatter(merged_read) + "\n" + existing_body)
+    try:
+        _write_if_unchanged(
+            entity_path, render_frontmatter(merged_read) + "\n" + existing_body, read_version
+        )
+    except ConflictError:
+        return _replan()
     if monotone_apply:
         log.info(
             "corrections: monotone apply — field=%s target=%s source=%s",
@@ -3465,6 +3557,41 @@ def save_parked_corrections(wiki_root: Path, store: dict[str, dict[str, Any]]) -
     )
 
 
+def _update_parked_corrections(
+    wiki_root: Path, edit: Callable[[dict[str, dict[str, Any]]], None]
+) -> None:
+    """Apply *edit* to the parked-corrections store and write it back only while the
+    file is still the version that was read. A store that changed meanwhile is read
+    again and *edit* applied to what is there now (5 attempts); the edit must be a
+    change to rows, not a copy of the store. An empty result removes the file.
+    :class:`~athenaeum.storage.ConflictError` when the store never settles."""
+    files = dir_view(wiki_root).files
+    for _ in range(_REPLAN_ATTEMPTS):
+        head = files.meta(PARKED_CORRECTIONS_FILENAME)
+        version = head.version if head is not None else None
+        try:
+            data = files.read(PARKED_CORRECTIONS_FILENAME) if head is not None else None
+            raw = json.loads(data.decode("utf-8")) if data is not None else {}
+        except (*_READ_ERRORS, ValueError):
+            raw = {}
+        store: dict[str, dict[str, Any]] = raw if isinstance(raw, dict) else {}
+        edit(store)
+        try:
+            if not store:
+                if version is not None:
+                    files.delete(PARKED_CORRECTIONS_FILENAME, expect=version)
+            else:
+                files.put(
+                    PARKED_CORRECTIONS_FILENAME,
+                    (json.dumps(store, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+                    expect=version,
+                )
+        except ConflictError:
+            continue
+        return
+    raise ConflictError("the parked-corrections store kept changing; nothing more was written")
+
+
 def _park_new_results(
     wiki_root: Path,
     parked_results: list[CorrectionRecordResult],
@@ -3479,8 +3606,20 @@ def _park_new_results(
     row's ``first_seen``/``attempts`` are left untouched."""
     if not parked_results:
         return
-    store = load_parked_corrections(wiki_root)
-    changed = False
+    def _add(store: dict[str, dict[str, Any]]) -> None:
+        _add_parked_rows(store, parked_results, envelope=envelope, outcome=outcome, today=today)
+
+    _update_parked_corrections(wiki_root, _add)
+
+
+def _add_parked_rows(
+    store: dict[str, dict[str, Any]],
+    parked_results: list[CorrectionRecordResult],
+    *,
+    envelope: dict[str, Any],
+    outcome: BatchOutcome,
+    today: date,
+) -> None:
     for r in parked_results:
         if r.correction_id in store:
             continue
@@ -3501,9 +3640,6 @@ def _park_new_results(
             "first_seen": today.isoformat(),
             "attempts": 0,
         }
-        changed = True
-    if changed:
-        save_parked_corrections(wiki_root, store)
 
 
 def _row_as_raw_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -3612,7 +3748,10 @@ def retry_parked_corrections(
         knowledge_root, config, entity_index=index
     )
 
-    changed = False
+    # What this pass did to the store, as changes to rows: the write re-applies them to
+    # the store as it is then, so a row another writer parked meanwhile survives.
+    removed: set[str] = set()
+    attempts_after: dict[str, int] = {}
     applied_delta = 0
     for correction_id, row in list(store.items()):
         if deadline_check is not None and deadline_check():
@@ -3678,11 +3817,10 @@ def retry_parked_corrections(
                 )
                 append_corrections_ledger(wiki_root, outcome)
                 counts["raised-tier"] = counts.get("raised-tier", 0) + 1
-                del store[correction_id]
+                removed.add(correction_id)
             else:
-                row["attempts"] = attempts
+                attempts_after[correction_id] = attempts
                 counts["parked"] = counts.get("parked", 0) + 1
-            changed = True
             continue
 
         if result.disposition in ("escalated", "held-schema-proposal"):
@@ -3690,8 +3828,7 @@ def retry_parked_corrections(
             if escalate_one(result, outcome):
                 append_corrections_ledger(wiki_root, outcome)
                 counts[result.disposition] = counts.get(result.disposition, 0) + 1
-                del store[correction_id]
-                changed = True
+                removed.add(correction_id)
             # Rate-cap miss: leave the row parked untouched for next run.
             continue
 
@@ -3711,11 +3848,18 @@ def retry_parked_corrections(
         counts[result.disposition] = counts.get(result.disposition, 0) + 1
         if result.disposition in ("applied", "routed-elsewhere"):
             applied_delta += 1
-        del store[correction_id]
-        changed = True
+        removed.add(correction_id)
 
-    if changed:
-        save_parked_corrections(wiki_root, store)
+    if removed or attempts_after:
+
+        def _apply_delta(current: dict[str, dict[str, Any]]) -> None:
+            for done in removed:
+                current.pop(done, None)
+            for kept, attempts in attempts_after.items():
+                if kept in current:
+                    current[kept]["attempts"] = attempts
+
+        _update_parked_corrections(wiki_root, _apply_delta)
     return counts, applied_delta
 
 
