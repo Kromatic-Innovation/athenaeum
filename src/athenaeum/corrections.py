@@ -2742,9 +2742,6 @@ def _process_correction_record(
         merged_read["valid_until"] = correction_valid_until
 
     merged_read["updated"] = date.today().isoformat()
-    _note_batch_write(
-        batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]
-    )
     validate_wiki_meta(
         merged_read,
         declared_types=load_schema_list(index.wiki_root / "_schema", "types.md")
@@ -2757,6 +2754,10 @@ def _process_correction_record(
         )
     except ConflictError:
         return _replan()
+    # Only after the write landed: a conflicted write left no stamp of ours.
+    _note_batch_write(
+        batch_touches, entity_path, existing_meta.get("updated"), merged_read["updated"]
+    )
     if monotone_apply:
         log.info(
             "corrections: monotone apply — field=%s target=%s source=%s",
