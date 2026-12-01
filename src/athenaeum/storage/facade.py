@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
+import athenaeum.storage.registry as _registry
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -60,6 +61,7 @@ from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
+    OWNER_CALLERS,
     AccessDenied,
     Authorizer,
     Decision,
@@ -170,7 +172,7 @@ _Names = list[str]
 #: Maps a caller to the role set a class ``read_policy`` is checked against; ``None`` is the owner.
 CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
-_OWNER_SYSTEM_CALLERS = frozenset({"cli", "hook", "scheduled"})
+_OWNER_SYSTEM_CALLERS = OWNER_CALLERS
 
 
 @dataclass(frozen=True)
@@ -1414,7 +1416,7 @@ class VaultSpace:
 #: Namespaces whose objects are screened on the way in, and those whose
 #: frontmatter fields a ``storage.routes`` rule routes (a page's own fields are
 #: routed when it is resolved).
-_SCREENED_NAMESPACES = frozenset({"raw", "quarantine", "queue", "pages"})
+_SCREENED_NAMESPACES = _registry.ROUTED_NAMESPACES
 _FIELD_NAMESPACES = frozenset({"raw", "quarantine"})
 
 
@@ -1746,8 +1748,10 @@ class StorageFacade:
     ) -> _screen.ScreenJob | None:
         """What screening *data* would do, or ``None`` when no rule applies. Pure."""
         namespace = ref.namespace
-        if namespace not in _SCREENED_NAMESPACES:
+        if _registry.privacy_treatment(namespace, ref.name) != _registry.ROUTE:
             return None
+        if namespace not in _SCREENED_NAMESPACES:
+            return None  # a ledger's declared fields are screened by _screen_ledger
         if namespace == "pages" and any(
             self._locations[loc].adapter.corpus_policy.in_corpus is False for loc in locations
         ):
@@ -1784,7 +1788,7 @@ class StorageFacade:
         """
         if namespace != "ledgers" or self._classifier is None:
             return data
-        if not name.endswith(".jsonl"):
+        if _registry.privacy_treatment(namespace, name) == _registry.OPAQUE:
             # Rows are JSON lines; the namespace also holds binary proofs (``.ots``,
             # ``.tsr`` under ``_witness_anchors/``) that carry no text to screen.
             return data
