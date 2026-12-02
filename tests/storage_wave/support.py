@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared helpers for the storage-wave acceptance and end-to-end tests (athenaeum#3242).
 
-The tests here are FAILING tests that define done for the storage wave
-(storage epic athenaeum#3221); every one is marked ``storage_wave``, which
-``addopts`` deselects. A lane removes the marker from its own acceptance test
-when it lands. Nothing in this module is a lane's to edit.
+The tests here define done for the storage wave (storage epic athenaeum#3221).
+They are marked ``storage_wave``, which runs in the default selection since
+athenaeum#3225. Nothing in this module is a lane's to edit.
 
 Caller: the issue asks for ``Caller.system("test")``, but ``SYSTEM_CALLERS``
 (``athenaeum.storage.authz``) holds only ``cli``, ``hook``, ``scheduled``,
@@ -136,10 +135,9 @@ class Guard:
         """The ``athenaeum`` frame to blame for the call being made, or ``None``.
 
         Unfiltered: the nearest ``athenaeum`` frame outside ``storage/``. With a lane,
-        a frame of a module no lane owns, or of ``legacy-removal`` (``atomic_io``,
-        ``store`` and the rest, which only ``athenaeum#3225`` removes), is looked
+        a frame of a module no lane owns (``__init__`` and the like) is looked
         through: the walk goes on and blames the next frame that belongs to the lane,
-        so ``lane -> atomic_io -> open`` is the lane's. A frame of another lane's
+        so ``lane -> __init__ -> open`` is the lane's. A frame of another lane's
         module ends the walk: that lane answers for it.
         """
         frame = sys._getframe(2)
