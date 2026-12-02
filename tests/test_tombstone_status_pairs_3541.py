@@ -254,3 +254,40 @@ def test_dry_run_pair_repair_counts_would_repoint(wiki: Path) -> None:
     _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
     _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
     assert len(repair_tombstone_pairs(wiki).repointed) == 1
+
+
+def test_failed_repoint_keeps_the_duplicate(wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import athenaeum.tombstone_repair as tr
+    from athenaeum.storage import ConflictError
+
+    pfx, bar = _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
+    pfx2, bar2 = _pair(wiki, "9264b987", "session", prefixed="tomb", bare="tomb")
+    pointer = _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
+    real = tr.dir_view
+
+    class _Pages:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+
+        def __getattr__(self, attr: str):  # type: ignore[no-untyped-def]
+            return getattr(self._inner, attr)
+
+        def put(self, name: str, *a: object, **kw: object):  # type: ignore[no-untyped-def]
+            if name == pointer.name:
+                raise ConflictError("raced")
+            return self._inner.put(name, *a, **kw)  # type: ignore[attr-defined]
+
+    class _View:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+            self.pages = _Pages(inner.pages)  # type: ignore[attr-defined]
+
+        def __getattr__(self, attr: str):  # type: ignore[no-untyped-def]
+            return getattr(self._inner, attr)
+
+    monkeypatch.setattr(tr, "dir_view", lambda root: _View(real(root)))
+    res = repair_tombstone_pairs(wiki, apply=True)
+    assert bar.exists()  # still referenced: kept
+    assert not bar2.exists()  # other pairs continue
+    assert res.errors and any(n == bar.name for n, _ in res.errors)
+    assert _meta(pointer)["folded_into"] == "debris"

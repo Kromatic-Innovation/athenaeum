@@ -256,6 +256,7 @@ def _apply_removal(
     require_writable_paths(
         [wiki_root / dup, wiki_root / kept], wiki_root.parent, op="tombstone repair"
     )
+    failed = False
     for name in _names(view):
         if name == dup:
             continue
@@ -264,6 +265,7 @@ def _apply_removal(
                 found, meta, body = _read(view, name)
             except _READ_ERRORS as exc:
                 report.errors.append((name, str(exc)))
+                failed = True
                 break
             if meta.get(FOLDED_INTO_FIELD) != old:
                 break
@@ -278,9 +280,15 @@ def _apply_removal(
             except ConflictError as exc:
                 if attempt == _MAX_RETRIES - 1:
                     report.errors.append((name, str(exc)))
+                    failed = True
                 continue
             report.repointed.append((name, old, new))
             break
+    if failed:
+        # A page still names *dup*: deleting it would leave a dangling folded_into.
+        report.errors.append((dup, "not removed: a folded_into repoint failed"))
+        report.unresolved.append((Path(dup).stem, (dup, kept)))
+        return
     try:
         found = view.pages.meta(dup)
         if found is not None:
