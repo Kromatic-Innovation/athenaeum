@@ -2484,7 +2484,10 @@ def _apply_quarantine_answer(wiki_root: Path, answer: DecisionAnswer) -> Decisio
             f"verdict must be one of {', '.join(_QUARANTINE_VERDICTS)}, got {answer.verdict!r}",
         )
     if decision == "reject":
-        return _outcome(True, None, "left quarantined (no change)")
+        # Not ``applied``: nothing changed, and the answer file is never
+        # retired, so an applied outcome would append a fresh answered event
+        # on every ingest walk.
+        return _outcome(False, "no_change", "left quarantined (no change); item stays pending")
     closer = discard_quarantine if decision == "discard" else release_quarantine
     try:
         closer(
@@ -2499,6 +2502,17 @@ def _apply_quarantine_answer(wiki_root: Path, answer: DecisionAnswer) -> Decisio
         return _outcome(
             False, "already_resolved" if "already released" in msg else "id_not_found", msg
         )
+    except (OSError, local.LocalRefusal, storage.ConflictError, storage.BackendKeyError) as exc:
+        # A destination conflict or refused write fails THIS answer only; the
+        # walk continues and the item stays pending.
+        log.warning(
+            "decision_answers: quarantine %s of %s failed: %s: %s",
+            decision,
+            answer.decision_id,
+            type(exc).__name__,
+            exc,
+        )
+        return _outcome(False, "storage_error", f"{type(exc).__name__}: {exc}")
     return _outcome(True, None, "discarded" if decision == "discard" else "released to raw/")
 
 

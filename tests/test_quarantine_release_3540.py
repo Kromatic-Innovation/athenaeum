@@ -189,3 +189,33 @@ class TestAnswerApplier:
         out = capsys.readouterr()
         assert rc == 0, out.err + out.out
         assert "no inbound applier" not in out.err + out.out
+
+
+class TestRejectAndStorageErrors:
+    def test_reject_records_no_answered_event_across_walks(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        rec = _scheduled(tmp_path, content_reader)
+        first = _answer(tmp_path, rec, "reject")
+        second = apply_decision_answers(tmp_path / "wiki", tmp_path / "raw")
+        assert first.applied == 0 and second.applied == 0  # type: ignore[attr-defined]
+        events = tmp_path / "wiki" / "_decision_budget_events.jsonl"
+        text = events.read_text() if events.exists() else ""
+        assert text.count(rec["id"]) == 0
+        # Positive control: a real release records exactly one answered event,
+        # however many times the walk runs afterwards.
+        _answer(tmp_path, rec, "release")
+        apply_decision_answers(tmp_path / "wiki", tmp_path / "raw")
+        assert events.read_text().count(rec["id"]) == 1
+        assert list_pending_quarantine(tmp_path / "wiki") == []
+
+    def test_destination_conflict_fails_one_answer_not_the_walk(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        rec = _scheduled(tmp_path, content_reader)
+        # Occupy the release destination so the move is refused.
+        (tmp_path / "raw" / "retros" / _NAME).write_text("occupied", encoding="utf-8")
+        report = _answer(tmp_path, rec, "release")
+        assert report.applied == 0  # type: ignore[attr-defined]
+        assert report.outcomes[0].error_code == "storage_error"  # type: ignore[attr-defined]
+        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [rec["id"]]
