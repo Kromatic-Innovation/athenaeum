@@ -315,3 +315,47 @@ def test_an_echoed_class_description_still_matches_the_rule() -> None:
     assert parse_escalation_response(
         json.dumps({"category": echoed, "confidence": "high"}), ["class:agent-governance"]
     ) == ("class:agent-governance", True)
+
+
+def test_an_undeclared_class_category_behaves_like_an_unknown_tag() -> None:
+    """``class:nope`` is reset to ``None`` at the gate, so it decides exactly as an
+    unknown tag always did: confident -> kept; not confident -> escalated."""
+    import athenaeum.relevance_classify as rc
+
+    assert _parse_relevance_category(
+        {"category": "class:nope", "confidence": "high"}, ["active"]
+    ) == ("class:nope", "high")
+    for policy in (
+        _parse("| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"),
+        _parse(POLICY),
+    ):
+        calls: list[str] = []
+
+        def _fake(*a, _calls=calls, **k):
+            _calls.append("x")
+            return None, False
+
+        def _gate(confidence: str):
+            ent = ClassifiedEntity(
+                name="X", entity_type="company", tags=[], access="internal", is_new=True,
+                observations="o", category="class:nope", category_confidence=confidence,
+            )
+            return gate_classified_entities(
+                [ent], policy, raw_ref="r", raw_content="x", client=None
+            )
+
+        orig = rc.escalate_category
+        rc.escalate_category = _fake  # type: ignore[assignment]
+        try:
+            sure = _gate("high")
+            unsure = _gate("low")
+        finally:
+            rc.escalate_category = orig
+        assert [c.name for c in sure.kept] == ["X"] and not sure.drops
+        assert len(calls) == 1 and unsure.drops
+        assert unsure.drops[0].reason.startswith("relevance-unsure")
+
+
+def test_a_class_table_directly_above_the_rules_header_parses() -> None:
+    adjacent = CLASS_TABLE + RULES
+    assert _parse(adjacent).resolve(tags=["class:agent-governance"]) == "never"

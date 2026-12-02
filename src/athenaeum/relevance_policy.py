@@ -368,6 +368,8 @@ def parse_relevance_policy(
         if tuple(c.lower() for c in cells) == _CLASS_HEADER:
             in_class_table = True
             continue
+        if in_class_table and tuple(c.lower() for c in cells[: len(_HEADER)]) == _HEADER:
+            in_class_table = False  # the rules header ends an adjacent class table
         if in_class_table:
             name = (_cell(cells[0]) or "").lower()
             description = (_cell(cells[1]) or "") if len(cells) > 1 else ""

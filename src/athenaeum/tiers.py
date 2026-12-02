@@ -3303,8 +3303,9 @@ def _parse_relevance_category(
     reads as *unsure*.
     """
     raw_category = item.get("category")
-    # A ``class:<name>`` category (athenaeum#3556) is a declared content class;
-    # a name no rule declares matches nothing, exactly like an unknown tag.
+    # A ``class:<name>`` shape survives parsing (athenaeum#3556); the parser does
+    # not know the policy, so ``gate_classified_entities`` resets a class no rule
+    # declares to ``None``, exactly as an unknown tag is here.
     category = None
     if isinstance(raw_category, str):
         candidate = normalize_category(raw_category)

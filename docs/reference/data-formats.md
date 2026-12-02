@@ -279,6 +279,12 @@ table, with a short description of what belongs in it, then name it in a rule's
   tool return each rule's `class` and a `classes` list (`name`, `description`,
   `line`). `set_capture_rule` accepts `tag: "class:<name>"` for a class
   already declared in the file; declaring a class is a hand edit of the file.
+- A top-level `class:` key in a raw's or wiki page's frontmatter is read as a
+  class tag. The page-removal protection (`always`) and `relevance-policy
+  report` read pages the same way, so a page declaring `class: <name>` is
+  matched by that class's rules there too.
+- A class table may sit before or after the rules table; the rules header row
+  ends an adjacent class table.
 - A policy that declares no class hashes, renders and classifies exactly as
   before.
 

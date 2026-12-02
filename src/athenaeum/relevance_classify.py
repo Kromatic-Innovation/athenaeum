@@ -61,6 +61,7 @@ from athenaeum.models import ClassifiedEntity, EntityAction, parse_frontmatter
 from athenaeum.prompt_safety import fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
 from athenaeum.relevance_policy import (
+    CLASS_PREFIX,
     CONFIDENCE_HIGH,
     DROP_REASON_DISCARD,
     DROP_REASON_PREFIX,
@@ -256,6 +257,12 @@ def gate_classified_entities(
     descriptions = policy_category_descriptions(policy)
     out = CategoryGateOutcome()
     for c in classified:
+        if c.category is not None and c.category.startswith(CLASS_PREFIX) and (
+            c.category not in categories
+        ):
+            # A class no rule names is an unknown category, as an unknown tag
+            # always was (parse reset it to None): never a silent keep.
+            c = replace(c, category=None)
         # A person-hint item (athenaeum#2654) carries category + confidence like
         # any other, so it can be unsure and escalate; its subject is the
         # hinted page's uid (the owner's uid for an owner fact).

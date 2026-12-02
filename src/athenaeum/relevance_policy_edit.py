@@ -183,6 +183,8 @@ def _rule_table_lines(lines: list[str]) -> list[int]:
         cells = tuple(c.strip().lower() for c in stripped.strip("|").split("|"))
         if cells == ("class", "description"):
             in_class = True
+        elif in_class and cells[:4] == ("verdict", "type", "tag", "subject"):
+            in_class = False
         if not in_class:
             out.append(i)
     return out
