@@ -2055,11 +2055,15 @@ class TestRetireDroppedSection:
 
 
 class TestRetireOutOfRootMember:
-    """Quine S3: only retire members that live under knowledge_root."""
+    """Quine S3, revised by athenaeum#3544: a member outside knowledge_root is retired
+    only when it lives under a declared intake root, and then through that root's own
+    location (operator ruling 2026-12-01: an absolute ``recall.extra_intake_roots``
+    entry is declared like a linked folder, and retire may delete in a declared root).
+    The other cases are in ``tests/storage/test_intake_roots_retire_extra.py``."""
 
-    def test_member_outside_knowledge_root_is_retained(self, tmp_path: Path) -> None:
+    def test_member_under_an_absolute_extra_intake_root_is_retired(self, tmp_path: Path) -> None:
         from athenaeum.merge import merge_clusters_to_wiki
-        from athenaeum.retire import SKIP, run_retire_pass
+        from athenaeum.retire import run_retire_pass
 
         knowledge_root = tmp_path / "knowledge"
         external = tmp_path / "external-intake"
@@ -2098,15 +2102,12 @@ class TestRetireOutOfRootMember:
         entries = merge_clusters_to_wiki(knowledge_root)
         report = run_retire_pass(entries, knowledge_root)
 
-        # The member is outside knowledge_root — not git-recoverable from this
-        # repo, so it is retained rather than deleted.
-        assert (scope / "user_external_fact.md").exists()
-        assert report.moved == []
-        assert report.committed is False
-        assert any(
-            d.disposition == SKIP and "knowledge_root" in d.reason
-            for d in report.dispositions
-        )
+        # The external root is declared, so the compiled member is deleted there.
+        member = scope / "user_external_fact.md"
+        assert not member.exists()
+        assert scope.is_dir()  # the root's folder itself is left in place
+        assert report.moved == [str(member)]
+        assert [d.disposition for d in report.dispositions] == ["move"]
 
 
 class TestRetireMultiMemberMove:
