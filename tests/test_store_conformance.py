@@ -138,7 +138,7 @@ class TestStoreConformance(StoreConformanceTests):
     def test_versioned_is_false_for_non_git_s1_fixtures(self, store: Store) -> None:
         """``versioned`` is False here because neither fixture is a git repo
         (``FilesystemStore``'s ``versioned`` is a real, constructor-time
-        check — see ``tests/test_no_git_shelling_outside_store.py`` and the
+        check — see the storage boundary lint and the
         S3-specific ``FilesystemStore`` git-snapshot tests for the
         real-commit path; ``InMemoryStore`` never has a git tree to
         snapshot, so its ``versioned`` is always False). The portable harness

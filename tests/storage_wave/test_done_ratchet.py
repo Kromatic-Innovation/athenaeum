@@ -124,6 +124,37 @@ def test_the_ratchet_passes_a_clean_real_module_when_one_exists() -> None:
     assert ratchet_failures({"wx-demo": clean[:1]}, scan_tree()) == []
 
 
+def wave_lanes() -> set[str]:
+    """The lanes of the wave: those that own a module in ``module_lanes.csv``.
+
+    ``legacy-removal`` (athenaeum#3225's own lane, whose modules are deleted rather
+    than migrated) and the test-only shared lane ``wx-shared`` (it owns no module, so
+    it never appears in ``module_lanes.csv``) are not wave lanes.
+    """
+    owners = _load_script("storage_wave_owners")
+    return set(owners.read_module_lanes().values()) - {owners.LEGACY_LANE, owners.SHARED_LANE}
+
+
+def test_every_wave_lane_has_a_done_file() -> None:
+    """athenaeum#3225: the wave is over, so every lane has recorded its modules as done."""
+    lanes = wave_lanes()
+    assert len(lanes) >= 31, f"expected the 31 wave lanes, found {sorted(lanes)}"
+    missing = sorted(lane for lane in lanes if not (DONE_DIR / f"{lane}.txt").is_file())
+    assert not missing, f"wave lanes with no tests/storage_wave/done/<lane>.txt: {missing}"
+
+
+def test_every_module_of_a_wave_lane_is_listed_done_by_it() -> None:
+    """A done file that omits a module of its lane leaves that module outside the ratchet."""
+    lanes = _module_lanes()
+    done = read_done(DONE_DIR)
+    unlisted = sorted(
+        f"{lane}: {module}"
+        for module, lane in lanes.items()
+        if lane in wave_lanes() and module not in done.get(lane, [])
+    )
+    assert not unlisted, f"modules a lane owns but does not list as done: {unlisted}"
+
+
 def test_done_files_are_named_for_known_lanes() -> None:
     lanes = set(_load_script("storage_wave_owners").read_module_lanes().values())
     unknown = sorted(set(read_done(DONE_DIR)) - lanes)
@@ -289,6 +320,6 @@ def test_the_legacy_removal_branch_resolves_to_no_lane() -> None:
 
 def test_legacy_removal_txt_is_read_for_modules_and_tests() -> None:
     owners = _load_script("storage_wave_owners")
-    assert "store" in owners.read_legacy_modules()
+    assert owners.read_legacy_modules() == []  # every legacy module was deleted or relocated
     assert "tests/test_tier_boundary.py" in owners.read_legacy_tests()
     assert not set(owners.read_legacy_modules()) & set(owners.read_legacy_tests())

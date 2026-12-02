@@ -7192,7 +7192,7 @@ class StorageConfigError(ValueError):
 
 #: The values ``storage.history`` (and a per-adapter ``history``) may take.
 # Ordered none-first on purpose: a ("git", ...) tuple literal reads as a git argv to
-# tests/test_no_git_shelling_outside_store.py.
+# the storage boundary lint (tests/storage_wave/test_storage_boundary.py).
 HISTORY_VALUES = ("none", "git")
 
 

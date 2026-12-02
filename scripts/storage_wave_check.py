@@ -48,13 +48,6 @@ import storage_wave_owners as owners  # noqa: E402
 
 DONE_DIR = owners.WAVE_DIR / "done"
 
-#: The one file a lane is most tempted to regenerate; the scope failure names the way out.
-FROZEN_FILE = "tests/storage_wave/frozen_signatures.txt"
-FROZEN_GUIDANCE = (
-    "do not regenerate it: it is frozen until athenaeum#3225. Keep the signature (put new "
-    "arguments on a private helper) and remove the new cross-lane import"
-)
-
 #: Shrink-only allowlists any lane may edit (it deletes the line for what it fixed):
 #: ``test_invariants.py`` and ``test_seam_monkeypatch_lint.py`` read them (athenaeum#3602).
 SHARED_ALLOWLISTS = (
@@ -225,8 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     bad = [p for p in offending_files(changed, allowed) if p not in unassigned]
     for path in bad:
-        hint = f" -- {FROZEN_GUIDANCE}" if path == FROZEN_FILE else ""
-        print(f"outside lane {args.lane}: {path}{hint}", file=sys.stderr)
+        print(f"outside lane {args.lane}: {path}", file=sys.stderr)
     return 1 if bad or unassigned or foreign else 0
 
 

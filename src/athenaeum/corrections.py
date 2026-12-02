@@ -2956,8 +2956,7 @@ def process_batch_file(
             )
             continue
         # Calls the private applier directly: `batch_touches` is batch-internal
-        # state, and `process_correction_record`'s signature is frozen
-        # (tests/storage_wave/test_frozen_signatures.py).
+        # state, so it is kept off `process_correction_record`'s signature.
         results.append(
             _process_correction_record(
                 raw_record,
@@ -3982,8 +3981,8 @@ def retire_batch(
     store: Store | None = None,
 ) -> bool:
     """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
-    signature is frozen until athenaeum#3225, so the run's config travels through the
-    private helper, which :func:`run_correction_phase` calls directly."""
+    signature takes no run config, so the run's config travels through the private
+    helper, which :func:`run_correction_phase` calls directly."""
     return _retire_batch(knowledge_root, batch_path, store=store, config=None)
 
 

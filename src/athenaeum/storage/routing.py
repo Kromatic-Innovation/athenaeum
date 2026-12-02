@@ -1956,7 +1956,7 @@ def open_store(
     names (quarantine, the search index build) and has no config to derive
     them from. An extra root wins over a configured surface of the same name.
 
-    ``tests/test_open_store_sole_constructor.py`` fails the build if any other
+    ``tests/storage_wave/test_storage_boundary.py`` fails the build if any other
     production module constructs a ``FilesystemStore`` directly.
     """
     if main_store_backend(config) == "memory":

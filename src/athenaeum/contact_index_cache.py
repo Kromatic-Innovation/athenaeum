@@ -464,7 +464,7 @@ def load_with_stats(
 
 
 def load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex:
-    """:func:`load_with_stats` without the stats (local-file key; frozen signature)."""
+    """:func:`load_with_stats` without the stats (local-file key)."""
     return load_with_stats(contacts_root, cache_dir)[0]
 
 

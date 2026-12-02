@@ -315,7 +315,7 @@ _FACADE = "athenaeum.storage.facade"
 
 #: Names for the storage wave (athenaeum#3519): the repository handle and its results
 #: and errors, the run lock and the sync lease, and the file store's names
-#: (:mod:`athenaeum.storage.filestore`) that frozen signatures still spell. Each is
+#: (:mod:`athenaeum.storage.filestore`) that module signatures still spell. Each is
 #: the object its home module defines, so an ``isinstance`` check or a
 #: ``lock: RunLock`` annotation keeps working.
 _WAVE_NAMES: dict[str, str] = {

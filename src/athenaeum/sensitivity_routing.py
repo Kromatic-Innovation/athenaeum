@@ -455,10 +455,7 @@ def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
 
     The name and the ``(path, text)`` call shape are a cross-lane test seam
     (tests/test_storage_multi_target.py replaces this function on this module to
-    inject a failing target) and must not change until
-    Kromatic-Innovation/athenaeum#3225. The annotation is deliberately
-    ``PathLike``, so this function is not in the frozen-signature list; that does
-    not make it free to change.
+    inject a failing target); change that test with this function.
     """
     target = Path(path)
     dir_view(target.parent).pages.put(target.name, text.encode("utf-8"))

@@ -1,5 +1,4 @@
 module,lane
-__init__,legacy-removal
 _cli_shared,wb27-cli-ledgers
 _cmd_attribution,wb27-cli-ledgers
 _cmd_audit,wb26-ops-health
@@ -50,7 +49,6 @@ _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
 adapter_provenance,wb05-mcp-memory
 answers,wb06-answers
-atomic_io,legacy-removal
 audit,wb26-ops-health
 audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
@@ -194,7 +192,6 @@ retraction_cascade,wb07-decisions-verdicts
 rule_proposals,wb18-relevance-rules
 rules,wb18-relevance-rules
 run_summary_log,wb23-spend-batch
-runlock,legacy-removal
 schedule,wb25-ops-host
 schema_amendment_proposals,wb27-cli-ledgers
 schema_migrate,wa1-config
@@ -211,12 +208,10 @@ status,wb26-ops-health
 storage_migrate,wb21-storage-ops
 storage_move,wb21-storage-ops
 storage_status,wb21-storage-ops
-store,legacy-removal
 store_access,wb19-sync-federation
 store_access_check,wb19-sync-federation
 store_access_evidence,wb19-sync-federation
 store_boundary,wb19-sync-federation
-store_conformance,legacy-removal
 store_decisions,wb07-decisions-verdicts
 store_intake_dispatch,wb19-sync-federation
 store_links,wb14-intake
@@ -228,7 +223,6 @@ subject_population,wb22-subjects-owner
 supersession,wb07-decisions-verdicts
 sync_filing_checks,wb19-sync-federation
 sync_integrate,wb19-sync-federation
-sync_lease,legacy-removal
 sync_machine_local,wb19-sync-federation
 tier_movement_proposals,wb27-cli-ledgers
 tiers,wb01-tiers

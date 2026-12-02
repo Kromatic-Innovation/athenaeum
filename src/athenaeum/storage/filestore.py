@@ -1307,8 +1307,9 @@ class FilesystemStore:
         ``git commit -m``), now against ``self._knowledge_root`` instead of a
         passed-in ``knowledge_root`` argument. ``librarian.py`` no longer
         defines ``git_snapshot`` at all; every former call site now goes
-        through this method (see ``tests/test_no_git_shelling_outside_store.py``
-        for the mechanical guard against a duplicate reappearing elsewhere).
+        through this method (the storage boundary lint,
+        ``tests/storage_wave/test_storage_boundary.py``, fails on a git call outside
+        ``athenaeum.storage``).
 
         Returns the new commit SHA (``git rev-parse HEAD``) on a real commit,
         or ``None`` when there was nothing to commit — a legitimate outcome
