@@ -218,7 +218,7 @@ def should_sample(tier: str, proposal_id: str, *, rate: float) -> bool:
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
+    :func:`athenaeum.storage.filestore.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
     storage.append_file(path, line.encode("utf-8"))
@@ -972,7 +972,7 @@ def triage_confirmed_wrong_threshold_breached(
 
 
 def _parse_auto_apply_ledger_timestamp(value: Any) -> datetime | None:
-    """Parse a ``created_at`` / ``raised_at`` UTC-ISO stamp (``athenaeum.store.now_iso``'s
+    """Parse a ``created_at`` / ``raised_at`` UTC-ISO stamp (``athenaeum.clock.now_iso``'s
     ``"%Y-%m-%dT%H:%M:%SZ"`` rendering). ``None`` on anything else -- missing,
     empty, or a format this parser does not recognize -- so a caller can fail
     closed rather than guess (see :func:`auto_apply_threshold_ledger_override_for`'s
@@ -1031,7 +1031,7 @@ def auto_apply_threshold_ledger_override_for(
     "now" (a proposal-less block :func:`athenaeum.tiers.reresolve_open_questions`
     is re-verdicting), pass the item's own raise timestamp
     (``athenaeum.answers.PendingQuestion.raised_at``, same
-    ``athenaeum.store.now_iso`` rendering) here. Only ``approve`` records
+    ``athenaeum.clock.now_iso`` rendering) here. Only ``approve`` records
     whose own ``created_at`` is at or before *as_of* are honored -- a
     proposal approved AFTER the item was already raised must never
     retroactively widen the floor that gates it (the athenaeum#2018 AC this
@@ -1116,7 +1116,7 @@ def auto_apply_threshold_ledger_override_for(
     if not approved:
         return None
     # Most-recently-approved wins -- JSONL append order IS chronological
-    # order (durable append-only ledger, see athenaeum.store.append_line_durable),
+    # order (durable append-only ledger, see athenaeum.storage.filestore.append_line_durable),
     # so the LAST matching approved record in file order is the latest.
     last_id = list(approved.keys())[-1]
     return approved[last_id]

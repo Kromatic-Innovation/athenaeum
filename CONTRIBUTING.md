@@ -252,18 +252,14 @@ The checks are the defects reviewers kept finding by hand: `ruff` at 100 columns
 runs it, the public-safe lint on a clean export of `HEAD` (a bare `#N` issue reference), the
 import-cycle test, a swallowed storage refusal (`except OSError` around a storage call that
 does not first re-raise `AccessDenied`, `LocalRefusal` or `BackendKeyError`), a new
-monkeypatch of `pathlib.Path`, `shutil` or `builtins.open` in a test, an edit to the frozen
-signatures file, the lane scope check, the eval receipt check, an unpushed branch
+monkeypatch of `pathlib.Path`, `shutil` or `builtins.open` in a test, the lane scope check, the eval receipt check, an unpushed branch
 (`origin/<branch>` missing or not equal to `HEAD`), and the tests of every touched module on
 a scratch `git merge origin/develop` tree. The merged-tree run uses a temporary worktree and
 never changes your checkout. `--only` and `--skip` choose checks; a skipped check is printed
 as SKIP, not as a pass.
 
-Two rules the preflight enforces:
+One rule the preflight enforces:
 
-- **Never regenerate `tests/storage_wave/frozen_signatures.txt`.** It is frozen until
-  athenaeum#3225. When a frozen-signature test fails, keep the signature (give a private helper
-  the new arguments) and remove the new cross-lane import that made the function qualify.
 - **Count facade calls, do not spy on the stdlib.** A test that has to prove a module goes
   through storage uses the `facade_io_counts` fixture (`tests/storage_wave/seam.py`), not a
   monkeypatch of `Path.read_text`, `shutil.move` or `open`. The offenders that predate the

@@ -33,7 +33,7 @@ after an apply or an undo, because page names in the index change with the
 surface.
 
 Layering: L4 domain module. Imports :mod:`athenaeum.storage`,
-:mod:`athenaeum.store`, :mod:`athenaeum.store_links`, :mod:`athenaeum.models`.
+:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.store_links`, :mod:`athenaeum.models`.
 """
 
 from __future__ import annotations

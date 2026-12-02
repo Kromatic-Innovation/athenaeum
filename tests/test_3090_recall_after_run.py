@@ -42,7 +42,7 @@ def _recall(knowledge: Path, cache: Path, backend: str) -> str:
         top_k=5,
         search_backend=backend,
         cache_dir=cache,
-        extra_roots=resolve_extra_intake_roots(knowledge),
+        indexed_roots=resolve_extra_intake_roots(knowledge),
     )
 
 

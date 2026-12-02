@@ -2,14 +2,14 @@
 """The per-repository sync lease inside the git directory (athenaeum#2997, slice S11).
 
 Sections 4 (step 1) and 9 of ``docs/design/federation-multi-writer-sync.md``. The
-run lock (:class:`athenaeum.runlock.RunLock`) is at the knowledge root and serialises
+run lock (:class:`athenaeum.storage.runlock.RunLock`) is at the knowledge root and serialises
 processes that share one root. Two installs on one machine can still mount the same
 clone of a store, so each repository in ``integrate`` mode takes one lease on a lock
 file **inside that repository's git directory** for steps 2 to 7 of the sequence.
 Nothing inside ``.git`` is tracked, so the file is never committed and never reaches
 another writer.
 
-The kernel lock is unchanged: :meth:`athenaeum.store.FilesystemStore.lease`, a
+The kernel lock is unchanged: :meth:`athenaeum.storage.filestore.FilesystemStore.lease`, a
 single-machine ``flock`` that the kernel drops when its holder dies. No lease spans
 machines (section 9 rejects one). Since athenaeum#3238 the hold is also the ``sync``
 lease of :mod:`athenaeum.storage.lease` (a record in the git directory's journal, the
@@ -38,7 +38,8 @@ from pathlib import Path
 from athenaeum.storage import lease as _lease_mod
 from athenaeum.storage import open_store
 from athenaeum.storage.backend import LeaseHeldError as RecordHeldError
-from athenaeum.store import LeaseHeldError, git_dir
+from athenaeum.storage.backends.git import git_dir
+from athenaeum.storage.filestore import LeaseHeldError
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ def acquire_repo_lease(repo: Path) -> tuple[str, str]:
     Never blocks and never raises: a contended lease is ``LEASE_HELD`` and the
     caller skips the repository. ``LEASE_NOT_TAKEN`` (not a git repository, or a
     platform without ``flock``) lets the sync proceed as it did before, which is
-    what :class:`~athenaeum.runlock.RunLock` does on such a platform.
+    what :class:`~athenaeum.storage.runlock.RunLock` does on such a platform.
     """
     try:
         gdir = git_dir(repo)

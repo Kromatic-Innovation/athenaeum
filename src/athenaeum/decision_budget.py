@@ -48,7 +48,7 @@ the issue's PR description for why this is reported as an unmet AC rather
 than a resolver invented for this change.
 
 Layering: L4 domain/pipeline module, mirroring :mod:`athenaeum.decisions`.
-Imports L3 services (:mod:`athenaeum.store`, :mod:`athenaeum.metrics`)
+Imports L3 services (:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.metrics`)
 freely, and deliberately does NOT import :mod:`athenaeum.decisions` —
 :func:`athenaeum.quarantine.release_quarantine` imports THIS module, and
 :mod:`athenaeum.decisions` already imports :mod:`athenaeum.quarantine`

@@ -2885,7 +2885,7 @@ class TestSuiteLedgerIsolation:
 # cache dir, ALWAYS, and never into wiki_root. This withdraws issue
 # athenaeum#980 AC4's relocation of this artifact (the same withdrawal issue
 # athenaeum#1591 already made for `_push_records.jsonl`); see the function's
-# own docstring for the archaeology, and athenaeum.store.ARTIFACT_REGISTRY's
+# own docstring for the archaeology, and athenaeum.storage.filestore.ARTIFACT_REGISTRY's
 # "spend-ledger" entry for the (unchanged) R3 class/scope declaration.
 #
 # The four-way resolution matrix below is exhaustive over the two files'
@@ -2978,7 +2978,7 @@ class TestDurableLedgerPath:
         """Issue athenaeum#1601 AC5: the resolver and the R3 declaration must
         agree, or the contradiction this issue was filed about simply moves
         to a different pair of files."""
-        from athenaeum.store import ARTIFACT_REGISTRY
+        from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 
         decl = next(a for a in ARTIFACT_REGISTRY if a.name == "spend-ledger")
         assert decl.persistence_class == "operational"

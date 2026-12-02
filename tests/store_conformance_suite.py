@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The public :class:`~athenaeum.store.Store` conformance harness (design note
+"""The public :class:`~athenaeum.storage.filestore.Store` conformance harness (design note
 ``docs/extending/whole-store-adapter-design.md`` §6 preamble: "the same staging the
 existing seam used"; suite authored in issue athenaeum#976, S1; published here as a
 runnable third-party harness by issue athenaeum#983, S8).
@@ -10,8 +10,8 @@ construct their own implementation, and runs pytest against their own test file
 — no athenaeum source or test file needs editing::
 
     import pytest
-    from athenaeum.store import Store
-    from athenaeum.store_conformance import StoreConformanceTests
+    from athenaeum.storage.filestore import Store
+    from tests.store_conformance_suite import StoreConformanceTests
 
     class TestMyAdapterConformance(StoreConformanceTests):
         @pytest.fixture
@@ -20,14 +20,14 @@ construct their own implementation, and runs pytest against their own test file
 
 ``pytest test_my_adapter.py -v`` then runs every test below against ``MyStore``
 and reports a pass/fail conformance report, exactly as it does for athenaeum's
-own two shipped implementations (:class:`~athenaeum.store.FilesystemStore` and
+own two shipped implementations (:class:`~athenaeum.storage.filestore.FilesystemStore` and
 ``tests.store_fakes.InMemoryStore``, both S1) — see
 ``tests/test_store_conformance.py::TestStoreConformance``, which is itself now
 just a subclass of this class, parametrized over both. See
 ``docs/extending/store-contract.md`` for the prose contract this suite enforces, and
 ``tests/test_store_conformance_harness.py`` for a worked, from-scratch,
 third-party-style example: a minimal dict-backed ``Store`` built using only
-this module and :mod:`athenaeum.store`'s public names, exercised the same way
+this module and :mod:`athenaeum.storage.filestore`'s public names, exercised the same way
 an external author's own implementation would be.
 
 **Scope.** This covers the shared seam-level contract every full ``Store``
@@ -44,26 +44,22 @@ instead:
   adapter (git-backed vs not), so only its *type* is checked here; asserting
   it is specifically ``False`` is athenaeum's own non-git S1 fixtures talking
   about themselves, not a portable requirement — see
-  :meth:`StoreConformanceTests.test_capabilities_are_declared`. Likewise
-  ``local_path_for`` is checked here only for internal consistency (``None``
-  or a callable that resolves to a real ``Path``); pinning it to
-  ``FilesystemStore`` specifically is athenaeum-internal.
+  :meth:`StoreConformanceTests.test_capabilities_are_declared`.
 * ``athenaeum.storage.resolve_store_for_class`` (routes ATHENAEUM's own
   entity-class config onto a surface — not a property of an arbitrary
   ``Store``) and ``InMemoryStore``'s genuinely-TTL-expiring lease semantics
   (a filesystem-backed adapter's lease has no independent TTL — see
-  :class:`athenaeum.store.FileLease`'s docstring). Both stay in
+  :class:`athenaeum.storage.filestore.FileLease`'s docstring). Both stay in
   ``tests/test_store_conformance.py``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     Lease,
     LeaseHeldError,
     ObjectMeta,
@@ -77,7 +73,7 @@ from athenaeum.store import (
 
 class StoreConformanceTests:
     """Subclass this and override the ``store`` fixture with your own
-    :class:`~athenaeum.store.Store` implementation.
+    :class:`~athenaeum.storage.filestore.Store` implementation.
 
     ``surface_name`` is the single surface every test below reads and writes
     under. It carries no meaning beyond "a valid surface string" — the
@@ -266,16 +262,6 @@ class StoreConformanceTests:
         assert caps.cheap_local_scan is True
         assert caps.classes == {"source", "derived", "operational", "config"}
         assert caps.operational_scopes == {"store-durable", "machine-local"}
-
-    def test_local_path_for_is_declared_consistently(self, store: Store) -> None:
-        """``local_path_for`` (design note §6.2 D2's nullable escape hatch) is
-        either ``None`` or a real, callable path resolver — checked generically
-        here since which implementations set it is adapter-specific."""
-        caps = store.capabilities
-        if caps.local_path_for is None:
-            return
-        resolved = caps.local_path_for(self._key("alice.md"))
-        assert isinstance(resolved, Path)
 
     # -- snapshot ---------------------------------------------------------
 

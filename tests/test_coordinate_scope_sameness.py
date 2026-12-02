@@ -39,7 +39,7 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
 from athenaeum.verdicts import get_verdict_status, make_pair_key
 

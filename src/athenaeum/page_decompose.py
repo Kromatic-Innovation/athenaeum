@@ -72,7 +72,7 @@ Layering: L4 domain/pipeline — same layer as
 allowed). Everything else it reads is below it:
 :mod:`athenaeum.footnote_markers` (L1) for the two regexes that tell an
 inline marker from a definition, :mod:`athenaeum.models` (L1),
-:mod:`athenaeum.schemas` (L1) and :mod:`athenaeum.atomic_io` (L0).
+:mod:`athenaeum.schemas` (L1) and :mod:`athenaeum.storage.filestore` (L0).
 """
 
 from __future__ import annotations

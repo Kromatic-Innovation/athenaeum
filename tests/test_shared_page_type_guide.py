@@ -27,7 +27,7 @@ from athenaeum.storage import (
     resolve_indexed_surfaces,
     route_for,
 )
-from athenaeum.store import StoreKey
+from athenaeum.storage.filestore import StoreKey
 
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "docs" / "guides" / "shared-page-type.md"
@@ -64,10 +64,10 @@ def test_guide_blocks_equal_the_fixtures() -> None:
 def _recall(kr: Path, config: dict[str, Any], query: str) -> str:
     cache = kr / "cache"
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(kr / "wiki", cache, extra_roots=surfaces, config=config)
+    get_backend("fts5").build_index(kr / "wiki", cache, indexed_roots=surfaces, config=config)
     return recall_search(
         kr / "wiki", query, top_k=5, search_backend="fts5",
-        cache_dir=cache, extra_roots=[*surfaces], config=config,
+        cache_dir=cache, indexed_roots=[*surfaces], config=config,
     )
 
 

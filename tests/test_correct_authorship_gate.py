@@ -523,7 +523,7 @@ class TestReresolveCorrectGateIntegration:
 class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
     def test_run1_persists_run2_authorizes(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         scope = "scopeA"
         knowledge_root = tmp_path / "knowledge"

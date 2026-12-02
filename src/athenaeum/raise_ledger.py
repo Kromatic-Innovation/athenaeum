@@ -23,7 +23,7 @@ Append-only JSONL keyed by ``raise_id`` and ``seq``. A raise's later states
 (superseded, retracted) are new rows with a higher ``seq``; the latest row per
 ``raise_id``, by ``seq``, is its current record.
 
-Layering: L3 (service). Imports :mod:`athenaeum.store` (L1),
+Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1),
 :mod:`athenaeum.raise_projection` (L2) and :mod:`athenaeum.store_access` (L2).
 """
 

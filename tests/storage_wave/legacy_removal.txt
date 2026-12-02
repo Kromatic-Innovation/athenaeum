@@ -1,29 +1,29 @@
-# What athenaeum#3225 owns in the storage wave (athenaeum#3464). No wave lane
-# owns these, so no lane may change them. Read by
-# scripts/storage_wave_owners.py (read_legacy_modules, read_legacy_tests).
+# What athenaeum#3225 owns in the storage wave (athenaeum#3464), and what it did.
+# No wave lane owns these, so no lane may change them. Read by
+# scripts/storage_wave_owners.py (read_legacy_modules, read_legacy_tests): a bare
+# name is a module, a path is a test file. Comment lines are prose only.
 #
-# Modules (bare names, as in module_lanes.csv): the legacy storage modules
-# athenaeum#3225 deletes or turns into shims. Listing a module here exempts
-# nothing: its hits stay in
-# `pytest -m storage_wave tests/storage_wave/test_storage_boundary.py` until
-# athenaeum#3225 deletes the code that makes them.
+# Modules athenaeum#3225 deleted or relocated (none is listed as a name any more,
+# because none is left to own):
+#   store, runlock, sync_lease  moved into athenaeum.storage (filestore, runlock,
+#                               sync_lease); the old top-level modules are gone
+#   atomic_io                   deleted; atomic_write_text lives in
+#                               athenaeum.storage.filestore
+#   store_conformance           became tests/store_conformance_suite.py
+#   __init__                    re-exported the names above; the re-exports are gone
 #
-# __init__ is here because every one of its hits is a re-export from
-# athenaeum.store, which athenaeum#3225 deletes; athenaeum#3226, which owns the
-# public surface, is blocked by athenaeum#3225, so the re-exports go first.
-__init__
-atomic_io
-runlock
-store
-store_conformance
-sync_lease
-
-# Test files (paths from the repository root): guard tests athenaeum#3225's
-# Scope deletes or replaces that import no module a lane owns. A test that
-# imports a lane's module stays with that lane; a test that imports only the
-# modules above goes to athenaeum#3225 without being listed.
+# Guard tests athenaeum#3225 deleted, replaced by the enforcing boundary lint
+# (tests/storage_wave/test_storage_boundary.py), whose structural section also took
+# over the sole-constructor and route-resolver rules:
+#   tests/test_no_raw_store_writes.py
+#   tests/test_no_git_shelling_outside_store.py
+#   tests/test_open_store_sole_constructor.py
+#   tests/test_route_for_guard.py
+#   tests/storage_wave/test_frozen_signatures.py (and frozen_signatures.txt)
+# Moved, not deleted: the uncommitted_paths tests of tests/test_store_uncommitted_paths.py
+# now live in tests/storage/test_repository.py.
+#
+# Test files athenaeum#3225 still owns (paths from the repository root): guard
+# tests it edited that import no module a lane owns.
 tests/evals/test_containment_ci_wiring.py
-tests/test_no_git_shelling_outside_store.py
-tests/test_no_raw_store_writes.py
-tests/test_open_store_sole_constructor.py
 tests/test_tier_boundary.py

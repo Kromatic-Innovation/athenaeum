@@ -32,7 +32,7 @@ Rules this module holds to:
   :data:`FAILURE_BACKOFF_MINUTES` has passed. Nothing here raises into the tick.
 
 Layering: L4 domain module. Imports :mod:`athenaeum.decision_digest` (L4),
-:mod:`athenaeum.atomic_io` and :mod:`athenaeum.config`.
+:mod:`athenaeum.storage.filestore` and :mod:`athenaeum.config`.
 """
 
 from __future__ import annotations

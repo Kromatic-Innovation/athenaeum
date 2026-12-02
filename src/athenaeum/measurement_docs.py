@@ -123,7 +123,7 @@ def append_measurement_section(
       immediately after the heading line, so entries accumulate in run
       order and an earlier entry is never touched or reordered.
 
-    Uses :func:`athenaeum.atomic_io.atomic_write_text` for the whole-file
+    Uses :func:`athenaeum.storage.filestore.atomic_write_text` for the whole-file
     replace, so a crash mid-write can never leave a torn file.
     """
     entry = entry_markdown.strip("\n")

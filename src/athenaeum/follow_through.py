@@ -80,7 +80,7 @@ intake file (:data:`athenaeum.intake.RAW_FILE_RE`) — before a file read is
 ever treated as an open.
 
 **Opened-after-push is compared at SECOND resolution (a third Seer finding,
-confirmed real).** :func:`athenaeum.store.now_iso` stamps every push ``ts``
+confirmed real).** :func:`athenaeum.clock.now_iso` stamps every push ``ts``
 at second precision (no fractional seconds), but a real transcript
 ``timestamp`` commonly carries milliseconds — so the very ``recall``
 tool_use/tool_result pair that DELIVERED a push can parse as a few hundred
@@ -333,7 +333,7 @@ def _opened_strictly_after(open_ts: datetime, push_ts: datetime) -> bool:
     resolution (Seer finding on issue athenaeum#2301's own PR, confirmed
     real).
 
-    :func:`athenaeum.store.now_iso` stamps every push ``ts`` at second
+    :func:`athenaeum.clock.now_iso` stamps every push ``ts`` at second
     precision (no fractional seconds) by design, but a real transcript
     ``timestamp`` commonly carries milliseconds. The ``recall``
     tool_use/tool_result pair that DELIVERED a push can therefore parse as a

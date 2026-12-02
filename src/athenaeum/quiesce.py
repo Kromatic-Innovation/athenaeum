@@ -3,7 +3,7 @@
 
 Scheduled ``athenaeum ingest --if-triggered`` runs (a LaunchAgent-style
 ``StartInterval`` poke, see :mod:`athenaeum.reasoning_triggers`) take the
-corpus run lock (:mod:`athenaeum.runlock`) for anywhere from 2 to 29 minutes.
+corpus run lock (:mod:`athenaeum.storage.runlock`) for anywhere from 2 to 29 minutes.
 Before this module existed, an operator-driven corpus write lane had no
 cooperative way to hold the scheduler off — the only recipe was breaking the
 LaunchAgent's schedule out-of-band (``launchctl bootout``), which is fragile
@@ -11,7 +11,7 @@ LaunchAgent's schedule out-of-band (``launchctl bootout``), which is fragile
 step an interrupted operator can forget) and leaves no trace an evaluator can
 read. This module is the first-class replacement: a small JSON sentinel,
 ``<knowledge_root>/.athenaeum-quiesce`` — a sibling of the run lock's own
-``<knowledge_root>/.athenaeum.lock`` (:data:`athenaeum.runlock.LOCKFILE_NAME`)
+``<knowledge_root>/.athenaeum.lock`` (:data:`athenaeum.storage.runlock.LOCKFILE_NAME`)
 — that a lane writes before it starts, and that ``ingest --if-triggered``
 checks before it ever reaches the lock.
 
@@ -29,7 +29,7 @@ evaluation order (immediately after ``on_demand``, before every
 threshold-driven trigger).
 
 **Sentinel shape** — one JSON object, written atomically
-(:func:`athenaeum.atomic_io.atomic_write_text`, matching every other
+(:func:`athenaeum.storage.filestore.atomic_write_text`, matching every other
 cache/knowledge-root sidecar in this codebase)::
 
     {
@@ -56,8 +56,8 @@ as never mutating anything.
 
 Layering: L2 primitive, the same tier as :mod:`athenaeum.intake` (another L2
 module whose whole job is filesystem I/O over the knowledge root). Imports
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.store` (L1, for
-:func:`athenaeum.store.now_iso` — the single shared UTC-ISO timestamp
+:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.storage.filestore` (L1, for
+:func:`athenaeum.clock.now_iso` — the single shared UTC-ISO timestamp
 renderer) and :mod:`athenaeum.config` (L2, a peer, for
 :func:`athenaeum.config.resolve_quiesce_max_hours`) — every import is at or
 below this module's own declared layer.
@@ -95,16 +95,16 @@ from athenaeum.storage import local
 logger = logging.getLogger(__name__)
 
 #: Sentinel basename, created directly under ``knowledge_root`` — a sibling
-#: of :data:`athenaeum.runlock.LOCKFILE_NAME` (``.athenaeum.lock``). Not
-#: imported from :mod:`athenaeum.runlock` itself: the two files are related
+#: of :data:`athenaeum.storage.runlock.LOCKFILE_NAME` (``.athenaeum.lock``). Not
+#: imported from :mod:`athenaeum.storage.runlock` itself: the two files are related
 #: only by convention (both live at the knowledge root, both name a
 #: single-machine control signal), not by any shared code, and
-#: :mod:`athenaeum.runlock` is UNDECLARED in the layer table
+#: :mod:`athenaeum.storage.runlock` is UNDECLARED in the layer table
 #: (``tests/fixtures/layer_declarations.py``) — this module has no need to
 #: create a dependency on it just to borrow one string constant.
 QUIESCE_FILENAME = ".athenaeum-quiesce"
 
-#: ISO-8601 UTC, second precision — the exact shape :func:`athenaeum.store.now_iso`
+#: ISO-8601 UTC, second precision — the exact shape :func:`athenaeum.clock.now_iso`
 #: renders and the one this module's own reader parses back.
 _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -220,7 +220,7 @@ def write_quiesce(
     """Write a new quiesce sentinel, capped at the configured maximum (issue athenaeum#1898).
 
     OVERWRITES any existing sentinel (atomically —
-    :func:`athenaeum.atomic_io.atomic_write_text`) **unless** an ACTIVE
+    :func:`athenaeum.storage.filestore.atomic_write_text`) **unless** an ACTIVE
     sentinel on disk names a different ``holder`` (issue athenaeum#1965): a
     holder may always extend its OWN quiesce, but a second party's
     write would otherwise silently clobber the first party's barrier — the
@@ -381,6 +381,6 @@ def _parse_timestamp(value: str) -> datetime:
     Mirrors :func:`athenaeum.librarian._load_timestamp_stamp`'s parse exactly
     (same format string, same ``ValueError`` propagation for the caller to
     catch) — the sentinel's timestamps are written by
-    :func:`athenaeum.store.now_iso`, the identical renderer that stamp uses.
+    :func:`athenaeum.clock.now_iso`, the identical renderer that stamp uses.
     """
     return datetime.strptime(value, _TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc)

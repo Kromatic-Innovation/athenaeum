@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Storage boundary lint, report mode (athenaeum#3241, storage epic athenaeum#3221).
+"""Storage boundary lint, enforcing (athenaeum#3241, storage epic athenaeum#3221).
 
 ``src/athenaeum/storage/`` is the only package that touches files, git or
 subprocesses. This module walks the AST of every other module under
 ``src/athenaeum`` and reports each direct access as one failing case per
 module::
 
-    pytest -m storage_wave tests/storage_wave/test_storage_boundary.py
+    pytest tests/storage_wave/test_storage_boundary.py
 
-The per-module cases carry the ``storage_wave`` marker, which ``addopts``
-deselects, so the default run stays green while the worklist is red. A wave
-lane makes its modules clean and lists them in
-``tests/storage_wave/done/<lane>.txt``; ``test_done_ratchet.py`` (not
-deselected) then keeps them clean.
+The per-module cases run in the default selection and any hit fails them
+(athenaeum#3225): a hit is fixed by changing the code, never by an exception.
+Each wave lane lists its finished modules in
+``tests/storage_wave/done/<lane>.txt``; ``test_done_ratchet.py`` checks them too.
 
 Rules (``Hit.rule``):
 
@@ -475,11 +474,10 @@ def hit_summary(hits_by_module: dict[str, tuple[Hit, ...]] | None = None) -> dic
 
 
 # --------------------------------------------------------------------------
-# The worklist: one case per module (deselected by default)
+# The boundary: one case per module
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.storage_wave
 @pytest.mark.parametrize("module", sorted(modules()))
 def test_module_touches_nothing_outside_storage(module: str) -> None:
     hits = scan_tree()[module]
@@ -1017,3 +1015,114 @@ def test_storage_api_name_scan_would_catch_a_path_method_name() -> None:
     assert [h.rule for h in scan_source("local.ledger('a').read_text()")] == ["R2"]
     assert scan_source("local.ledger('a').read_all()") == []
     assert scan_source("host.find('*/x')") == []
+
+
+# --------------------------------------------------------------------------
+# Structural rules the lint above does not express (moved from the deleted
+# tests/test_open_store_sole_constructor.py and tests/test_route_for_guard.py,
+# athenaeum#3225)
+# --------------------------------------------------------------------------
+
+#: Outside ``athenaeum.storage``, the one module allowed to build a ``FilesystemStore``
+#: itself (a bare store over one off-corpus root, athenaeum#2614).
+_STORE_CONSTRUCTOR_ALLOWED = frozenset({"off_corpus.py"})
+
+#: The resolvers of ``storage.routes``; only ``storage/routing.py`` may call them
+#: (athenaeum#3158). The last two were deleted by athenaeum#3173 and must not return.
+_ROUTE_RESOLVER_FUNCS = frozenset(
+    {
+        "resolve_storage_routes",
+        "resolve_excluded_fields_config",
+        "resolve_excluded_read_mapping",
+    }
+)
+
+
+def filesystem_store_constructions(source: str) -> list[int]:
+    """Line numbers of every ``FilesystemStore(...)`` call in *source*."""
+    lines: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name == "FilesystemStore":
+            lines.append(node.lineno)
+    return lines
+
+
+def _called_or_imported_names(tree: ast.AST) -> set[str]:
+    """Names called, attribute-accessed or imported, so an aliased import is caught."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                names.add(func.id)
+            elif isinstance(func, ast.Attribute):
+                names.add(func.attr)
+    return names
+
+
+def test_the_store_construction_scanner_detects_a_construction() -> None:
+    """Control: the scanner sees a direct and a qualified call, not a docstring."""
+    source = (
+        '"""FilesystemStore(root, {}) in a docstring is not a call."""\n'
+        "from athenaeum.storage.filestore import FilesystemStore\n"
+        "import athenaeum.storage.filestore as store_mod\n"
+        "\n"
+        "def build(root):\n"
+        "    return FilesystemStore(root, {})\n"
+        "\n"
+        "def build_qualified(root):\n"
+        "    return store_mod.FilesystemStore(root, {})\n"
+    )
+    assert filesystem_store_constructions(source) == [6, 9]
+    assert filesystem_store_constructions("def f(s: FilesystemStore):\n    return s\n") == []
+
+
+def test_open_store_is_the_only_door_to_a_filesystem_store() -> None:
+    """A store built by hand with an empty surface map knows nothing about the configured
+    surfaces, so every capability check against it answers for the default layout only
+    (athenaeum#2614). Outside ``athenaeum.storage`` only ``off_corpus.py`` builds one."""
+    offenders = {
+        path.relative_to(SRC).as_posix(): hits
+        for path in sorted(SRC.rglob("*.py"))
+        if path.relative_to(SRC).parts[0] != "storage"
+        and path.name not in _STORE_CONSTRUCTOR_ALLOWED
+        and (hits := filesystem_store_constructions(path.read_text(encoding="utf-8")))
+    }
+    assert not offenders, (
+        "construct stores through athenaeum.storage.open_store(config, knowledge_root), "
+        f"not FilesystemStore(...): {offenders}"
+    )
+    routing = SRC / "storage" / "routing.py"
+    assert len(filesystem_store_constructions(routing.read_text(encoding="utf-8"))) == 1
+
+
+def test_storage_route_resolvers_are_called_only_from_the_resolver() -> None:
+    """Any other module that calls ``resolve_storage_routes`` is a second reader of "where is
+    this field stored"; it goes through ``storage.route_for`` instead (athenaeum#3158)."""
+    resolver = SRC / "storage" / "routing.py"
+    offenders = []
+    for path in sorted(SRC.rglob("*.py")):
+        if path == resolver:
+            continue
+        hit = sorted(
+            _called_or_imported_names(ast.parse(path.read_text(encoding="utf-8")))
+            & _ROUTE_RESOLVER_FUNCS
+        )
+        if hit:
+            offenders.append((path.name, hit))
+    assert not offenders, offenders
+
+
+def test_the_deleted_route_resolvers_and_default_table_are_gone() -> None:
+    """athenaeum#3173: no public resolver and no built-in read mapping remain."""
+    from athenaeum import config, pii
+
+    assert not hasattr(config, "resolve_excluded_fields_config")
+    assert not hasattr(config, "resolve_excluded_read_mapping")
+    assert not hasattr(pii, "DEFAULT_EXCLUDED_READ_MAPPING")

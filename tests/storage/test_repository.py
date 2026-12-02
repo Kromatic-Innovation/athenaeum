@@ -5,6 +5,7 @@ history, pull and upstream push, against real repositories with a bare remote.""
 from __future__ import annotations
 
 import multiprocessing
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from athenaeum.storage.backends import git as git_module
 from athenaeum.storage.backends import gitexec
 from athenaeum.storage.backends.git import GitBackend, Repository
 from athenaeum.storage.backends.gitexec import GitCommandError
+from athenaeum.storage.filestore import FilesystemStore
 from tests.storage.facade_support import RecordingAuthorizer, _store_locations  # noqa: F401
 from tests.storage.test_git_backend import git, init_repo
 
@@ -211,7 +213,7 @@ def test_log_follows_a_rename(repo: Repository, root: Path) -> None:
         (edited, "wiki/lovelace.md"),
         (renamed, "wiki/lovelace.md"),
     ]
-    odd = "wiki/a b\t\u00e9 \"q\".md"  # a name git would quote in line output
+    odd = 'wiki/a b\t\u00e9 "q".md'  # a name git would quote in line output
     git(root, "mv", "wiki/lovelace.md", odd)
     moved = commit_all(root, "odd name")
     assert repo.log(odd)[:2] == [(moved, odd), (edited, "wiki/lovelace.md")]
@@ -669,53 +671,43 @@ def _refusal(call: Any) -> tuple[str, str, str | None]:
     return refused.value.op, refused.value.location, refused.value.reason
 
 
-def test_a_call_with_no_caller_behaves_as_the_facade_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The repository gate shares the facade's caller rule exactly: with no ambient caller
-    the call is made as ``system:unattributed`` and the authorizer decides, so it is
-    allowed or refused just as the same operation on the same location is on the facade."""
+def test_a_call_with_no_caller_is_refused_as_the_facade_refuses_it(tmp_path: Path) -> None:
+    """The repository gate shares the facade's caller rule exactly (athenaeum#3225): with
+    no ambient caller both refuse (:class:`NoCallerError`), before any authorizer is asked
+    and before any audit row is written."""
     from athenaeum.request_context import current_caller
-    from athenaeum.storage import facade as facade_module
 
-    monkeypatch.setattr(facade_module, "_unattributed_logged", False)
     cache = tmp_path / "cache"
+    authorizer = RecordingAuthorizer()
     store = storage.open_facade(
-        {"storage": {"history": "git"}}, tmp_path / "knowledge", create=True, cache_dir=cache
+        {"storage": {"history": "git"}},
+        tmp_path / "knowledge",
+        create=True,
+        cache_dir=cache,
+        authorizer=authorizer,
     )
     home = storage.DEFAULT_ADAPTER_NAME
     excluded = next(name for name in store.locations() if name != home)
     repo = storage.repository(tmp_path / "knowledge")
     assert repo is not None
     # ``acting_as(None)``: the test suite itself runs every test as a named caller.
-    with acting_as(None), caplog.at_level("WARNING"):
+    with acting_as(None):
         assert current_caller() is None
-        # Allowed on the facade, allowed here: a write is not a vault read.
-        assert store.history(home).snapshot("nothing to commit") is None
-        assert repo.snapshot("nothing to commit") is None
-        # Refused on the facade, refused here, for the same reason: an anonymous
-        # caller holds no read grant on the off-corpus location the repository holds.
-        on_facade = _refusal(lambda: store.history(excluded).head())
-        on_handle = _refusal(repo.head)
-        assert on_handle == on_facade == (
-            "history.read",
-            excluded,
-            "the caller holds no read grant on this vault",
-        )
-    warnings = [r for r in caplog.records if "no ambient caller" in r.message]
-    assert len(warnings) == 1  # the facade's own warning, once per process
-    rows = [
-        (row["principal"], row["op"], row["location"], row["outcome"])
-        for row in _audit_rows(cache)
-        if row["op"] == "history.read"
-    ]
-    assert len(rows) == 2 and rows[0] == rows[1]  # the facade's row and the handle's
-    assert rows[0][1:] == ("history.read", excluded, "denied")
-    assert rows[0][0].endswith("unattributed")
+        for call in (
+            lambda: store.history(home).snapshot("nothing to commit"),
+            lambda: store.history(excluded).head(),
+            lambda: repo.snapshot("nothing to commit"),
+            repo.head,
+        ):
+            with pytest.raises(storage.NoCallerError):
+                call()
+    assert authorizer.asked == []
+    assert not [row for row in _audit_rows(cache) if row["op"].startswith("history.")]
 
 
-def test_a_call_with_no_caller_is_refused_when_the_authorizer_refuses(tmp_path: Path) -> None:
-    """A deny-all store and no caller: nothing is restored, nothing is committed."""
+def test_a_call_with_no_caller_is_refused_and_changes_nothing(tmp_path: Path) -> None:
+    """A deny-all store and no caller: refused before the authorizer; nothing is restored,
+    nothing is committed."""
     top = init_repo(tmp_path / "knowledge")
     write(top / "wiki" / "secret.md", "kept\n")
     commit_all(top, "one")
@@ -727,15 +719,21 @@ def test_a_call_with_no_caller_is_refused_when_the_authorizer_refuses(tmp_path: 
     )
     home = storage.DEFAULT_ADAPTER_NAME
     with acting_as(None):
-        on_facade = _refusal(lambda: store.history(home).restore("HEAD~1"))
+        with pytest.raises(storage.NoCallerError):
+            store.history(home).restore("HEAD~1")
         for build in (lambda: storage.Repository(top / "wiki"), lambda: storage.repository(top)):
             handle = build()
             assert handle is not None
-            assert _refusal(lambda: handle.restore("HEAD~1")) == on_facade
-            for call in (handle.head, lambda: handle.snapshot("x"), handle.pull, handle.push):
-                with pytest.raises(storage.AccessDenied):
+            for call in (
+                lambda: handle.restore("HEAD~1"),
+                handle.head,
+                lambda: handle.snapshot("x"),
+                handle.pull,
+                handle.push,
+            ):
+                with pytest.raises(storage.NoCallerError):
                     call()
-    assert {caller.system_name for caller, _, _ in authorizer.asked} == {"unattributed"}
+    assert authorizer.asked == []
     assert (top / "wiki" / "secret.md").read_text() == "kept, second version\n"
     assert git(top, "rev-parse", "HEAD") == head
 
@@ -766,13 +764,12 @@ def test_a_named_caller_the_authorizer_denies_is_refused(tmp_path: Path) -> None
         assert repo.head() is None
 
 
-def test_a_store_that_requires_a_caller_refuses_a_call_with_none(tmp_path: Path) -> None:
+def test_a_repository_call_with_no_caller_is_refused(tmp_path: Path) -> None:
     storage.open_facade(
         {"storage": {"history": "git"}},
         tmp_path / "knowledge",
         create=True,
         cache_dir=tmp_path / "cache",
-        require_caller=True,
     )
     repo = storage.repository(tmp_path / "knowledge")
     assert repo is not None
@@ -1086,7 +1083,141 @@ def test_repository_lease_outcomes(
     def no_git_dir(_repo: Path) -> Path:
         raise GitCommandError(128, ["git", "rev-parse"], b"", b"", argv=["git"])
 
-    import athenaeum.sync_lease as sync_lease
+    import athenaeum.storage.sync_lease as sync_lease
 
     monkeypatch.setattr(sync_lease, "git_dir", no_git_dir)
     assert repo.lease()[0] == storage.LEASE_NOT_TAKEN
+
+
+# -- FilesystemStore.uncommitted_paths over real working trees ---------------------
+# (moved from tests/test_store_uncommitted_paths.py, athenaeum#3225)
+#
+# Issue athenaeum#1944 added this method as the fail-CLOSED precondition behind
+# ``athenaeum subject-population --from-report --apply``: a target page with
+# uncommitted local changes must be refused, never silently merged into. The
+# regression these tests pin: parsing the newline ``git status --porcelain``
+# format, which under the default ``core.quotePath=true`` C-quotes any path with
+# non-ASCII bytes or shell-special characters, so a dirty page read CLEAN and the
+# guard failed OPEN. The plain-ASCII case is asserted beside the exotic ones.
+
+_SURFACE = "wiki"
+
+
+def _git_in(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
+
+
+@pytest.fixture
+def uncommitted_repo(tmp_path: Path) -> Path:
+    """A real git working tree with one committed page per exotic name."""
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    _git_in(root, "init", "-q", "-b", "trunk")
+    _git_in(root, "config", "user.email", "test@example.invalid")
+    _git_in(root, "config", "user.name", "Test")
+    # core.quotePath is left at its default on purpose -- that default is
+    # exactly the condition the parsing regression depended on.
+    for name in _ALL_NAMES:
+        (root / "wiki" / name).write_text("committed\n", encoding="utf-8")
+    _git_in(root, "add", "-A")
+    _git_in(root, "commit", "-q", "-m", "seed")
+    return root
+
+
+_ASCII = "plain.md"
+_NON_ASCII = "café-résumé.md"
+_SPACED = "two words.md"
+_TRAILING_SPACE = "trailing .md"
+_ALL_NAMES = (_ASCII, _NON_ASCII, _SPACED, _TRAILING_SPACE)
+
+
+def _store(root: Path) -> FilesystemStore:
+    return FilesystemStore(root, {_SURFACE: root / "wiki"})
+
+
+def _page(root: Path, name: str) -> Path:
+    return root / "wiki" / name
+
+
+class TestDirtyPagesAreReported:
+    """Every name shape, dirtied, must come back as dirty."""
+
+    @pytest.mark.parametrize("name", _ALL_NAMES)
+    def test_a_modified_page_is_reported_dirty(self, uncommitted_repo: Path, name: str) -> None:
+        page = _page(uncommitted_repo, name)
+        page.write_text("locally modified\n", encoding="utf-8")
+        assert _store(uncommitted_repo).uncommitted_paths([page]) == [page]
+
+    @pytest.mark.parametrize("name", _ALL_NAMES)
+    def test_a_staged_page_is_reported_dirty(self, uncommitted_repo: Path, name: str) -> None:
+        page = _page(uncommitted_repo, name)
+        page.write_text("staged\n", encoding="utf-8")
+        _git_in(uncommitted_repo, "add", "--", f"wiki/{name}")
+        assert _store(uncommitted_repo).uncommitted_paths([page]) == [page]
+
+    def test_an_untracked_page_is_reported_dirty(self, uncommitted_repo: Path) -> None:
+        page = _page(uncommitted_repo, "brand-new-café.md")
+        page.write_text("untracked\n", encoding="utf-8")
+        assert _store(uncommitted_repo).uncommitted_paths([page]) == [page]
+
+
+class TestCleanPagesAreNotReported:
+    """The negative control: a clean tree must report nothing, or the tests
+    above would pass against an implementation that simply returns every
+    path it is handed."""
+
+    def test_a_clean_tree_reports_nothing(self, uncommitted_repo: Path) -> None:
+        pages = [_page(uncommitted_repo, name) for name in _ALL_NAMES]
+        assert _store(uncommitted_repo).uncommitted_paths(pages) == []
+
+    def test_only_the_dirty_page_is_reported(self, uncommitted_repo: Path) -> None:
+        dirty = _page(uncommitted_repo, _NON_ASCII)
+        dirty.write_text("modified\n", encoding="utf-8")
+        pages = [_page(uncommitted_repo, name) for name in _ALL_NAMES]
+        assert _store(uncommitted_repo).uncommitted_paths(pages) == [dirty]
+
+    def test_a_dirty_page_outside_the_queried_set_is_not_reported(
+        self, uncommitted_repo: Path
+    ) -> None:
+        _page(uncommitted_repo, _NON_ASCII).write_text("modified\n", encoding="utf-8")
+        assert _store(uncommitted_repo).uncommitted_paths([_page(uncommitted_repo, _ASCII)]) == []
+
+
+class TestRenameEntriesResolveToTheDestination:
+    """A staged rename emits the destination AND the source path; only the
+    destination is a page the caller is about to write."""
+
+    def test_a_staged_rename_reports_the_destination(self, uncommitted_repo: Path) -> None:
+        source = _page(uncommitted_repo, _NON_ASCII)
+        destination = _page(uncommitted_repo, "renamed-café.md")
+        _git_in(uncommitted_repo, "mv", "--", f"wiki/{_NON_ASCII}", f"wiki/{destination.name}")
+        reported = _store(uncommitted_repo).uncommitted_paths(
+            [destination, _page(uncommitted_repo, _ASCII)]
+        )
+        assert reported == [destination]
+        assert not source.exists()
+
+    def test_a_rename_does_not_mark_an_unrelated_sibling_dirty(
+        self, uncommitted_repo: Path
+    ) -> None:
+        _git_in(uncommitted_repo, "mv", "--", f"wiki/{_NON_ASCII}", "wiki/renamed.md")
+        # `_SPACED` is untouched by the rename; a parser that mis-consumed the
+        # rename's source record could shift and mis-attribute the next entry.
+        assert _store(uncommitted_repo).uncommitted_paths([_page(uncommitted_repo, _SPACED)]) == []
+
+
+class TestFailsClosed:
+    """A tree this method cannot interrogate must come back as fully dirty,
+    never as clean (the documented fail-CLOSED contract)."""
+
+    def test_a_non_git_tree_reports_every_existing_path(self, tmp_path: Path) -> None:
+        root = tmp_path / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        page = _page(root, _ASCII)
+        page.write_text("no repo here\n", encoding="utf-8")
+        assert _store(root).uncommitted_paths([page]) == [page]
+
+    def test_a_path_that_does_not_exist_is_dropped(self, uncommitted_repo: Path) -> None:
+        assert (
+            _store(uncommitted_repo).uncommitted_paths([_page(uncommitted_repo, "absent.md")]) == []
+        )

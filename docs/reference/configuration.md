@@ -1908,7 +1908,7 @@ through to the default. No seed in ``_DEFAULTS``.
 
 Resolve the auto-break staleness threshold in seconds (default 6h).
 
-A contended `athenaeum.runlock.RunLock.acquire` auto-breaks a
+A contended `athenaeum.storage.runlock.RunLock.acquire` auto-breaks a
 wedged-but-alive holder's lock — WITHOUT requiring a human to pass
 ``--force`` — once the holder's heartbeat age exceeds this many seconds.
 Six hours is comfortably above any healthy librarian run (and well below
@@ -1934,7 +1934,7 @@ disables auto-break entirely (returns ``None``).
 
 Resolve the run lock's guaranteed background bump interval (default 30s).
 
-`athenaeum.runlock.RunLock` starts a daemon thread the moment a
+`athenaeum.storage.runlock.RunLock` starts a daemon thread the moment a
 lock is acquired that refreshes the lockfile's ``heartbeat`` line every
 this-many seconds, independent of whatever the caller's own run loop is
 doing — see that module's "Staleness contract" docstring section for the
@@ -1948,9 +1948,9 @@ librarian:
 
 Precedence: ``ATHENAEUM_LOCK_HEARTBEAT_INTERVAL`` env, then
 ``librarian.lock_heartbeat_interval`` yaml, then ``30.0`` — matching
-`athenaeum.runlock.HEARTBEAT_INTERVAL_SECONDS`, duplicated here as a
+`athenaeum.storage.runlock.HEARTBEAT_INTERVAL_SECONDS`, duplicated here as a
 literal rather than imported (this module stays L2 and does not import
-``athenaeum.runlock`` at module or function scope, mirroring how
+``athenaeum.storage.runlock`` at module or function scope, mirroring how
 ``resolve_lock_break_stale_after``/``resolve_lock_warn_stale_after`` above
 hardcode their own defaults instead of reaching into ``runlock``). ``bool``
 and non-numeric values fall through to the default. Unlike
@@ -1969,7 +1969,7 @@ the heartbeat thread off (a live lock should always get one).
 
 Resolve the default run-lock wait (seconds) from env > yaml > 0.
 
-The single-machine run lock (`athenaeum.runlock`) fails fast by default
+The single-machine run lock (`athenaeum.storage.runlock`) fails fast by default
 when another ``athenaeum run`` (or other mutating command) already holds
 ``<knowledge_root>/.athenaeum.lock``. Operators who prefer a mutating
 command to WAIT rather than exit — e.g. a manual run overlapping the nightly
@@ -1998,7 +1998,7 @@ and non-numeric values fall through to the command's default (3600 for
 
 Resolve the loud-warning staleness threshold in seconds (default 2h).
 
-A contended `athenaeum.runlock.RunLock.acquire` logs a prominent
+A contended `athenaeum.storage.runlock.RunLock.acquire` logs a prominent
 "likely wedged" warning naming the holder once its heartbeat age exceeds
 this many seconds — independent of (and typically lower than) the
 auto-break threshold, so an operator gets an early heads-up even when
@@ -6759,7 +6759,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RULE_PROPOSALS_MAX_TOKENS` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_MODEL` | `src/athenaeum/rule_proposals.py` |
 | `ATHENAEUM_RULE_PROPOSALS_THINKING` | `src/athenaeum/rule_proposals.py` |
-| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/store.py` |
+| `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |

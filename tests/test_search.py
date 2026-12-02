@@ -25,7 +25,7 @@ from athenaeum.search import (
     get_backend,
     query_fts5_index,
 )
-from athenaeum.store import FilesystemStore
+from athenaeum.storage.filestore import FilesystemStore
 from tests.env_contract import require
 
 
@@ -798,7 +798,7 @@ class TestFTS5ExtraRoots:
         count = FTS5Backend().build_index(
             wiki,
             cache,
-            extra_roots=[auto_memory],
+            indexed_roots=[auto_memory],
         )
         # wiki: 1, scope_a feedback: 1, _unscoped: 1 = 3
         assert count == 3
@@ -810,7 +810,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("develop first flow", cache, n=5)
         filenames = [r[0] for r in results]
         # Indexed as <root_name>/<relpath_posix>
@@ -825,7 +825,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         # Even a targeted MEMORY-flavored query must not surface the index
         results = backend.query("memory index develop", cache, n=10)
         filenames = [r[0] for r in results]
@@ -838,7 +838,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("bayesian prompt prompting", cache, n=5)
         filenames = [r[0] for r in results]
         assert any("_unscoped/feedback_bayesian_is_a_prompt.md" in f for f in filenames)
@@ -850,7 +850,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        count = backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        count = backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         # Count is wiki(1) + scope_a feedback(1) + _unscoped(1) = 3
         # If the JSONL slipped in, count would be 4
         assert count == 3
@@ -865,7 +865,7 @@ class TestFTS5ExtraRoots:
         count = FTS5Backend().build_index(
             wiki,
             cache,
-            extra_roots=[missing],
+            indexed_roots=[missing],
         )
         assert count == 1
 
@@ -878,7 +878,7 @@ class TestFTS5ExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("lean startup methodology", cache, n=5)
         filenames = [r[0] for r in results]
         assert "lean-startup.md" in filenames
@@ -905,7 +905,7 @@ class TestVectorExtraRoots:
         count = VectorBackend().build_index(
             wiki,
             cache,
-            extra_roots=[auto_memory],
+            indexed_roots=[auto_memory],
         )
         assert count == 3
 
@@ -915,7 +915,7 @@ class TestVectorExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("develop first flow", cache, n=5)
         filenames = [r[0] for r in results]
         assert any(f.endswith("feedback_develop_first_flow.md") for f in filenames)
@@ -926,7 +926,7 @@ class TestVectorExtraRoots:
         wiki, auto_memory = wiki_and_auto_memory
         cache = tmp_path / "cache"
         backend = VectorBackend()
-        backend.build_index(wiki, cache, extra_roots=[auto_memory])
+        backend.build_index(wiki, cache, indexed_roots=[auto_memory])
         results = backend.query("memory index develop", cache, n=10)
         filenames = [r[0] for r in results]
         assert not any(f.endswith("MEMORY.md") for f in filenames)
@@ -1335,7 +1335,7 @@ class TestHybridRescueClassesExtraRoot:
         """
         wiki, auto_memory = rescue_wiki_and_auto_memory
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache, extra_roots=[auto_memory])
+        FTS5Backend().build_index(wiki, cache, indexed_roots=[auto_memory])
         results = FTS5Backend().query("Return Path", cache, n=3)
         filenames = [r[0] for r in results]
         expected = "auto-memory/-Users-tristankromer-Code/" "feedback_return_path.md"
@@ -1359,7 +1359,7 @@ class TestHybridRescueClassesExtraRoot:
         """
         wiki, auto_memory = rescue_wiki_and_auto_memory
         cache = tmp_path / "cache"
-        VectorBackend().build_index(wiki, cache, extra_roots=[auto_memory])
+        VectorBackend().build_index(wiki, cache, indexed_roots=[auto_memory])
         results = VectorBackend().query("iterative feedback loops", cache, n=3)
         filenames = [r[0] for r in results]
         expected = (

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Reusable in-memory :class:`~athenaeum.store.Store` fake (issue athenaeum#976).
+"""Reusable in-memory :class:`~athenaeum.storage.filestore.Store` fake (issue athenaeum#976).
 
 Deliberately not buried inside one test module: per
 ``docs/extending/whole-store-adapter-design.md`` §9.2, S2 (athenaeum#977) needs a
 latency-injecting variant of this fake for its op-count benchmark (P5), and S7
 (athenaeum#982) runs ``quarantine.py``'s existing test suite against it
-alongside :class:`~athenaeum.store.FilesystemStore`. Import it as::
+alongside :class:`~athenaeum.storage.filestore.FilesystemStore`. Import it as::
 
     from tests.store_fakes import InMemoryStore
 
@@ -39,7 +39,7 @@ from athenaeum.storage.backend import (
     check_put_expect,
     page_names,
 )
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     OPERATIONAL_SCOPES,
     PERSISTENCE_CLASSES,
     Lease,
@@ -61,7 +61,7 @@ class _Object:
 
 class _Conflict(StoreConflictError, ConflictError):
     """A refused precondition, catchable as the old protocol's
-    :class:`~athenaeum.store.StoreConflictError` or the new protocol's
+    :class:`~athenaeum.storage.filestore.StoreConflictError` or the new protocol's
     :class:`~athenaeum.storage.backend.ConflictError`."""
 
 
@@ -78,7 +78,7 @@ _UNSET: Any = object()
 
 @dataclass(frozen=True)
 class DualCapabilities(StoreCapabilities):
-    """:class:`~athenaeum.store.StoreCapabilities` plus the optional-capability
+    """:class:`~athenaeum.storage.filestore.StoreCapabilities` plus the optional-capability
     flags :class:`~athenaeum.storage.backend.Capabilities` declares, so one
     ``capabilities`` attribute serves both protocols. ``append`` is already a
     field of the old class and means the same thing."""
@@ -93,7 +93,7 @@ class DualCapabilities(StoreCapabilities):
 
 
 class InMemoryStore:
-    """A ``dict``-backed :class:`~athenaeum.store.Store` fake — no filesystem at all.
+    """A ``dict``-backed :class:`~athenaeum.storage.filestore.Store` fake — no filesystem at all.
 
     **Dual protocol** (athenaeum#3234): the same instance also implements
     :class:`~athenaeum.storage.backend.Backend`. A method takes either key type
@@ -108,18 +108,17 @@ class InMemoryStore:
     helpers in ``athenaeum.storage.backend``.
 
     Declares the same capability profile as
-    :class:`~athenaeum.store.FilesystemStore` for everything but ``versioned``
+    :class:`~athenaeum.storage.filestore.FilesystemStore` for everything but ``versioned``
     (``False`` — no git tree to snapshot) so the conformance suite exercises
-    identical behavior on both implementations. ``local_path_for`` is
-    ``None`` (design note §6.2 D2: non-``None`` only on the filesystem
-    adapter). Version tokens are a content hash rather than
-    :class:`~athenaeum.store.FilesystemStore`'s ``mtime_ns:size`` — both are
+    identical behavior on both implementations. There is no path
+    escape hatch on the capabilities. Version tokens are a content hash rather than
+    :class:`~athenaeum.storage.filestore.FilesystemStore`'s ``mtime_ns:size`` — both are
     valid per D3 ("opaque; equality only"), and using a different scheme here
     is a deliberate cross-check that no test or caller accidentally parses a
     version token instead of comparing it.
 
     ``lease`` (issue athenaeum#979, S4) is real here too, but — deliberately —
-    NOT implemented the same way as :class:`~athenaeum.store.FilesystemStore`'s
+    NOT implemented the same way as :class:`~athenaeum.storage.filestore.FilesystemStore`'s
     ``flock``-backed one. There is no kernel to release a mutex when a holder
     dies, so ``ttl_seconds`` does genuine work: a lease name maps to
     ``(token, expiry)`` in :attr:`_leases`, and it is available again once
@@ -144,7 +143,6 @@ class InMemoryStore:
             bulk_list=True,
             bulk_read=True,
             cheap_local_scan=True,
-            local_path_for=None,
         )
 
     @staticmethod
@@ -298,14 +296,14 @@ class InMemoryStore:
 
     def bootstrap(self) -> None:
         """No directory concept to create; matches
-        :meth:`~athenaeum.store.FilesystemStore.bootstrap`'s non-destructive
+        :meth:`~athenaeum.storage.filestore.FilesystemStore.bootstrap`'s non-destructive
         ``mkdir(exist_ok=True)`` by doing nothing to existing state."""
 
 
 class _InMemoryLease:
     """The ``AbstractContextManager[Lease]`` :meth:`InMemoryStore.lease` returns.
 
-    Genuinely TTL-driven (unlike :class:`athenaeum.store.FileLease`, which
+    Genuinely TTL-driven (unlike :class:`athenaeum.storage.filestore.FileLease`, which
     ignores ``ttl_seconds`` because the kernel already reclaims a dead
     holder's ``flock`` — see that class's docstring): a name is unavailable
     only until ``time.monotonic()`` passes the expiry this instance set on
@@ -392,7 +390,7 @@ class NoCheapScanStore(InMemoryStore):
 
 
 class LatencyInjectingStore:
-    """Wraps any :class:`~athenaeum.store.Store` implementation, counting
+    """Wraps any :class:`~athenaeum.storage.filestore.Store` implementation, counting
     ``iter_meta``/``read_many`` CALLS and optionally sleeping on each one.
 
     This is the fake design note §3.5 P5 asks for: "The guard is an
@@ -407,7 +405,7 @@ class LatencyInjectingStore:
     regardless of corpus size ``N`` — see
     ``tests/benchmarks/test_index_build_opcount.py``.
 
-    Every other :class:`~athenaeum.store.Store` method delegates unchanged to
+    Every other :class:`~athenaeum.storage.filestore.Store` method delegates unchanged to
     *inner* — this fake only instruments the two bulk primitives the design
     note's P1/P3 constraints are about.
     """

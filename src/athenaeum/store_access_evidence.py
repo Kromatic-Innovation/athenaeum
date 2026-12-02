@@ -8,7 +8,7 @@ Design: ``docs/design/federation-store-access.md`` §9 ("The check") and §12
 slice S5.
 
 The declaration is a statement, not a grant: the host decides what is possible.
-``athenaeum store access check`` therefore compares the declaration with
+The ``store access check`` subcommand therefore compares the declaration with
 *evidence* and never probes. This module is where the evidence is kept: one small
 JSON file in the cache dir, one entry per git repository, holding the outcome
 of the last fetch and of the last real push. The file is machine-local (it

@@ -17,7 +17,7 @@ never "drop it."
 Layering: L2 primitive, same tier as :mod:`athenaeum.intake`. Imports only
 leaf/service modules — :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
 :mod:`athenaeum.precedence`, :mod:`athenaeum.registry`,
-:mod:`athenaeum.schemas`, :mod:`athenaeum.atomic_io`, :mod:`athenaeum.config`,
+:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.config`,
 :mod:`athenaeum.storage`, :mod:`athenaeum.compiled_exempt` (module-scope,
 issue athenaeum#1419 — see :func:`write_correction_handoff`; undeclared in
 ``tests/fixtures/layer_declarations.py`` same as every other importer of it),
@@ -2956,8 +2956,7 @@ def process_batch_file(
             )
             continue
         # Calls the private applier directly: `batch_touches` is batch-internal
-        # state, and `process_correction_record`'s signature is frozen
-        # (tests/storage_wave/test_frozen_signatures.py).
+        # state, so it is kept off `process_correction_record`'s signature.
         results.append(
             _process_correction_record(
                 raw_record,
@@ -3982,8 +3981,8 @@ def retire_batch(
     store: Store | None = None,
 ) -> bool:
     """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
-    signature is frozen until athenaeum#3225, so the run's config travels through the
-    private helper, which :func:`run_correction_phase` calls directly."""
+    signature takes no run config, so the run's config travels through the private
+    helper, which :func:`run_correction_phase` calls directly."""
     return _retire_batch(knowledge_root, batch_path, store=store, config=None)
 
 
@@ -4011,7 +4010,7 @@ def _retire_batch(
 
     *store* is the Tier-B recoverability gate, injectable so a test can
     supply a fake declaring ``capabilities.versioned=False`` without a real
-    git repo. Defaults to a :class:`~athenaeum.store.FilesystemStore` over
+    git repo. Defaults to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
     *knowledge_root*. Returns ``True`` on success.
     """
     if not _exists(batch_path):

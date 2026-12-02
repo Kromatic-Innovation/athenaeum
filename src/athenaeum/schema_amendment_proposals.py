@@ -44,7 +44,7 @@ nothing in this module resolves a proposal; it is read verbatim by
 :func:`athenaeum.decisions.schema_amendment_proposal_to_decision`.
 
 Layering: L4 domain/pipeline module, a peer of
-:mod:`athenaeum.tier_movement_proposals`. Imports :mod:`athenaeum.store`
+:mod:`athenaeum.tier_movement_proposals`. Imports :mod:`athenaeum.storage.filestore`
 (L3, for the shared durable-append/now_iso primitives) and, for typing only,
 :mod:`athenaeum.structured_upsert` (L2); imported by the L4 librarian and
 batch (to record a misfit) and by :mod:`athenaeum.decisions` (to list one).

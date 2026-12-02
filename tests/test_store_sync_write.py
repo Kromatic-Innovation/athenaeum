@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 
 import athenaeum.storage.backends.git as git_backend
-import athenaeum.store as store
-from athenaeum.store import (
+import athenaeum.storage.filestore as store
+from athenaeum.storage.backends.git import (
     PushFailureReason,
-    StoreCapabilities,
     WorkingTreeNotCleanError,
     fetch_remote_branch,
     push_branch,
     write_merge_commit,
 )
+from athenaeum.storage.filestore import StoreCapabilities
 
 
 def _git(cwd: Path, *args: str) -> str:

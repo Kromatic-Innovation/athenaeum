@@ -18,7 +18,7 @@ all call into this module) — resist adding capability-specific branches;
 callers adapt to the three backends' shared ``SearchBackend`` Protocol.
 
 **Layering:** L3 service. Imports only L1 (:mod:`athenaeum.models`,
-:mod:`athenaeum.store` — issue athenaeum#977, the whole-store adapter seam,
+:mod:`athenaeum.storage.filestore` — issue athenaeum#977, the whole-store adapter seam,
 and ``KeywordBackend``'s S6 capability gate, issue athenaeum#981) and L2
 (:mod:`athenaeum.authority`, :mod:`athenaeum.pii`) at module scope; never
 imports L4 (the domain/pipeline modules — :mod:`athenaeum.tiers`,
@@ -122,7 +122,7 @@ class SearchBackend(Protocol):
         wiki_root: Path,
         cache_dir: Path,
         *,
-        extra_roots: Iterable[IndexedRoot] | None = None,
+        indexed_roots: Iterable[IndexedRoot] | None = None,
         incremental: bool = True,
         include_globs: Iterable[str] | None = None,
         exclude_globs: Iterable[str] | None = None,
@@ -137,7 +137,7 @@ class SearchBackend(Protocol):
                 underscore-prefixed files excluded). Entries indexed with a
                 bare filename (e.g. ``lean-startup.md``).
             cache_dir: Where the index is persisted.
-            extra_roots: Additional intake roots (recursive scan). Each
+            indexed_roots: Additional intake roots (recursive scan). Each
                 root's entries are indexed with a path of the form
                 ``<root_name>/<relpath>`` so recall results disambiguate
                 wiki entries from raw intake entries. Intended for the
@@ -813,8 +813,9 @@ def _scan_surface(
     ever calling ``stat``/``read`` on a page.
 
     Returns ``(current, contents)``: *current* is ``{relative_key:
-    athenaeum.store.ObjectMeta}`` for every KEPT object; *contents* is ``read_many``'s result
-    for the changed/added subset (``{}`` — no ``read_many`` call at all — when
+    athenaeum.storage.filestore.ObjectMeta}`` for every KEPT object; *contents* is
+    ``read_many``'s result for the changed/added subset (``{}`` — no ``read_many`` call at
+    all — when
     nothing changed, the common no-op-rebuild case).
     """
     current: dict[str, Any] = {}
@@ -833,7 +834,7 @@ def _scan_surface(
 
 def _scan_indexed_records(
     wiki_root: Path,
-    extra_roots: Iterable[IndexedRoot] | None,
+    indexed_roots: Iterable[IndexedRoot] | None,
     *,
     include_globs: Iterable[str] | None = None,
     exclude_globs: Iterable[str] | None = None,
@@ -846,11 +847,11 @@ def _scan_indexed_records(
     Issue athenaeum#977 (S2 of the whole-store adapter design, athenaeum#911): this scan
     is built on the ``Store`` bulk primitives (design note §6.2) via
     :func:`_scan_surface` instead of a per-page ``path.stat()`` +
-    ``path.read_bytes()`` walk. One :class:`~athenaeum.store.FilesystemStore`
+    ``path.read_bytes()`` walk. One :class:`~athenaeum.storage.filestore.FilesystemStore`
     is constructed per call, scoped to *wiki_root* (surface ``"wiki"``, flat —
     a listed key nested under an operational subdirectory such as
     ``_quarantine`` is excluded exactly like the old non-recursive
-    ``os.listdir`` walk) plus one synthetic surface per *extra_roots* entry
+    ``os.listdir`` walk) plus one synthetic surface per *indexed_roots* entry
     (recursive, ``.md``-only, name-prefixed — unchanged from the pre-existing
     convention). No caller-visible signature change: this remains an internal
     helper over filesystem ``Path``s, matching S1's "no callers migrated"
@@ -905,20 +906,18 @@ def _scan_indexed_records(
     prior_map = prior or {}
 
     roots: dict[str, Path] = {"wiki": wiki_root}
-    extra_surfaces: list[tuple[str, str, bool]] = []  # (surface, name prefix, is_intake)
-    for i, item in enumerate(extra_roots or ()):
+    indexed_surfaces: list[tuple[str, str, bool]] = []  # (surface, name prefix, is_intake)
+    for i, item in enumerate(indexed_roots or ()):
         spec = as_indexed_surface(item)
         if not local.probe(spec.root).is_dir:
             continue
         surface = f"extra{i}"
         roots[surface] = spec.root
-        extra_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
-    store = open_store(None, wiki_root, extra_roots=roots)
+        indexed_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
+    store = open_store(None, wiki_root, extra_surfaces=roots)
 
-    def _local_path_for(key: StoreKey) -> Path:
-        fn = store.capabilities.local_path_for
-        assert fn is not None  # FilesystemStore always declares this escape hatch
-        return fn(key)
+    def _path_in_surface(key: StoreKey) -> Path:
+        return roots[key.surface] / key.key
 
     def _decode(
         indexed_name: str,
@@ -939,7 +938,7 @@ def _scan_indexed_records(
                 return None
             return (
                 indexed_name,
-                _local_path_for(key),
+                _path_in_surface(key),
                 prior_rec[2],
                 "",
                 {},
@@ -958,7 +957,7 @@ def _scan_indexed_records(
         if _index_exclusion_reason(meta, as_of=as_of, config=config) is not None:
             return None
         vu = validity_bound_str(meta, "valid_until")
-        return indexed_name, _local_path_for(key), content_hash, text, meta, (meta_obj.version, vu)
+        return indexed_name, _path_in_surface(key), content_hash, text, meta, (meta_obj.version, vu)
 
     # -- wiki: flat surface, .md only, no underscore/skip-listed names ------
     def _wiki_keep(rel: str) -> bool:
@@ -984,10 +983,10 @@ def _scan_indexed_records(
     # (indexed as before) so a bad policy file cannot take recall down.
     relevance_policy = (
         _load_intake_relevance_policy(wiki_root)
-        if any(is_intake for _s, _n, is_intake in extra_surfaces)
+        if any(is_intake for _s, _n, is_intake in indexed_surfaces)
         else None
     )
-    for surface, root_name, is_intake in extra_surfaces:
+    for surface, root_name, is_intake in indexed_surfaces:
         name_prefix = root_name + "/"
 
         def _extra_keep(
@@ -1587,7 +1586,7 @@ class FTS5Backend:
         wiki_root: Path,
         cache_dir: Path,
         *,
-        extra_roots: Iterable[IndexedRoot] | None = None,
+        indexed_roots: Iterable[IndexedRoot] | None = None,
         incremental: bool = True,
         include_globs: Iterable[str] | None = None,
         exclude_globs: Iterable[str] | None = None,
@@ -1695,7 +1694,7 @@ class FTS5Backend:
         current = list(
             _scan_indexed_records(
                 wiki_root,
-                extra_roots,
+                indexed_roots,
                 include_globs=include_globs,
                 exclude_globs=exclude_globs,
                 as_of=as_of,
@@ -1997,7 +1996,7 @@ class FTS5Backend:
         cache_dir: Path,
         entity_type: str,
         *,
-        extra_roots: Iterable[IndexedRoot] | None = None,
+        indexed_roots: Iterable[IndexedRoot] | None = None,
         config: dict[str, Any] | None = None,
     ) -> list[str]:
         """Entity pages of *entity_type* the index leaves out for their ``valid_until``.
@@ -2042,17 +2041,17 @@ class FTS5Backend:
             conn.close()
 
         roots: dict[str, Path] = {"wiki": wiki_root}
-        extra_surfaces: list[tuple[str, str, bool]] = []
-        for i, item in enumerate(extra_roots or ()):
+        indexed_surfaces: list[tuple[str, str, bool]] = []
+        for i, item in enumerate(indexed_roots or ()):
             spec = as_indexed_surface(item)
             if not local.probe(spec.root).is_dir:
                 continue
             surface = f"extra{i}"
             roots[surface] = spec.root
-            extra_surfaces.append(
+            indexed_surfaces.append(
                 (surface, spec.prefix, bool(getattr(spec, "intake", False)))
             )
-        store = open_store(None, wiki_root, extra_roots=roots)
+        store = open_store(None, wiki_root, extra_surfaces=roots)
         # The operator's corpus scoping (athenaeum#348) applies here even
         # though enumeration's own build passes no globs: a page scoped out
         # of the index must never be listed through this side door.
@@ -2079,10 +2078,10 @@ class FTS5Backend:
 
         relevance_policy = (
             _load_intake_relevance_policy(wiki_root)
-            if any(is_intake for _s, _n, is_intake in extra_surfaces)
+            if any(is_intake for _s, _n, is_intake in indexed_surfaces)
             else None
         )
-        for surface, root_name, is_intake in extra_surfaces:
+        for surface, root_name, is_intake in indexed_surfaces:
 
             def _keep(rel: str, _root: str = root_name, _intake: bool = is_intake) -> bool:
                 return f"{_root}/{rel}" not in indexed and _extra_page_kept(
@@ -2913,7 +2912,7 @@ class VectorBackend:
         wiki_root: Path,
         cache_dir: Path,
         *,
-        extra_roots: Iterable[IndexedRoot] | None = None,
+        indexed_roots: Iterable[IndexedRoot] | None = None,
         incremental: bool = True,
         include_globs: Iterable[str] | None = None,
         exclude_globs: Iterable[str] | None = None,
@@ -2942,7 +2941,7 @@ class VectorBackend:
             return self._build_index_locked(
                 wiki_root,
                 cache_dir,
-                extra_roots=extra_roots,
+                indexed_roots=indexed_roots,
                 incremental=incremental,
                 include_globs=include_globs,
                 exclude_globs=exclude_globs,
@@ -2956,7 +2955,7 @@ class VectorBackend:
         wiki_root: Path,
         cache_dir: Path,
         *,
-        extra_roots: Iterable[IndexedRoot] | None,
+        indexed_roots: Iterable[IndexedRoot] | None,
         incremental: bool,
         include_globs: Iterable[str] | None,
         exclude_globs: Iterable[str] | None,
@@ -3021,7 +3020,7 @@ class VectorBackend:
             recs = list(
                 _scan_indexed_records(
                     wiki_root,
-                    extra_roots,
+                    indexed_roots,
                     include_globs=include_globs,
                     exclude_globs=exclude_globs,
                     as_of=as_of,
@@ -3503,7 +3502,7 @@ class KeywordBackend:
         wiki_root: Path,
         cache_dir: Path,
         *,
-        extra_roots: Iterable[IndexedRoot] | None = None,
+        indexed_roots: Iterable[IndexedRoot] | None = None,
         incremental: bool = True,
         include_globs: Iterable[str] | None = None,
         exclude_globs: Iterable[str] | None = None,
@@ -3538,8 +3537,8 @@ class KeywordBackend:
             for rel_path in _md_relpaths(wiki_root)
             if not _wiki_relpath_excluded(rel_path) and rel_path.name not in _INTAKE_SKIP_NAMES
         )
-        if extra_roots:
-            for item in extra_roots:
+        if indexed_roots:
+            for item in indexed_roots:
                 spec = as_indexed_surface(item)
                 root = spec.root
                 if not local.probe(root).is_dir:
@@ -3580,7 +3579,7 @@ class KeywordBackend:
         surface with ``cheap_local_scan``. Injectable so a test can supply a
         fake declaring ``capabilities.cheap_local_scan=False`` without a real
         non-filesystem adapter. Defaults to a
-        :class:`~athenaeum.store.FilesystemStore` over *wiki_root*, which
+        :class:`~athenaeum.storage.filestore.FilesystemStore` over *wiki_root*, which
         always declares ``cheap_local_scan=True`` — so the zero-setup
         filesystem fallback this backend exists for is unaffected.
         """
@@ -4070,7 +4069,7 @@ def build_fts5_index(
     wiki_root: str | Path,
     cache_dir: str | Path,
     *,
-    extra_roots: Iterable[str | IndexedRoot] | None = None,
+    indexed_roots: Iterable[str | IndexedRoot] | None = None,
     incremental: bool = True,
     include_globs: Iterable[str] | None = None,
     exclude_globs: Iterable[str] | None = None,
@@ -4080,7 +4079,7 @@ def build_fts5_index(
 ) -> int:
     """Build an FTS5 index. Callable from shell hooks via ``python3 -c``.
 
-    ``extra_roots`` accepts the same list as
+    ``indexed_roots`` accepts the same list as
     :meth:`FTS5Backend.build_index` (additional intake directories
     scanned recursively, e.g. ``~/knowledge/raw/auto-memory``).
     ``incremental`` (default ``True``, issue athenaeum#348) applies only the
@@ -4093,14 +4092,14 @@ def build_fts5_index(
     backstop for the stat pre-filter.
     """
     roots: list[IndexedRoot] | None = (
-        [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in extra_roots]
-        if extra_roots
+        [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
+        if indexed_roots
         else None
     )
     return FTS5Backend().build_index(
         Path(wiki_root),
         Path(cache_dir),
-        extra_roots=roots,
+        indexed_roots=roots,
         incremental=incremental,
         include_globs=include_globs,
         exclude_globs=exclude_globs,
@@ -4125,7 +4124,7 @@ def build_vector_index(
     wiki_root: str | Path,
     cache_dir: str | Path,
     *,
-    extra_roots: Iterable[str | IndexedRoot] | None = None,
+    indexed_roots: Iterable[str | IndexedRoot] | None = None,
     incremental: bool = True,
     include_globs: Iterable[str] | None = None,
     exclude_globs: Iterable[str] | None = None,
@@ -4136,7 +4135,7 @@ def build_vector_index(
 ) -> int:
     """Build a chromadb vector index. Callable from shell hooks.
 
-    ``extra_roots`` accepts the same list as
+    ``indexed_roots`` accepts the same list as
     :meth:`VectorBackend.build_index`. ``incremental`` (default ``True``,
     issue athenaeum#348) re-embeds only the delta. ``embedding_model`` (issue athenaeum#315
     seam) defaults to ``all-MiniLM-L6-v2`` — the documented default is not
@@ -4146,14 +4145,14 @@ def build_vector_index(
     backstop for the stat pre-filter.
     """
     roots: list[IndexedRoot] | None = (
-        [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in extra_roots]
-        if extra_roots
+        [Path(r) if isinstance(r, (str, os.PathLike)) else r for r in indexed_roots]
+        if indexed_roots
         else None
     )
     return get_backend("vector", embedding_model=embedding_model).build_index(
         Path(wiki_root),
         Path(cache_dir),
-        extra_roots=roots,
+        indexed_roots=roots,
         incremental=incremental,
         include_globs=include_globs,
         exclude_globs=exclude_globs,

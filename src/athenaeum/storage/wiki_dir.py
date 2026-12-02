@@ -97,14 +97,18 @@ Privacy (athenaeum#3221)
     (:func:`_privacy_treatment`: for a bound view the location-relative name through
     the location's layout, so a view over ``wiki/``, one over a sub-directory and the
     single-file functions agree) and passes the bytes through :func:`_privacy_step`.
-    During the storage wave that step returns them unchanged, so a view write stores
-    exactly what it is given: parity with the direct file write it replaces. Just
-    before it, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
+    That step applies the treatment (athenaeum#3225): ``route`` goes through the owning
+    facade's own screen, the code a facade write runs (vault record first, then the
+    pointer; a refusal for a class no rule places), ``verify`` refuses a private value
+    and never changes the bytes, ``opaque`` is untouched. A view no facade owns has no
+    configuration and no classifier, so it cannot screen, and stores the bytes it is
+    given; making such a write refuse store content is not decided yet (see
+    :func:`_privacy_step`). Just before
+    the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
     fails the write (``athenaeum storage privacy-audit`` prints the ledger grouped).
-    athenaeum#3225 switches screening on inside that step. No public parameter
-    selects, skips or weakens it, and none may be added.
+    No public parameter selects, skips or weakens the step, and none may be added.
 
 The module is ``wiki_dir`` and not ``wiki_view`` so that ``storage.wiki_view`` stays
 the function once the module has been imported.
@@ -251,7 +255,11 @@ def _nothing(_name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None = None) -> str:
+def _privacy_treatment(
+    name: str,
+    layout: Mapping[str, NamespaceLayout] | None = None,
+    intake: Sequence[str] = (),
+) -> str:
     """The treatment of the object called *name*: decided by what it is.
 
     The answer is :func:`athenaeum.storage.registry.privacy_treatment`, the one reader
@@ -262,13 +270,20 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
     however the view that reached it was rooted. Without it (a view no facade owns,
     which can never screen) *name* is taken as ``wiki/``-relative.
     """
-    return _registry.privacy_treatment(*_privacy_object(name, layout))
+    return _registry.privacy_treatment(*_privacy_object(name, layout, intake))
 
 
 def _privacy_object(
-    name: str, layout: Mapping[str, NamespaceLayout] | None = None
+    name: str,
+    layout: Mapping[str, NamespaceLayout] | None = None,
+    intake: Sequence[str] = (),
 ) -> tuple[str, str]:
-    """``(namespace, name in it)`` of the object *name* (see :func:`_privacy_treatment`)."""
+    """``(namespace, name in it)`` of the object *name* (see :func:`_privacy_treatment`).
+
+    *intake* is the location-relative directories of the owning store's extra intake
+    roots (:func:`_intake_of`): a note below one that no namespace owns is a raw note and
+    gets the raw treatment (athenaeum#3225), not the undeclared ``verify``.
+    """
     owner: str | None
     if layout is None:
         owner, inner = wiki_class(logical_name(name)), name
@@ -278,20 +293,53 @@ def _privacy_object(
         # not on disk yet names the same file on a folding volume, so it gets the
         # treatment of the name it folds to rather than none.
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
+        if owner is None and any(name.startswith(f"{prefix}/") for prefix in intake):
+            owner = "raw"
     return owner or "", inner
 
 
-def _privacy_step(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
-    """The bytes to store for *data*. During the storage wave: *data*, unchanged.
+def _intake_of(access: _Access) -> tuple[str, ...]:
+    """The extra intake roots of *access*'s store inside its knowledge-root location.
 
-    :func:`_privacy_audit`, called just before, records what screening would have done
-    (athenaeum#3522); athenaeum#3225 makes this step apply the facade's screen for
-    :data:`ROUTE` and the refusal for :data:`VERIFY`. *caller* is the caller the owning
-    facade checked, ``None`` for a view no facade owns (which has no configuration and
-    can never screen).
+    The relative entries of ``recall.extra_intake_roots``, as names relative to the
+    store's default location; ``()`` for a view no store owns or another location.
     """
-    del treatment, name, caller
-    return data
+    store = access.facade
+    if store is None or access.rel is None:
+        return ()
+    facade = sys.modules["athenaeum.storage.facade"]
+    if access.location != facade.DEFAULT_ADAPTER_NAME:
+        return ()
+    recall = (store._config or {}).get("recall") or {}
+    entries = recall.get("extra_intake_roots") or []
+    out: list[str] = []
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, str) or not entry.strip() or os.path.isabs(entry):
+            continue
+        parts = [p for p in entry.strip().replace(os.sep, "/").split("/") if p not in ("", ".")]
+        if parts and ".." not in parts:
+            out.append("/".join(parts))
+    return tuple(out)
+
+
+def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> bytes:
+    """The bytes to store for *data*: the treatment the registry declares, applied.
+
+    ``route`` is the owning facade's own screen (:meth:`StorageFacade._screen_for_view`,
+    the code :meth:`StorageFacade._write` runs: a vault record first, then the pointer,
+    a discard marker for a class with no vault, a refusal for a class no rule places);
+    ``verify`` refuses a private value and never changes the bytes; ``opaque`` is
+    untouched (athenaeum#3225). *name* is relative to the owning location.
+
+    A view no facade owns has no configuration and no classifier, so it cannot screen:
+    its bytes are stored as given. Refusing store content there (athenaeum#3225's last
+    criterion) needs every writer bound to an open store first, and is left open.
+    """
+    store = access.facade
+    namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
+    if store is None:
+        return data
+    return store._screen_for_view(treatment, namespace, inner, data, access.location, access.caller)
 
 
 #: The machine-local ledger of :func:`_privacy_audit` (athenaeum#3522).
@@ -318,7 +366,7 @@ def _privacy_audit(access: _Access, treatment: str, subject: str, data: bytes) -
         return
     namespace = ""
     try:
-        namespace, inner = _privacy_object(subject, access.layout)
+        namespace, inner = _privacy_object(subject, access.layout, _intake_of(access))
         outcome, classes = store._privacy_outcome(
             treatment, namespace, inner, data, access.location
         )
@@ -412,9 +460,11 @@ def _view_write(
             raise NotFoundError(f"move source {src!r} does not exist")
     assert data is not None
     subject = name if access.rel is None else access.rel
-    treatment = _privacy_treatment(subject, access.layout if access.rel is not None else None)
+    treatment = _privacy_treatment(
+        subject, access.layout if access.rel is not None else None, _intake_of(access)
+    )
     _privacy_audit(access, treatment, subject, data)
-    stored = _privacy_step(treatment, subject, data, access.caller)
+    stored = _privacy_step(access, treatment, subject, data)
     if op == "put":
         return engine.put(name, stored, expect, mode, modified)
     if op == "append":

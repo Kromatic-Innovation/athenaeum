@@ -47,7 +47,7 @@ def _recall(kb: Path, cache: Path, query: str) -> str:
         top_k=10,
         search_backend="fts5",
         cache_dir=cache,
-        extra_roots=resolve_extra_intake_roots(kb),
+        indexed_roots=resolve_extra_intake_roots(kb),
     )
 
 
@@ -128,7 +128,7 @@ def test_full_rebuild_over_raw_applies_the_same_filter(kb: Path, tmp_path: Path)
     cache = tmp_path / "cache"
     _plant(kb, "20260101T000000Z-aaaaaaaa.md", _raw("personal", f"Ada keeps {SECRET} close."))
     get_backend("fts5").build_index(
-        kb / "wiki", cache, extra_roots=resolve_extra_intake_roots(kb), incremental=False
+        kb / "wiki", cache, indexed_roots=resolve_extra_intake_roots(kb), incremental=False
     )
     assert "Ada keeps" not in _recall(kb, cache, SECRET)
 

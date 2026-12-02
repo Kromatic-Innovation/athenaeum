@@ -4155,8 +4155,8 @@ def _run_cluster_pass(
         return None
 
     resolved_config = config if config is not None else load_config(knowledge_root)
-    extra_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
-    if not extra_roots:
+    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
+    if not indexed_roots:
         log.info("cluster pass: no extra intake roots configured — skipping")
         return None
 
@@ -4189,7 +4189,7 @@ def _run_cluster_pass(
             auto_memory_files,
             changed_paths,
             output_path,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=cache_dir,
             threshold=threshold,
             knowledge_root=knowledge_root,
@@ -4203,7 +4203,7 @@ def _run_cluster_pass(
 
     clusters = cluster_auto_memory_files(
         auto_memory_files,
-        extra_roots=extra_roots,
+        indexed_roots=indexed_roots,
         cache_dir=cache_dir,
         threshold=threshold,
         out_embedder_counts=out_embedder_counts,
@@ -4227,7 +4227,7 @@ def _delta_cluster_pass(
     changed_paths: set[Path],
     output_path: Path,
     *,
-    extra_roots: list[Path],
+    indexed_roots: list[Path],
     cache_dir: Path,
     threshold: float,
     knowledge_root: Path,
@@ -4246,7 +4246,7 @@ def _delta_cluster_pass(
         changed_paths,
         prior_rows,
         auto_memory_files,
-        extra_roots=extra_roots,
+        indexed_roots=indexed_roots,
         cache_dir=cache_dir,
         threshold=threshold,
         max_affected_clusters=resolve_delta_max_affected_clusters(resolved_config),
@@ -4257,7 +4257,7 @@ def _delta_cluster_pass(
 
     new_partial = cluster_auto_memory_files(
         scope.pool,
-        extra_roots=extra_roots,
+        indexed_roots=indexed_roots,
         cache_dir=cache_dir,
         threshold=threshold,
         out_embedder_counts=out_embedder_counts,
@@ -4275,7 +4275,7 @@ def _delta_cluster_pass(
     # whose membership is unchanged but contains a file whose body changed
     # (same path-derived id, new content). Everything else is left untouched.
     prior_ids = {str(row.get("cluster_id", "")) for row in prior_rows}
-    changed_relpaths = {_relpath_for(p, extra_roots) for p in changed_paths}
+    changed_relpaths = {_relpath_for(p, indexed_roots) for p in changed_paths}
     recompile_ids = {
         c.cluster_id
         for c in new_partial
@@ -6230,7 +6230,7 @@ class RunContext:
     #: filled on a targeted run; exported to ``out_run_stats["file_outcomes"]``.
     file_outcomes: list[dict[str, Any]] = field(default_factory=list)
     #: Issue athenaeum#712 — the caller's ALREADY-ACQUIRED
-    #: :class:`athenaeum.runlock.RunLock`, when the caller holds one (the CLI
+    #: :class:`athenaeum.storage.runlock.RunLock`, when the caller holds one (the CLI
     #: `athenaeum run` path always does for a non-dry-run; a `--dry-run` call,
     #: and every pre-athenaeum#712 test/caller, leaves this ``None``). Set after
     #: construction, same rationale as ``entity_changed_paths``
@@ -13624,7 +13624,7 @@ def run(
     a fixed value so no wall-clock leaks into cadence assertions.
 
     ``lock`` (issue athenaeum#712) is the caller's already-acquired
-    :class:`athenaeum.runlock.RunLock`, when the caller holds one — the CLI
+    :class:`athenaeum.storage.runlock.RunLock`, when the caller holds one — the CLI
     ``athenaeum run`` path passes it (see ``_cmd_run.py``); every other
     caller, and a ``--dry-run`` invocation, leaves it ``None``. Used ONLY by
     the finalize phase's verdict-ledger advisor (single-appender reuse of
@@ -14802,7 +14802,7 @@ def ingest(
     # full compile when the delta is not viable (D1-D3/F6), so this is always a
     # safe optimisation hint. Only passed when a real compile runs (below), never
     # via the dry-run / no-op early returns above.
-    extra_roots = resolve_extra_intake_roots(knowledge_root, config=config)
+    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=config)
     auto_changed: set[Path] = set()
     # Issue athenaeum#900: the ENTITY-side counterpart. ``auto_changed`` above is
     # auto-memory-only by construction, so an entity-only ingest yields an empty
@@ -14815,7 +14815,7 @@ def ingest(
     for rel in (*added, *changed):
         abspath = _resolved(knowledge_root / rel)
         entity_changed.add(abspath)
-        for root in extra_roots:
+        for root in indexed_roots:
             try:
                 abspath.relative_to(_resolved(root))
             except ValueError:
@@ -14959,7 +14959,7 @@ def reindex(
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
     pull_read_only_surfaces(knowledge_root, config)
-    extra_roots = resolve_indexed_surfaces(knowledge_root, config)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
         knowledge_root, config
@@ -14978,7 +14978,7 @@ def reindex(
                 pages = build_vector_index(
                     wiki_root,
                     resolved_cache,
-                    extra_roots=extra_roots,
+                    indexed_roots=indexed_roots,
                     incremental=build_incremental,
                     include_globs=include_globs,
                     exclude_globs=exclude_globs,
@@ -15009,7 +15009,7 @@ def reindex(
                 pages = build_fts5_index(
                     wiki_root,
                     resolved_cache,
-                    extra_roots=extra_roots,
+                    indexed_roots=indexed_roots,
                     incremental=build_incremental,
                     include_globs=include_globs,
                     exclude_globs=exclude_globs,
@@ -15020,7 +15020,7 @@ def reindex(
             pages = build_fts5_index(
                 wiki_root,
                 resolved_cache,
-                extra_roots=extra_roots,
+                indexed_roots=indexed_roots,
                 incremental=build_incremental,
                 include_globs=include_globs,
                 exclude_globs=exclude_globs,
@@ -15319,7 +15319,7 @@ def _reindex_would_change(
     resolved_cache, backend_name, stored, blocker = _index_reuse_state(
         cache_dir, config=config, backend=backend
     )
-    extra_roots = resolve_indexed_surfaces(knowledge_root, config)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
     include_globs, exclude_globs = resolve_index_globs(config)
     if blocker is not None and stored is not None:
         # The build will refuse to reuse this index (athenaeum#1459) and rebuild it
@@ -15374,7 +15374,7 @@ def _reindex_would_change(
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
             wiki_root,
-            extra_roots,
+            indexed_roots,
             include_globs=include_globs,
             exclude_globs=exclude_globs,
             prior=prior,

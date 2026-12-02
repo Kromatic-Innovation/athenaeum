@@ -3821,7 +3821,7 @@ def run_pull_api(
         # threads to every other arm (CLI PULL's own ``--search-backend``
         # included) -- never a second, independently-defaulted value that
         # could silently diverge between modes (Quine review, item 9).
-        # ``extra_roots``/``caller_audience``/``tool_use_id``/
+        # ``indexed_roots``/``caller_audience``/``tool_use_id``/
         # ``session_resolver`` are the real server's OTHER ``recall_search``
         # kwargs (see ``athenaeum.mcp_server.create_server``'s own ``recall``
         # closure) and are intentionally absent here: this materialized eval

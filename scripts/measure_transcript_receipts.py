@@ -15,7 +15,7 @@ from pathlib import Path
 
 import athenaeum.transcript_receipts as tr
 from athenaeum.models import AutoMemoryFile
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 300
 tmp = Path(tempfile.mkdtemp())

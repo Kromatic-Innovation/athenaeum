@@ -193,7 +193,7 @@ def default_knowledge_root_under_lock(
 ) -> Iterator[Callable[..., Path]]:
     """Factory fixture (athenaeum#2183 AC1): redirect one or more modules'
     bound ``DEFAULT_KNOWLEDGE_ROOT`` to a tmp dir and hold a real
-    :class:`~athenaeum.runlock.RunLock` there for the rest of the test.
+    :class:`~athenaeum.storage.runlock.RunLock` there for the rest of the test.
 
     Reproduces "a real librarian run holds the default root's run lock"
     without ever touching the operator's actual default knowledge root: the
@@ -229,7 +229,7 @@ def default_knowledge_root_under_lock(
     ``_redirect`` patches that instead of raising ``AttributeError`` on a
     name the target module no longer has.
     """
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
 
     fake_root = tmp_path / "fake-default-knowledge-root"
     fake_root.mkdir()

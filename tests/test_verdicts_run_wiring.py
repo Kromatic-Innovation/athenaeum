@@ -41,7 +41,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.librarian import RunContext, _run_finalize_phase, run
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import epoch_registry_path, ledger_exists
 from tests.test_librarian_run_phases import _make_ctx
 

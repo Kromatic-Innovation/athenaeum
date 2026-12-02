@@ -857,7 +857,7 @@ class TestPerClaimCompiledValiditySlice4:
             "member_paths": ["proj/deploy_target.md"],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[root], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(row, indexed_roots=[root], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert len(entry.sources) == 1
         assert entry.sources[0]["valid_from"] == "2026-04-01"
@@ -888,5 +888,7 @@ class TestPerClaimCompiledValiditySlice4:
         }
         # Only member is inactive → whole row skipped (no live claim to compile).
         assert (
-            merge_cluster_row(row, extra_roots=[root], am_by_path={}, reader=content_reader) is None
+            merge_cluster_row(
+                row, indexed_roots=[root], am_by_path={}, reader=content_reader
+            ) is None
         )

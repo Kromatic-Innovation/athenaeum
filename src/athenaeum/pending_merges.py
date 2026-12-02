@@ -1664,7 +1664,7 @@ def _rewrite_block_resolved(
 
     ``answered_at`` (issue athenaeum#1990): the decision-time metric's
     resolution-side timestamp, written as a ``**Answered at**:`` line.
-    Defaults to the current instant (:func:`athenaeum.store.now_iso`).
+    Defaults to the current instant (:func:`athenaeum.clock.now_iso`).
     """
     stamp = answered_at or now_iso()
     lines = block_text.splitlines()
@@ -3152,7 +3152,13 @@ def _apply_fold_into_existing(
     # HERE — after the step-1 body write and the step-3 alias write, not
     # before — is the comparison basis a later ``unfold`` (lane 716-C) uses
     # to decide direct-unfold vs queued-diff-proposal.
-    canonical_content_hash = content_hash(final_target_text)
+    #
+    # athenaeum#3225: hashed from the page AS STORED (re-read after the writes), not
+    # from the text given -- a screened write may store other bytes than it was given.
+    stored_target_text, _ = _read_text_versioned(target_path)
+    canonical_content_hash = content_hash(
+        final_target_text if stored_target_text is None else stored_target_text
+    )
 
     # Step 4 — rewrite inbound wikilinks pointing at any folded slug.
     # ``touched`` collects the exact sibling paths modified (a-priori

@@ -24,7 +24,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.pending_merges import parse_pending_merges, render_block, write_pending_merge
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 
 # Reused fixtures/scenarios from the existing `merges` test suites (issue
 # athenaeum#2456 AC: "each moved verb gets a CLI test under decisions, reusing

@@ -22,8 +22,8 @@ from athenaeum.fold_graph_lint import scan_fold_graph
 from athenaeum.models import is_retired, is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_tombstone import restore_text, retire_text
-from athenaeum.runlock import RunLock
 from athenaeum.search import FTS5Backend, query_fts5_index
+from athenaeum.storage.runlock import RunLock
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 

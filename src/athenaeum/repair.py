@@ -23,7 +23,7 @@ are downstream consumers of already-parseable frontmatter.
 
 Layering: L4 domain/pipeline module. Sits below schema validation
 (:mod:`athenaeum.schemas`) in the read path and may import L3 services
-(``atomic_io``, ``models``, ``provenance``, ``transcript_verify``) freely.
+(``filestore``, ``models``, ``provenance``, ``transcript_verify``) freely.
 Some of those imports are deferred (function-local) to keep this module's
 own top-level import surface light and avoid cycles with the SCC those
 helpers belong to — that pattern is deliberate, not an oversight to clean up.

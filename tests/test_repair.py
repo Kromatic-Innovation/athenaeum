@@ -802,7 +802,7 @@ def test_cli_bounce_fold_apply_succeeds_while_default_knowledge_root_is_locked(
     the root ``--knowledge-root``'s default would resolve to -- entirely
     against a tmp stand-in: ``default_knowledge_root_under_lock`` redirects
     ``athenaeum._cmd_repair``'s bound ``DEFAULT_KNOWLEDGE_ROOT`` to a fresh
-    tmp dir and holds a real :class:`~athenaeum.runlock.RunLock` there for
+    tmp dir and holds a real :class:`~athenaeum.storage.runlock.RunLock` there for
     the duration of this test. The command below still passes an explicit
     ``--knowledge-root`` elsewhere (the same fix applied to the two tests
     above), so it must succeed regardless -- proving the fix actually

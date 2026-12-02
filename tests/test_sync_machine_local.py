@@ -12,7 +12,7 @@ import pytest
 
 from athenaeum import cli
 from athenaeum._cmd_machine_local_check import EXIT_TRACKED_FOUND, cmd_machine_local_check
-from athenaeum.store import ARTIFACT_REGISTRY
+from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from athenaeum.sync_integrate import SyncSettings, sync_before_compile
 from athenaeum.sync_machine_local import find_tracked_machine_local, machine_local_file_names
 

@@ -416,7 +416,7 @@ class TestApplyFromReport:
             ],
         )
 
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         held = RunLock(knowledge, wait=0)
         held.acquire()

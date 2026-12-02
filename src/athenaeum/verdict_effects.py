@@ -118,7 +118,7 @@ Layering: L4, a peer of :mod:`athenaeum.comparator` sitting one step closer
 to storage. Consumes :class:`athenaeum.comparator.ComparatorPage` /
 :class:`athenaeum.comparator.CompareOutcome` and the verdict-ledger identity
 helpers (:mod:`athenaeum.verdicts`), and reuses
-:mod:`athenaeum.atomic_io`'s atomic-write primitive and
+:mod:`athenaeum.storage.filestore`'s atomic-write primitive and
 :mod:`athenaeum.tiers`'s existing escalation writer rather than inventing
 either. Does NOT import :mod:`athenaeum.pending_merges`,
 :mod:`athenaeum.decisions`, or any LLM backend.

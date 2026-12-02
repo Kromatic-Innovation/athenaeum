@@ -28,7 +28,7 @@ from athenaeum.decision_answers import (
     write_and_apply_decision_answer,
     write_decision_answer,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from tests.test_decision_answers import _write_merge, _write_question_block
 from tests.test_decisions_answer_coordinate_cli import _seed_coordinate_item
 

@@ -55,8 +55,8 @@ Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.raise_projection`,
 :mod:`athenaeum.raise_provenance` (L2), :mod:`athenaeum.store_decisions`,
 :mod:`athenaeum.store_intake`, :mod:`athenaeum.store_access`,
-:mod:`athenaeum.raise_filing_checks` (L3), :mod:`athenaeum.atomic_io` (L0),
-:mod:`athenaeum.models` and :mod:`athenaeum.store` (L1).
+:mod:`athenaeum.raise_filing_checks` (L3), :mod:`athenaeum.storage.filestore` (L0),
+:mod:`athenaeum.models` and :mod:`athenaeum.storage.filestore` (L1).
 """
 
 from __future__ import annotations
@@ -559,7 +559,7 @@ def _apply_supersede(
         return _finish(
             copy, new_text, msg, uid, target_store_id=target_store_id,
             target_root=Path(target_root), cache_dir=cache_dir, location=location, now=now,
-            accepted_text=ancestor_text,
+            accepted_text=ancestor_text, pin_stored=True,
         )
 
     # Edited in the target: a three-way merge, ancestor read by blob id.
@@ -625,6 +625,7 @@ def _finish(
     now: datetime | None,
     accepted_text: str | None = None,
     accepted_blob: str | None = None,
+    pin_stored: bool = False,
 ) -> Outcome:
     """Write the copy, commit it and record the supersede ``accepted``.
 
@@ -633,18 +634,28 @@ def _finish(
     payload did not change (the successor form).
     """
     assert msg.raise_id is not None
+    ref = f"{ANCESTOR_REF_PREFIX}/{msg.raise_id}/{msg.message_id}"
+    repo = None
     if accepted_text is not None:
+        # The repository is found and the accepted text pinned BEFORE the copy is
+        # written, so a lookup or pin failure leaves nothing half-applied.
         repo = storage.repository(Path(target_root))
         if repo is None:
             raise storage.HistoryError(f"{target_root} is not inside a git repository")
-        accepted_blob = repo.pin(
-            accepted_text.encode("utf-8"),
-            ref=f"{ANCESTOR_REF_PREFIX}/{msg.raise_id}/{msg.message_id}",
-        )
-    assert accepted_blob is not None
+        accepted_blob = repo.pin(accepted_text.encode("utf-8"), ref=ref)
     commit = _write_and_commit(
         Path(target_root), copy, new_text, msg, uid, "Apply a supersede to a raised copy"
     )
+    if repo is not None and pin_stored:
+        # athenaeum#3225: pin the payload AS STORED. A screened write may store other
+        # bytes than *new_text*; when the copy IS the payload (``pin_stored``: it was
+        # not merged with local edits) the re-read copy is what the next merge must
+        # read as its base. Only a screened write pins a second time, after the write.
+        # A merged copy carries local edits and keeps *accepted_text*.
+        stored_text = _read_text(copy.path)
+        if stored_text != new_text:
+            accepted_blob = repo.pin(stored_text.encode("utf-8"), ref=ref)
+    assert accepted_blob is not None
     row = _record(
         cache_dir, msg, target_store_id, location,
         disposition=DISPOSITION_ACCEPTED, payload_hash=msg.content_hash,

@@ -20,7 +20,7 @@ from athenaeum.raise_ledger import (
     read_raise_ledger,
     record_raise,
 )
-from athenaeum.store import ARTIFACT_REGISTRY
+from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 
 RID = "rs_k3v7t2hq4m4xw7pd5n6b"
 RID2 = "rs_aaaaaaaaaaaaaaaaaaaa"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import (
     Basis,
     BranchEpochState,
@@ -444,7 +444,7 @@ class TestSingleAppenderEnforced:
 
     def test_second_lock_on_same_root_is_held(self, tmp_path: Path) -> None:
         """End-to-end proof this reuses runlock's real mutual exclusion."""
-        from athenaeum.runlock import LockHeld
+        from athenaeum.storage.runlock import LockHeld
 
         lock1 = RunLock(tmp_path)
         lock1.acquire()

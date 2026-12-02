@@ -17,9 +17,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import runlock, spend
+from athenaeum import spend
 from athenaeum.cli import main
 from athenaeum.models import TokenUsage
+from athenaeum.storage import runlock
 
 
 def _git(root: Path, *args: str) -> None:

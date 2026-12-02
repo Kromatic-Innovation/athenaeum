@@ -64,6 +64,7 @@ misbehaving executor — so the model sees an ordinary tool_result either way.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import socket
 import threading
@@ -126,7 +127,13 @@ class ToolBridgeHost:
         server = self._listener
         server.settimeout(0.5)
         self._server = server
-        thread = threading.Thread(target=self._serve, daemon=True)
+        # athenaeum#3225: a storage call with no ambient caller refuses, and a plain
+        # thread starts with none. The serving thread runs in a copy of the entering
+        # context, and each request in a copy of that, so a tool call acts as the
+        # caller that opened the bridge.
+        thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(self._serve,), daemon=True
+        )
         self._thread = thread
         thread.start()
         return self
@@ -148,7 +155,9 @@ class ToolBridgeHost:
             except OSError:
                 # Socket closed from __exit__ while accept() was blocked.
                 return
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            threading.Thread(
+                target=contextvars.copy_context().run, args=(self._handle, conn), daemon=True
+            ).start()
 
     def _handle(self, conn: socket.socket) -> None:
         with conn:

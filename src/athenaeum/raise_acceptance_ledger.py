@@ -26,7 +26,7 @@ Append-only JSONL. Where one message has several rows (a held message later
 accepted or rejected) the latest row is its disposition. A rejection of a
 ``raise_id`` is permanent: later messages for it are dropped by rule (§4.4).
 
-Layering: L3 (service). Imports :mod:`athenaeum.store` (L1),
+Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1),
 :mod:`athenaeum.raise_projection` (L2), :mod:`athenaeum.raise_messages` (L2)
 and :mod:`athenaeum.store_access` (L2).
 """

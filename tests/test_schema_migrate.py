@@ -293,7 +293,7 @@ class TestCLI:
         """``migrate --apply`` WRITES, so it takes the run lock the way
         every other writing ``_cmd_*`` module does (issue athenaeum#2453)."""
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
         before = path.read_text(encoding="utf-8")

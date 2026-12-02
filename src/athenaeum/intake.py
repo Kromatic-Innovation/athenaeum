@@ -18,10 +18,10 @@ cycle" move.
 Layering: L2 primitive. Imports only leaf/service modules that do NOT import
 any SCC member back — :mod:`athenaeum.models`, :mod:`athenaeum.config`,
 :mod:`athenaeum.ephemeral`, :mod:`athenaeum._lint`, :mod:`athenaeum.schemas`,
-:mod:`athenaeum.atomic_io`, (issue athenaeum#797) :mod:`athenaeum.corrections`, a
+:mod:`athenaeum.storage.filestore`, (issue athenaeum#797) :mod:`athenaeum.corrections`, a
 peer L2 primitive, (issue athenaeum#1452) :mod:`athenaeum.session_recovery`,
 a stdlib-only L0/L1 primitive, and (issue athenaeum#2038)
-:mod:`athenaeum.runlock`, which imports only :mod:`athenaeum.store` (L0/L1)
+:mod:`athenaeum.storage.runlock`, which imports only :mod:`athenaeum.storage.filestore` (L0/L1)
 and never any SCC member, and (issue athenaeum#2159)
 :mod:`athenaeum.frontmatter_edit`, an L1 leaf whose only athenaeum import is
 :mod:`athenaeum.transcript_verify` (also L1). It must NEVER import ``librarian``, ``merge``,
@@ -141,11 +141,11 @@ _ORIGIN_SESSION_KEY_LINE_RE = re.compile(r"^originSessionId\s*:[^\r\n]*", re.MUL
 
 class OriginSessionWriteNotLocked(RuntimeError):
     """Raised by :func:`persist_recovered_origin_session_id` when called
-    without an acquired :class:`athenaeum.runlock.RunLock` (issue athenaeum#2038).
+    without an acquired :class:`athenaeum.storage.runlock.RunLock` (issue athenaeum#2038).
 
     Mirrors :mod:`athenaeum.verdicts`'s ``_require_lock`` / ``LockNotHeld``
     single-appender guard (issue athenaeum#712): this module reuses
-    :mod:`athenaeum.runlock` rather than inventing a second lock, and enforces
+    :mod:`athenaeum.storage.runlock` rather than inventing a second lock, and enforces
     the requirement at the API boundary rather than leaving it an unstated
     convention.
     """
@@ -309,10 +309,10 @@ def persist_recovered_origin_session_id(
 
 class WitnessedSourceWriteNotLocked(RuntimeError):
     """Raised by :func:`persist_witnessed_source` when called without an
-    acquired :class:`athenaeum.runlock.RunLock` (issue athenaeum#2159).
+    acquired :class:`athenaeum.storage.runlock.RunLock` (issue athenaeum#2159).
 
     The sibling of :class:`OriginSessionWriteNotLocked`, and raised for the
-    same reason: this module reuses :mod:`athenaeum.runlock` rather than
+    same reason: this module reuses :mod:`athenaeum.storage.runlock` rather than
     inventing a second lock, and enforces the single-appender requirement at
     the API boundary instead of leaving it an unstated convention.
     """
@@ -722,7 +722,7 @@ def discover_auto_memory_files(
     ``CLAUDE_CONFIG_DIR``); inject a temp dir in tests.
 
     ``lock`` (issue athenaeum#2038) is the caller's already-acquired
-    :class:`athenaeum.runlock.RunLock`, when it holds one. ``None`` (the
+    :class:`athenaeum.storage.runlock.RunLock`, when it holds one. ``None`` (the
     default, preserving the pre-athenaeum#2038 call signature) means a
     recovered origin session is kept in memory only, exactly as before --
     nothing on disk changes. When a RECOVERY succeeds (see above) AND ``lock``

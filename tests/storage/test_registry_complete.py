@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import store
+from athenaeum.storage import filestore as store
 from athenaeum.storage import local, registry
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,
@@ -702,7 +702,10 @@ OUT_OF_SCOPE: dict[tuple[str, str], str] = {
     "the working directory",
     ("_cmd_recover_parked.py", '"recovery-state.json"'): "operator-named path beside the "
     "parked-corrections manifest",
-    ("sync_lease.py", "LEASE_FILE"): "lease file inside the git directory, not store content",
+    (
+        "storage/sync_lease.py",
+        "LEASE_FILE",
+    ): "lease file inside the git directory, not store content",
 }
 
 

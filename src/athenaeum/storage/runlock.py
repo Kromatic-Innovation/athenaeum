@@ -138,17 +138,18 @@ A process that mutates the knowledge root WITHOUT going through
 cooperating callers.
 
 Layering (revised, issue athenaeum#979, S4): this module now imports
-:mod:`athenaeum.store` — a normal downward edge (this module is now a
+:mod:`athenaeum.storage.filestore` — a normal downward edge (this module is now a
 CONSUMER of the store seam's ``lease`` primitive, never the reverse; that
 module's own layering test, ``tests/test_store_layering.py``, mechanically
 forbids it from ever importing this one back, so there is no cycle). What
 used to be this module's own raw ``fcntl``/inode-race/heartbeat-write
-mechanism is MOVED to :mod:`athenaeum.store` (:class:`athenaeum.store.FileLease`
-and its supporting functions), generalized from this module's hardcoded
+mechanism is MOVED to :mod:`athenaeum.storage.filestore`
+(:class:`athenaeum.storage.filestore.FileLease` and its supporting functions),
+generalized from this module's hardcoded
 ``knowledge_root/.athenaeum.lock`` to an arbitrary lockfile path — see that
 module's docstring for the full explanation and why the two modules split the
 work this way (this module keeps the wait/force/staleness-auto-break POLICY
-and every existing exception/log message; ``athenaeum.store`` owns the raw
+and every existing exception/log message; ``athenaeum.storage.filestore`` owns the raw
 open/flock/inode-check/metadata-write mechanism). Otherwise unchanged: this
 module owns the lock/heartbeat *policy* — it has no knowledge of what a "run"
 does; that belongs to :mod:`athenaeum.librarian` and the CLI, which call
@@ -222,7 +223,7 @@ from types import TracebackType
 
 from athenaeum.storage import lease as _lease_mod
 from athenaeum.storage.backend import LeaseHeldError as RecordHeldError
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     FileLease,
     LeaseHeldError,
     _pid_alive,
@@ -356,7 +357,7 @@ def _liveness_str(holder: dict[str, str]) -> str | None:
 
     A MISSING ``host`` field is treated the same as a foreign one, not as
     local: every current lockfile write includes ``host`` (see
-    :mod:`athenaeum.store`), so an absent field means a legacy or
+    :mod:`athenaeum.storage.filestore`), so an absent field means a legacy or
     otherwise-untrusted lockfile — exactly the case this function must not
     guess about (athenaeum#1299 review).
     """
@@ -409,10 +410,10 @@ def _age_str(iso_ts: str | None) -> str:
 
 
 #: ``read_holder``, ``is_stale``, ``heartbeat_age_seconds``, ``_pid_alive`` are
-#: imported from :mod:`athenaeum.store` above (issue athenaeum#979, S4 — MOVED,
+#: imported from :mod:`athenaeum.storage.filestore` above (issue athenaeum#979, S4 — MOVED,
 #: not copied, generalized from this module's hardcoded lockfile path to an
 #: arbitrary one; see that module's docstring). Re-exported here unchanged so
-#: every existing caller of ``from athenaeum.runlock import read_holder`` (etc.)
+#: every existing caller of ``from athenaeum.storage.runlock import read_holder`` (etc.)
 #: and every ``monkeypatch.setattr(runlock, "_pid_alive", ...)`` /
 #: ``monkeypatch.setattr(runlock, "heartbeat_age_seconds", ...)`` in
 #: ``tests/test_runlock.py`` keeps working: the acquire() control-flow below
@@ -496,12 +497,12 @@ class RunLock:
         self._heartbeat_stop = threading.Event()
 
     # Issue athenaeum#979 (S4): the open/flock/inode-check/unlink mechanics
-    # formerly private to this class MOVED to athenaeum.store (FileLease and
+    # formerly private to this class MOVED to athenaeum.storage.filestore (FileLease and
     # the lease_* module functions) — see that module's docstring.
     # ``acquire``/``release``/``heartbeat`` below go through
-    # ``athenaeum.store.FileLease`` directly, and the tests that used to
+    # ``athenaeum.storage.filestore.FileLease`` directly, and the tests that used to
     # reach ``lock._open_fd()`` / ``lock._holds_current_inode(fd)`` /
-    # ``lock._break_lock()`` now call ``athenaeum.store.lease_open_fd`` /
+    # ``lock._break_lock()`` now call ``athenaeum.storage.filestore.lease_open_fd`` /
     # ``lease_holds_current_inode`` / ``lease_break_lockfile`` directly
     # (athenaeum#2437).
 
@@ -534,7 +535,7 @@ class RunLock:
         Raises :class:`LockHeld` when contended beyond the wait budget.
 
         Issue athenaeum#979 (S4): the actual open/flock/inode-check/metadata-write
-        mechanics below are :class:`athenaeum.store.FileLease` — a fresh
+        mechanics below are :class:`athenaeum.storage.filestore.FileLease` — a fresh
         instance per attempt, each doing its own single non-blocking (or
         forced) try. This method keeps every bit of its former CONTROL FLOW
         and every log message unchanged; only the leaf-level "try to grab the

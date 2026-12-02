@@ -82,10 +82,10 @@ def _prefixes(kr: Path, config: dict) -> list[str]:
 def _recall(kr: Path, config: dict) -> str:
     cache = kr / "cache"
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(kr / "wiki", cache, extra_roots=surfaces, config=config)
+    get_backend("fts5").build_index(kr / "wiki", cache, indexed_roots=surfaces, config=config)
     return recall_search(
         kr / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
-        cache_dir=cache, extra_roots=[*surfaces], config=config,
+        cache_dir=cache, indexed_roots=[*surfaces], config=config,
     )
 
 

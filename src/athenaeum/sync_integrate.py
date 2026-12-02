@@ -8,7 +8,7 @@ install may narrow that locally (``sync_mode: fast_forward``) and may never
 widen it. :func:`resolve_sync_mode` is the whole rule. For a repository in
 integrate mode the run does:
 
-* the repository lease (:mod:`athenaeum.sync_lease`), taken by
+* the repository lease (:mod:`athenaeum.storage.sync_lease`), taken by
   :func:`sync_before_compile` and dropped by :func:`push_after_compile`;
 * :func:`sync_before_compile` -- snapshot uncommitted work as a local commit,
   fetch, then integrate (step 2 to 4 of section 4);
@@ -20,7 +20,7 @@ integrate mode the run does:
 
 :func:`integrate_remote` is section 4.1. Nothing is rebased: the result is one
 merge commit with two parents, built by the store seam
-(:func:`athenaeum.store.write_merge_commit`) all-or-nothing. A path changed on
+(:func:`athenaeum.storage.backends.git.write_merge_commit`) all-or-nothing. A path changed on
 one side only takes that side. A path changed on both sides is merged by its
 kind (section 5): a page by :func:`athenaeum.page_merge.merge_page`, the pending
 merges list by :func:`athenaeum.record_merge.merge_records`, a regenerated file
@@ -51,7 +51,7 @@ The merge commit message carries ``Athenaeum-Sync: 1`` and one
 ``Athenaeum-Page:`` line per page changed on both sides, with git blob ids and
 reason codes only. No page text and no path is written into it.
 
-Layering: L4. Imports the store seam (:mod:`athenaeum.store`), the pure merges
+Layering: L4. Imports the store seam (:mod:`athenaeum.storage.filestore`), the pure merges
 (:mod:`athenaeum.page_merge`, :mod:`athenaeum.record_merge`), the declaration
 (:mod:`athenaeum.store_access`) and the link rule
 (:mod:`athenaeum.store_boundary`, :mod:`athenaeum.store_links`) and the per-store

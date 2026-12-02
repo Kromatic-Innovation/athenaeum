@@ -272,7 +272,7 @@ def _simple_plan(wiki: Path, uid: str = "page0001", body: str = _BODY) -> tuple[
 class TestAC1ApplyLockAndStaleness:
     def test_cli_exits_75_when_lock_is_held(self, wiki: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)
@@ -1572,3 +1572,67 @@ class TestPagesAreReadWithUniversalNewlines:
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert not outcome.post_write_issues, outcome.post_write_issues
         assert b"\r" not in page.read_bytes()
+
+
+class TestScreenedWriteUsesStoredVersion:
+    """athenaeum#3225: a screened write may store bytes other than the text given.
+
+    The post-write checks and the ledger hashes follow the STORED version.
+    """
+
+    @staticmethod
+    def _screen_sub_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+        from athenaeum import page_recompile_apply as apply_mod
+
+        real_put = apply_mod._put_page
+
+        def screening_put(path: Path, text: str, *, expect: str | None) -> str:
+            # Stands in for a route-object screen: a private value becomes a pointer.
+            return real_put(path, text.replace("ten pounds", "[[vault:price-1]]"), expect=expect)
+
+        monkeypatch.setattr(apply_mod, "_put_page", screening_put)
+
+    def test_screened_page_trips_no_post_write_issue_and_ledger_hash_is_reread(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        _simple_plan(wiki)
+        self._screen_sub_pages(monkeypatch)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert outcome.ok, outcome.issues
+        sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
+        stored = sub_path.read_text(encoding="utf-8")
+        assert "[[vault:price-1]]" in stored  # the screen really changed the bytes
+        assert outcome.post_write_issues == ()
+        records = [
+            json.loads(line)
+            for line in (wiki / "_page_recompiles.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        pages = {p["uid"]: p for p in records[-1]["pages"]}
+        assert pages[outcome.created_uids[0]]["post_content_hash"] == page_content_hash(
+            parse_frontmatter(stored)[1]
+        )
+
+    def test_a_genuine_write_path_defect_still_trips_the_byte_check(
+        self, wiki: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import page_recompile_apply as apply_mod
+
+        _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
+        _simple_plan(wiki)
+        self._screen_sub_pages(monkeypatch)
+
+        def corrupting(*args: Any, **kwargs: Any) -> None:
+            # Runs after the writes, before the post-write re-read.
+            for sub in wiki.glob("*.md"):
+                if sub.name != "page0001.md":
+                    sub.write_text(sub.read_text(encoding="utf-8") + "\nstray\n", encoding="utf-8")
+
+        monkeypatch.setattr(apply_mod, "_archive_oversize_notices_for_applied_plan", corrupting)
+
+        outcome = write_apply(wiki, uid="page0001", client=None, config=None)
+
+        assert any(i.code == "post-write-byte-mismatch" for i in outcome.post_write_issues)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum store access check`` -- declared rights against local config and evidence.
+"""The ``store access check`` subcommand -- declared rights against local config and evidence.
 
 Thin CLI dispatcher over :mod:`athenaeum.store_access_check`; read-only (access S5,
 design note ``federation-store-access.md`` §9). Exit codes: ``0`` -- no difference
@@ -42,7 +42,7 @@ def _render(report: AccessReport) -> str:
 
 
 def cmd_store_access_check(args: argparse.Namespace) -> int:
-    """Dispatch ``athenaeum store access check``."""
+    """Dispatch the ``store access check`` subcommand."""
     root = _resolve_knowledge_root(args)
     config = load_config(root)
     report = check_access(root, config, resolve_owner_asserter(config), load_evidence())
@@ -60,7 +60,7 @@ def cmd_store(args: argparse.Namespace) -> int:
 
 
 def add_store_subparser(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``athenaeum store`` and ``store access check`` on *subparsers*."""
+    """Register the ``store`` subcommand and ``store access check`` on *subparsers*."""
     store = subparsers.add_parser(
         "store",
         help=(

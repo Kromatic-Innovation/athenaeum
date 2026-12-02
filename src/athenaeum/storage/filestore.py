@@ -23,9 +23,9 @@ and :class:`FileLease`. The R3 persistence-class enforcement §5.2 defines is
 implemented as of S5 (athenaeum#980) — see :class:`ArtifactDeclaration` and
 :data:`ARTIFACT_REGISTRY`.
 
-**The lease primitive and its relationship to** :mod:`athenaeum.runlock`
+**The lease primitive and its relationship to** :mod:`athenaeum.storage.runlock`
 **(issue athenaeum#979, S4).** The flock + heartbeat + inode-race hardening that
-used to live entirely inside :class:`athenaeum.runlock.RunLock` (the CLI's
+used to live entirely inside :class:`athenaeum.storage.runlock.RunLock` (the CLI's
 single-machine mutating-command mutex, issue athenaeum#309/#397/#526/#763) is
 MOVED here — :func:`lease_open_fd`, :func:`lease_try_flock`,
 :func:`lease_holds_current_inode`, :func:`lease_write_metadata`,
@@ -41,9 +41,9 @@ optional unconditional ``force`` break, and NO poll loop or
 heartbeat-staleness auto-break of its own: those are ``RunLock``-specific
 *policy* (the ``wait``/``force``/``break_stale_after``/``warn_stale_after``
 knobs its CLI callers configure), layered on top by repeated,
-force-escalating calls into this same engine. ``athenaeum.runlock`` imports
+force-escalating calls into this same engine. ``athenaeum.storage.runlock`` imports
 these names from here (a normal downward L0→L1-consumer edge — this module
-never imports ``athenaeum.runlock`` back, so there is no cycle); see that
+never imports ``athenaeum.storage.runlock`` back, so there is no cycle); see that
 module's docstring for the full acquire()/release()/heartbeat() orchestration
 that stayed there. Every byte written to the lockfile, every log message, and
 every one of ``RunLock``'s existing exceptions/behaviors is unchanged — this
@@ -63,11 +63,11 @@ artifact-registry catalogue (:data:`ARTIFACT_REGISTRY`,
 :class:`ArtifactDeclaration`, :data:`PERSISTENCE_CLASSES`,
 :data:`OPERATIONAL_SCOPES`), and :func:`append_line_durable` are importable
 but not part of the public contract; their signatures may change between
-minor releases. The S1 conformance suite is published too, as a runnable
-third-party adapter-authoring harness — see :mod:`athenaeum.store_conformance`
-(design note §6, preamble) — separately from this module because it depends
-on ``pytest``, a ``dev``-extra-only dependency this always-imported module
-must not acquire.
+minor releases. The S1 conformance suite for this store lives in the test tree
+(``tests/store_conformance_suite.py``, since athenaeum#3225); the published
+contract every storage backend must meet is
+:mod:`athenaeum.storage.conformance`. Both depend on ``pytest``, a
+``dev``-extra-only dependency this always-imported module must not acquire.
 
 Layering: L0/L1 (design note §6.4), and DELIBERATELY LOWER than the design
 note's own layering paragraph describes. §6.4 says this module "inherits
@@ -98,11 +98,8 @@ regression. Concretely this means:
   (D5: "the existing seam is extended, never forked") and no second front
   door.
 
-Only real imports: :mod:`athenaeum.atomic_io` (L0) for the atomic write
-primitive, :mod:`athenaeum.clock` for the re-exported :func:`now_iso`,
-:mod:`athenaeum.storage.backends.git` for the git operations this module
-re-exports until athenaeum#3225 (they live there since athenaeum#3235), and
-:mod:`athenaeum.models` (L1) for
+Only real imports: :mod:`athenaeum.storage.backends.git` for the git operations
+the store runs, and :mod:`athenaeum.models` (L1) for
 :func:`~athenaeum.models.parse_frontmatter` (``iter_records``' "list + read +
 parse" convenience) — all stdlib/yaml-only, so this module stays strictly
 import-light: no ``search``, ``librarian``, ``mcp_server``, or third-party
@@ -115,8 +112,9 @@ from __future__ import annotations
 import os
 import re
 import socket
-import subprocess
+import stat
 import sys
+import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
@@ -124,66 +122,60 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-try:  # pragma: no cover - exercised via monkeypatch in athenaeum.runlock's tests
+try:  # pragma: no cover - exercised via monkeypatch in athenaeum.storage.runlock's tests
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX (Windows)
     fcntl = None  # type: ignore[assignment]
 
-from athenaeum.atomic_io import atomic_write_text
-
-# Re-exported for callers that still import it from here, until athenaeum#3225.
-# The function lives in athenaeum.clock (athenaeum#3231).
-from athenaeum.clock import now_iso as now_iso
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
+from athenaeum.storage.backends.gitexec import GitTimeoutError, run_git
+from athenaeum.storage.paths import PathRefused, is_within_path
 
-# The git operations live in the git backend (athenaeum#3235). Re-exported here under
-# their old names so every importer keeps working, until athenaeum#3225.
-from athenaeum.storage.backends.git import (  # noqa: F401
-    _RAW_HOLDS,
-    _STATUS_ARGV,
-    PushFailureReason,
-    PushResult,
-    RawHold,
-    WorkingTreeNotCleanError,
-    _commit_all,
-    _git_out,
-    _git_z,
-    _held_raw_paths,
-    _move_branch,
-    _repo_has_remote,
-    blob_id,
-    blob_id_at_revision,
-    blob_id_of,
-    build_merged_tree,
-    changed_paths,
-    commit_merge,
-    commit_paths,
-    commit_repo,
-    committed_text,
-    committed_tracked_paths,
-    common_ancestor,
-    current_branch,
-    deletion_commit_messages,
-    fast_forward_branch,
-    fetch_remote_branch,
-    git_dir,
-    held_raw_paths_for_commit,
-    is_ancestor,
-    list_files_at_revision,
-    list_tracked_files,
-    merge_commits_between,
-    push_branch,
-    read_blob,
-    read_file_at_revision,
-    remote_history_rewritten,
-    remote_url,
-    repo_head,
-    repo_is_clean,
-    restore_repo,
-    set_raw_hold,
-    write_blob,
-    write_merge_commit,
-)
+# ---------------------------------------------------------------------------
+# Atomic whole-file write
+# ---------------------------------------------------------------------------
+
+
+def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+    """Atomically replace *path* with *text* via a same-dir temp + ``os.replace``.
+
+    Creates the parent directory if needed. On any failure before the rename,
+    the temp file is cleaned up and the original *path* is left untouched.
+
+    When *path* already exists, its permission bits are preserved: ``mkstemp``
+    creates the temp file ``0600``, which would otherwise silently narrow the
+    target's mode on every rewrite, so we ``chmod`` the temp to match the
+    existing target before the rename.
+    """
+    path = Path(path)
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+
+    existing_mode: int | None = None
+    try:
+        existing_mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        pass
+
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        # Preserve the target's existing permission bits (mkstemp made us 0600).
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
 
 # ---------------------------------------------------------------------------
 # Shared durable-append primitive (design note §4.6 / §6.2, §2.4; issue
@@ -246,9 +238,9 @@ class LeaseHeldError(RuntimeError):
     cannot be acquired non-blocking and ``force`` was not requested (issue
     athenaeum#979, S4).
 
-    Carries the same holder metadata as :class:`athenaeum.runlock.LockHeld`
+    Carries the same holder metadata as :class:`athenaeum.storage.runlock.LockHeld`
     (``holder``, parsed by :func:`read_holder`) without being that class —
-    this module cannot import :mod:`athenaeum.runlock` (see the module
+    this module cannot import :mod:`athenaeum.storage.runlock` (see the module
     docstring's layering note), so ``RunLock`` catches this at its own call
     site and re-raises its own ``LockHeld`` for its callers, unchanged.
     """
@@ -385,12 +377,12 @@ class Lease:
 
 # ---------------------------------------------------------------------------
 # Lease primitive internals (design note §6.2 ``lease``; issue athenaeum#979,
-# slice S4). MOVED (not copied) from ``athenaeum.runlock.RunLock`` — the
+# slice S4). MOVED (not copied) from ``athenaeum.storage.runlock.RunLock`` — the
 # flock-open, flock-attempt, inode-race guard, and lockfile metadata read/write
 # bodies are exactly what backed ``RunLock.acquire``/``release``/``heartbeat``
 # before this slice, generalized from a hardcoded ``knowledge_root/.athenaeum.lock``
 # to an arbitrary ``lockfile: Path`` (see the module docstring's "lease
-# primitive" section for the full relationship to ``athenaeum.runlock``, which
+# primitive" section for the full relationship to ``athenaeum.storage.runlock``, which
 # imports every name below and supplies its own wait/force/staleness POLICY on
 # top of them — none of that policy is duplicated here).
 # ---------------------------------------------------------------------------
@@ -446,7 +438,7 @@ def is_stale(lockfile: Path) -> bool:
     """True if *lockfile* names a PID that is no longer alive.
 
     Diagnostic only — the kernel already released a dead holder's ``flock``,
-    so this does not gate anything here; see ``athenaeum.runlock``'s module
+    so this does not gate anything here; see ``athenaeum.storage.runlock``'s module
     docstring ("Reading a residual lockfile") for the full reasoning this was
     moved from verbatim.
     """
@@ -692,7 +684,7 @@ class FileLease:
 
     A single acquire attempt per instance: non-blocking, with an optional
     unconditional ``force`` break first. No poll loop and no
-    heartbeat-staleness auto-break — those are ``athenaeum.runlock.RunLock``'s
+    heartbeat-staleness auto-break — those are ``athenaeum.storage.runlock.RunLock``'s
     policy, layered on top by calling this repeatedly (see the module
     docstring). Raises :class:`LeaseHeldError` from ``__enter__`` when
     contended. ``fd`` is exposed (read-only, set only while held) so a caller
@@ -805,8 +797,8 @@ class StoreCapabilities:
 
     Declared, not probed (design note §6.1 D4): a caller checks a flag before
     relying on the capability rather than trying the operation and catching a
-    failure. ``local_path_for`` is the one escape hatch (§6.2 D2) and is
-    ``None`` on every non-filesystem adapter.
+    failure. There is no path escape hatch: a caller that needs a location
+    derives it from the roots it already holds.
     """
 
     classes: frozenset[str]
@@ -819,7 +811,6 @@ class StoreCapabilities:
     bulk_list: bool
     bulk_read: bool
     cheap_local_scan: bool
-    local_path_for: Callable[[StoreKey], Path] | None = None
     # Multi-writer sync (athenaeum#2931, design note federation-multi-writer-sync
     # §3.3): the store is versioned by git AND has a remote, so several installs
     # may each write it and be integrated by a merge commit. ``has_remote`` is
@@ -922,7 +913,7 @@ class Store(Protocol):
 
 
 class FilesystemStore:
-    """``Store`` over :mod:`athenaeum.atomic_io` + :mod:`pathlib` (issue athenaeum#976).
+    """``Store`` over :mod:`athenaeum.storage.filestore` + :mod:`pathlib` (issue athenaeum#976).
 
     One instance can address every surface *roots* names, rooted wherever
     *roots* says — not one instance per surface. ``StoreKey.surface`` picks
@@ -956,9 +947,9 @@ class FilesystemStore:
     ``bulk_list``, ``bulk_read``, ``cheap_local_scan``, ``leases``.
 
     Text-only in this slice: ``put``/``append`` route through
-    :func:`athenaeum.atomic_io.atomic_write_text`, which is str-based (design
+    :func:`athenaeum.storage.filestore.atomic_write_text`, which is str-based (design
     note §6.4: "``FilesystemStore`` is implementable without weakening
-    ``atomic_io.py``'s L0 rule ... ``atomic_io`` needs no change to serve as
+    the atomic-write primitive's L0 rule ... it needs no change to serve as
     ``put``'s implementation"). *data*/*line* are therefore decoded as UTF-8
     before the write, matching every existing store artifact
     (markdown/JSONL); a caller writing non-UTF-8 bytes gets an honest
@@ -1015,7 +1006,6 @@ class FilesystemStore:
             bulk_list=True,
             bulk_read=True,
             cheap_local_scan=True,
-            local_path_for=self._local_path_for,
         )
 
     # -- per-surface capabilities (design note §4.5 R2, athenaeum#2615) ----
@@ -1046,7 +1036,13 @@ class FilesystemStore:
         knowledge = self._knowledge_root
         if found == knowledge:
             return found
-        if found in knowledge.parents:
+        # ``found`` is a strict ancestor of the knowledge root when the knowledge
+        # root lies inside it (decided by identity, athenaeum#3505).
+        try:
+            strict_ancestor = is_within_path(knowledge, found)
+        except (PathRefused, OSError):
+            strict_ancestor = False
+        if strict_ancestor:
             return None
         return found
 
@@ -1167,8 +1163,13 @@ class FilesystemStore:
     def _path_for(self, key: StoreKey) -> Path:
         return self._root_for_surface(key.surface) / key.key
 
-    def _local_path_for(self, key: StoreKey) -> Path:
-        """The declared, nullable escape hatch (design note §6.2 D2)."""
+    def path_of(self, key: StoreKey) -> Path:
+        """Where *key* lives on disk: the surface's root joined with the key.
+
+        Purely lexical: it reads no file, so it names a location whether or not an
+        object is there. It raises :class:`UnknownSurfaceError` for a surface this
+        store was not built with.
+        """
         return self._path_for(key)
 
     @staticmethod
@@ -1313,8 +1314,9 @@ class FilesystemStore:
         ``git commit -m``), now against ``self._knowledge_root`` instead of a
         passed-in ``knowledge_root`` argument. ``librarian.py`` no longer
         defines ``git_snapshot`` at all; every former call site now goes
-        through this method (see ``tests/test_no_git_shelling_outside_store.py``
-        for the mechanical guard against a duplicate reappearing elsewhere).
+        through this method (the storage boundary lint,
+        ``tests/storage_wave/test_storage_boundary.py``, fails on a git call outside
+        ``athenaeum.storage``).
 
         Returns the new commit SHA (``git rev-parse HEAD``) on a real commit,
         or ``None`` when there was nothing to commit — a legitimate outcome
@@ -1380,14 +1382,17 @@ class FilesystemStore:
             return list(existing)
 
         try:
-            result = subprocess.run(
-                ["git", "status", "--porcelain", "-z", "--", *[str(p) for p in existing]],
-                cwd=str(knowledge_root),
-                capture_output=True,
-                text=True,
+            result = run_git(
+                knowledge_root,
+                "status",
+                "--porcelain",
+                "-z",
+                "--",
+                *[str(p) for p in existing],
                 check=False,
+                text=True,
             )
-        except OSError:
+        except (OSError, GitTimeoutError):
             return list(existing)
         if result.returncode != 0:
             return list(existing)
@@ -1442,7 +1447,7 @@ class FilesystemStore:
         half). ``force`` is additive keyword-only surface beyond the
         ``Store`` protocol's two positional parameters (harmless to a
         ``runtime_checkable`` ``Protocol``, which checks attribute presence,
-        not exact signatures) — :class:`athenaeum.runlock.RunLock` is the
+        not exact signatures) — :class:`athenaeum.storage.runlock.RunLock` is the
         caller that uses it, to implement its own ``--force``/auto-break
         policy on top of this one primitive (see the module docstring).
         Raises :class:`LeaseHeldError` when contended and ``force`` is not

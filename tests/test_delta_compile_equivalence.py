@@ -159,7 +159,7 @@ def _build_index(root: Path) -> Path:
     cache = root / ".cache"
     cache.mkdir(parents=True, exist_ok=True)
     VectorBackend().build_index(
-        root / "wiki", cache, extra_roots=[root / "raw" / "auto-memory"]
+        root / "wiki", cache, indexed_roots=[root / "raw" / "auto-memory"]
     )
     return cache
 
@@ -228,7 +228,7 @@ def _reindex(root: Path) -> None:
 
     # Incremental (athenaeum#348): re-embeds only the added/changed/removed file(s).
     VectorBackend().build_index(
-        root / "wiki", root / ".cache", extra_roots=[root / "raw" / "auto-memory"]
+        root / "wiki", root / ".cache", indexed_roots=[root / "raw" / "auto-memory"]
     )
 
 
@@ -553,7 +553,7 @@ def test_chain_transitive_repartition(
         changed,
         prior_rows,
         files,
-        extra_roots=resolve_extra_intake_roots(probe),
+        indexed_roots=resolve_extra_intake_roots(probe),
         cache_dir=probe / ".cache",
         threshold=DEFAULT_CLUSTER_THRESHOLD,
         max_affected_clusters=8,

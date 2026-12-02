@@ -99,7 +99,7 @@ def _librarian_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRec
 
 
 class _HeldLock:
-    """A stand-in :class:`athenaeum.runlock.RunLock` that reports held.
+    """A stand-in :class:`athenaeum.storage.runlock.RunLock` that reports held.
 
     ``append_receipt`` refuses to write without one; nothing in this file
     exercises locking itself.

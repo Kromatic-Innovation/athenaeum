@@ -99,35 +99,22 @@ def test_every_location_of_a_call_is_checked_before_the_first_write(tmp_path: Pa
     assert calls == []
 
 
-def test_no_ambient_caller_is_a_refusal_when_strict(tmp_path: Path) -> None:
-    store = facade(tmp_path, require_caller=True)
+def test_no_ambient_caller_is_a_refusal(tmp_path: Path) -> None:
+    """athenaeum#3225: a facade call with no ``acting_as`` refuses; nothing is reached."""
+    store = facade(tmp_path)
+    assert not hasattr(facade_mod, "REQUIRE_CALLER")
+    calls: list[str] = []
+    _spy(store, calls)
     with acting_as(None):
         with pytest.raises(facade_mod.NoCallerError):
             store.pages.read("a.md")
+        with pytest.raises(facade_mod.NoCallerError):
+            store.pages.put("a.md", b"x")
+        with pytest.raises(facade_mod.NoCallerError):
+            store.pages.list()
+    assert calls == []
     with acting_as(Caller.system("cli")):
         store.pages.put("a.md", b"x")
-
-
-def test_the_module_switch_makes_every_facade_strict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = facade(tmp_path)
-    monkeypatch.setattr(facade_mod, "REQUIRE_CALLER", True)
-    with acting_as(None), pytest.raises(facade_mod.NoCallerError):
-        store.pages.list()
-
-
-def test_transitional_default_acts_as_unattributed_and_logs_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.setattr(facade_mod, "_unattributed_logged", False)
-    authz = RecordingAuthorizer()
-    store = facade(tmp_path, authorizer=authz)
-    with acting_as(None), caplog.at_level("WARNING", logger=facade_mod.__name__):
-        store.pages.put("a.md", b"x")
-        store.pages.read("a.md")
-    assert {c.system_name for c, _, _ in authz.asked} == {"unattributed"}
-    assert len([r for r in caplog.records if "no ambient caller" in r.message]) == 1
 
 
 def test_an_injected_authorizer_replaces_the_default(tmp_path: Path) -> None:
@@ -338,7 +325,7 @@ def test_storage_imports_request_context_and_no_access_module() -> None:
 def test_a_history_wrapper_checks_the_live_caller_not_the_one_at_attribute_access(
     tmp_path: Path,
 ) -> None:
-    store = facade(tmp_path, {"storage": {"history": "git"}}, require_caller=True)
+    store = facade(tmp_path, {"storage": {"history": "git"}})
     loc = "wiki-markdown-embedded"
     with acting_as(Caller.system("cli")):
         head = store.history(loc).head

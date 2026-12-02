@@ -32,7 +32,7 @@ import pytest
 
 from athenaeum import spend
 from athenaeum.models import TokenUsage
-from athenaeum.store import FilesystemStore
+from athenaeum.storage.filestore import FilesystemStore
 
 _WIKI_SURFACE = "wiki"
 

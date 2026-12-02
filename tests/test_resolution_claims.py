@@ -23,7 +23,7 @@ from athenaeum.resolution_claims import (
     read_resolution_claims,
     revoke_resolution_claim,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import (
     Basis,
     append_verdict,

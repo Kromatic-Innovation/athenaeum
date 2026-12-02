@@ -54,7 +54,7 @@ a checkbox nor a description — i.e. no recoverable question — are skipped.
 
 Layering: L4 domain/pipeline module, part of the merge/contradiction SCC
 (:mod:`athenaeum.merge`, :mod:`athenaeum.resolutions`, :mod:`athenaeum.tiers`).
-May import L3 services freely (``atomic_io``, ``fingerprint``, etc.). Calls
+May import L3 services freely (``filestore``, ``fingerprint``, etc.). Calls
 into :mod:`athenaeum.resolutions` (e.g. for freetext-edit proposals) are
 DEFERRED (function-local) imports to break the SCC's import cycle — this is
 intentional cross-module wiring, not something to "fix" by hoisting to the
@@ -3432,7 +3432,7 @@ def _rewrite_block_as_answered(
     line (issue athenaeum#1990) — the decision-time metric's resolution-side
     timestamp, paired with the header's raise date / the confirmation-only
     ``**Raised at**:`` line. ``answered_at`` defaults to the current instant
-    (:func:`athenaeum.store.now_iso`) when not supplied.
+    (:func:`athenaeum.clock.now_iso`) when not supplied.
     """
     stamp = answered_at or now_iso()
     lines = block_text.splitlines()

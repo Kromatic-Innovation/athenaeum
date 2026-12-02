@@ -728,7 +728,7 @@ class TestPlaceRejections:
         """``place`` WRITES, so it takes the run lock the way every other
         writing ``_cmd_*`` module does (``docs/reference/exit-codes.md``)."""
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         lock = RunLock(knowledge, wait=0)
         lock.acquire()
@@ -742,7 +742,7 @@ class TestPlaceRejections:
 
     def test_show_does_not_require_the_lock(self, knowledge: Path) -> None:
         """A read must not be blocked by a concurrent writer."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         lock = RunLock(knowledge, wait=0)
         lock.acquire()

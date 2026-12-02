@@ -8,11 +8,14 @@
 # surfaces tier (mcp also to cli_tool_bridge), urllib.request to the seams tier
 # (also to doctor), chromadb and onnxruntime to search only.
 #
-# Until athenaeum#3225: an edge whose target is store, storage (any
-# submodule), atomic_io, runlock or sync_lease, an edge whose importer is in
-# the storage group (storage, storage.*, store, off_corpus, runlock,
-# sensitivity_routing, sync_lease, store_conformance), and a stale line in this
-# file are each reported but never fail, whether listed here or not.
+# [storage] holds the edges that break a tier rule and have the storage group (tier 3,
+# group `storage`) at either end: into it from a lower tier, or out of it to a higher
+# tier or to the access group. They are listed apart so athenaeum#3353 can clear them.
+# A module is placed by its job, not by whether it imports the storage facade
+# (athenaeum#3325); adding such a line needs the `layering-exception` label.
+#
+# Nothing here is exempt: an unlisted violation fails the test, and so does a line
+# that no longer matches one.
 
 [upward]
 answers -> corrections
@@ -42,6 +45,31 @@ transcript_receipts -> intake
 wiki_dedupe -> decisions
 
 [seam-to-seam]
+
+[storage]
+authority -> storage
+compiled_exempt -> storage
+dimensions -> storage.wiki_dir
+measurement_docs -> storage
+merge_type_gate -> storage.authz
+merge_type_gate -> storage.wiki_dir
+never_ingest -> storage
+off_corpus -> search
+person_registry -> storage.wiki_dir
+provenance -> storage.wiki_dir
+registry -> storage.wiki_dir
+relevance_policy -> storage
+relevance_policy -> storage.facade
+relevance_policy -> storage.loading
+schemas -> storage
+spend -> storage.wiki_dir
+storage.routing -> pii
+storage.routing -> raw_screening
+storage.routing -> store_rights
+store_boundary -> storage
+store_boundary -> storage.facade
+store_boundary -> storage.loading
+writer_registry -> storage.wiki_dir
 
 [libraries]
 batch -> anthropic

@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 from athenaeum.cluster_comparator import planned_pair_count, run_cluster_comparator
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 
 _AUTO_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}
 

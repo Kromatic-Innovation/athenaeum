@@ -73,7 +73,7 @@ call site), :mod:`athenaeum.calibration` (L3 sibling, issue athenaeum#2219 —
 the audit sampler + the threshold ledger-override reader's action-id
 helper; no cycle either, ``calibration.py`` never imports this module),
 :mod:`athenaeum.config` (L2), :mod:`athenaeum.models` (L1), and
-:mod:`athenaeum.atomic_io` / :mod:`athenaeum.store` (L0) at module scope.
+:mod:`athenaeum.storage.filestore` / :mod:`athenaeum.storage.filestore` (L0) at module scope.
 Never imported by :mod:`athenaeum.pii` at module scope, which is the whole
 reason this is a separate module rather than growing inside ``pii.py``: the
 design (§5.2) lifts the owner-address helper out of the L4 ``dedupe`` module
@@ -4594,7 +4594,7 @@ def append_attribution_observe_report(
     IS the entire side effect, so a failure surfaces to the caller rather
     than being silently dropped. *report_id* defaults to a fresh
     :func:`uuid.uuid4` hex string when not given; *ts* defaults to
-    :func:`athenaeum.store.now_iso`.
+    :func:`athenaeum.clock.now_iso`.
     """
     rid = report_id if report_id is not None else uuid.uuid4().hex
     timestamp = ts if ts is not None else now_iso()
@@ -4766,7 +4766,7 @@ def append_attribution_observe_report_ack(
     Mirrors :func:`append_attribution_observe_report`'s discipline exactly:
     the append IS the entire side effect. *ack_id* defaults to a fresh
     :func:`uuid.uuid4` hex string; *ts* defaults to
-    :func:`athenaeum.store.now_iso`. Does not itself check that *report_id*
+    :func:`athenaeum.clock.now_iso`. Does not itself check that *report_id*
     names a real report — see :func:`acknowledge_attribution_observe_report`
     for the validated, CLI-facing entry point; this primitive is the raw
     append, for callers (such as a test fixture) that already know the id

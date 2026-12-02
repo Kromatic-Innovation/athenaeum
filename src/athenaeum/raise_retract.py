@@ -54,7 +54,7 @@ Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.retire_pages` (L4),
 :mod:`athenaeum.store_intake_dispatch` (L3), :mod:`athenaeum.raise_acceptance_ledger`,
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.raise_projection`,
 :mod:`athenaeum.raise_provenance`, :mod:`athenaeum.store_decisions`,
-:mod:`athenaeum.atomic_io`, :mod:`athenaeum.models` and :mod:`athenaeum.store`.
+:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.models` and :mod:`athenaeum.storage.filestore`.
 """
 
 from __future__ import annotations

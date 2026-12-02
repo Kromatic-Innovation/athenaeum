@@ -33,6 +33,7 @@ from athenaeum.storage.backends.files import (
     SURFACE_LAYOUT,
     FilesBackend,
 )
+from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage.loading import load_config
 from athenaeum.storage.routing import (
     DEFAULT_ADAPTER_NAME,
@@ -42,7 +43,6 @@ from athenaeum.storage.routing import (
     resolve_store_for_class,
     surface_root_for_class,
 )
-from athenaeum.store import StoreKey
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME, write_stuck_ledger
 
 
@@ -105,11 +105,9 @@ def test_pages_resolve_where_the_real_resolver_and_store_put_them(
     wiki = surface_root_for_class(None, {}, root)
     assert wiki == root / "wiki"
     store = resolve_store_for_class(None, {}, root)
-    local_path_for = store.capabilities.local_path_for
-    assert local_path_for is not None
 
     backend.put(Key("pages", "people/ada.md"), b"from the backend")
-    old_path = local_path_for(StoreKey(DEFAULT_ADAPTER_NAME, "people/ada.md"))
+    old_path = store.path_of(StoreKey(DEFAULT_ADAPTER_NAME, "people/ada.md"))
     assert old_path == root / "wiki" / "people" / "ada.md"
     assert old_path.read_bytes() == b"from the backend"
     assert store.read(StoreKey(DEFAULT_ADAPTER_NAME, "people/ada.md")) == b"from the backend"
@@ -139,7 +137,7 @@ def test_an_excluded_location_is_its_own_root_and_private(root: Path) -> None:
     assert path.read_bytes() == b"private"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    from athenaeum.store import FilesystemStore
+    from athenaeum.storage.filestore import FilesystemStore
 
     old = FilesystemStore(root, {"excluded": excluded_root})
     assert old.read(StoreKey("excluded", "contacts/ada.md")) == b"private"

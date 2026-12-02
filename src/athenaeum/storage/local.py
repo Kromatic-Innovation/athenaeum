@@ -1089,7 +1089,7 @@ def _write_atomic(
     path: Path, data: bytes, *, private: bool, guard: str | None, exclusive: bool = False
 ) -> None:
     """Replace *path* atomically. A private file is ``0600``. A non-private file
-    keeps the mode it already has (as ``atomic_io`` does); a new one takes the umask.
+    keeps the mode it already has (as ``filestore`` does); a new one takes the umask.
 
     *guard* is required: it names the kind for the store-location check made on the
     very directory the write then uses. Only a store-resident kind (:data:`_STORE_RESIDENT`)

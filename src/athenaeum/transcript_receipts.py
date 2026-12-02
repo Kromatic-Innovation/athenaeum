@@ -37,7 +37,7 @@ through these two functions rather than each hashing its own copy.
 partitions, ``store.append_line_durable`` (``O_APPEND`` + fsync, torn
 trailing line tolerated by every reader here) — the same shape as
 :mod:`athenaeum.verdicts`. Mutating functions require an ALREADY-ACQUIRED
-:class:`athenaeum.runlock.RunLock`, exactly like :mod:`athenaeum.verdicts`'s
+:class:`athenaeum.storage.runlock.RunLock`, exactly like :mod:`athenaeum.verdicts`'s
 single-appender contract; see that module's docstring for why a second
 independent ``RunLock(...).acquire()`` from within an already-locked run
 would deadlock.
@@ -53,8 +53,8 @@ and external timestamp anchoring (issue athenaeum#2040) — are meant to
 implement this interface without this module changing at all.
 
 Layering: L2 (domain/pipeline), mirroring :mod:`athenaeum.verdicts`. Imports
-:mod:`athenaeum.atomic_io`/:mod:`athenaeum.store` (L0/L1),
-:mod:`athenaeum.runlock` (L0), :mod:`athenaeum.models` (L1, frontmatter
+:mod:`athenaeum.storage.filestore`/:mod:`athenaeum.storage.filestore` (L0/L1),
+:mod:`athenaeum.storage.runlock` (L0), :mod:`athenaeum.models` (L1, frontmatter
 parsing), and :mod:`athenaeum.transcript_verify` (L1, the classification
 primitive and its human/tool text extractors — imported, never
 reimplemented). Deliberately does NOT import :mod:`athenaeum.resolutions`
@@ -116,7 +116,7 @@ class LockNotHeld(TranscriptReceiptsError):
     """Raised when a mutating call is made without an acquired :class:`RunLock`.
 
     Mirrors :mod:`athenaeum.verdicts`'s ``LockNotHeld`` — every writer in
-    THIS module reuses :mod:`athenaeum.runlock` rather than inventing a
+    THIS module reuses :mod:`athenaeum.storage.runlock` rather than inventing a
     second lock; the caller must hold the SAME lock the CLI's mutating
     commands already take.
     """
@@ -127,7 +127,7 @@ def _require_lock(lock: RunLock) -> None:
         raise LockNotHeld(
             "transcript_receipts: mutating call made without an acquired "
             "RunLock — every writer in this module reuses "
-            "athenaeum.runlock.RunLock rather than inventing a second lock "
+            "athenaeum.storage.runlock.RunLock rather than inventing a second lock "
             "(issue athenaeum#753)."
         )
 

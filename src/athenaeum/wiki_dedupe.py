@@ -882,7 +882,7 @@ def find_wiki_page_clusters(
         reuse = _load_pair_reuse(cache_dir, scope, page_keys, threshold)
     clusters = cluster_auto_memory_files(
         files,
-        extra_roots=[wiki_root],
+        indexed_roots=[wiki_root],
         threshold=threshold,
         embeddings=embeddings,
         embedder_sources=embedder_sources,
@@ -1152,7 +1152,7 @@ def propose_wiki_page_merges(
             cannot settle reports no verdict (never a fabricated one).
         usage: Optional run-level :class:`~athenaeum.models.TokenUsage` so
             the comparator's Gate 2 calls are threaded into the run budget.
-        lock: The caller's already-acquired :class:`~athenaeum.runlock.RunLock`
+        lock: The caller's already-acquired :class:`~athenaeum.storage.runlock.RunLock`
             — required (and used) for every non-dry-run comparison, since
             ledgering a verdict is a single-appender write. When ``None`` and
             *dry_run* is also ``False``, this pass is skipped entirely

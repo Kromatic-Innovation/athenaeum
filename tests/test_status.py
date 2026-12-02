@@ -190,7 +190,7 @@ class TestStatus:
         # surfaced on athenaeum status -- exercised here via the same
         # epoch-registry writer the run finalize phase calls, without
         # driving a full librarian run.
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import note_run_night, open_epoch
 
         root = tmp_path / "knowledge"

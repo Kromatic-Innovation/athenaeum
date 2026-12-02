@@ -37,7 +37,7 @@ from athenaeum.cluster_comparator import (
     run_cluster_comparator,
 )
 from athenaeum.models import AutoMemoryFile, TokenUsage
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
 _SRC = Path(cc_mod.__file__)

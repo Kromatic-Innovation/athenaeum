@@ -15,17 +15,17 @@ root is a repository, so the two agree on one record).
   backend a paused holder can still write, but only over the version it expected.
 * **Re-entry.** A process holds a lease once, whichever object asked: a later ask in
   the same process through another object (a ``store.lease("run")`` inside a
-  :class:`~athenaeum.runlock.RunLock`, or the other way round) joins it and the real
+  :class:`~athenaeum.storage.runlock.RunLock`, or the other way round) joins it and the real
   release happens when the last one lets go. Two objects of the *same* kind (two
   ``RunLock`` instances) are not the same holder and still exclude each other.
-* **Guarded leases.** :class:`~athenaeum.runlock.RunLock` and
-  :mod:`athenaeum.sync_lease` keep their kernel ``flock`` (which the kernel drops the
+* **Guarded leases.** :class:`~athenaeum.storage.runlock.RunLock` and
+  :mod:`athenaeum.storage.sync_lease` keep their kernel ``flock`` (which the kernel drops the
   instant a holder dies) and hand it in as the *guard*. The guard is the
   authority over a record left by another guarded holder, so a crashed holder never
   blocks its successor until the TTL runs out; it is never allowed to take a record
   held by a plain (unguarded) lease, so the two kinds still exclude each other.
 * **Two named leases, two meanings.** ``run`` means one run at a time (the
-  :class:`~athenaeum.runlock.RunLock`); ``txn`` is short and covers one transaction
+  :class:`~athenaeum.storage.runlock.RunLock`); ``txn`` is short and covers one transaction
   commit, one journal recovery or one vault sweep, so a commit never needs ``run`` and
   never fails because a run is in progress. ``store.lease(name, wait=...)`` retries a
   held lease with backoff for a bounded time (``txn`` waits up to 30 seconds by
@@ -179,7 +179,7 @@ def backend_for_root(root: Path | str) -> Backend:
     """A backend holding only the journal of the location at *root*.
 
     The same place the facade's backend for that location keeps its journal, so a
-    :class:`~athenaeum.runlock.RunLock` and ``store.lease("run")`` share one record.
+    :class:`~athenaeum.storage.runlock.RunLock` and ``store.lease("run")`` share one record.
     """
     path = Path(root)
     git = _git_dir_of(path)

@@ -189,7 +189,7 @@ def record_resolution(
         return
     # Deferred import (module scope stays stdlib-only, per this module's own
     # docstring) — mirrors the existing deferred ``athenaeum.search`` import
-    # in :func:`find_resolved_record`. :func:`athenaeum.store.now_iso` is the
+    # in :func:`find_resolved_record`. :func:`athenaeum.clock.now_iso` is the
     # single shared rendering of the UTC-ISO timestamp rule (issue
     # athenaeum#1348).
     from athenaeum.clock import now_iso

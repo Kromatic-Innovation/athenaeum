@@ -60,7 +60,7 @@ gains one new record :data:`APPLY_KIND` per successful apply: pre/post
 content hash and the git blob id of the pre-image for every touched page,
 the created uids, which units landed on which destination, and -- per
 merged group -- the original units' ids and hashes. :func:`write_apply`
-makes exactly ONE :meth:`athenaeum.store.FilesystemStore.snapshot` commit of
+makes exactly ONE :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` commit of
 its own, after the ledger append, so a merged section's originals (no
 longer live on any page) are reachable from that commit's parent.
 
@@ -135,9 +135,9 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 (same-layer imports are permitted by ``tests/test_layer_boundary.py``).
 Imports :mod:`athenaeum.page_relations` (L3) for the relation primitives
 this module reuses rather than duplicates, :mod:`athenaeum.config` (L2),
-:mod:`athenaeum.atomic_io`, :mod:`athenaeum.footnote_markers` and
-:mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.store` (L0/L1) for
-:class:`~athenaeum.store.FilesystemStore`. Issue athenaeum#2550 AC6 added a
+:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.footnote_markers` and
+:mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.storage.filestore` (L0/L1) for
+:class:`~athenaeum.storage.filestore.FilesystemStore`. Issue athenaeum#2550 AC6 added a
 function-local import of :mod:`athenaeum.answers` and :mod:`athenaeum.tiers`
 (both L4, same-layer) inside :func:`_archive_oversize_notices_for_applied_plan`
 -- the oversize-family notice archived there is matched/removed with the
@@ -2240,6 +2240,7 @@ def _build_ledger_record(
     post_parent_hash: str,
     target_post_hashes: "Mapping[str, str] | None" = None,
     standalone_post_hashes: "Mapping[str, str] | None" = None,
+    sub_page_post_hashes: "Mapping[str, str] | None" = None,
     attach_pages: "Sequence[Mapping[str, Any]]" = (),
     attachments: "Sequence[Attachment] | None" = None,
 ) -> dict[str, Any]:
@@ -2264,6 +2265,10 @@ def _build_ledger_record(
     group mints IS attach-touched (it is the parent side of a
     ``via="fold"`` relation), and ``write_apply`` always supplies the
     measured-after-the-fact value for it.
+
+    *sub_page_post_hashes* (athenaeum#3225) is the same for a sub-page: its hash is
+    measured from the re-read bytes, because a screened write may store a version
+    that differs from ``sp.text``.
     """
     pages: list[dict[str, Any]] = [
         {
@@ -2276,12 +2281,17 @@ def _build_ledger_record(
         }
     ]
     for sp in computed.sub_pages:
+        measured_sub_hash = (sub_page_post_hashes or {}).get(sp.uid)
         pages.append(
             {
                 "uid": sp.uid,
                 "path": str(sp.path),
                 "pre_content_hash": "",
-                "post_content_hash": page_content_hash(parse_frontmatter(sp.text)[1]),
+                "post_content_hash": (
+                    measured_sub_hash
+                    if measured_sub_hash is not None
+                    else page_content_hash(parse_frontmatter(sp.text)[1])
+                ),
                 "pre_blob_id": "",
                 "units": list(sp.unit_ids),
             }
@@ -2481,7 +2491,7 @@ def write_apply(
     existing move target, then the parent LAST under journal protection,
     sets any attach relation, re-verifies the written pages, appends the
     AC9 ledger record, and makes one snapshot commit
-    (:meth:`athenaeum.store.FilesystemStore.snapshot`).
+    (:meth:`athenaeum.storage.filestore.FilesystemStore.snapshot`).
 
     *verdict* is the operator's answer, supplied by
     :func:`athenaeum.decision_answers._apply_page_recompile_answer` (issue
@@ -2706,6 +2716,29 @@ def write_apply(
             raise
         break
 
+    # athenaeum#3225: a screened write may store a version other than the text given
+    # (a private value replaced by a vault pointer). The post-write checks compare the
+    # final re-read against the STORED version, captured here before `set_relation`
+    # touches anything, so screening alone never reads as a write-path defect.
+    stored_text: dict[Path, str] = {
+        p: _reread_page(p)
+        for p in (
+            [sp.path for sp in computed.sub_pages]
+            + [sp.path for sp in computed.standalone_pages]
+            + [t.path for t in computed.targets]
+            + ([computed.parent_path] if computed.parent_path is not None else [])
+        )
+    }
+
+    def _unit_expected(path: Path, given: str, unit_text: str) -> bool:
+        """Whether *unit_text* must survive in the re-read page.
+
+        Unscreened (stored == given) it always must; for a screened page it must only
+        when the stored version still carries it.
+        """
+        stored = stored_text[path]
+        return stored == given or unit_text in parse_frontmatter(stored)[1]
+
     # AC6: the relation is set through page_relations.py's own writer, with
     # `via="attach"`, AFTER the parent has its final body -- `set_relation`
     # re-reads both pages from disk and edits only the breadcrumb and the
@@ -2817,7 +2850,7 @@ def write_apply(
     assert computed.parent_path is not None  # ok implies this is set
     reread_parent = _reread_page(computed.parent_path)
     _, reread_parent_body = parse_frontmatter(reread_parent)
-    if not computed.attachments and reread_parent != computed.parent_text:
+    if not computed.attachments and reread_parent != stored_text[computed.parent_path]:
         # Skipped when an attach ran: `set_relation` legitimately rewrote
         # the parent's breadcrumb or Sub-pages block on top of the body this
         # function wrote, so a byte comparison against the pre-attach text
@@ -2826,19 +2859,29 @@ def write_apply(
         # they are the ones that would catch content loss.
         post_issues.append(PlanIssue("post-write-byte-mismatch", plan.uid))
     for unit_id in computed.parent_unit_ids:
-        if units_by_id_for_postcheck[unit_id].text not in reread_parent_body:
+        if (
+            _unit_expected(
+                computed.parent_path,
+                computed.parent_text,
+                units_by_id_for_postcheck[unit_id].text,
+            )
+            and units_by_id_for_postcheck[unit_id].text not in reread_parent_body
+        ):
             post_issues.append(PlanIssue("post-write-unit-missing", unit_id))
     marker_check_parent = check_marker_resolution(reread_parent_body)
     if not marker_check_parent.ok:
         post_issues.append(PlanIssue("post-write-dangling-marker", plan.uid))
 
+    sub_page_post_hashes: dict[str, str] = {}
     for sp in computed.sub_pages:
         reread_text = _reread_page(sp.path)
         _, reread_body = parse_frontmatter(reread_text)
-        if reread_text != sp.text:
+        sub_page_post_hashes[sp.uid] = page_content_hash(reread_body)
+        if reread_text != stored_text[sp.path]:
             post_issues.append(PlanIssue("post-write-byte-mismatch", sp.uid))
         for unit_id in sp.child_unit_ids:
-            if renormalise_heading(units_by_id_for_postcheck[unit_id].text) not in reread_body:
+            unit_text = renormalise_heading(units_by_id_for_postcheck[unit_id].text)
+            if _unit_expected(sp.path, sp.text, unit_text) and unit_text not in reread_body:
                 post_issues.append(PlanIssue("post-write-unit-missing", unit_id))
         marker_check = check_marker_resolution(reread_body)
         if not marker_check.ok:
@@ -2874,10 +2917,13 @@ def write_apply(
         reread_text = _reread_page(standalone.path)
         _, reread_body = parse_frontmatter(reread_text)
         standalone_post_hashes[standalone.uid] = page_content_hash(reread_body)
-        if reread_text != standalone.text and standalone.uid not in shared_page_uids:
+        if reread_text != stored_text[standalone.path] and standalone.uid not in shared_page_uids:
             post_issues.append(PlanIssue("post-write-byte-mismatch", standalone.uid))
         for section in standalone.inserted_texts:
-            if section not in reread_body:
+            if (
+                _unit_expected(standalone.path, standalone.text, section)
+                and section not in reread_body
+            ):
                 post_issues.append(PlanIssue("post-write-unit-missing", standalone.uid))
         if not check_marker_resolution(reread_body).ok:
             post_issues.append(PlanIssue("post-write-dangling-marker", standalone.uid))
@@ -2890,10 +2936,10 @@ def write_apply(
         reread_text = _reread_page(target.path)
         _, reread_body = parse_frontmatter(reread_text)
         target_post_hashes[target.uid] = page_content_hash(reread_body)
-        if target.uid not in attach_touched and reread_text != target.text:
+        if target.uid not in attach_touched and reread_text != stored_text[target.path]:
             post_issues.append(PlanIssue("post-write-byte-mismatch", target.uid))
         for section in target.inserted_texts:
-            if section not in reread_body:
+            if _unit_expected(target.path, target.text, section) and section not in reread_body:
                 post_issues.append(PlanIssue("post-write-unit-missing", target.uid))
         if not check_marker_resolution(reread_body).ok:
             post_issues.append(PlanIssue("post-write-dangling-marker", target.uid))
@@ -2908,6 +2954,7 @@ def write_apply(
         post_parent_hash=post_parent_hash,
         target_post_hashes=target_post_hashes,
         standalone_post_hashes=standalone_post_hashes,
+        sub_page_post_hashes=sub_page_post_hashes,
         attach_pages=attach_pages,
         # Only the attachments that actually LANDED (Seer finding on PR
         # athenaeum#2579). The ledger is what `page_recompile_undo` detaches

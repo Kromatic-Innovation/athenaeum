@@ -2,7 +2,7 @@
 """The ``reviews`` block: which reviews are declared, may run, and are due.
 
 Layering: L2 (imports :mod:`athenaeum.store_access`, :mod:`athenaeum.store_rights`,
-L2, and :mod:`athenaeum.store`, L1).
+L2, and :mod:`athenaeum.storage.filestore`, L1).
 
 Design: ``docs/design/federation-store-access.md`` §8 (scheduled cross-store
 review), §12 slice S10.

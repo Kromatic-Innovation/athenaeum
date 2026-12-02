@@ -50,7 +50,7 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 :mod:`athenaeum.page_recompile_undo` (same-layer imports are permitted by
 ``tests/test_layer_boundary.py``). It imports
 :mod:`athenaeum.page_recompile_plan` (L4, for the ledger it owns) and
-:mod:`athenaeum.store` (L1) and nothing else -- deliberately NOT
+:mod:`athenaeum.storage.filestore` (L1) and nothing else -- deliberately NOT
 :mod:`athenaeum.decisions` or :mod:`athenaeum.decision_answers`, which
 import THIS module (``tests/test_import_graph_acyclic.py`` allows no
 cycle).

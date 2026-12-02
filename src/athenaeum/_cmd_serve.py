@@ -526,7 +526,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
     from athenaeum.storage import resolve_indexed_surfaces
 
-    extra_roots = resolve_indexed_surfaces(target, cfg)
+    indexed_roots = resolve_indexed_surfaces(target, cfg)
 
     # Issue athenaeum#2603: the per-call remote audit log. Resolved whenever
     # *serve_auth* is set (the stdio branch above has already nulled it out
@@ -646,7 +646,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             wiki_root=wiki_root,
             search_backend=backend,
             cache_dir=cache_dir,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             caller_audience=caller_audience,
             screening=screening,
             remote_policy=remote_policy,

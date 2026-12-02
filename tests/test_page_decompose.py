@@ -33,7 +33,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import runlock
 from athenaeum.cli import EXIT_LOCK_HELD, main
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, IndexEntry, parse_frontmatter, render_frontmatter
@@ -51,7 +50,7 @@ from athenaeum.page_decompose import (
     validate_rewrite,
 )
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, runlock
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "page_decompose"
 SOURCE_UID = "src00001"

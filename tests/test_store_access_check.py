@@ -13,7 +13,7 @@ import yaml
 
 from athenaeum import store_access_evidence as evidence
 from athenaeum.cli import main
-from athenaeum.store import ARTIFACT_REGISTRY
+from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 
 ISS = "https://git.example.net"
 ME = {"iss": ISS, "sub": "1042"}

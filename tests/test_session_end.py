@@ -1570,7 +1570,7 @@ class TestSessionEndCLI:
         mock_anthropic: MagicMock,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         _write_tier0_raw(root, "p-0001", "Alice", "20240410T120000Z", "aabbccdd")
@@ -2097,7 +2097,7 @@ class TestSessionEndReferencesOnly:
         the nightly run's single-flight lock — it mutates nothing that lock
         guards."""
         from athenaeum import push_metrics
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         cache = self._seed_push_and_transcript(

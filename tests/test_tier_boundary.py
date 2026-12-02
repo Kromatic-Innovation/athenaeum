@@ -37,10 +37,10 @@ package fails when the name is neither a submodule nor ``__version__``.
 What exists today that breaks these rules is listed in
 ``tests/fixtures/tier_exceptions.txt``. That file only shrinks: a new
 violation fails, and so does a listed exception that no longer matches a
-violation. Until athenaeum#3225, an edge into the storage code being
-reorganised (:data:`TRANSITIONAL_TARGETS`), an edge out of the storage group
-(:data:`STORAGE_IMPORTERS`), and a stale exception line are each reported but
-never fail, so storage work never edits the exceptions file.
+violation. An edge that breaks a tier rule and has the storage group at either end
+(a module in tier 3 group ``storage``) is listed under ``[storage]`` rather than
+``[upward]`` or ``[seam-to-seam]``, so athenaeum#3353 can clear those lines on their
+own. Nothing is exempt: an unlisted violation fails, and so does a stale line.
 
 This replaces ``tests/test_layer_boundary.py`` and its hand-maintained
 ``tests/fixtures/layer_declarations.py``.
@@ -49,7 +49,6 @@ This replaces ``tests/test_layer_boundary.py`` and its hand-maintained
 from __future__ import annotations
 
 import ast
-import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -88,26 +87,6 @@ STORAGE_FOUNDATION: frozenset[str] = frozenset(
     }
 )
 
-#: Edge targets that are reported but never fail, until athenaeum#3225.
-#: ``storage`` covers every ``storage.*`` submodule too.
-TRANSITIONAL_TARGETS: frozenset[str] = frozenset(
-    {"store", "storage", "atomic_io", "runlock", "sync_lease"}
-)
-
-#: Importers whose edges are reported but never fail, until athenaeum#3225.
-#: ``storage`` covers every ``storage.*`` submodule too.
-STORAGE_IMPORTERS: frozenset[str] = frozenset(
-    {
-        "storage",
-        "store",
-        "off_corpus",
-        "runlock",
-        "sensitivity_routing",
-        "sync_lease",
-        "store_conformance",
-    }
-)
-
 #: Libraries that have a home outside their tier: (library, module).
 LIBRARY_EXTRA_HOMES: frozenset[tuple[str, str]] = frozenset(
     {("mcp", "cli_tool_bridge"), ("urllib.request", "doctor")}
@@ -131,7 +110,7 @@ DISPATCHERS: frozenset[tuple[str, str | None]] = frozenset(
     }
 )
 
-SECTIONS: tuple[str, ...] = ("upward", "seam-to-seam", "libraries")
+SECTIONS: tuple[str, ...] = ("upward", "seam-to-seam", "storage", "libraries")
 
 
 @dataclass(frozen=True)
@@ -156,10 +135,9 @@ class Exceptions:
 
 @dataclass
 class TierReport:
-    """What the checker found. Only :attr:`failures` fail the test."""
+    """What the checker found. Every entry of :attr:`failures` fails the test."""
 
     failures: list[str] = field(default_factory=list)
-    reported: list[str] = field(default_factory=list)
 
 
 def _content_lines(text: str) -> list[tuple[int, str]]:
@@ -208,9 +186,7 @@ def parse_tier_map(text: str) -> TierMap:
                 else Placement(SEAM_TIER, "storage")
             )
             if placement != want:
-                result.errors.append(
-                    f"tier_map.txt: {module} must be `{want.tier} {want.group}`"
-                )
+                result.errors.append(f"tier_map.txt: {module} must be `{want.tier} {want.group}`")
     return result
 
 
@@ -239,12 +215,8 @@ def parse_exceptions(text: str) -> Exceptions:
     return result
 
 
-def is_transitional(target: str) -> bool:
-    return target in TRANSITIONAL_TARGETS or target.startswith("storage.")
-
-
-def is_storage_importer(importer: str) -> bool:
-    return importer in STORAGE_IMPORTERS or importer.startswith("storage.")
+def _in_storage_group(placement: Placement) -> bool:
+    return placement.tier == SEAM_TIER and placement.group == "storage"
 
 
 def _library_allowed(importer: str, library: str, placement: Placement) -> bool:
@@ -283,13 +255,13 @@ def evaluate(scan: ImportScan, tier_map: TierMap, exceptions: Exceptions) -> Tie
             continue
         a, b = placements[edge.importer], placements[edge.target]
         if a.tier < b.tier:
-            section = "upward"
+            section = "storage" if _in_storage_group(a) or _in_storage_group(b) else "upward"
         elif (
             a.tier == b.tier == SEAM_TIER
             and a.group != b.group
             and (a.group, b.group) not in ALLOWED_SEAM_EDGES
         ):
-            section = "seam-to-seam"
+            section = "storage" if _in_storage_group(a) or _in_storage_group(b) else "seam-to-seam"
         else:
             continue
         where = (
@@ -312,16 +284,10 @@ def evaluate(scan: ImportScan, tier_map: TierMap, exceptions: Exceptions) -> Tie
     for section in SECTIONS:
         listed = exceptions.entries[section]
         for pair, wheres in sorted(found[section].items()):
-            transitional = section != "libraries" and (
-                is_transitional(pair[1]) or is_storage_importer(pair[0])
-            )
-            if transitional:
-                report.reported += [f"{w} (transitional, athenaeum#3225)" for w in wheres]
-            elif pair not in listed:
+            if pair not in listed:
                 report.failures += [f"new {section} import: {w}" for w in wheres]
         for pair in sorted(listed - set(found[section])):
-            # A stale line is reported, never failed, until athenaeum#3225.
-            report.reported.append(f"stale exception [{section}]: {pair[0]} -> {pair[1]}")
+            report.failures.append(f"stale exception [{section}]: {pair[0]} -> {pair[1]}")
 
     for importer, name, path, line, kind in scan.root_names:
         report.failures.append(
@@ -331,8 +297,7 @@ def evaluate(scan: ImportScan, tier_map: TierMap, exceptions: Exceptions) -> Tie
 
     for computed in scan.computed:
         allowed = (computed.importer, computed.function) in DISPATCHERS or (
-            (computed.importer, None) in DISPATCHERS
-            and Path(computed.path).name == "__init__.py"
+            (computed.importer, None) in DISPATCHERS and Path(computed.path).name == "__init__.py"
         )
         if not allowed:
             report.failures.append(
@@ -362,12 +327,6 @@ def test_tier_boundary_holds() -> None:
     """No import breaks the tier rules beyond the listed exceptions, and no
     listed exception is stale."""
     report = _live_report()
-    if report.reported:
-        warnings.warn(
-            "tier boundary, reported only until athenaeum#3225 ("
-            f"{len(report.reported)}):\n  " + "\n  ".join(report.reported),
-            stacklevel=1,
-        )
     assert not report.failures, (
         "Tier boundary violations:\n  " + "\n  ".join(report.failures) + _HOW_TO_FIX
     )
@@ -421,64 +380,82 @@ def test_a_listed_upward_import_passes(tmp_path: Path) -> None:
     assert report.failures == []
 
 
-def test_a_synthetic_stale_exception_is_reported_and_never_fails(tmp_path: Path) -> None:
-    """Until athenaeum#3225 a stale line is reported, not failed."""
+def test_a_synthetic_stale_exception_fails(tmp_path: Path) -> None:
     src = _tree(tmp_path, {"models.py": "", "recall_mod.py": "", "routine.py": ""})
     exceptions = parse_exceptions("[upward]\nrecall_mod -> routine\n")
     report = evaluate(scan_imports(src), parse_tier_map(_SYNTHETIC_MAP), exceptions)
-    assert report.failures == []
-    assert report.reported == ["stale exception [upward]: recall_mod -> routine"]
+    assert report.failures == ["stale exception [upward]: recall_mod -> routine"]
 
 
-def test_transitional_targets_are_reported_but_never_fail(tmp_path: Path) -> None:
-    src = _tree(
-        tmp_path,
-        {
-            "models.py": "from athenaeum.store import put\n",
-            "store.py": "",
-            "storage/__init__.py": "",
-            "storage/routing.py": "",
-            "policy_mod.py": "from typing import TYPE_CHECKING\n"
-            "if TYPE_CHECKING:\n    from athenaeum.storage.routing import R\n",
-        },
-    )
-    tier_map = parse_tier_map(
-        "__init__ 8 surfaces\nmodels 0 foundation\npolicy_mod 2 policy\n"
-        "storage 3 storage\nstorage.routing 3 storage\nstore 3 storage\n"
-    )
-    exceptions = parse_exceptions("[upward]\nrunlock_user -> runlock\n")
-    report = evaluate(scan_imports(src), tier_map, exceptions)
-    assert report.failures == []
-    assert report.reported == [
-        "models (tier 0 foundation) -> store (tier 3 storage) at "
-        "src/athenaeum/models.py:1 [top] (transitional, athenaeum#3225)",
-        "policy_mod (tier 2 policy) -> storage.routing (tier 3 storage) at "
-        "src/athenaeum/policy_mod.py:3 [type-checking] (transitional, athenaeum#3225)",
-        "stale exception [upward]: runlock_user -> runlock",
-    ]
+_STORAGE_MAP = (
+    "__init__ 8 surfaces\nmodels 0 foundation\noff_corpus 3 storage\npolicy_mod 2 policy\n"
+    "routine 6 routines\nstorage 3 storage\nstorage.routing 3 storage\n"
+)
 
 
-def test_edges_out_of_the_storage_group_are_reported_but_never_fail(tmp_path: Path) -> None:
+def test_an_upward_edge_into_storage_fails_until_listed_under_storage(tmp_path: Path) -> None:
     src = _tree(
         tmp_path,
         {
             "models.py": "",
-            "store.py": "import athenaeum.routine\n",
+            "policy_mod.py": "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    from athenaeum.storage.routing import R\n",
             "storage/__init__.py": "",
-            "storage/routing.py": "import athenaeum.routine\n",
-            "off_corpus.py": "from athenaeum import routine\n",
+            "storage/routing.py": "",
+            "off_corpus.py": "",
             "routine.py": "",
         },
     )
-    tier_map = parse_tier_map(
-        "__init__ 8 surfaces\nmodels 0 foundation\noff_corpus 3 storage\n"
-        "routine 6 routines\nstorage 3 storage\nstorage.routing 3 storage\n"
-        "store 3 storage\n"
+    report = evaluate(scan_imports(src), parse_tier_map(_STORAGE_MAP), Exceptions())
+    assert report.failures == [
+        "new storage import: policy_mod (tier 2 policy) -> storage.routing (tier 3 storage) at "
+        "src/athenaeum/policy_mod.py:3 [type-checking]"
+    ]
+    listed = parse_exceptions("[storage]\npolicy_mod -> storage.routing\n")
+    assert evaluate(scan_imports(src), parse_tier_map(_STORAGE_MAP), listed).failures == []
+    wrong_section = parse_exceptions("[upward]\npolicy_mod -> storage.routing\n")
+    failures = evaluate(scan_imports(src), parse_tier_map(_STORAGE_MAP), wrong_section).failures
+    assert len(failures) == 2 and failures[0].startswith("stale exception [upward]")
+
+
+def test_an_edge_out_of_the_storage_group_fails_until_listed_under_storage(
+    tmp_path: Path,
+) -> None:
+    src = _tree(
+        tmp_path,
+        {
+            "models.py": "",
+            "storage/__init__.py": "",
+            "storage/routing.py": "import athenaeum.routine\n",
+            "off_corpus.py": "from athenaeum import routine\n",
+            "policy_mod.py": "",
+            "routine.py": "",
+        },
     )
-    report = evaluate(scan_imports(src), tier_map, Exceptions())
-    assert report.failures == []
-    assert len(report.reported) == 3
-    assert all("(transitional, athenaeum#3225)" in line for line in report.reported)
+    report = evaluate(scan_imports(src), parse_tier_map(_STORAGE_MAP), Exceptions())
+    assert report.failures == [
+        "new storage import: off_corpus (tier 3 storage) -> routine (tier 6 routines) at "
+        "src/athenaeum/off_corpus.py:1 [top]",
+        "new storage import: storage.routing (tier 3 storage) -> routine (tier 6 routines) at "
+        "src/athenaeum/storage/routing.py:1 [top]",
+    ]
+
+
+def test_a_stale_storage_line_fails(tmp_path: Path) -> None:
+    src = _tree(
+        tmp_path,
+        {
+            "models.py": "",
+            "storage/__init__.py": "",
+            "storage/routing.py": "",
+            "off_corpus.py": "",
+            "policy_mod.py": "",
+            "routine.py": "",
+        },
+    )
+    listed = parse_exceptions("[storage]\nstorage.routing -> routine\n")
+    report = evaluate(scan_imports(src), parse_tier_map(_STORAGE_MAP), listed)
+    assert report.failures == ["stale exception [storage]: storage.routing -> routine"]
 
 
 def test_a_root_import_of_a_non_module_name_is_reported(tmp_path: Path) -> None:
@@ -516,7 +493,7 @@ def test_seam_rule(tmp_path: Path) -> None:
     assert report.failures == [
         "new seam-to-seam import: provider (tier 3 provider) -> access (tier 3 access) "
         "at src/athenaeum/provider.py:2 [import_module]",
-        "new seam-to-seam import: vault (tier 3 storage) -> access (tier 3 access) "
+        "new storage import: vault (tier 3 storage) -> access (tier 3 access) "
         "at src/athenaeum/vault.py:1 [top]",
     ]
 
@@ -656,12 +633,12 @@ def test_page_merge_imports_no_git_store_provider_or_file_module() -> None:
 
 def test_page_merge_import_check_flags_a_git_store_or_file_import() -> None:
     """Positive control: the check above fails on the imports it exists to stop."""
-    assert _page_merge_import_violations({"config", "store"}, set()) == ["athenaeum.store"]
+    assert _page_merge_import_violations({"config", "storage"}, set()) == ["athenaeum.storage"]
     assert _page_merge_import_violations({"provider"}, {"subprocess"}) == [
         "athenaeum.provider",
         "subprocess",
     ]
-    assert _page_merge_import_violations({"atomic_io"}, {"pathlib"}) == [
-        "athenaeum.atomic_io",
+    assert _page_merge_import_violations({"runlock"}, {"pathlib"}) == [
+        "athenaeum.runlock",
         "pathlib",
     ]

@@ -79,7 +79,7 @@ def test_a_live_facade_is_preferred_over_a_retained_one(tmp_path: Path) -> None:
     root = tmp_path / "knowledge"
     kept = storage.facade_for(root, PLAIN)
     assert storage.facade_for(root, PLAIN) is kept
-    own = storage.open_facade(PLAIN, root, require_caller=True)
+    own = storage.open_facade(PLAIN, root)
     assert storage.facade_for(root, PLAIN) is own  # the caller's own store wins
     assert storage.facade_for(root) is own
     link = tmp_path / "alias"

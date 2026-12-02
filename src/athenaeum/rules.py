@@ -41,7 +41,7 @@ while writing nothing else (no correction batch, no retirement).
 
 Layering: L3. Imports :mod:`athenaeum.intake` and :mod:`athenaeum.corrections`
 (both L2) plus :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
-:mod:`athenaeum.config`, :mod:`athenaeum.atomic_io`. Neither `intake` nor
+:mod:`athenaeum.config`, :mod:`athenaeum.storage.filestore`. Neither `intake` nor
 `corrections` imports this module, so no cycle: this module is a CONSUMER of
 both, not a peer either needs to reach back into.
 
@@ -130,6 +130,7 @@ from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
     ConflictError,
+    FilesystemStore,
     HistoryError,
     StorageConfigError,
     Store,
@@ -1050,7 +1051,7 @@ def retire_compiled_raw_file(
     Refuses (returns `False`) against a store that is not versioned (design
     note §4.4 R1; issue athenaeum#978) — no unlink fallback outside a git
     repo. *store* is injectable for tests; defaults to a
-    :class:`~athenaeum.store.FilesystemStore` over *knowledge_root*. Returns
+    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*. Returns
     `True` on success.
     """
     return _retire_raw_file(
@@ -1083,7 +1084,7 @@ def drop_raw_file(
     Refuses (returns `False`) against a store that is not versioned (design
     note §4.4 R1; issue athenaeum#978) — no unlink fallback outside a git
     repo. *store* is injectable for tests; defaults to a
-    :class:`~athenaeum.store.FilesystemStore` over *knowledge_root*.
+    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*.
     """
     return _retire_raw_file(
         knowledge_root,
@@ -1297,7 +1298,7 @@ def preserve_raw_file_via_store(
     the local, in-repo ``librarian.preserved_log_dir`` case.
 
     **Fail-closed ordering (AC5): put-then-remove, never move-then-confirm.**
-    The source bytes are read and handed to :meth:`~athenaeum.store.Store.put`
+    The source bytes are read and handed to :meth:`~athenaeum.storage.filestore.Store.put`
     with ``expect=None`` (exclusive create) BEFORE the source is touched at
     all. Only once ``put`` returns successfully — directly, or via the
     convergence path below — is the source removed, never the reverse, so a
@@ -1322,7 +1323,7 @@ def preserve_raw_file_via_store(
     convergence case, and the call proceeds to (re-)attempt removal instead
     of failing. If the content differs, or the existing object cannot be
     read at all, this is treated as a genuine, unrelated collision and the
-    original :class:`~athenaeum.store.StoreConflictError` propagates
+    original :class:`~athenaeum.storage.filestore.StoreConflictError` propagates
     unchanged — fail-closed, matching the pre-existing behavior exactly. A
     NAME match alone is never sufficient; weakening this to skip the content
     comparison would let a genuinely different, unrelated artifact silently
@@ -1371,14 +1372,13 @@ def preserve_raw_file_via_store(
     if not _exists(raw_path):
         return PreserveViaStoreOutcome(dest_path=None, freshly_written=False, orphaned=False)
     dest_key = StoreKey(surface=adapter_name, key=f"{source}/{raw_path.name}")
-    local_path_for = store.capabilities.local_path_for
-    if local_path_for is None:  # pragma: no cover - every adapter in this repo is filesystem-backed
+    if not isinstance(store, FilesystemStore):  # pragma: no cover - always filesystem-backed
         raise StorageConfigError(
-            f"storage adapter {adapter_name!r} has no local_path_for -- "
+            f"storage adapter {adapter_name!r} is not filesystem-backed -- "
             "librarian.preserved_log_adapter requires a filesystem-backed "
             "adapter (issue athenaeum#1132)"
         )
-    dest_path = local_path_for(dest_key)
+    dest_path = store.path_of(dest_key)
     data = read_file(raw_path)
     if data is None:  # removed since the check above
         return PreserveViaStoreOutcome(dest_path=None, freshly_written=False, orphaned=False)
@@ -1453,7 +1453,7 @@ def _retire_raw_file(
     rather than falling through to ``unlink`` — the old fallback covered
     both cases identically, so removing it removes both. *store* is
     injectable for tests; defaults to a
-    :class:`~athenaeum.store.FilesystemStore` over *knowledge_root*.
+    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*.
     """
     if not _exists(raw_path):
         return True
@@ -1858,7 +1858,7 @@ def prune_shape_rule_dispositions(
 # `~/knowledge`, not this repo, and a prune racing the nightly's own
 # concurrent appends was exactly the hazard athenaeum#1274's own proposal
 # named ("not something to do mid-ingest") -- the retired CLI wrapped this
-# function in :class:`athenaeum.runlock.RunLock`; this function itself does
+# function in :class:`athenaeum.storage.runlock.RunLock`; this function itself does
 # no locking -- it is a pure transform over a text blob, unit-testable
 # without a live store or a lock.
 #
@@ -2190,10 +2190,10 @@ def run_shape_rule_phase(
     count across the whole run).
 
     *store* (issue athenaeum#1132) is the injectable-for-tests
-    :class:`~athenaeum.store.Store` a `preserve` rule routes through when
+    :class:`~athenaeum.storage.filestore.Store` a `preserve` rule routes through when
     `librarian.preserved_log_adapter` names an adapter -- same shape as
     :mod:`athenaeum.quarantine`'s `store=` parameter. When omitted, a
-    :class:`~athenaeum.store.Store` covering every adapter this *config*
+    :class:`~athenaeum.storage.filestore.Store` covering every adapter this *config*
     makes available is built via
     :func:`athenaeum.storage.resolve_store_for_class`. Not consulted at all
     when no matched rule's disposition is `preserve`, or when `preserve`

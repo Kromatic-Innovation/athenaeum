@@ -2130,7 +2130,7 @@ class TestEstimateTokens:
 # durable_push_records_path — issue athenaeum#1591: the ledger resolves to the
 # cache dir, ALWAYS, and never into wiki_root. This withdraws issue
 # athenaeum#980 AC4's relocation of this one artifact; see the function's own
-# docstring for the archaeology, and athenaeum.store.ARTIFACT_REGISTRY's
+# docstring for the archaeology, and athenaeum.storage.filestore.ARTIFACT_REGISTRY's
 # "push-records-ledger" entry for the (unchanged) R3 class/scope declaration.
 #
 # The four-way resolution matrix below is exhaustive over the two files'
@@ -2202,7 +2202,7 @@ class TestDurablePushRecordsPath:
         """Issue athenaeum#1591 AC1: the file must say ONE thing. The R3
         declaration and the resolver have to agree, or the contradiction this
         issue was filed about simply moves to a different pair of files."""
-        from athenaeum.store import ARTIFACT_REGISTRY
+        from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 
         decl = next(a for a in ARTIFACT_REGISTRY if a.name == "push-records-ledger")
         assert decl.persistence_class == "operational"

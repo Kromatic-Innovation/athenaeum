@@ -20,26 +20,20 @@ through the CLI subcommands (``athenaeum enumerate``, ``athenaeum recall``,
 part of the stable public surface; their signatures may change between minor
 releases.
 
-``athenaeum.store`` (issue athenaeum#983, S8 of the whole-store adapter design
-lock, ``docs/extending/whole-store-adapter-design.md`` §6/§9.2) is promoted here only
-IN PART: the ``Store`` protocol's data/error types and the shipped
-:class:`~athenaeum.store.FilesystemStore` adapter are the published contract
-(see ``docs/extending/store-contract.md``), so those names are below. The rest of
-``athenaeum.store`` — the S4 lease-primitive internals
-(:func:`~athenaeum.store.lease_open_fd` and siblings, :class:`~athenaeum.store.FileLease`),
-the S5 artifact-registry catalogue (:data:`~athenaeum.store.ARTIFACT_REGISTRY`
-and :class:`~athenaeum.store.ArtifactDeclaration`), and
-:func:`~athenaeum.store.append_line_durable` — stays internal, same as the
-module's own docstring states. The public conformance harness a third-party
-adapter author runs against their own implementation,
-:mod:`athenaeum.store_conformance`, is intentionally NOT re-exported here:
-it depends on ``pytest`` (a ``dev``-extra-only dependency), so pulling it
-into this always-imported package root would make ``pytest`` a hard runtime
-dependency of every ``athenaeum`` import; import it directly
-(``from athenaeum.store_conformance import StoreConformanceTests``) instead.
+``athenaeum.storage.filestore`` (issue athenaeum#983, S8 of the whole-store adapter
+design lock, ``docs/extending/whole-store-adapter-design.md`` §6/§9.2) is promoted
+here only IN PART: the ``Store`` protocol's data/error types and the shipped
+``FilesystemStore`` adapter are the published contract (see
+``docs/extending/store-contract.md``), so those names are below. They are served
+through the :mod:`athenaeum.storage` package, never by importing the submodule from
+here. The rest of ``athenaeum.storage.filestore`` (the lease-primitive internals,
+the artifact-registry catalogue and ``append_line_durable``) stays internal, same as
+the module's own docstring states. The conformance harness a third-party adapter
+author runs against their own implementation is a pytest-dependent test helper and
+is not part of the installed package.
 
 ``athenaeum.bounce_join`` (issue athenaeum#2470) is promoted here only in
-PART, same pattern as ``athenaeum.store`` above:
+PART, same pattern as the file store above:
 :func:`~athenaeum.bounce_join.deliverability_for_page`,
 :func:`~athenaeum.bounce_join.join_identifier` and
 :class:`~athenaeum.bounce_join.Deliverability` are the three symbols the
@@ -86,7 +80,7 @@ module-scope ``from athenaeum.librarian import run`` to this file, or to
 
 Layering: sits above L5 by necessity (it imports the CLI-adjacent
 :mod:`athenaeum.librarian` pipeline entry points as well as the L1
-:mod:`athenaeum.models` hub, L1 :mod:`athenaeum.init`, L1 :mod:`athenaeum.store`
+:mod:`athenaeum.models` hub, L1 :mod:`athenaeum.init`, L1 file-store
 contract types, and the L4 :mod:`athenaeum.bounce_join` reader trio) — this
 file is the one place layering is deliberately collapsed, since a package
 root must expose the whole stack's public surface in one namespace.
@@ -143,10 +137,8 @@ if TYPE_CHECKING:
         render_frontmatter,
         slugify,
     )
-    from athenaeum.store import (
+    from athenaeum.storage import (
         FilesystemStore,
-        Lease,
-        LeaseHeldError,
         ObjectMeta,
         Record,
         Store,
@@ -156,6 +148,8 @@ if TYPE_CHECKING:
         StoreKeyError,
         UnknownSurfaceError,
     )
+    from athenaeum.storage import StoreLease as Lease
+    from athenaeum.storage import StoreLeaseHeldError as LeaseHeldError
 
 __all__ = [
     "ClassifiedEntity",
@@ -227,18 +221,24 @@ _LAZY_EXPORTS: dict[str, str] = {
     "parse_frontmatter": "athenaeum.models",
     "render_frontmatter": "athenaeum.models",
     "slugify": "athenaeum.models",
-    # athenaeum.store
-    "FilesystemStore": "athenaeum.store",
-    "Lease": "athenaeum.store",
-    "LeaseHeldError": "athenaeum.store",
-    "ObjectMeta": "athenaeum.store",
-    "Record": "athenaeum.store",
-    "Store": "athenaeum.store",
-    "StoreCapabilities": "athenaeum.store",
-    "StoreConflictError": "athenaeum.store",
-    "StoreKey": "athenaeum.store",
-    "StoreKeyError": "athenaeum.store",
-    "UnknownSurfaceError": "athenaeum.store",
+}
+
+
+#: The file store's contract types, served through the storage package. ``Lease`` and
+#: ``LeaseHeldError`` are the file store's classes, which the package serves as
+#: ``StoreLease`` and ``StoreLeaseHeldError``.
+_STORAGE_EXPORTS: dict[str, str] = {
+    "FilesystemStore": "FilesystemStore",
+    "Lease": "StoreLease",
+    "LeaseHeldError": "StoreLeaseHeldError",
+    "ObjectMeta": "ObjectMeta",
+    "Record": "Record",
+    "Store": "Store",
+    "StoreCapabilities": "StoreCapabilities",
+    "StoreConflictError": "StoreConflictError",
+    "StoreKey": "StoreKey",
+    "StoreKeyError": "StoreKeyError",
+    "UnknownSurfaceError": "UnknownSurfaceError",
 }
 
 
@@ -270,6 +270,13 @@ def __getattr__(name: str) -> Any:
         globals()["__version__"] = value
         return value
 
+    if name in _STORAGE_EXPORTS:
+        from athenaeum import storage
+
+        value = getattr(storage, _STORAGE_EXPORTS[name])
+        globals()[name] = value
+        return value
+
     module_name = _LAZY_EXPORTS.get(name)
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -289,4 +296,4 @@ def __dir__() -> list[str]:
     (``tests/public_surface.py``) would see a surface that shrinks and grows
     depending on what ran first.
     """
-    return sorted(set(globals()) | set(_LAZY_EXPORTS) | {"__version__"})
+    return sorted(set(globals()) | set(_LAZY_EXPORTS) | set(_STORAGE_EXPORTS) | {"__version__"})

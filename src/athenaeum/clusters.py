@@ -10,7 +10,7 @@ Scope for this module:
 
 - Input: a list of ``AutoMemoryFile`` records + a chromadb cache dir
   that already holds embeddings for those records (the recall index
-  build populates this via ``extra_roots``, see issue athenaeum#192).
+  build populates this via ``indexed_roots``, see issue athenaeum#192).
 - Output: a JSONL report at ``raw/_librarian-clusters.jsonl`` (path
   configurable) with one row per cluster. A timestamped sibling file
   is written on every run; the canonical name is atomically replaced.
@@ -32,7 +32,7 @@ The embedder MUST be the shared chromadb collection. This module does
 not import sentence_transformers, openai, cohere, or any other
 embedding provider.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.atomic_io`,
+**Layering:** L3 service. Module scope imports :mod:`athenaeum.storage.filestore`,
 :mod:`athenaeum.config`, and :mod:`athenaeum.models` (L1/L2) — never L4. The
 ``from athenaeum.search import VectorBackend`` import inside
 :func:`_resolve_embeddings` (below) is function-local for IMPORT COST, NOT a
@@ -144,7 +144,7 @@ class Cluster:
         }
 
 
-def _indexed_id_for(am: AutoMemoryFile, extra_roots: Sequence[Path]) -> str | None:
+def _indexed_id_for(am: AutoMemoryFile, indexed_roots: Sequence[Path]) -> str | None:
     """Compute the id used by :func:`search._scan_indexed_records` for *am*.
 
     Recall's index registers extra-root files as
@@ -155,7 +155,7 @@ def _indexed_id_for(am: AutoMemoryFile, extra_roots: Sequence[Path]) -> str | No
     (e.g. a stale record from a reloaded config).
     """
     ampath = local.probe(am.path).resolved
-    for root in extra_roots:
+    for root in indexed_roots:
         try:
             rel = ampath.relative_to(local.probe(root).resolved).as_posix()
         except ValueError:
@@ -223,7 +223,7 @@ def _fallback_embeddings(
 def _resolve_embeddings(
     files: Sequence[AutoMemoryFile],
     *,
-    extra_roots: Sequence[Path],
+    indexed_roots: Sequence[Path],
     cache_dir: Path,
 ) -> tuple[dict[str, list[float]], dict[str, str]]:
     """Resolve an embedding for every file, keyed by absolute path string.
@@ -243,7 +243,7 @@ def _resolve_embeddings(
     # Build id → AutoMemoryFile map so we can translate hits back.
     id_to_file: dict[str, AutoMemoryFile] = {}
     for am in files:
-        idx_id = _indexed_id_for(am, extra_roots)
+        idx_id = _indexed_id_for(am, indexed_roots)
         if idx_id is None:
             continue
         id_to_file[idx_id] = am
@@ -660,7 +660,7 @@ def _shared_tokens(files: Sequence[AutoMemoryFile], limit: int = 4) -> list[str]
 def cluster_auto_memory_files(
     files: Sequence[AutoMemoryFile],
     *,
-    extra_roots: Sequence[Path],
+    indexed_roots: Sequence[Path],
     cache_dir: Path = DEFAULT_CACHE_DIR,
     threshold: float = DEFAULT_CLUSTER_THRESHOLD,
     embeddings: dict[str, list[float]] | None = None,
@@ -681,7 +681,7 @@ def cluster_auto_memory_files(
             produce ``AutoMemoryFile`` records (or a lightweight stand-in
             with the same ``path``/``origin_scope``/``name``/
             ``description``/``content`` shape) gets clustering for free.
-        extra_roots: The same list recall uses for index scans — needed
+        indexed_roots: The same list recall uses for index scans — needed
             to translate absolute file paths into the ``<root>/<rel>``
             ids chromadb stores, AND to compute each cluster's relative
             ``member_paths``. Usually obtained via
@@ -746,7 +746,7 @@ def cluster_auto_memory_files(
     if embeddings is None:
         embeddings, embedder_sources = _resolve_embeddings(
             files,
-            extra_roots=list(extra_roots),
+            indexed_roots=list(indexed_roots),
             cache_dir=cache_dir,
         )
     if embedder_sources is None:
@@ -791,7 +791,7 @@ def cluster_auto_memory_files(
         for am in members:
             relpath = None
             ampath = local.probe(am.path).resolved
-            for root in extra_roots:
+            for root in indexed_roots:
                 try:
                     relpath = ampath.relative_to(local.probe(root).resolved).as_posix()
                     break

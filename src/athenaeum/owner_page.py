@@ -15,7 +15,7 @@ stays on the excluded surface; this module neither asks for nor stores it.
 The page defaults to the ``personal`` access level.
 
 Layering: L3 service. Imports :mod:`athenaeum.config` (L2),
-:mod:`athenaeum.models` (L1) and :mod:`athenaeum.atomic_io` (L0).
+:mod:`athenaeum.models` (L1) and :mod:`athenaeum.storage.filestore` (L0).
 """
 
 from __future__ import annotations

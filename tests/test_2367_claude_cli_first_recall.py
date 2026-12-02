@@ -518,14 +518,14 @@ class TestMissingCredentialCounterExample:
         assert result.startswith("Saved to")
 
         _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
             wiki,
             "vault combination backup drive",
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "7-14-29" in out
         assert "[uncompiled]" in out

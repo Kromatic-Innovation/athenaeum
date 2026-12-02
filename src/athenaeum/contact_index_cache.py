@@ -45,14 +45,14 @@ it:
   through :func:`athenaeum.pii.read_bounce_record`, the same function the
   unindexed scan uses; a corrupt, wrong-version, wrong-root or
   wrong-key-fingerprint cache is discarded wholesale and rebuilt; writes are
-  atomic (temp file + ``os.replace``, via :func:`athenaeum.atomic_io.atomic_write_text`);
+  atomic (temp file + ``os.replace``, via :func:`athenaeum.storage.filestore.atomic_write_text`);
   records are applied in :func:`athenaeum.pii.iter_contact_records`'s own
   sorted order, preserving first-match-wins. The cache can only cost a
   re-parse, never change an answer (AC1).
 - **Modes at least as tight as the PII store it caches.** ``0600`` inside a
   ``0700`` directory, on create AND on rewrite (the rewrite path narrows an
   unexpectedly-wide existing file before replacing it — see :func:`_write_cache`
-  — because :func:`athenaeum.atomic_io.atomic_write_text` otherwise
+  — because :func:`athenaeum.storage.filestore.atomic_write_text` otherwise
   preserves whatever mode the file already had).
 - **Writer coherence (the athenaeum#850 staleness concern, restated for the
   persisted layer).** See `docs/design/contact-index-writer-coherence.md`
@@ -78,7 +78,7 @@ cached index unless the caller passes a cache dir.
 
 Layering: L3, peer to :mod:`athenaeum.pii` and :mod:`athenaeum.erasure` (both
 imported at module scope — this module's whole job is joining them), plus
-:mod:`athenaeum.atomic_io` (L0).
+:mod:`athenaeum.storage.filestore` (L0).
 """
 
 from __future__ import annotations
@@ -464,7 +464,7 @@ def load_with_stats(
 
 
 def load_contact_index(contacts_root: Path, cache_dir: Path) -> pii.ExcludedRecordIndex:
-    """:func:`load_with_stats` without the stats (local-file key; frozen signature)."""
+    """:func:`load_with_stats` without the stats (local-file key)."""
     return load_with_stats(contacts_root, cache_dir)[0]
 
 

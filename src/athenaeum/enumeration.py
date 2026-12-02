@@ -326,7 +326,7 @@ def _sort_value(meta: dict[str, object], sort_key: str) -> tuple[int, float, str
 
 
 def _resolve_candidate_path(
-    filename: str, wiki_root: Path, extra_roots: Sequence[IndexedRoot]
+    filename: str, wiki_root: Path, indexed_roots: Sequence[IndexedRoot]
 ) -> tuple[Path, str] | None:
     """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
@@ -340,7 +340,7 @@ def _resolve_candidate_path(
     if "/" not in filename:
         return wiki_root, filename
     root_name, _, rel = filename.partition("/")
-    for item in extra_roots:
+    for item in indexed_roots:
         surface = as_indexed_surface(item)
         if surface.prefix == root_name:
             return surface.root, rel
@@ -403,7 +403,7 @@ def enumerate_entities(
     fields: Sequence[str] = (),
     with_pii: bool = False,
     caller_audience: set[str] | None = None,
-    extra_roots: Sequence[IndexedRoot] | None = None,
+    indexed_roots: Sequence[IndexedRoot] | None = None,
     config: dict[str, Any] | None = None,
     known_classes: Collection[str] | None = None,
     include_split: bool = False,
@@ -445,7 +445,7 @@ def enumerate_entities(
             requested output field (AC amendment 1). Default ``False``.
         caller_audience: Fail-closed read-scope pin (issue athenaeum#538).
             ``None`` is the owner (unrestricted).
-        extra_roots: Additional intake roots indexed alongside the wiki.
+        indexed_roots: Additional intake roots indexed alongside the wiki.
         config: Resolved ``athenaeum.yaml``, forwarded to the FTS5 index
             build.
         known_classes: Pre-computed declared/observed class name set. When
@@ -466,7 +466,7 @@ def enumerate_entities(
             regardless of this flag. Default ``False`` (excluded); pass
             ``True`` to include them.
     """
-    extra_roots_list = list(extra_roots or [])
+    indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
     gated_requested = [f for f in (*all_predicate_fields, *fields) if is_pii_gated_field(f)]
@@ -495,7 +495,7 @@ def enumerate_entities(
     # then narrow to this type's candidates with a plain indexed WHERE — never
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
-    backend.build_index(wiki_root, cache_dir, extra_roots=extra_roots_list, config=config)
+    backend.build_index(wiki_root, cache_dir, indexed_roots=indexed_roots_list, config=config)
     candidate_filenames = backend.candidates_by_type(cache_dir, entity_type)
     # Issue athenaeum#3321: an entity page does not expire from enumeration.
     # The index drops a page whose ``valid_until`` is past (recall's
@@ -510,7 +510,7 @@ def enumerate_entities(
             wiki_root,
             cache_dir,
             entity_type,
-            extra_roots=extra_roots_list,
+            indexed_roots=indexed_roots_list,
             config=config,
         )
         if name not in indexed_candidates
@@ -518,7 +518,7 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        located = _resolve_candidate_path(filename, wiki_root, extra_roots_list)
+        located = _resolve_candidate_path(filename, wiki_root, indexed_roots_list)
         if located is None:
             continue
         try:

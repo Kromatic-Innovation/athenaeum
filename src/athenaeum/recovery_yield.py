@@ -56,7 +56,7 @@ deliberately a starting band to be TIGHTENED once real readings accumulate,
 not a target the mechanism is expected to just barely clear.
 
 Layering: L2 leaf, exactly like :mod:`athenaeum.zero_yield`. Imports only
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.store` (``now_iso``), and
+:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.storage.filestore` (``now_iso``), and
 stdlib — no models, no config-loading, no LLM client, nothing from L3/L4.
 Must never import :mod:`athenaeum.intake`, :mod:`athenaeum.librarian`, or any
 other SCC-adjacent module (see ``tests/test_import_graph_acyclic.py``, which
