@@ -281,6 +281,12 @@ def validate_coordinate_payload(payload: Any) -> list[str]:
 #: else either.
 SHORT_NAME_ESCALATED_CONFLICT_TYPE = "short_name_escalated"
 
+#: Issue athenaeum#3556: the reserved ``verdict`` that dismisses an item as out
+#: of scope instead of resolving it (a short-name notice: archive the parked
+#: observation without attaching it to any page). One constant so every
+#: decision type that grows a dismissal reads the same token.
+DISMISS_VERDICT = "dismiss"
+
 
 def _question_schema() -> dict[str, Any]:
     """The ``question`` decision type's answer schema.
@@ -990,7 +996,10 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
                 "minLength": 1,
                 "description": (
                     "The uid of an existing page to attach this notice's "
-                    "parked observation to."
+                    "parked observation to, or "
+                    f"{DISMISS_VERDICT!r} to archive the parked observation "
+                    "without attaching it to any page (out of scope; put the "
+                    "reason in note)."
                 ),
             }
             schema["properties"]["name"] = {

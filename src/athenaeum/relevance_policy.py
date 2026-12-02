@@ -30,6 +30,21 @@ Rules are one markdown table, read top to bottom::
   facts should go to, or the reserved word ``personal``. Never an adapter
   name. A table without the column is valid and has no routes.
 
+* **Content classes** (athenaeum#3556) — a second table declares a class and
+  says what belongs in it::
+
+      | Class | Description |
+      |-------|-------------|
+      | agent-governance | Registry rulings and skill-behaviour rules for agents. |
+
+  A rule names a declared class in its ``Tag`` cell as ``class:<name>``
+  (``| never | | class:agent-governance | |``). A class is matched as a
+  *category*: the Tier-2 classifier already returns one category per fact from
+  the tags the policy names, and each declared class (with its description) is
+  offered in that same list, so no new prompt text or model call exists. A raw
+  that declares ``class: <name>`` in its own frontmatter matches
+  deterministically. Class and tag names live in separate namespaces.
+
 A rule needs at least one of Type / Tag / Subject. When a rule names several
 keys it matches only when ALL of them match. A rule's Tag also matches the
 tag's ``/``-separated descendants (``personal`` covers ``personal/travel``).
@@ -88,6 +103,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -130,12 +146,40 @@ PERSONAL_STORE = "personal"
 # librarian in the layering and must not import it).
 _FALLBACK_TAGS = ("active", "archived", "blocked")
 
+#: Prefix of a rule's ``Tag`` cell that names a declared content class instead
+#: of a tag (athenaeum#3556).
+CLASS_PREFIX = "class:"
+
+#: Header of the class-declaration table.
+_CLASS_HEADER = ("class", "description")
+
+_CLASS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
 _HEADER = ("verdict", "type", "tag", "subject")
 _HEADER_WITH_STORE = (*_HEADER, "store")
 
 
 class RelevancePolicyError(ValueError):
     """The policy file is malformed; the message names every bad rule."""
+
+
+@dataclass(frozen=True)
+class ContentClass:
+    """One declared content class: a name, what belongs in it, and its file line."""
+
+    name: str
+    description: str
+    line: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {"name": self.name, "description": self.description, "line": self.line}
+
+
+def class_name_of(tag: str | None) -> str | None:
+    """The class a rule's ``Tag`` cell names (``class:<name>``), else ``None``."""
+    if tag is not None and tag.startswith(CLASS_PREFIX):
+        return tag[len(CLASS_PREFIX) :]
+    return None
 
 
 @dataclass(frozen=True)
@@ -175,6 +219,7 @@ class RelevanceRule:
             "tag": self.tag,
             "subject": self.subject,
             "store": self.store,
+            "class": class_name_of(self.tag),
         }
 
     def describe(self) -> str:
@@ -194,6 +239,8 @@ class RelevancePolicy:
 
     rules: tuple[RelevanceRule, ...] = ()
     present: bool = False
+    #: Declared content classes (athenaeum#3556), in file order.
+    classes: tuple[ContentClass, ...] = ()
 
     def resolve(
         self,
@@ -238,12 +285,15 @@ class RelevancePolicy:
 
     def canonical_hash(self) -> str:
         """sha256 of the effective rules (file order), blind to comments/whitespace."""
+        rules: list[Any] = [
+            [r.verdict, r.type, r.tag, r.subject]
+            + ([r.store] if r.verdict == ROUTE_VERDICT else [])
+            for r in self.rules
+        ]
+        # A policy declaring no class hashes exactly as it did before classes
+        # existed (the run-summary token must not move for it).
         payload = json.dumps(
-            [
-                [r.verdict, r.type, r.tag, r.subject]
-                + ([r.store] if r.verdict == ROUTE_VERDICT else [])
-                for r in self.rules
-            ],
+            [rules, [[c.name, c.description] for c in self.classes]] if self.classes else rules,
             separators=(",", ":"),
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -255,6 +305,7 @@ class RelevancePolicy:
             "semantics": "last-match-wins",
             "removal_protection": REMOVAL_PROTECTION_NOTE,
             "rules": [r.to_dict() for r in self.rules],
+            "classes": [c.to_dict() for c in self.classes],
         }
 
 
@@ -301,16 +352,39 @@ def parse_relevance_policy(
     no set) checks the ``store_id`` shape only.
     """
     rules: list[RelevanceRule] = []
+    classes: list[ContentClass] = []
     errors: list[str] = []
     seen_header = False
     has_store = False
+    in_class_table = False
     for lineno, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
         if not stripped.startswith("|"):
+            in_class_table = False  # a table ends at the first non-table line
             continue
         cells = [c.strip() for c in stripped.strip("|").split("|")]
         if all(c and set(c) <= set("-: ") for c in cells):
             continue  # separator row
+        if tuple(c.lower() for c in cells) == _CLASS_HEADER:
+            in_class_table = True
+            continue
+        if in_class_table and tuple(c.lower() for c in cells[: len(_HEADER)]) == _HEADER:
+            in_class_table = False  # the rules header ends an adjacent class table
+        if in_class_table:
+            name = (_cell(cells[0]) or "").lower()
+            description = (_cell(cells[1]) or "") if len(cells) > 1 else ""
+            if not _CLASS_NAME_RE.match(name):
+                errors.append(
+                    f"line {lineno}: class name {name!r} must be lowercase letters, "
+                    "digits, '-' or '_'"
+                )
+            elif any(c.name == name for c in classes):
+                errors.append(f"line {lineno}: class {name!r} is declared twice")
+            elif not description:
+                errors.append(f"line {lineno}: class {name!r} needs a description")
+            else:
+                classes.append(ContentClass(name, description, lineno))
+            continue
         if not seen_header:
             lowered = tuple(c.lower() for c in cells)
             if lowered[: len(_HEADER)] != _HEADER or (
@@ -337,7 +411,9 @@ def parse_relevance_policy(
             )
         if type_ is not None and type_ not in valid_types:
             errors.append(f"{name}: unknown type {type_!r} (not in types.md vocabulary)")
-        if tag is not None and tag not in valid_tags:
+        if class_name_of(tag) is not None:
+            pass  # checked against the declared classes once the whole file is read
+        elif tag is not None and tag not in valid_tags:
             errors.append(f"{name}: unknown tag {tag!r} (not in tags.md vocabulary)")
         if type_ is None and tag is None and subject is None:
             errors.append(f"{name}: names no type, tag or subject")
@@ -351,11 +427,23 @@ def parse_relevance_policy(
         elif store is not None and verdict in CAPTURE_VERDICTS:
             errors.append(f"{name}: a {verdict} rule must leave Store blank, got {store!r}")
         rules.append(RelevanceRule(number, lineno, verdict, type_, tag, subject, store))
+    declared = {c.name for c in classes}
+    for rule in rules:
+        wanted = class_name_of(rule.tag)
+        if wanted is not None and wanted not in declared:
+            errors.append(
+                f"rule {rule.number} (line {rule.line}): unknown class {wanted!r} "
+                "(declare it in a '| Class | Description |' table)"
+            )
+        elif wanted is not None and rule.verdict == ROUTE_VERDICT:
+            errors.append(
+                f"rule {rule.number} (line {rule.line}): a route rule cannot name a class"
+            )
     if errors:
         raise RelevancePolicyError(
             f"invalid {POLICY_FILENAME}: " + "; ".join(errors)
         )
-    return RelevancePolicy(rules=tuple(rules), present=True)
+    return RelevancePolicy(rules=tuple(rules), present=True, classes=tuple(classes))
 
 
 def policy_vocabulary(wiki_root: Path) -> tuple[set[str], set[str]]:
@@ -423,6 +511,10 @@ def render_policy(policy: RelevancePolicy) -> str:
     ]
     for r in policy.rules:
         lines.append(f"  {r.number}. {r.describe()}")
+    if policy.classes:
+        lines.append("Content classes:")
+        for c in policy.classes:
+            lines.append(f"  class:{c.name} - {c.description}")
     lines.append(f"Note: {REMOVAL_PROTECTION_NOTE}.")
     return "\n".join(lines) + "\n"
 
@@ -541,7 +633,13 @@ def _is_explicit_remember(meta: dict[str, object]) -> bool:
 def _declared(meta: dict[str, object]) -> tuple[str | None, list[str], str | None]:
     type_ = str(meta.get("type") or "").strip() or None
     subject = str(meta.get("uid") or "").strip() or None
-    return type_, _declared_tags(meta), subject
+    tags = _declared_tags(meta)
+    # A declared content class (athenaeum#3556) is matched as the pseudo-tag
+    # ``class:<name>``, the same key the classifier's category uses.
+    klass = meta.get("class")
+    if isinstance(klass, str) and klass.strip():
+        tags.append(f"{CLASS_PREFIX}{klass.strip().lower()}")
+    return type_, tags, subject
 
 
 def _split_jsonl(content: str) -> list[_Item]:
@@ -624,6 +722,32 @@ def policy_categories(policy: RelevancePolicy | None) -> list[str]:
         if rule.tag is not None and rule.tag not in seen:
             seen.append(rule.tag)
     return seen
+
+
+def normalize_category(value: str) -> str:
+    """A classifier's category with any echoed class description removed.
+
+    The class list is offered as ``class:<name> - <description>``; a model may
+    answer with the whole line. A class name has no whitespace, so the first
+    token is the category. A tag category is returned stripped, unchanged.
+    """
+    value = value.strip()
+    if value.startswith(CLASS_PREFIX):
+        return value.split()[0]
+    return value
+
+
+def policy_category_descriptions(policy: RelevancePolicy | None) -> dict[str, str]:
+    """``{"class:<name>": description}`` for each declared class a rule names.
+
+    Offered to the classifier next to the category name so it knows what the
+    class holds (athenaeum#3556). Empty when no rule names a class.
+    """
+    if policy is None:
+        return {}
+    named = set(policy_categories(policy))
+    return {f"{CLASS_PREFIX}{c.name}": c.description for c in policy.classes
+            if f"{CLASS_PREFIX}{c.name}" in named}
 
 
 def gate_raw_content(

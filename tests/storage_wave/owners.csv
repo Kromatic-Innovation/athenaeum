@@ -264,6 +264,7 @@ wb11-fold-repair,tests/test_contact_record_fold.py
 wb21-storage-ops,tests/test_contact_surface_lint.py
 wb08-corrections,tests/test_contact_sync_ruleset.py
 wa2-models,tests/test_contact_value_placement.py
+wb18-relevance-rules,tests/test_content_class_rule_3556.py
 wb17-recall-surfaces,tests/test_context_core.py
 wb17-recall-surfaces,tests/test_context_excerpt_3032.py
 wb17-recall-surfaces,tests/test_context_neighbours_3070.py
