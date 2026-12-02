@@ -358,6 +358,7 @@ templates 0 foundation
 text_overlap 0 foundation
 tier_movement_proposals 6 routines
 tiers 6 routines
+tombstone_repair 6 routines
 transcript_receipts 4 records
 transcript_verify 0 foundation
 triage 7 orchestration
