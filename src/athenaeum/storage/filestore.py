@@ -63,11 +63,11 @@ artifact-registry catalogue (:data:`ARTIFACT_REGISTRY`,
 :class:`ArtifactDeclaration`, :data:`PERSISTENCE_CLASSES`,
 :data:`OPERATIONAL_SCOPES`), and :func:`append_line_durable` are importable
 but not part of the public contract; their signatures may change between
-minor releases. The S1 conformance suite is published too, as a runnable
-third-party adapter-authoring harness — see :mod:`athenaeum.store_conformance`
-(design note §6, preamble) — separately from this module because it depends
-on ``pytest``, a ``dev``-extra-only dependency this always-imported module
-must not acquire.
+minor releases. The S1 conformance suite for this store lives in the test tree
+(``tests/store_conformance_suite.py``, since athenaeum#3225); the published
+contract every storage backend must meet is
+:mod:`athenaeum.storage.conformance`. Both depend on ``pytest``, a
+``dev``-extra-only dependency this always-imported module must not acquire.
 
 Layering: L0/L1 (design note §6.4), and DELIBERATELY LOWER than the design
 note's own layering paragraph describes. §6.4 says this module "inherits
