@@ -26,7 +26,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from athenaeum.storage import PageLocator, load_config, resolve_locator_surfaces, surface_visibility
+from athenaeum.storage import (
+    PageLocator,
+    load_config,
+    local,
+    resolve_locator_surfaces,
+    surface_visibility,
+)
 
 
 class StoreBoundaryError(ValueError):
@@ -66,13 +72,17 @@ def surface_name_of(locator: PageLocator, path: Path) -> str:
     so a merge that reaches it is refused rather than waved through.
     """
     try:
-        path = path.resolve()
+        path = local.probe(path).resolved
+    except local.LocalRefusal:
+        raise  # a refusal is not an unresolvable path; never swallow it
     except OSError:  # pragma: no cover - defensive
         pass
     name = locator.surface_of(path)
     if name == PageLocator.WIKI_SURFACE:
         try:
-            wiki = locator.wiki_root.resolve()
+            wiki = local.probe(locator.wiki_root).resolved
+        except local.LocalRefusal:
+            raise  # a refusal is not an unresolvable path; never swallow it
         except OSError:  # pragma: no cover - defensive
             wiki = locator.wiki_root
         if path != wiki and wiki not in path.parents:

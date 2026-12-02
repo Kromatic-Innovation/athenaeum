@@ -46,7 +46,7 @@ import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from athenaeum.config import resolve_owner_asserter, resolve_raw_file_max_bytes
@@ -59,7 +59,7 @@ from athenaeum.raise_messages import (
     RaiseMessage,
     parse_batch,
 )
-from athenaeum.store import append_line_durable
+from athenaeum.storage import STORE_RAW_DIRNAME, BackendKeyError, dir_view, local
 from athenaeum.store_decisions import (
     StoreDecisionRefused,
     file_decision,
@@ -222,18 +222,12 @@ DEFAULT_REGISTRY.register(KIND_RAISE, _handle_raise)
 
 
 def _ledger_rows(cache_dir: Path) -> Iterator[dict[str, Any]]:
-    path = Path(cache_dir) / DISPATCH_LEDGER_FILENAME
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        # Tolerant: a torn trailing line, or a line that is not an object, is skipped.
+        rows = local.ledger("store_intake_dispatch", cache_dir=Path(cache_dir)).read(tolerant=True)
+    except (OSError, local.LocalRefusal):
         return
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue  # a torn trailing line
-        if isinstance(row, dict):
-            yield row
+    yield from rows
 
 
 def _key(store_id: str, sha: str, message_id: str | None) -> tuple[str, str, str | None]:
@@ -273,9 +267,8 @@ def _record(
         "outcome": outcome,
         "detail": detail,
     }
-    append_line_durable(
-        Path(cache_dir) / DISPATCH_LEDGER_FILENAME,
-        (json.dumps(row, sort_keys=True) + "\n").encode("utf-8"),
+    local.ledger("store_intake_dispatch", cache_dir=Path(cache_dir)).append_line(
+        (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
     )
 
 
@@ -300,17 +293,19 @@ class DispatchReport:
 # -- the walk ----------------------------------------------------------------
 
 
-def _store_files(store_dir: Path) -> list[Path]:
-    """Regular files under *store_dir* (recursive, sorted, no dotfiles, no symlinks)."""
-    out: list[Path] = []
-    for p in sorted(store_dir.rglob("*")):
-        rel_parts = p.relative_to(store_dir).parts
-        if any(part.startswith(".") for part in rel_parts):
+def _store_files(raw_root: Path, store_id: str) -> list[str]:
+    """Names, relative to the store's directory, of the regular files under
+    ``raw/_stores/<store_id>/`` (recursive, sorted, no dotfiles, no symlinks)."""
+    prefix = f"{STORE_RAW_DIRNAME}/{store_id}/"
+    out: list[str] = []
+    for meta in dir_view(raw_root).files.list(prefix):
+        rel = meta.key.name[len(prefix) :]
+        if any(part.startswith(".") for part in PurePosixPath(rel).parts):
             continue
-        if p.is_symlink() or not p.is_file():
+        if local.probe(Path(raw_root) / meta.key.name).is_symlink:
             continue
-        out.append(p)
-    return out
+        out.append(rel)
+    return sorted(out, key=lambda r: PurePosixPath(r).parts)
 
 
 def _records_of(text: str) -> list[dict[str, Any]]:
@@ -383,11 +378,15 @@ def dispatch_store_intake(
             mounts=mounts,
             asserter=asserter,
         )
-        for path in _store_files(store_dir):
-            rel = path.relative_to(store_dir).as_posix()
+        for rel in _store_files(raw_root, store_id):
+            path = store_dir / rel
             try:
-                data = path.read_bytes()[: max_bytes + 1]
-            except OSError as exc:
+                data = dir_view(raw_root).files.read(
+                    f"{STORE_RAW_DIRNAME}/{store_id}/{rel}", max_bytes + 1
+                )
+                if data is None:
+                    raise FileNotFoundError(rel)
+            except (OSError, local.LocalRefusal, BackendKeyError) as exc:
                 log.warning("store intake: cannot read %s (%s)", path.name, type(exc).__name__)
                 continue
             report.files_read += 1

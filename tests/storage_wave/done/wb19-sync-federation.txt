@@ -1,0 +1,12 @@
+# Storage wave lane WB19: sync and store access (athenaeum#3269).
+access
+store_access
+store_access_check
+store_access_evidence
+store_boundary
+store_intake_dispatch
+store_reviews
+store_rights
+sync_filing_checks
+sync_integrate
+sync_machine_local
