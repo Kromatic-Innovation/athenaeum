@@ -314,7 +314,7 @@ class TestFootnoteLabelAllocation:
             "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n",
             [{"op": "append_section", "text": "Beta.[^1]\n\n[^1]: src/b.md"}],
         )
-        assert body == "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n\nBeta.[^2]\n\n[^2]: src/b.md"
+        assert body == "# T\n\nAlpha.[^1]\n\nBeta.[^2]\n\n[^1]: src/a.md\n[^2]: src/b.md"
 
     def test_two_ops_in_one_batch_defining_the_same_label_are_separated(self) -> None:
         body = apply_merge_ops(
@@ -334,7 +334,7 @@ class TestFootnoteLabelAllocation:
             "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n",
             [{"op": "append_section", "text": "Beta.[^2]\n\n[^2]: src/b.md"}],
         )
-        assert body == "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n\nBeta.[^2]\n\n[^2]: src/b.md"
+        assert body == "# T\n\nAlpha.[^1]\n\nBeta.[^2]\n\n[^1]: src/a.md\n[^2]: src/b.md"
 
     def test_a_label_the_batch_only_references_is_never_touched(self) -> None:
         """A reference with no definition in the batch points at the page's
@@ -343,7 +343,7 @@ class TestFootnoteLabelAllocation:
             "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n",
             [{"op": "append_section", "text": "Also alpha.[^1]"}],
         )
-        assert body == "# T\n\nAlpha.[^1]\n\n[^1]: src/a.md\n\nAlso alpha.[^1]"
+        assert body == "# T\n\nAlpha.[^1]\n\nAlso alpha.[^1]\n\n[^1]: src/a.md"
 
     def test_a_replace_that_rewrites_a_definition_keeps_its_label(self) -> None:
         """The label is only 'in use' if it SURVIVES the batch.

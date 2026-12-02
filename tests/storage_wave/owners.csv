@@ -763,6 +763,7 @@ wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py
 wb01-tiers,tests/test_tiers_auto_apply_threshold_gating.py
 wb11-fold-repair,tests/test_tombstone_status_pairs_3541.py
+wb11-fold-repair,tests/test_trailing_prose_3539.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py
