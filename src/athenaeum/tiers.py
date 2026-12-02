@@ -110,7 +110,7 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
-from athenaeum.footnote_markers import relocate_trailing_prose
+from athenaeum.footnote_markers import definition_end, relocate_trailing_prose
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -5885,27 +5885,39 @@ def _locate_anchor(existing_body: str, anchor: str, *, op_index: int) -> tuple[i
     return matches[0].start(), matches[0].end()
 
 
-def _separate_from_definition(body: str, anchor_end: int, text: str) -> str:
-    """Make inserted *text* start a new block when it follows a footnote definition.
+def _place_after_definition(body: str, anchor_end: int, text: str) -> tuple[int, str]:
+    """Where, and as what text, an ``insert_after`` on a definition line lands.
 
-    Issue athenaeum#3644: a plain prose line directly under a ``[^n]:`` line is
-    a genuine CommonMark lazy continuation, so an ``insert_after`` anchored on a
-    definition with a single ``\\n`` prefix would silently glue the model's new
-    claim into that citation's source text. When the anchor ends a definition
-    line and *text* opens with a newline, force a blank line between them.
-    Text that does not open with a newline (a same-line extension) is left alone.
+    Issue athenaeum#3644. A plain prose line directly under a ``[^n]:`` line is
+    a genuine CommonMark lazy continuation, so a single-``\\n`` insert would glue
+    the model's new claim into that citation's source text. When the anchor ends
+    a definition line and *text* opens with a newline:
+
+    - the insert moves past the whole definition (its indented and lazy
+      continuation lines), so the definition is never split;
+    - unless *text* itself starts with a footnote definition or link reference
+      (the normal way to add a footnote, which must stay contiguous), it is
+      also separated by a blank line.
+
+    Text that does not open with a newline (a same-line extension) is untouched.
     """
     if not text.startswith("\n"):
-        return text
+        return anchor_end, text
     line_start = body.rfind("\n", 0, anchor_end) + 1
     line_end = body.find("\n", anchor_end)
     line_end = len(body) if line_end == -1 else line_end
     if body[anchor_end:line_end].strip() or not _FOOTNOTE_DEF_LINE_RE.match(
         body[line_start:line_end]
     ):
-        return text
+        return anchor_end, text
+    pos = definition_end(body, line_end)
     stripped = text.lstrip("\n")
-    return "\n\n" + stripped if stripped else text
+    if not stripped:
+        return pos, text
+    first_line = stripped.split("\n", 1)[0]
+    if _FOOTNOTE_DEF_LINE_RE.match(first_line) or re.match(r"^\[[^\^\]]+\]:", first_line):
+        return pos, "\n" + stripped
+    return pos, "\n\n" + stripped
 
 
 def apply_merge_ops(existing_body: str, ops: list[dict[str, Any]]) -> str:
@@ -6000,8 +6012,8 @@ def apply_merge_ops(existing_body: str, ops: list[dict[str, Any]]) -> str:
             # written as a new sibling (issue athenaeum#1942).
             block = _list_item_block(existing_body, anchor_end)
             if block is None:
-                separated = _separate_from_definition(existing_body, anchor_end, text)
-                edits.append((anchor_end, anchor_end, separated))
+                at, placed = _place_after_definition(existing_body, anchor_end, text)
+                edits.append((at, at, placed))
                 continue
             block_end, indent, marker, separator = block
             sibling = _as_sibling_list_item(text, indent, marker, separator)

@@ -11,7 +11,6 @@ No LLM, no network.
 from __future__ import annotations
 
 import argparse
-import inspect
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -19,7 +18,6 @@ import pytest
 
 import athenaeum._cmd_repair as cmd_mod
 import athenaeum.repair as repair_mod
-from athenaeum import batch
 from athenaeum._cmd_repair import add_repair_subparser, cmd_repair
 from athenaeum.footnote_markers import relocate_trailing_prose
 from athenaeum.models import EntityAction
@@ -96,10 +94,57 @@ def test_tier3_merge_sync_fallback_relocates() -> None:
     assert client.messages.create.call_count == 2
 
 
-def test_batch_fallback_reaches_the_relocating_choke_point() -> None:
-    """batch.py's fallback calls ``tier3_merge_full`` -- the same function the
-    sync fallback ends in -- so the guarantee holds there by construction."""
-    assert "updated_body, esc = tier3_merge_full(" in inspect.getsource(batch)
+def test_batched_write_fallback_relocates_trailing_prose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader: object
+) -> None:
+    """Behavioural: ``process_batch_run`` (batched write) -> thinking-only
+    ``max_tokens`` ops result -> full-echo fallback whose echo has late prose;
+    the page on disk has the prose above the footnotes."""
+    from athenaeum.batch import process_batch_run
+    from athenaeum.intake import discover_raw_files
+    from athenaeum.models import TokenUsage, parse_frontmatter
+    from athenaeum.storage import load_entity_index
+    from tests.test_batch_mode import (
+        FALLBACK_ACCESS,
+        FALLBACK_TAGS,
+        FALLBACK_TYPES,
+        _FakeClient,
+        _msg,
+        _patch_uids,
+        _scripted_responder,
+        _seed_root,
+    )
+
+    _patch_uids(monkeypatch)
+    root = _seed_root(tmp_path, "p-3644", ["Acme Corp shipped a thing.\n"], with_acme=True)
+    page = root / "wiki" / "acme1234-acme-corp.md"
+    page.write_text(page.read_text(encoding="utf-8").rstrip("\n") + "\n\n[^1]: raw/a.md\n", "utf-8")
+    client = _FakeClient(_scripted_responder, allow_sync=True, thinking_only_merge=True)
+
+    def create(**params: object) -> object:
+        existing = parse_frontmatter(page.read_text(encoding="utf-8"))[1].strip()
+        return _msg(f"{existing}\n\nLate merged note.[^2]\n\n[^2]: raw/z.md")
+
+    client.messages.create = create  # type: ignore[method-assign]
+    result = process_batch_run(
+        discover_raw_files(root / "raw", reader=content_reader),
+        load_entity_index(root / "wiki", reader=content_reader),
+        root / "wiki",
+        client,
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=TokenUsage(),
+        config=None,
+        max_api_calls=100,
+        sleep=lambda s: None,
+        batch_classify=True,
+        batch_write=True,
+    )
+    assert result.updated == 1 and not result.failed_refs
+    text = page.read_text(encoding="utf-8")
+    assert text.index("Late merged note.") < text.index("[^1]: raw/a.md")
+    assert text.rstrip().endswith("[^2]: raw/z.md")
 
 
 # --- M2: lazy continuation ends at a new block -------------------------------
@@ -112,7 +157,7 @@ def test_batch_fallback_reaches_the_relocating_choke_point() -> None:
         "* New claim.[^3]",
         "+ New claim.[^3]",
         "1. New claim.[^3]",
-        "2) New claim.[^3]",
+        "1) New claim.[^3]",
         "> Quoted claim.[^3]",
         "---",
         "***",
@@ -191,6 +236,76 @@ def test_repair_trailing_prose_fixes_list_item_and_block_shapes(tmp_path: Path) 
     c = (wiki / "c3-p.md").read_text(encoding="utf-8")
     assert c.index("---\n\n[^1]") > 0 and c.rstrip().endswith("[^2]: raw/b.md")
     assert repair_trailing_prose(wiki).files_changed == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2019. Retrieved from raw/a.md",
+        "7) something",
+        "1.",
+        "1)",
+        "-",
+        "- ",
+        "*",
+        "+ ",
+        "-hyphenated tail",
+        "+1 vote",
+        "*emphasis* tail",
+        "    - nested item",
+        "\t> indented quote",
+    ],
+)
+def test_non_interrupting_lines_stay_in_the_definition(line: str) -> None:
+    body = f"T.[^1]\n\n[^1]: Smith, annual report, published\n{line}\n"
+    assert relocate_trailing_prose(body) == body
+
+
+@pytest.mark.parametrize("line", [" - item", "  > q", "   ---", "   1. item", "  * item"])
+def test_one_to_three_space_block_starts_end_the_definition(line: str) -> None:
+    out = relocate_trailing_prose(f"T.[^1]\n\n[^1]: raw/a.md\n{line}\n")
+    assert out == f"T.[^1]\n\n{line}\n\n[^1]: raw/a.md\n"
+
+
+def test_one_space_lazy_prose_stays_in_the_definition() -> None:
+    body = "T.[^1]\n\n[^1]: raw/a.md\n lazy rest\n"
+    assert relocate_trailing_prose(body) == body
+
+
+MULTI = "# A\n\nText.[^1]\n\n[^1]: first\n\n    second para\n\n[^2]: b\n"
+CONT = "# A\n\nText.[^1]\n\n[^1]: first\n    continued indented\n[^2]: b\n"
+
+
+def test_insert_after_definition_keeps_an_indented_second_paragraph() -> None:
+    out = apply_merge_ops(
+        MULTI, [{"op": "insert_after", "anchor": "[^1]: first", "text": "\nNew prose."}]
+    )
+    assert out == ("# A\n\nText.[^1]\n\nNew prose.\n\n[^1]: first\n\n    second para\n[^2]: b\n")
+
+
+def test_insert_after_definition_keeps_an_indented_continuation_line() -> None:
+    out = apply_merge_ops(
+        CONT, [{"op": "insert_after", "anchor": "[^1]: first", "text": "\nNew prose."}]
+    )
+    assert out == "# A\n\nText.[^1]\n\nNew prose.\n\n[^1]: first\n    continued indented\n[^2]: b\n"
+
+
+def test_insert_after_definition_with_new_footnote_stays_contiguous() -> None:
+    out = apply_merge_ops(
+        PAGE, [{"op": "insert_after", "anchor": "[^2]: raw/b.md", "text": "\n[^3]: raw/c.md"}]
+    )
+    assert out == PAGE + "[^3]: raw/c.md\n"
+    mid = apply_merge_ops(
+        PAGE, [{"op": "insert_after", "anchor": "[^1]: raw/a.md", "text": "\n[^9]: raw/z.md"}]
+    )
+    assert mid == PAGE.replace("[^2]", "[^9]: raw/z.md\n[^2]")
+
+
+def test_insert_new_footnote_after_multiline_definition_lands_after_it() -> None:
+    out = apply_merge_ops(
+        MULTI, [{"op": "insert_after", "anchor": "[^1]: first", "text": "\n[^9]: z"}]
+    )
+    assert out.index("    second para") < out.index("[^9]: z") < out.index("[^2]: b")
 
 
 # --- S3: board-retellings CLI, lock, CAS retry, mode mutex -------------------
@@ -339,3 +454,25 @@ def test_repair_mode_flags_are_a_mutex_group() -> None:
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["repair"])  # a mode is required
     assert exc.value.code == 2
+
+
+def test_find_board_retellings_recounts_page_flagged_by_a_concurrent_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wiki = _wiki(tmp_path, {"a-big.md": _board_page("a", 12)})
+    page = wiki / "a-big.md"
+
+    def raced(path: Path, text: str, *, expect: object) -> object:
+        page.write_text(
+            _fm("a", "needs_split: true\n")
+            + "# T\n\n"
+            + "\n".join(f"[^{i}]: raw/mural-board-summary/b{i}.md" for i in range(1, 13))
+            + "\n",
+            "utf-8",
+        )
+        raise ConflictError("raced")
+
+    monkeypatch.setattr(repair_mod, "_atomic_write", raced)
+    report = find_board_retellings(wiki, flag_for_recompile=True, apply=True)
+    assert len(report.pages) == 1
+    assert report.already_flagged == 1 and report.flagged == 0 and not report.errors
