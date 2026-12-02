@@ -413,3 +413,96 @@ def resolve_markers(body: str, labels: Sequence[str] | None = None) -> dict[str,
             continue
         out[label] = definitions[label]
     return out
+
+
+def relocate_trailing_prose(body: str) -> str:
+    """Move any prose that sits AFTER the footnote block up above it.
+
+    Issue athenaeum#3539: a merge that appended its text at the end of a page
+    put new paragraphs after the ``[^n]:`` definitions, so the footnotes
+    stopped being the last thing on the page and the prose landed in no
+    section. Every line from the first footnote definition onward is sorted
+    into definitions (and their indented continuation lines, plus link
+    reference definitions) and everything else. The non-definition lines move,
+    paragraph by paragraph and in their original order, to just before the
+    first definition; the definitions stay together at the bottom, in their
+    original order.
+
+    Pure and idempotent. A body with no definition, or with nothing but
+    definitions after the first one, is returned UNCHANGED (the same string),
+    so a clean page is never rewritten. Lines inside a fenced code block are
+    treated as prose, never as definitions, so a code sample that happens to
+    contain ``[^1]:`` is not torn apart.
+    """
+    lines = body.split("\n")
+    first = _first_definition_index(lines)
+    if first is None:
+        return body
+
+    defs: list[str] = []
+    paragraphs: list[list[str]] = []
+    current: list[str] = []
+    fence: str | None = None
+    prev_was_def = False
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            paragraphs.append(current)
+            current = []
+
+    for line in lines[first:]:
+        if fence is not None:
+            current.append(line)
+            if _closes_fence(line, fence):
+                fence = None
+            prev_was_def = False
+            continue
+        opener = _FENCE_RE.match(line)
+        if opener:
+            fence = opener.group(1)
+            current.append(line)
+            prev_was_def = False
+            continue
+        if FOOTNOTE_DEF_RE.match(line) or _LINK_REF_RE.match(line):
+            flush()
+            defs.append(line)
+            prev_was_def = True
+        elif prev_was_def and line[:1] in (" ", "\t") and line.strip():
+            defs.append(line)  # continuation of the preceding definition
+        elif not line.strip():
+            if current:
+                current.append(line)
+            prev_was_def = False
+        else:
+            current.append(line)
+            prev_was_def = False
+    flush()
+
+    # Trim blank lines off each paragraph; a paragraph with no real line is gone.
+    cleaned = ["\n".join(p).strip("\n") for p in paragraphs]
+    cleaned = [p for p in cleaned if p.strip()]
+    if not cleaned:
+        return body
+
+    head = "\n".join(lines[:first]).rstrip("\n")
+    trailing_newline = body.endswith("\n")
+    parts = ([head] if head else []) + cleaned + ["\n".join(defs)]
+    return "\n\n".join(parts) + ("\n" if trailing_newline else "")
+
+
+def _first_definition_index(lines: Sequence[str]) -> int | None:
+    """Index of the first footnote-definition line outside a code fence."""
+    fence: str | None = None
+    for i, line in enumerate(lines):
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
+            continue
+        opener = _FENCE_RE.match(line)
+        if opener:
+            fence = opener.group(1)
+            continue
+        if FOOTNOTE_DEF_RE.match(line):
+            return i
+    return None

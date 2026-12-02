@@ -60,6 +60,23 @@ Content rules (the page's editorial policy — unchanged):
   document's own unverified assertion. If it contradicts existing settled
   content, treat it as a genuine contradiction (below), not as grounds to
   overwrite the existing content outright.
+- Proportion: first decide what the new observation is primarily ABOUT.
+  - When it is a long record (a workshop or session record, a transcript, a
+    long note) and this page is NOT what the record is primarily about —
+    the page's entity is only one of several things the record names — add
+    only the claim the record makes about THIS page: one or two sentences
+    with a citation. Do not retell, list or paraphrase the record's items,
+    sections or contents; the cited record keeps that detail. If the record
+    says nothing specific about this page, report that it adds no new claim.
+  - A record whose subject is a workshop, session or engagement belongs on
+    the page for that workshop, session, client or engagement. A page for a
+    concept, person or company that the record merely mentions gets at most
+    the one-claim summary above.
+  - When this page IS about the record's subject (a page for that workshop,
+    session or engagement), keep the record's detail, summarised rather
+    than copied item by item.
+- Put new prose inside a section above the footnote definitions, never
+  after them.
 - Never modify YAML frontmatter — emit edits to the body only.
 
 Contradictions and escalation:
