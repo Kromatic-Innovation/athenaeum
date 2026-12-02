@@ -122,6 +122,26 @@ def test_retire_deletes_in_a_declared_root_through_its_own_location_never_the_li
     assert link not in deletes and root not in deletes
 
 
+def test_a_failed_delete_in_a_declared_root_keeps_the_member_and_finishes_the_pass(
+    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete in a declared root that fails (the folder swapped between the plan and the
+    delete, a permission error) must not abort the pass after the wiki page is written:
+    the member is kept and reported SKIP, and the pass runs to its end."""
+    entries = merge_clusters_to_wiki(root)
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise retire.HistoryError("the folder is no longer the declared one")
+
+    monkeypatch.setattr(retire, "_delete_in_intake_root", refuse)
+    report = run_retire_pass(entries, root)
+    assert (declared / "fact.md").exists()
+    assert report.moved == []
+    assert [d.disposition for d in report.dispositions] == [retire.SKIP]
+    assert "delete in its declared intake root failed" in report.dispositions[0].reason
+    assert report.wiki_updated == ["auto-fact.md"]  # the pass reached its end
+
+
 def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
     root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

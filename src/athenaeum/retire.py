@@ -804,6 +804,25 @@ def _delete_in_intake_root(
     dir_view(local.probe(root.target).resolved).files.delete(name)
 
 
+def _keep_after_failed_delete(
+    report: RetireReport, entry: MergedWikiEntry, member: Path, exc: Exception
+) -> None:
+    """Report *member* as kept: its delete in a declared intake root failed (athenaeum#3544)."""
+    path = str(member)
+    reason = (
+        f"kept: the delete in its declared intake root failed ({type(exc).__name__}: {exc}); "
+        "the next pass merges it again"
+    )
+    log.warning("retire: %s %s", path, reason)
+    report.moved = [m for m in report.moved if m != path]
+    for disposition in report.dispositions:
+        if disposition.path == path:
+            disposition.disposition = SKIP
+            disposition.reason = reason
+            return
+    report.dispositions.append(FileDisposition(path, SKIP, entry.cluster_id, reason))
+
+
 def run_retire_pass(
     entries: list[MergedWikiEntry],
     knowledge_root: Path,
@@ -1146,9 +1165,17 @@ def run_retire_pass(
         dir_view(kr).files.delete(rel)
     # A member in a declared intake root is deleted in that root's own directory. Its
     # sibling ``MEMORY.md`` is not rewritten (that would be a second write there).
-    for member in (m for _e, ms in retiring for m in ms if m in outside):
-        root, name = outside[member]
-        _delete_in_intake_root(kr, root, name)
+    # Its failure never aborts the pass: the pages and in-repository deletions above are
+    # already written, and stopping before the commit below would leave them half
+    # applied. The member stays where it is, reported as SKIP, and the next pass merges
+    # it against the page as it now is.
+    for entry, members in retiring:
+        for member in (m for m in members if m in outside):
+            root, name = outside[member]
+            try:
+                _delete_in_intake_root(kr, root, name)
+            except Exception as exc:  # noqa: BLE001 - one failed delete must not abort the pass
+                _keep_after_failed_delete(report, entry, member, exc)
     if not no_history:
         # ``git rm`` pruned every directory it left empty, and so does this.
         _prune_empty_dirs(kr, del_rel)
