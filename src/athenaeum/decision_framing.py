@@ -1307,6 +1307,11 @@ _OPTION_COPY: dict[tuple[str, str], _Opt] = {
         ["Nothing is folded or tombstoned; the relation is recorded."],
         ["Two pages remain."],
     ),
+    ("merge", "already-merged"): (
+        "Already merged",
+        ["Closes the proposal without a fold or a never-merge ruling."],
+        ["Only valid when every source is already folded into one page."],
+    ),
     ("merge", "reject"): (
         "Keep separate",
         ["Nothing is changed or destroyed."],
