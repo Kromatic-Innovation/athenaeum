@@ -27,7 +27,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import parse_config
+from athenaeum.config import check_extra_intake_roots, parse_config
 from athenaeum.models import (
     AmbiguousPageUidError,
     ContentReader,
@@ -55,7 +55,10 @@ def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
     """Load athenaeum config from *knowledge_root*/athenaeum.yaml.
 
     Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
-    Returns defaults merged with any values found in the file.
+    Returns defaults merged with any values found in the file. Raises
+    :class:`~athenaeum.config.StorageConfigError` for a configured absolute
+    ``recall.extra_intake_roots`` entry that is missing or is not a directory
+    (athenaeum#3544).
     """
     if knowledge_root is None:
         knowledge_root = Path.home() / "knowledge"
@@ -69,7 +72,9 @@ def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
         except OSError:
             pass  # fall back to defaults
 
-    return parse_config(text, knowledge_root)
+    config = parse_config(text, knowledge_root)
+    check_extra_intake_roots(config)
+    return config
 
 
 def load_entity_index(

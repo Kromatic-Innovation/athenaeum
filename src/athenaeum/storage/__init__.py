@@ -211,6 +211,10 @@ __all__ = [
     "append_file",
     "dir_view",
     "facade_for",
+    "IntakeRoot",
+    "intake_root_containing",
+    "intake_root_leads_to",
+    "intake_roots_in_use",
     "intake_roots_status",
     "privacy_audit_report",
     "privacy_audit_rows",
@@ -369,7 +373,15 @@ _WAVE_NAMES: dict[str, str] = {
     # these names (the package root re-exports them as ``Lease`` / ``LeaseHeldError``).
     # Declared external intake roots (athenaeum#3506).
     **dict.fromkeys(
-        ("intake_roots_status", "record_intake_roots"), "athenaeum.storage.intake_roots"
+        (
+            "IntakeRoot",
+            "intake_root_containing",
+            "intake_root_leads_to",
+            "intake_roots_in_use",
+            "intake_roots_status",
+            "record_intake_roots",
+        ),
+        "athenaeum.storage.intake_roots",
     ),
 }
 

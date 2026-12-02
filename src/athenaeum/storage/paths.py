@@ -641,6 +641,25 @@ def open_link_dir(parent_fd: int, name: str, want: tuple[int, int]) -> int:
     return fd
 
 
+def open_declared_dir(path: str, want: tuple[int, int]) -> int:
+    """Open the directory at *path* if it is exactly the directory *want* (athenaeum#3544).
+
+    For a declared intake root that no symlink under ``raw/`` leads to (an absolute
+    ``recall.extra_intake_roots`` entry). The path is opened once, followed by the
+    kernel, and the directory it reaches is compared by identity, so whatever now stands
+    at that path in place of the declared directory is refused with
+    :class:`SymlinkRefused`. The caller owns the returned descriptor.
+    """
+    try:
+        fd = os.open(path, _DIR_FOLLOW)
+    except OSError as exc:
+        raise SymlinkRefused(f"{path!r} is not a directory") from exc
+    if identity(fd) != want:
+        os.close(fd)
+        raise SymlinkRefused(f"{path!r} is not its declared directory")
+    return fd
+
+
 def names_beneath(fd: int, root_fd: int) -> list[str] | None:
     """The directory names that lead from *root_fd* down to the directory *fd*, or ``None``.
 
