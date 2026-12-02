@@ -152,7 +152,10 @@ def section_workspace(tmp_path: Path) -> Path:
 
 
 def _write_batch(root: Path, batch_id: str, records: list[dict], *, uid: str = SOURCE_UID) -> Path:
-    path = root / f"{batch_id}.json"
+    # Beside the knowledge root: the batch is an operator-named file, and one inside
+    # a store location is refused once a store is open there (athenaeum#3486).
+    path = root.parent / "batches" / f"{batch_id}.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(
         json.dumps(
             {

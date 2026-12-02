@@ -1355,7 +1355,7 @@ class TestReportWriteIsCreateOnly:
         assert written.read_text(encoding="utf-8") == render_report(report)
 
     def test_materialised_members_are_private_files_in_the_scratch_directory(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         import stat
 
@@ -1366,6 +1366,6 @@ class TestReportWriteIsCreateOnly:
             declared_detector=None,
             source="detector",
         )
-        members = materialise_members(case, tmp_path / "scope-c1")
+        members = materialise_members(case, tmp_path / "scope-c1", reader=content_reader)
         assert members[0].path.read_text(encoding="utf-8").startswith("---\ntype: feedback\n---\n")
         assert stat.S_IMODE(members[0].path.stat().st_mode) == 0o600

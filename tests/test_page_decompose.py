@@ -72,9 +72,19 @@ def workspace(tmp_path: Path) -> Path:
     (root / "wiki").mkdir(parents=True)
     for page in sorted((FIXTURE_DIR / "wiki").glob("*.md")):
         (root / "wiki" / page.name).write_bytes(page.read_bytes())
-    (root / "rewrite_body.md").write_bytes((FIXTURE_DIR / "rewrite_body.md").read_bytes())
-    (root / "resolutions.json").write_bytes((FIXTURE_DIR / "resolutions.json").read_bytes())
+    _op(root).mkdir()
+    (_op(root) / "rewrite_body.md").write_bytes((FIXTURE_DIR / "rewrite_body.md").read_bytes())
+    (_op(root) / "resolutions.json").write_bytes((FIXTURE_DIR / "resolutions.json").read_bytes())
     return root
+
+
+def _op(root: Path) -> Path:
+    """Operator-named files (report, rulings, rewrite body) beside the knowledge root.
+
+    Reading the wiki opens a store on the knowledge root, and an operator-named file
+    may not live inside a store location (athenaeum#3486).
+    """
+    return root.parent / "operator"
 
 
 def _digests(wiki: Path) -> dict[str, str]:
@@ -84,7 +94,7 @@ def _digests(wiki: Path) -> dict[str, str]:
 
 
 def _dry_run(root: Path, *extra: str) -> tuple[int, dict]:
-    report_path = root / "report.json"
+    report_path = _op(root) / "report.json"
     rc = main(
         [
             "decompose-page",
@@ -111,12 +121,12 @@ def _apply_argv(root: Path, *extra: str) -> list[str]:
         "--subject-until",
         SUBJECT_UNTIL,
         "--report",
-        str(root / "report.json"),
+        str(_op(root) / "report.json"),
         "--apply",
         "--resolutions",
-        str(root / "resolutions.json"),
+        str(_op(root) / "resolutions.json"),
         "--rewrite-body",
-        str(root / "rewrite_body.md"),
+        str(_op(root) / "rewrite_body.md"),
         "--description",
         DESCRIPTION,
         *extra,
@@ -331,7 +341,7 @@ class TestApplyRefusals:
         before = _digests(workspace / "wiki")
         argv = _apply_argv(workspace)
         argv.remove("--resolutions")
-        argv.remove(str(workspace / "resolutions.json"))
+        argv.remove(str(_op(workspace) / "resolutions.json"))
         rc = main(argv)
         assert rc == 1
         assert _digests(workspace / "wiki") == before
@@ -339,9 +349,9 @@ class TestApplyRefusals:
     def test_apply_refuses_a_ruling_whose_hash_no_longer_matches(
         self, workspace: Path
     ) -> None:
-        rulings = json.loads((workspace / "resolutions.json").read_text())
+        rulings = json.loads((_op(workspace) / "resolutions.json").read_text())
         stale = {f"{k.split('-')[0]}-000000000000": v for k, v in rulings.items()}
-        (workspace / "resolutions.json").write_text(json.dumps(stale))
+        (_op(workspace) / "resolutions.json").write_text(json.dumps(stale))
         before = _digests(workspace / "wiki")
         assert main(_apply_argv(workspace)) == 1
         assert _digests(workspace / "wiki") == before
@@ -349,11 +359,11 @@ class TestApplyRefusals:
     def test_apply_refuses_a_uid_ruling_for_a_sourceless_bullet(
         self, workspace: Path
     ) -> None:
-        rulings = json.loads((workspace / "resolutions.json").read_text())
+        rulings = json.loads((_op(workspace) / "resolutions.json").read_text())
         for key, verdict in list(rulings.items()):
             if verdict == "drop":
                 rulings[key] = "tgt00005"
-        (workspace / "resolutions.json").write_text(json.dumps(rulings))
+        (_op(workspace) / "resolutions.json").write_text(json.dumps(rulings))
         before = _digests(workspace / "wiki")
         assert main(_apply_argv(workspace)) == 1
         assert _digests(workspace / "wiki") == before
@@ -369,7 +379,7 @@ class TestApplyRefusals:
                 "--subject-until",
                 SUBJECT_UNTIL,
                 "--report",
-                str(workspace / "report.json"),
+                str(_op(workspace) / "report.json"),
                 "--apply",
             ]
         )
@@ -457,8 +467,8 @@ class TestApply:
             applied / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, index=index
         )
         assert report2.bullets == []
-        resolutions = load_resolutions(applied / "resolutions.json")
-        rewrite_body = (applied / "rewrite_body.md").read_text(encoding="utf-8")
+        resolutions = load_resolutions(_op(applied) / "resolutions.json")
+        rewrite_body = (_op(applied) / "rewrite_body.md").read_text(encoding="utf-8")
         result2 = apply_report(
             report2,
             applied / "wiki",
@@ -766,7 +776,7 @@ class TestDomainErrors:
 
     def test_apply_report_refuses_a_ruling_naming_no_page(self, workspace: Path) -> None:
         report = build_report(workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL)
-        rulings = load_resolutions(workspace / "resolutions.json")
+        rulings = load_resolutions(_op(workspace) / "resolutions.json")
         unresolved = next(b for b in report.bullets if b.disposition == "unresolved")
         rulings[unresolved.id] = "tgt99999"
         before = _digests(workspace / "wiki")
@@ -775,7 +785,7 @@ class TestDomainErrors:
                 report,
                 workspace / "wiki",
                 resolutions=rulings,
-                rewrite_body=(workspace / "rewrite_body.md").read_text(),
+                rewrite_body=(_op(workspace) / "rewrite_body.md").read_text(),
                 description=DESCRIPTION,
             )
         assert _digests(workspace / "wiki") == before
@@ -816,18 +826,18 @@ class TestCliRefusals:
                 "--subject-until",
                 "(unclosed",
                 "--report",
-                str(workspace / "report.json"),
+                str(_op(workspace) / "report.json"),
             ]
         )
         assert rc == 1
-        assert not (workspace / "report.json").exists()
+        assert not (_op(workspace) / "report.json").exists()
 
     def test_a_missing_resolutions_file_is_refused_before_the_lock(
         self, workspace: Path
     ) -> None:
         before = _digests(workspace / "wiki")
         argv = _apply_argv(workspace)
-        argv[argv.index("--resolutions") + 1] = str(workspace / "absent.json")
+        argv[argv.index("--resolutions") + 1] = str(_op(workspace) / "absent.json")
         assert main(argv) == 1
         assert _digests(workspace / "wiki") == before
         assert not (workspace / runlock.LOCKFILE_NAME).exists()
@@ -835,6 +845,22 @@ class TestCliRefusals:
     def test_a_missing_rewrite_body_file_is_refused(self, workspace: Path) -> None:
         before = _digests(workspace / "wiki")
         argv = _apply_argv(workspace)
-        argv[argv.index("--rewrite-body") + 1] = str(workspace / "absent.md")
+        argv[argv.index("--rewrite-body") + 1] = str(_op(workspace) / "absent.md")
         assert main(argv) == 1
+        assert _digests(workspace / "wiki") == before
+
+    def test_a_rewrite_body_inside_the_store_is_exit_1_with_one_line(
+        self, workspace: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # athenaeum#3486: an operator-named input inside a store location is refused
+        # with one line, not a traceback, and nothing is written.
+        inside = workspace / "rewrite_body.md"
+        inside.write_bytes((_op(workspace) / "rewrite_body.md").read_bytes())
+        before = _digests(workspace / "wiki")
+        argv = _apply_argv(workspace)
+        argv[argv.index("--rewrite-body") + 1] = str(inside)
+        assert main(argv) == 1
+        err = capsys.readouterr().err
+        assert err.startswith("error: --resolutions/--rewrite-body cannot be read")
+        assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
         assert _digests(workspace / "wiki") == before

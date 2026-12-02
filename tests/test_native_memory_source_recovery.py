@@ -1277,7 +1277,7 @@ class TestSymlinkedScopeDirectories:
     """A scope directory is a symlink into the projects directory, as in production."""
 
     def test_a_scope_linked_into_the_projects_root_is_discovered_and_stamped(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto_memory = knowledge_root / "raw" / "auto-memory"
@@ -1293,7 +1293,9 @@ class TestSymlinkedScopeDirectories:
         (tmp_path / "elsewhere").mkdir()
         (auto_memory / "other-scope").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
 
         assert [f.origin_scope for f in files] == [SCOPE]  # the link leading elsewhere is skipped
         with RunLock(knowledge_root) as lock:
