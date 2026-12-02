@@ -253,7 +253,11 @@ def _nothing(_name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None = None) -> str:
+def _privacy_treatment(
+    name: str,
+    layout: Mapping[str, NamespaceLayout] | None = None,
+    intake: Sequence[str] = (),
+) -> str:
     """The treatment of the object called *name*: decided by what it is.
 
     The answer is :func:`athenaeum.storage.registry.privacy_treatment`, the one reader
@@ -264,13 +268,20 @@ def _privacy_treatment(name: str, layout: Mapping[str, NamespaceLayout] | None =
     however the view that reached it was rooted. Without it (a view no facade owns,
     which can never screen) *name* is taken as ``wiki/``-relative.
     """
-    return _registry.privacy_treatment(*_privacy_object(name, layout))
+    return _registry.privacy_treatment(*_privacy_object(name, layout, intake))
 
 
 def _privacy_object(
-    name: str, layout: Mapping[str, NamespaceLayout] | None = None
+    name: str,
+    layout: Mapping[str, NamespaceLayout] | None = None,
+    intake: Sequence[str] = (),
 ) -> tuple[str, str]:
-    """``(namespace, name in it)`` of the object *name* (see :func:`_privacy_treatment`)."""
+    """``(namespace, name in it)`` of the object *name* (see :func:`_privacy_treatment`).
+
+    *intake* is the location-relative directories of the owning store's extra intake
+    roots (:func:`_intake_of`): a note below one that no namespace owns is a raw note and
+    gets the raw treatment (athenaeum#3225), not the undeclared ``verify``.
+    """
     owner: str | None
     if layout is None:
         owner, inner = wiki_class(logical_name(name)), name
@@ -280,7 +291,33 @@ def _privacy_object(
         # not on disk yet names the same file on a folding volume, so it gets the
         # treatment of the name it folds to rather than none.
         owner, inner = classify(layout, name) or classify(layout, name.casefold()) or (None, name)
+        if owner is None and any(name.startswith(f"{prefix}/") for prefix in intake):
+            owner = "raw"
     return owner or "", inner
+
+
+def _intake_of(access: _Access) -> tuple[str, ...]:
+    """The extra intake roots of *access*'s store inside its knowledge-root location.
+
+    The relative entries of ``recall.extra_intake_roots``, as names relative to the
+    store's default location; ``()`` for a view no store owns or another location.
+    """
+    store = access.facade
+    if store is None or access.rel is None:
+        return ()
+    facade = sys.modules["athenaeum.storage.facade"]
+    if access.location != facade.DEFAULT_ADAPTER_NAME:
+        return ()
+    recall = (store._config or {}).get("recall") or {}
+    entries = recall.get("extra_intake_roots") or []
+    out: list[str] = []
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, str) or not entry.strip() or os.path.isabs(entry):
+            continue
+        name = os.path.normpath(entry.strip()).replace(os.sep, "/")
+        if name not in (".", "") and not name.startswith("../") and name != "..":
+            out.append(name.rstrip("/"))
+    return tuple(out)
 
 
 def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> bytes:
@@ -297,7 +334,7 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     its treatment is ``opaque``) rather than store it unscreened.
     """
     store = access.facade
-    namespace, inner = _privacy_object(name, access.layout)
+    namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
     if store is None:
         return data
     return store._screen_for_view(treatment, namespace, inner, data, access.location, access.caller)
@@ -327,7 +364,7 @@ def _privacy_audit(access: _Access, treatment: str, subject: str, data: bytes) -
         return
     namespace = ""
     try:
-        namespace, inner = _privacy_object(subject, access.layout)
+        namespace, inner = _privacy_object(subject, access.layout, _intake_of(access))
         outcome, classes = store._privacy_outcome(
             treatment, namespace, inner, data, access.location
         )
@@ -421,7 +458,9 @@ def _view_write(
             raise NotFoundError(f"move source {src!r} does not exist")
     assert data is not None
     subject = name if access.rel is None else access.rel
-    treatment = _privacy_treatment(subject, access.layout if access.rel is not None else None)
+    treatment = _privacy_treatment(
+        subject, access.layout if access.rel is not None else None, _intake_of(access)
+    )
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
     if op == "put":

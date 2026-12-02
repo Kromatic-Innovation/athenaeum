@@ -50,6 +50,8 @@ Layering: pure data over the standard library, no import of any other athenaeum 
 
 from __future__ import annotations
 
+import re
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
@@ -274,6 +276,15 @@ def canonical_ledger(name: str) -> str:
     return name
 
 
+#: The name of a vault record: ``sensitivity/<class>/<record id>.md`` at any depth, the
+#: layout the value-routing writers use (:data:`athenaeum.storage.screen.VAULT_RECORD_DIR`).
+#: A record is a private value by design and is never screened when a declared vault
+#: location holds it; one written where no namespace owns it (a vault directory that is
+#: not a declared location of the store that owns the tree) gets the same treatment
+#: instead of the undeclared ``verify`` that would refuse every record (athenaeum#3225).
+VAULT_RECORD_NAME = re.compile(r"(?:^|/)sensitivity/[A-Za-z0-9_-]+/[0-9a-f]{32}\.md$")
+
+
 def privacy_treatment(namespace: str, name: str) -> str:
     """The one declared treatment of object *name* in *namespace*: ``route``, ``verify`` or ``opaque``.
 
@@ -281,8 +292,11 @@ def privacy_treatment(namespace: str, name: str) -> str:
     a ledger is ``route`` when it declares free-text fields, ``opaque`` when the object is
     not a ``.jsonl`` row file (a binary proof), and ``verify`` otherwise; a name no
     declaration covers is ``verify``, so an undeclared writer is refused the moment it
-    stores a private value.
+    stores a private value. One exception: a vault record (:data:`VAULT_RECORD_NAME`)
+    that no namespace owns is ``opaque``.
     """
+    if not namespace and VAULT_RECORD_NAME.search(name):
+        return OPAQUE  # a vault record outside a declared vault location (athenaeum#3225)
     if namespace in ROUTED_NAMESPACES:
         return ROUTE
     if namespace == "ledgers":

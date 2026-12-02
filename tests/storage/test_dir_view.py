@@ -523,6 +523,49 @@ def test_route_write_through_a_view_is_screened_like_the_facade(tmp_path: Path) 
     assert outcomes["screened.md"] == "would_rewrite" and outcomes["clean.md"] == "unchanged"
 
 
+def test_a_vault_record_outside_a_declared_vault_is_stored_untouched(tmp_path: Path) -> None:
+    """athenaeum#3225 (athenaeum#3522 audit group ``vault/sensitivity/<class>/<id>.md``): a
+    vault record that no namespace owns is a private value by design, so screening
+    leaves it as written instead of refusing it as an undeclared ``verify`` object."""
+    store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
+    root = tmp_path / "knowledge"
+    record = f"elsewhere/sensitivity/pii/{'a1' * 16}.md"
+    body = NOTE.encode()
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        view.files.put(record, body)
+        assert (root / record).read_bytes() == body
+        # Counter-example: the same bytes under a name that is not a record are refused.
+        for not_a_record in (f"elsewhere/notes/{'a1' * 16}.md", "elsewhere/sensitivity/pii/x.md"):
+            with pytest.raises(ScreeningError):
+                view.files.put(not_a_record, body)
+            assert not (root / not_a_record).exists()
+    assert _vault_record_names(store) == []
+    del store
+
+
+def test_a_note_under_an_extra_intake_root_gets_the_raw_treatment(tmp_path: Path) -> None:
+    """athenaeum#3225 (athenaeum#3522 audit group ``intake/<source>/*.md``): a note below a
+    relative ``recall.extra_intake_roots`` entry is a raw note, so a private value in it
+    is routed as raw would route it, not refused."""
+    config = screening_config()
+    config["recall"] = {"extra_intake_roots": ["intake/source"]}
+    store = facade(tmp_path, config, classifier=SentinelClassifier())
+    root = tmp_path / "knowledge"
+    note = NOTE.encode()
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        view.files.put("intake/source/n.md", note)
+        stored = (root / "intake" / "source" / "n.md").read_bytes()
+        assert stored != note and ROUTED.encode() not in stored
+        assert len(_vault_record_names(store)) == 1
+        # Outside the declared intake root the same note is still an undeclared object.
+        with pytest.raises(ScreeningError):
+            view.files.put("intake/other/n.md", note)
+        assert not (root / "intake" / "other" / "n.md").exists()
+    del store
+
+
 def test_a_route_class_no_rule_places_refuses_the_view_write(tmp_path: Path) -> None:
     store = facade(tmp_path, screening_config(), classifier=SentinelClassifier(extra=("mystery",)))
     root = tmp_path / "knowledge"
