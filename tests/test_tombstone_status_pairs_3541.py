@@ -18,7 +18,7 @@ from athenaeum.pending_merges import (
 )
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
 from athenaeum.uid_collision_lint import scan_uid_collisions
-from athenaeum.verdict_effects import write_contested_flag
+from athenaeum.verdict_effects import _rewrite_frontmatter
 
 CANON = "1aa8eb6c-commit-debris"
 UID_A = "5b540048"
@@ -63,12 +63,17 @@ def test_is_tombstone_reads_folded_into_regardless_of_status() -> None:
     assert not is_tombstone(None)
 
 
+def _flag(meta: dict) -> None:
+    meta["status"] = "contradiction-flagged"
+    meta["contradictions_detected"] = True
+
+
 def test_contested_flag_never_changes_a_tombstone_status(wiki: Path) -> None:
     page = _folded(wiki / f"{UID_A}-commit-debris-rule.md", UID_A, "Rule")
-    write_contested_flag(page)
+    _rewrite_frontmatter(page, _flag)
     assert _meta(page)["status"] == "folded"
     live = _page(wiki / "live.md", "bbbb2222", "Live")
-    write_contested_flag(live)
+    _rewrite_frontmatter(live, _flag)
     assert _meta(live)["status"] == "contradiction-flagged"
 
 
