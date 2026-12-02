@@ -298,6 +298,34 @@ class TestConflictingLabelRule:
         assert cinder["source_drive_path"] == ""
 
 
+class TestReportTargetRefused:
+    def test_a_report_target_inside_a_store_is_exit_1_with_one_line(
+        self, workspace: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from athenaeum.storage import local
+
+        store = workspace.parent / "store"
+        store.mkdir()
+        local.register_store_location(store)
+        rc = main(
+            [
+                "decompose-page",
+                SOURCE_UID,
+                "--path",
+                str(workspace),
+                "--subject-until",
+                SUBJECT_UNTIL,
+                "--report",
+                str(store / "report.json"),
+            ]
+        )
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert err.startswith("error: the report cannot be written")
+        assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
+        assert not (store / "report.json").exists()
+
+
 class TestApplyRefusals:
     def test_apply_refuses_and_writes_nothing_without_rulings(self, workspace: Path) -> None:
         before = _digests(workspace / "wiki")

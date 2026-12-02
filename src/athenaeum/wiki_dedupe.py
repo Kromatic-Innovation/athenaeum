@@ -163,6 +163,7 @@ from athenaeum.clusters import (
     EMBEDDER_CHROMADB_DEFAULT,
     EMBEDDER_FALLBACK_HASHING,
     Cluster,
+    PairReuse,
     _fallback_embeddings,
     cluster_auto_memory_files,
     resolve_cluster_threshold,
@@ -351,6 +352,22 @@ def _open_embed_cache(cache_dir: Path, *, _retry: bool = True) -> sqlite3.Connec
             "CREATE TABLE IF NOT EXISTS page_vec_v2 "
             "(root TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, "
             "vec BLOB NOT NULL, PRIMARY KEY (root, path))"
+        )
+        # Issue athenaeum#3399: the pairwise-comparison results of the last run, so the
+        # next one compares only pages that changed (see ``_load_pair_reuse``).
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS pair_scan_v1 "
+            "(root TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, "
+            "PRIMARY KEY (root, path))"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS pair_edge_v1 "
+            "(root TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, sim REAL NOT NULL, "
+            "PRIMARY KEY (root, a, b))"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS pair_meta_v1 "
+            "(root TEXT PRIMARY KEY, sig TEXT NOT NULL)"
         )
         conn.execute("SELECT root, path, key, vec FROM page_vec_v2 LIMIT 1").fetchall()
         return conn
@@ -561,12 +578,94 @@ def discover_wiki_dedupe_candidates(
     return candidates
 
 
+def _embed_scope(files: Sequence[AutoMemoryFile]) -> str:
+    """The cache scope of a candidate set: the resolved wiki directory."""
+    return str(local.probe(files[0].path.parent).resolved)
+
+
+def _pair_sig(threshold: float) -> str:
+    return f"{_EMBED_CACHE_SCHEMA}|{threshold!r}"
+
+
+def _load_pair_reuse(
+    cache_dir: Path, scope: str, keys: dict[str, str], threshold: float
+) -> PairReuse:
+    """What the last run already compared (athenaeum#3399).
+
+    A page is *unchanged* when the last run held it with the same embedding key
+    (same text, embedder and chunking), and only if that run used the same
+    threshold; the edges kept are those between two unchanged pages. An unreadable
+    cache is an empty :class:`PairReuse`, i.e. every pair is compared.
+    """
+    conn = _open_embed_cache(cache_dir, _retry=False)
+    if conn is None:
+        return PairReuse()
+    try:
+        meta = conn.execute("SELECT sig FROM pair_meta_v1 WHERE root = ?", (scope,)).fetchone()
+        if meta is None or meta[0] != _pair_sig(threshold):
+            return PairReuse()
+        unchanged = frozenset(
+            path
+            for path, key in conn.execute(
+                "SELECT path, key FROM pair_scan_v1 WHERE root = ?", (scope,)
+            )
+            if keys.get(path) == key
+        )
+        edges = {
+            (a, b): sim
+            for a, b, sim in conn.execute(
+                "SELECT a, b, sim FROM pair_edge_v1 WHERE root = ?", (scope,)
+            )
+            if a in unchanged and b in unchanged
+        }
+        return PairReuse(unchanged=unchanged, edges=edges)
+    except sqlite3.Error as exc:
+        log.warning("wiki-dedupe pair cache unreadable (%s); comparing every pair", exc)
+        return PairReuse()
+    finally:
+        conn.close()
+
+
+def _store_pair_reuse(
+    cache_dir: Path,
+    scope: str,
+    keys: dict[str, str],
+    threshold: float,
+    edges: dict[tuple[str, str], float],
+) -> None:
+    """Replace this root's pair results with the run that just finished."""
+    conn = _open_embed_cache(cache_dir, _retry=False)
+    if conn is None:
+        return
+    try:
+        with conn:
+            for table in ("pair_scan_v1", "pair_edge_v1", "pair_meta_v1"):
+                conn.execute(f"DELETE FROM {table} WHERE root = ?", (scope,))
+            conn.executemany(
+                "INSERT INTO pair_scan_v1 (root, path, key) VALUES (?, ?, ?)",
+                [(scope, p, k) for p, k in keys.items()],
+            )
+            conn.executemany(
+                "INSERT INTO pair_edge_v1 (root, a, b, sim) VALUES (?, ?, ?, ?)",
+                [(scope, a, b, sim) for (a, b), sim in edges.items()],
+            )
+            conn.execute(
+                "INSERT INTO pair_meta_v1 (root, sig) VALUES (?, ?)",
+                (scope, _pair_sig(threshold)),
+            )
+    except sqlite3.Error as exc:
+        log.warning("wiki-dedupe pair cache write failed (%s)", exc)
+    finally:
+        conn.close()
+
+
 def _resolve_wiki_embeddings(
     files: Sequence[AutoMemoryFile],
     *,
     embedding_provider: EmbeddingProvider | None,
     cache_dir: Path | None = None,
     embedder_id: str | None = None,
+    out_keys: dict[str, str] | None = None,
 ) -> tuple[dict[str, list[float]], dict[str, str]]:
     """Embed candidate page bodies, falling back to the hashing trick.
 
@@ -631,10 +730,12 @@ def _resolve_wiki_embeddings(
     conn = _open_embed_cache(cache_dir) if cache_dir is not None else None
     ident = embedder_id or _default_embedder_id(provider)
     keys = {str(am.path): _page_embed_key(am.content, ident, _CHUNK_CHARS) for am in files}
+    if out_keys is not None:
+        out_keys.update(keys)
     cached: dict[str, list[float]] = {}
     # Rows are scoped to this wiki root, so two knowledge roots sharing one
     # cache dir neither read nor evict each other's entries.
-    scope = str(local.probe(files[0].path.parent).resolved)
+    scope = _embed_scope(files)
     if conn is not None:
         try:
             for path, key, blob in conn.execute(
@@ -761,18 +862,29 @@ def find_wiki_page_clusters(
     if len(files) < 2:
         return []
 
+    page_keys: dict[str, str] = {}
     embeddings, embedder_sources = _resolve_wiki_embeddings(
-        files, embedding_provider=embedding_provider, cache_dir=cache_dir
+        files, embedding_provider=embedding_provider, cache_dir=cache_dir, out_keys=page_keys
     )
     if out_embeddings is not None:
         out_embeddings.update(embeddings)
+    # Issue athenaeum#3399: compare only the pairs a changed page is part of. Real
+    # embeddings only -- hashing-trick vectors are never cached, so neither are
+    # the pairs they produced.
+    reuse: PairReuse | None = None
+    scope = _embed_scope(files)
+    if cache_dir is not None and set(embedder_sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}:
+        reuse = _load_pair_reuse(cache_dir, scope, page_keys, threshold)
     clusters = cluster_auto_memory_files(
         files,
         extra_roots=[wiki_root],
         threshold=threshold,
         embeddings=embeddings,
         embedder_sources=embedder_sources,
+        pair_reuse=reuse,
     )
+    if reuse is not None and cache_dir is not None:
+        _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
     clusters = _split_rejected_pairs(clusters, files, wiki_root, config=config)
     return [c for c in clusters if len(c.member_paths) >= 2]
 

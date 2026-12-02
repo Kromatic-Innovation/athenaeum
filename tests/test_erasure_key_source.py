@@ -263,9 +263,13 @@ def test_a_key_inside_the_store_is_refused_through_symlinks_and_dotdot(tmp_path:
     root = tmp_path / "knowledge"
     (root / "keys").mkdir(parents=True)
     (tmp_path / "link").symlink_to(root / "keys")
-    for sneaky in (tmp_path / "link" / "k", tmp_path / "elsewhere" / ".." / "knowledge" / "k"):
-        with pytest.raises(StorageConfigError, match="store location"):
-            _source({"erasure": {"key_source": {"path": str(sneaky)}}}, root)
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source({"erasure": {"key_source": {"path": str(tmp_path / "link" / "k")}}}, root)
+    # ``..`` through a directory that does not exist cannot be proved the same place by
+    # the kernel and a textual collapse: refused at config load (athenaeum#3554).
+    sneaky = tmp_path / "elsewhere" / ".." / "knowledge" / "k"
+    with pytest.raises(StorageConfigError, match="'..' cannot be resolved"):
+        _source({"erasure": {"key_source": {"path": str(sneaky)}}}, root)
 
 
 def test_the_cache_default_inside_the_store_is_refused(
@@ -561,20 +565,16 @@ def test_a_case_alias_of_a_store_not_yet_created_is_refused(tmp_path: Path) -> N
     assert _source({"erasure": {"key_source": {"path": str(other)}}}, root).purge() is False
 
 
-def test_a_symlink_followed_by_dotdot_is_judged_as_the_kernel_opens_it(tmp_path: Path) -> None:
+def test_a_symlink_followed_by_dotdot_is_refused_at_config_load(tmp_path: Path) -> None:
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
     (tmp_path / "elsewhere" / "deep").mkdir(parents=True)
     (tmp_path / "a").symlink_to(tmp_path / "elsewhere" / "deep")
-    # ``a/..`` is ``elsewhere`` for the kernel, so this reaches <tmp>/elsewhere/free, not the
-    # store; the writer does not collapse ``a/..`` textually into <tmp> either.
-    outside = tmp_path / "a" / ".." / "free" / "k"
-    source = _source({"erasure": {"key_source": {"path": str(outside)}}}, root)
-    assert isinstance(source, erasure.LocalFileKeySource)
-    try:
-        source.load_or_create()
-    except erasure.ErasureKeyError:
-        pass  # refusing the ambiguous path is as good
+    # ``a/..`` is ``elsewhere`` for the kernel and <tmp> for a textual collapse: the key
+    # path is ambiguous, so it is refused before any consumer sees it (athenaeum#3554).
+    ambiguous = tmp_path / "a" / ".." / "free" / "k"
+    with pytest.raises(StorageConfigError, match="'..' cannot be resolved"):
+        _source({"erasure": {"key_source": {"path": str(ambiguous)}}}, root)
     assert not (root / "free").exists() and not (tmp_path / "free").exists()
     # Reaching the store through a symlink is refused.
     (tmp_path / "elsewhere" / "knowledge_link").symlink_to(root)

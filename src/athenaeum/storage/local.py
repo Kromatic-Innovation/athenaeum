@@ -154,8 +154,10 @@ __all__ = [
     "lock",
     "log_handler",
     "package_mtime",
+    "physical_normalize",
     "probe",
     "read_config",
+    "read_store_declaration",
     "register_kind",
     "register_store_location",
     "resource",
@@ -442,6 +444,11 @@ register_kind(
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
+# What screening each directory-view write would have done (athenaeum#3522). Private: a
+# row names the object written (a page name is often a person's name), never a value.
+register_kind(
+    "view_privacy_audit", private=True, relpath="view-privacy-audit.jsonl", apis=("ledger",)
+)
 # ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
 # ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
 # epic Kromatic-Innovation/athenaeum#3221).
@@ -829,6 +836,24 @@ def _refuse_dir_in_store(label: str, dir_fd: int) -> None:
             os.close(store_fd)
         if inside:
             raise _store_refusal(label)
+
+
+def read_store_declaration(surface_root: Path | str, relpath: str) -> str | None:
+    """The text of the store declaration at ``<surface_root>/<relpath>``, or ``None`` if absent.
+
+    The ungated reader the authorizer's own rights lookup needs (athenaeum#3269): it
+    opens the file directly, so it never passes through the directory view's gate
+    and writes no access-audit row. Only
+    :func:`athenaeum.store_access.load_store_declaration` calls it
+    (``tests/storage/test_declaration_reader.py`` pins that); every other reader of
+    store content goes through ``storage.dir_view`` or the facade. A dangling symlink
+    counts as present, so reading it raises. Raises :class:`OSError` or
+    :class:`UnicodeDecodeError` when the file cannot be read or decoded.
+    """
+    path = Path(surface_root) / relpath
+    if not os.path.lexists(path):
+        return None
+    return path.read_text(encoding="utf-8")
 
 
 def _open_parent(path: Path) -> int:
@@ -2416,6 +2441,19 @@ def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
         ino=None if st is None else st.st_ino,
         listable=can_list,
     )
+
+
+def physical_normalize(path: Path | str) -> Path:
+    """*path* with ``..`` collapsed, only where the kernel agrees the collapse is the same place.
+
+    ``a/link/..`` is refused with :class:`LocalRefusal`, never collapsed to ``a``: a check
+    that collapsed it textually and a writer that followed the link would name two places
+    (athenaeum#3505). Both parents of a ``..`` path must exist to be compared.
+    """
+    try:
+        return Path(paths.physical_normalize(path))
+    except paths.PathRefused as exc:
+        raise LocalRefusal(f"{os.fspath(path)!r}: '..' cannot be resolved ({exc})") from exc
 
 
 def resource(package: str, name: str) -> bytes:

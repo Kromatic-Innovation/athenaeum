@@ -590,6 +590,48 @@ def screen_ledger(
     """
     if classifier is None:
         return text
+    lines, rows, slots = _ledger_slots(
+        text,
+        name=name,
+        config=config,
+        classifier=classifier,
+        adapters=adapters,
+        locations=locations,
+    )
+    if not slots:
+        return text
+    vaults: dict[str, None] = {}
+    for slot in slots:
+        for vault in slot.job.vault_locations:
+            vaults.setdefault(vault)
+    if vaults:
+        authorize(tuple(vaults))
+    for slot in slots:
+        screened = slot.job.apply(store)
+        _replace_at(slot.row, slot.path, screened[1:])
+    changed = {id(slot.row) for slot in slots}
+    for number, row in rows.items():
+        if id(row) in changed:
+            lines[number] = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    return "\n".join(lines)
+
+
+def _ledger_slots(
+    text: str,
+    *,
+    name: str,
+    config: dict[str, Any] | None,
+    classifier: Classifier,
+    adapters: Mapping[str, StorageAdapter],
+    locations: frozenset[str],
+) -> tuple[list[str], dict[int, dict[str, Any]], list[_LedgerSlot]]:
+    """What :func:`screen_ledger` will do to *text*, decided without storing anything.
+
+    Returns the lines, the parsed rows by line number and one slot per free-text string
+    that screening changes; raises :class:`ScreeningError` where :func:`screen_ledger`
+    refuses. Pure: classification only, so the view's privacy audit (athenaeum#3522) can
+    ask what a write would do without doing it.
+    """
     declared = ledger_text.free_text_fields(name)
     every = ledger_text.ALL in declared
     lines = text.split("\n")
@@ -640,22 +682,7 @@ def screen_ledger(
                 )
                 if job is not None:
                     slots.append(_LedgerSlot(row, path, job))
-    if not slots:
-        return text
-    vaults: dict[str, None] = {}
-    for slot in slots:
-        for vault in slot.job.vault_locations:
-            vaults.setdefault(vault)
-    if vaults:
-        authorize(tuple(vaults))
-    for slot in slots:
-        screened = slot.job.apply(store)
-        _replace_at(slot.row, slot.path, screened[1:])
-    changed = {id(slot.row) for slot in slots}
-    for number, row in rows.items():
-        if id(row) in changed:
-            lines[number] = json.dumps(row, ensure_ascii=False, sort_keys=True)
-    return "\n".join(lines)
+    return lines, rows, slots
 
 
 # ---------------------------------------------------------------------------

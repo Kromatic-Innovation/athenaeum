@@ -27,6 +27,7 @@ from typing import Any
 
 __all__ = [
     "ANY",
+    "ARTIFACT_REGISTRY",
     "BUILTIN_BACKING_STORES",
     "CorpusPolicy",
     "DEFAULT_ADAPTER_NAME",
@@ -204,9 +205,12 @@ __all__ = [
     "dir_view",
     "facade_for",
     "intake_roots_status",
+    "privacy_audit_report",
+    "privacy_audit_rows",
     "record_intake_roots",
     "read_file",
     "remove_file",
+    "render_privacy_audit_report",
     "write_file",
 ]
 
@@ -287,6 +291,11 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("DirView", "Stamp", "append_file", "dir_view", "read_file", "remove_file", "write_file"),
         ("athenaeum.storage.wiki_dir", ""),
     ),
+    # athenaeum#3522: the view privacy audit's report.
+    **dict.fromkeys(
+        ("privacy_audit_report", "privacy_audit_rows", "render_privacy_audit_report"),
+        ("athenaeum.storage.wiki_dir", ""),
+    ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
 }
 
@@ -301,6 +310,7 @@ _FACADE = "athenaeum.storage.facade"
 #: ``isinstance`` check or a ``lock: RunLock`` annotation keeps working. The legacy
 #: store names go with athenaeum#3225.
 _WAVE_NAMES: dict[str, str] = {
+    "ARTIFACT_REGISTRY": "athenaeum.storage.registry",
     "HistoryError": "athenaeum.storage.backends.gitexec",
     # Read-only: whether git hooks and commit signing run for a store, resolved in
     # gitexec's order (env, config override, registered repo, default off). The init

@@ -44,6 +44,7 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # (`ci_sharding` is the CI shard partition used by the hooks below.)
 from tests import ci_sharding
 from tests.evals.harness import RecordingClient  # noqa: F401
+from tests.storage_wave.seam import facade_io_counts  # noqa: F401  (athenaeum#3602)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -130,10 +131,9 @@ def init_git_repo(root: Path, *, branch: str = "develop") -> None:
     strictly required for the commit to succeed — kept anyway to match the
     convention used elsewhere in this suite.
     """
+
     def run(*args: str) -> None:
-        subprocess.run(
-            ["git", *args], cwd=str(root), capture_output=True, text=True, check=True
-        )
+        subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True)
 
     root.mkdir(parents=True, exist_ok=True)
     run("init", "-q", "-b", branch)
@@ -613,9 +613,7 @@ def _block_non_local_network(
             )
         return orig_connect(self, address, *a, **kw)
 
-    def guarded_connect_ex(
-        self: socket.socket, address: Any, *a: Any, **kw: Any
-    ) -> Any:
+    def guarded_connect_ex(self: socket.socket, address: Any, *a: Any, **kw: Any) -> Any:
         # connect_ex's documented contract is to RETURN an error code rather
         # than raise (that's the whole point of the "_ex" variant) — a
         # caller doing `if sock.connect_ex(addr): ...` without a try/except
@@ -867,7 +865,8 @@ def wiki_dir(tmp_path: Path) -> Path:
     wiki.mkdir()
 
     # Old-format page (no uid field)
-    (wiki / "feedback_keychain_auth.md").write_text(textwrap.dedent("""\
+    (wiki / "feedback_keychain_auth.md").write_text(
+        textwrap.dedent("""\
         ---
         name: Auth tokens must use system keychain
         description: Never store auth tokens as plaintext env vars.
@@ -875,10 +874,12 @@ def wiki_dir(tmp_path: Path) -> Path:
         ---
 
         Always use the system keychain for storing auth tokens.
-    """))
+    """)
+    )
 
     # Entity-template format page
-    (wiki / "a1b2c3d4-acme-corp.md").write_text(textwrap.dedent("""\
+    (wiki / "a1b2c3d4-acme-corp.md").write_text(
+        textwrap.dedent("""\
         ---
         uid: a1b2c3d4
         type: company
@@ -897,10 +898,12 @@ def wiki_dir(tmp_path: Path) -> Path:
         # Acme Corp
 
         Fintech startup, Series B.
-    """))
+    """)
+    )
 
     # Another old-format page
-    (wiki / "project_knowledge_architecture.md").write_text(textwrap.dedent("""\
+    (wiki / "project_knowledge_architecture.md").write_text(
+        textwrap.dedent("""\
         ---
         name: Knowledge architecture project
         description: Unified knowledge system.
@@ -908,7 +911,8 @@ def wiki_dir(tmp_path: Path) -> Path:
         ---
 
         The knowledge architecture unifies fragmented memory scopes.
-    """))
+    """)
+    )
 
     # Files that should be skipped by EntityIndex
     (wiki / "_index.md").write_text("# Index\n")

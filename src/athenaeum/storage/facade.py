@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
+import athenaeum.storage.registry as _registry
 from athenaeum.request_context import (
     Caller,
     RequestContext,
@@ -60,6 +61,7 @@ from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
 from athenaeum.storage.authz import (
+    OWNER_CALLERS,
     AccessDenied,
     Authorizer,
     Decision,
@@ -181,7 +183,7 @@ _Names = list[str]
 #: Maps a caller to the role set a class ``read_policy`` is checked against; ``None`` is the owner.
 CallerAudience = Callable[[RequestContext], "set[str] | None"]
 #: System callers that are the install's owner: trusted for every class, as the command line is.
-_OWNER_SYSTEM_CALLERS = frozenset({"cli", "hook", "scheduled"})
+_OWNER_SYSTEM_CALLERS = OWNER_CALLERS
 
 
 @dataclass(frozen=True)
@@ -1440,8 +1442,29 @@ class VaultSpace:
 #: Namespaces whose objects are screened on the way in, and those whose
 #: frontmatter fields a ``storage.routes`` rule routes (a page's own fields are
 #: routed when it is resolved).
-_SCREENED_NAMESPACES = frozenset({"raw", "quarantine", "queue", "pages"})
+_SCREENED_NAMESPACES = _registry.ROUTED_NAMESPACES
 _FIELD_NAMESPACES = frozenset({"raw", "quarantine"})
+
+#: The outcomes :meth:`StorageFacade._privacy_outcome` reports (athenaeum#3522).
+PRIVACY_UNCHANGED = "unchanged"
+PRIVACY_WOULD_REWRITE = "would_rewrite"
+PRIVACY_WOULD_REFUSE = "would_refuse"
+
+
+class _FoundClasses:
+    """A classifier that remembers the classes it found: names of classes, never a span."""
+
+    def __init__(self, inner: Classifier) -> None:
+        self._inner = inner
+        self._frontmatter = _screen._takes_frontmatter(inner)
+        self.found: set[str] = set()
+
+    def classify(self, text: str, **kwargs: Any) -> list[_screen.Span]:
+        if not self._frontmatter:
+            kwargs.pop("frontmatter", None)
+        spans = self._inner.classify(text, **kwargs)
+        self.found.update(span.cls for span in spans)
+        return spans
 
 
 class StorageFacade:
@@ -1803,8 +1826,10 @@ class StorageFacade:
     ) -> _screen.ScreenJob | None:
         """What screening *data* would do, or ``None`` when no rule applies. Pure."""
         namespace = ref.namespace
-        if namespace not in _SCREENED_NAMESPACES:
+        if _registry.privacy_treatment(namespace, ref.name) != _registry.ROUTE:
             return None
+        if namespace not in _SCREENED_NAMESPACES:
+            return None  # a ledger's declared fields are screened by _screen_ledger
         if namespace == "pages" and any(
             self._locations[loc].adapter.corpus_policy.in_corpus is False for loc in locations
         ):
@@ -1841,7 +1866,7 @@ class StorageFacade:
         """
         if namespace != "ledgers" or self._classifier is None:
             return data
-        if not name.endswith(".jsonl"):
+        if _registry.privacy_treatment(namespace, name) == _registry.OPAQUE:
             # Rows are JSON lines; the namespace also holds binary proofs (``.ots``,
             # ``.tsr`` under ``_witness_anchors/``) that carry no text to screen.
             return data
@@ -1861,6 +1886,74 @@ class StorageFacade:
             authorize=lambda vaults: self._gate(caller, "put", list(vaults)),
             store=self._store_vault_record,
         ).encode("utf-8")
+
+    def _privacy_outcome(
+        self, treatment: str, namespace: str, name: str, data: bytes, location: str | None
+    ) -> tuple[str, list[str]]:
+        """What screening *data* as ``namespace:name`` would do: ``(outcome, classes)``.
+
+        The view's privacy audit (athenaeum#3522) asks this before every write of a view
+        bound to this facade; nothing is applied. *outcome* is ``unchanged``,
+        ``would_rewrite`` or ``would_refuse``; *classes* are the sensitivity classes the
+        classifier found, sorted, never a value. The decision mirrors :meth:`_write`: a
+        ledger (any treatment but ``opaque``) is screened as :meth:`_screen_ledger` screens
+        it; another ``route`` object as :meth:`_screen_job` builds its job; a ``verify``
+        object is refused when the classifier finds anything in it (the refusal
+        athenaeum#3225 switches on); an ``opaque`` one is never classified. Bytes that are
+        not UTF-8 text cannot be screened, so they would be refused, with no class; so
+        would any write whose screening decision raises (a classifier failing closed, a
+        routing configuration it cannot read), because :meth:`_write` raises the same.
+        Pure: it classifies, and never stores, authorizes or audits.
+        """
+        if self._classifier is None or treatment == _registry.OPAQUE:
+            return PRIVACY_UNCHANGED, []
+        seen = _FoundClasses(self._classifier)
+        adapters = {n: loc.adapter for n, loc in self._locations.items()}
+        locations = frozenset(self._locations)
+        try:
+            text = data.decode("utf-8")
+            if namespace == "ledgers":
+                _lines, _rows, slots = _screen._ledger_slots(
+                    text,
+                    name=name,
+                    config=self._config,
+                    classifier=seen,
+                    adapters=adapters,
+                    locations=locations,
+                )
+                changed = any(slot.job.changed for slot in slots)
+            elif treatment == _registry.ROUTE and namespace in _SCREENED_NAMESPACES:
+                place = self._locations.get(location) if location is not None else None
+                if (
+                    namespace == "pages"
+                    and place is not None
+                    and place.adapter.corpus_policy.in_corpus is False
+                ):
+                    return PRIVACY_UNCHANGED, []  # a vault's own page is never screened
+                job = _screen.build_job(
+                    text,
+                    config=self._config,
+                    classifier=seen,
+                    adapters=adapters,
+                    locations=locations,
+                    raw_ref=f"raw:raw/{name}" if namespace == "raw" else f"{namespace}:{name}",
+                    source=name.split("/", 1)[0] if namespace == "raw" and "/" in name else None,
+                    fields=namespace in _FIELD_NAMESPACES,
+                )
+                changed = job is not None and job.changed
+            else:
+                if seen.classify(text, page_type=None, source=None):
+                    raise ScreeningError(f"{namespace}:{name} is a verify object")
+                changed = False
+        except UnicodeDecodeError:
+            return PRIVACY_WOULD_REFUSE, []
+        except Exception:  # noqa: BLE001 - whatever stops the decision stops the write
+            # A refusal of the screen (ScreeningError), a classifier that fails closed
+            # (sensitivity_routing.SensitivityRoutingError) or a routing configuration it
+            # cannot read (StorageConfigError): :meth:`_write` raises each of these out of
+            # the same calls, so once screening is on the write would be refused.
+            return PRIVACY_WOULD_REFUSE, sorted(seen.found)
+        return (PRIVACY_WOULD_REWRITE if changed else PRIVACY_UNCHANGED), sorted(seen.found)
 
     def _store_vault_record(
         self,

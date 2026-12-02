@@ -1,0 +1,64 @@
+# Shrink-only allowlist of `except OSError` handlers in done modules that wrap a storage
+# call and can swallow a storage refusal (athenaeum#3602). Format: module::qualname:ordinal.
+# Fix a handler by putting `except (AccessDenied, LocalRefusal, BackendKeyError): raise`
+# before it, then delete its line. A line may never be added; a line that no longer matches
+# a handler fails the test, so the list only shrinks.
+_cmd_audit::_load_cache_config_env:1
+_cmd_decompose_page::cmd_decompose_page:1
+_cmd_quiesce::_read_on_disk_holder:1
+_cmd_viewer::_ViewerRequestHandler._serve_open:1
+_cmd_viewer::_run_liveness_contract:1
+adapter_provenance::write_adapter_provenance:1
+config::_load_config_from_disk:1
+config::_system_local_timezone:1
+config::removed_config_keys_in_file:1
+corrections::_retire_batch:1
+decision_notify::_save_state:1
+doctor::_fts5_unreadable_reason:1
+erasure::read_redaction_ledger:1
+fingerprint::record_resolution:1
+live_session_guard::record_session_end:1
+memory_discovery::discover_project_memories:1
+memory_discovery::discover_project_memories:2
+name_collisions::_fold_target_matches_canonical:1
+name_structure::fold_target_resolves:1
+owner_memory_bridge::bridge_owner_memories:1
+pending_merges::_find_git_repo:1
+pending_merges::_same_file:1
+pii::entity_read_by_uid:1
+pii::iter_corpus_files:1
+pii::iter_corpus_files:2
+pii_attribution::_same_file._norm:1
+pii_hazard_classifier::compute_weights_id:1
+push_metrics::ToolUseSessionResolver._candidates:1
+push_metrics::ToolUseSessionResolver._scan_one:1
+registry::lookup_body_email:1
+relevance_policy::filter_relevance_never:1
+relevance_policy_edit::_read_jsonl:1
+resolutions::_build_sibling_index:1
+resolutions::_build_sibling_index:2
+retire_targets::_apply_off_corpus:1
+retire_targets::_secondary_refusals:1
+rules::_unlink_quietly:1
+rules::preserve_raw_file:1
+rules::preserved_log_source_pointer:1
+schedule::_default_loader:1
+schedule::_read_cached_config_env:1
+schema_text::_load_schema_text:1
+search::_read_generation:1
+search::_write_generation:1
+sensitivity_routing::resolve_sensitive_record:1
+store_links::_resolved:1
+tiers::_reresolve_open_questions_impl:1
+tiers::schema_fragment_state:1
+transcript_receipts::_read_transcript:1
+transcript_receipts::compute_transcript_prefix:1
+transcript_receipts::prefix_matches_receipt:1
+unfold::_source_matches:1
+unfold::_source_matches:2
+unfold::_wiki_relpath:1
+vault_declaration::_is_page_root:1
+vault_declaration::scan_undeclared_fields:1
+verdicts::page_id_for_path:1
+wiki_dedupe::_open_embed_cache:1
+yesno::read_temperature:1

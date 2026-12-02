@@ -87,7 +87,9 @@ def test_files_space_round_trips_underscore_and_non_md_names(tmp_path: Path) -> 
     assert files.read("_pending_questions.md", 1) == b"q"
     stamp = files.stamp("registry-body-emails.json")
     on_disk = (root / "registry-body-emails.json").stat()
-    assert stamp == storage.Stamp(2, on_disk.st_mtime_ns, on_disk.st_ctime_ns, on_disk.st_ino)
+    assert stamp == storage.Stamp(
+        2, on_disk.st_mtime_ns, on_disk.st_ctime_ns, on_disk.st_ino, stat.S_IMODE(on_disk.st_mode)
+    )
     assert files.stamp("absent") is None and files.stamp("_verdicts") is None
     for name in wanted:
         assert files.delete(name) is True
@@ -150,6 +152,35 @@ def test_put_new_file_is_0600_and_keeps_existing_mode(tmp_path: Path) -> None:
     assert mode(root / "b.json") == 0o644 and (root / "b.json").read_bytes() == b"2"
     files.put("c.json", b"1", modified=1_700_000_000.0)
     assert (root / "c.json").stat().st_mtime == 1_700_000_000.0
+
+
+def test_read_versioned_pairs_the_bytes_with_a_version_put_accepts(tmp_path: Path) -> None:
+    view = storage.dir_view(tmp_path)
+    assert view.files.read_versioned("a.txt") is None
+    assert view.pages.read_versioned("p.md") is None
+    view.files.put("a.txt", b"one")
+    view.pages.put("p.md", b"page")
+    data, version = view.files.read_versioned("a.txt")  # type: ignore[misc]
+    assert data == b"one" and version == view.files.meta("a.txt").version  # type: ignore[union-attr]
+    # A write after the read is a conflict at the versioned put, never a lost update.
+    view.files.put("a.txt", b"two")
+    with pytest.raises(ConflictError):
+        view.files.put("a.txt", b"mine", expect=version)
+    assert view.files.read("a.txt") == b"two"
+    page, page_version = view.pages.read_versioned("p.md")  # type: ignore[misc]
+    assert page == b"page"
+    view.pages.put("p.md", b"next", expect=page_version)
+
+
+def test_stamp_carries_the_mode_and_put_can_restore_it_with_the_time(tmp_path: Path) -> None:
+    view = storage.dir_view(tmp_path)
+    view.files.put("a.txt", b"x", mode=0o640, modified=1_600_000_000.0)
+    stamp = view.files.stamp("a.txt")
+    assert stamp is not None and stamp.mode == 0o640
+    assert stamp.mtime_ns == 1_600_000_000 * 1_000_000_000
+    view.files.put("b.txt", b"x", mode=stamp.mode, modified=stamp.mtime_ns / 1e9)
+    copy = view.files.stamp("b.txt")
+    assert copy is not None and (copy.mode, copy.mtime_ns) == (stamp.mode, stamp.mtime_ns)
 
 
 def test_put_create_only_conflicts(tmp_path: Path) -> None:
@@ -467,7 +498,8 @@ def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
     A view write stores exactly the bytes it is given, as the direct file write it
     replaces did. Once athenaeum#3225 switches screening on inside ``_privacy_step``
     the stored bytes of a ``route`` object are the screened ones and this test asserts
-    the opposite.
+    the opposite. The classifier is consulted, by the privacy audit (athenaeum#3522),
+    which records what screening would do and applies none of it.
     """
     classifier = SentinelClassifier()
     store = facade(tmp_path, screening_config(), classifier=classifier)
@@ -476,12 +508,13 @@ def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
     with acting_as(Caller.system("cli")):
         store.pages.put("screened.md", note)
         assert store.pages.read("screened.md") != note  # the classifier rewrites a facade put
-        calls = len(classifier.calls)
         assert storage.dir_view(root / "wiki").pages.put("exact.md", note)
         storage.dir_view(root / "raw").files.put("sessions/n.md", note)
         storage.dir_view(root / "raw").files.append("sessions/log.md", note)
         storage.write_file(root / "wiki" / "_pending_questions.md", note)
-        assert len(classifier.calls) == calls  # nothing was screened
+        audited = wiki_dir.privacy_audit_rows(tmp_path / "cache")
+        assert {r["outcome"] for r in audited} == {"would_rewrite"}  # recorded, not applied
+        assert len(audited) == 4
         assert (root / "wiki" / "exact.md").read_bytes() == note
         assert (root / "raw" / "sessions" / "n.md").read_bytes() == note
         assert (root / "raw" / "sessions" / "log.md").read_bytes() == note
@@ -1009,7 +1042,7 @@ def test_the_treatment_is_the_same_however_the_view_is_rooted(
             ("verify", "wiki/_index.md"),
             ("route", "wiki/people/ada.md"),
             ("route", "contacts/bo.md"),
-            ("verify", "raw/sessions/n.md"),
+            ("route", "raw/sessions/n.md"),
         ]
     assert (root / "wiki" / shard).read_bytes() == b"a\nb\nc\nd\n"
     del store
@@ -1116,6 +1149,11 @@ def test_only_the_choke_point_calls_an_engine_write() -> None:
     outside = sorted({c for c in calls if c[0] not in engines and "names.append" not in c[1]})
     list_appends = {c for c in outside if c[1].split(".")[0] in {"out", "targets", "holders"}}
     writes = sorted(set(outside) - list_appends)
+    # The audit's own row (athenaeum#3522) goes to a machine-local ledger, not to a view.
+    ledger = "local.ledger(PRIVACY_AUDIT_KIND, cache_dir=store._cache_dir).append"
+    audit = ("_privacy_audit", ledger)
+    assert audit in writes
+    writes.remove(audit)
     assert writes == [
         ("_view_write", "engine.append"),
         ("_view_write", "engine.move"),

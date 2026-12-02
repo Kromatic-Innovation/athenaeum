@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1554,6 +1554,155 @@ class TestSameWriterSameDaySupersession:
         # The field-A write still applied; field B's incumbent value is
         # untouched.
         assert "current_title: CTO" in (wiki / "p.md").read_text()
+
+
+class TestBatchAppliedLaterThanObservedAt:
+    """Issue athenaeum#3621: a multi-field batch applied a day after its
+    ``observed_at`` must compare every field against the page's ``updated:``
+    from BEFORE the batch first wrote it, not against the stamp its own first
+    field just left."""
+
+    @staticmethod
+    def _day(offset: int) -> str:
+        return (date.today() + timedelta(days=offset)).isoformat()
+
+    def _config(self) -> dict:
+        return _fields_config(
+            status={"shape": "scalar", "writers": ["vendor-a", "vendor-b"]},
+            current_title={"shape": "scalar", "writers": ["vendor-a", "vendor-b"]},
+        )
+
+    def _batch(
+        self,
+        tmp_path: Path,
+        name: str,
+        writer: str,
+        observed: str,
+        batch_id: str,
+        suffix: str = "",
+    ) -> tuple[Path, dict]:
+        env = _envelope(submitter=writer, batch_id=batch_id)
+        path = tmp_path / "raw" / writer / f"{name}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        records = [
+            {
+                "record": "correction",
+                "target": {"uid": "person-a"},
+                "op": "set",
+                "field": field,
+                "value": value,
+                "source": f"api:{writer}",
+                "observed_at": f"{observed}T05:00:00Z",
+            }
+            for field, value in (
+                ("status", "active" + suffix),
+                ("current_title", "VP Engineering" + suffix),
+            )
+        ]
+        path.write_text("\n".join([json.dumps(env), *map(json.dumps, records)]) + "\n")
+        return path, env
+
+    def _run(self, tmp_path: Path, wiki: Path, path: Path, env: dict, writer: str):
+        return process_batch_file(
+            path,
+            env,
+            writer,
+            index=load_entity_index(wiki),
+            knowledge_root=tmp_path,
+            config=self._config(),
+        )
+
+    def _page(self, wiki: Path, updated: str, writer: str) -> None:
+        _write_page(
+            wiki,
+            "p.md",
+            {
+                "uid": "person-a",
+                "type": "person",
+                "name": "A",
+                "status": "dormant",
+                "current_title": "CTO",
+                "updated": updated,
+                "field_sources": {
+                    "status": f"api:{writer}",
+                    "current_title": f"api:{writer}",
+                },
+            },
+        )
+
+    def test_same_writer_next_day_batch_applies_both(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        self._page(wiki, self._day(-3), "vendor-a")
+        path, env = self._batch(
+            tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0001"
+        )
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        assert [r.disposition for r in outcome.results] == ["applied", "applied"]
+        text = (wiki / "p.md").read_text()
+        assert "current_title: VP Engineering" in text
+        assert "status: active" in text
+
+    def test_page_touched_by_another_after_observed_at_still_defers(
+        self, tmp_path: Path
+    ) -> None:
+        wiki = tmp_path / "wiki"
+        # Both fields attributed to the same writer, but the page was last
+        # touched (by anything) AFTER the batch's observed_at.
+        self._page(wiki, self._day(0), "vendor-a")
+        path, env = self._batch(
+            tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0002"
+        )
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        assert [r.disposition for r in outcome.results] == [
+            "deferred-lower-precedence",
+            "deferred-lower-precedence",
+        ]
+        assert "current_title: CTO" in (wiki / "p.md").read_text()
+
+    def test_field_b_defers_when_field_a_applies_outright(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        _write_page(
+            wiki,
+            "p.md",
+            {
+                "uid": "person-a",
+                "type": "person",
+                "name": "A",
+                "current_title": "CTO",
+                "updated": self._day(0),
+                "field_sources": {"current_title": "api:vendor-a"},
+            },
+        )
+        path, env = self._batch(
+            tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0003"
+        )
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        # `status` is absent so it fills outright and stamps the page; field B
+        # still loses to the pre-batch stamp that is newer than observed_at.
+        assert [r.disposition for r in outcome.results] == [
+            "applied",
+            "deferred-lower-precedence",
+        ]
+        assert "current_title: CTO" in (wiki / "p.md").read_text()
+
+    def test_second_batch_in_run_defers_against_first_batchs_stamp(
+        self, tmp_path: Path
+    ) -> None:
+        wiki = tmp_path / "wiki"
+        self._page(wiki, self._day(-3), "vendor-a")
+        p1, e1 = self._batch(
+            tmp_path, "b1", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0004"
+        )
+        p2, e2 = self._batch(
+            tmp_path, "b2", "vendor-b", self._day(-2), "20260806T000000Z-bbbb0005", " B"
+        )
+        first = self._run(tmp_path, wiki, p1, e1, "vendor-a")
+        assert [r.disposition for r in first.results] == ["applied", "applied"]
+        second = self._run(tmp_path, wiki, p2, e2, "vendor-b")
+        assert [r.disposition for r in second.results] == [
+            "deferred-lower-precedence",
+            "deferred-lower-precedence",
+        ]
 
 
 # ---------------------------------------------------------------------------
