@@ -160,9 +160,12 @@ from athenaeum.provider import (
     text_or_truncated,
 )
 from athenaeum.relevance_policy import (
+    CLASS_PREFIX,
     CONFIDENCES,
     RelevancePolicy,
+    normalize_category,
     policy_categories,
+    policy_category_descriptions,
 )
 from athenaeum.schema_text import _SCHEMA_FRAGMENT_MAX_CHARS, _load_schema_text  # noqa: F401
 from athenaeum.search import embed_texts
@@ -2877,7 +2880,14 @@ def render_relevance_category_section(policy: "RelevancePolicy | None") -> str:
         r.verdict == "never" and r.tag is not None for r in policy.rules
     ):
         return ""
-    categories = "\n".join(f"- {c}" for c in policy_categories(policy))
+    # A declared content class (athenaeum#3556) is listed as ``class:<name>``
+    # with its description; a tag stays a bare name, so a policy with no class
+    # renders the same bytes as before.
+    described = policy_category_descriptions(policy)
+    categories = "\n".join(
+        f"- {c} - {described[c]}" if c in described else f"- {c}"
+        for c in policy_categories(policy)
+    )
     return "\n" + RELEVANCE_CATEGORY_PROMPT.replace("<<categories>>", categories)
 
 
@@ -3293,11 +3303,14 @@ def _parse_relevance_category(
     reads as *unsure*.
     """
     raw_category = item.get("category")
-    category = (
-        raw_category.strip()
-        if isinstance(raw_category, str) and raw_category.strip() in valid_tags
-        else None
-    )
+    # A ``class:<name>`` shape survives parsing (athenaeum#3556); the parser does
+    # not know the policy, so ``gate_classified_entities`` resets a class no rule
+    # declares to ``None``, exactly as an unknown tag is here.
+    category = None
+    if isinstance(raw_category, str):
+        candidate = normalize_category(raw_category)
+        if candidate in valid_tags or candidate.startswith(CLASS_PREFIX):
+            category = candidate
     raw_conf = item.get("confidence")
     confidence = (
         raw_conf.strip().lower()
