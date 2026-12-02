@@ -9,7 +9,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
 from athenaeum import cli
 from athenaeum.answers import parse_pending_questions
@@ -26,6 +25,7 @@ from athenaeum.retire_tombstone import restore_text, retire_text
 from athenaeum.runlock import RunLock
 from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.uid_collision_lint import scan_uid_collisions
+from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
 
 def _git(root: Path, *args: str) -> str:
@@ -333,8 +333,8 @@ class TestCoordinateDismiss:
 
 class TestCoordinateDismissCli:
     def test_cli_dismiss_records_answerer_and_closes_the_item(self, tmp_path: Path) -> None:
-        from test_decisions_answer_coordinate_cli import _run as run_cli
-        from test_decisions_answer_coordinate_cli import _seed_coordinate_item
+        from tests.test_decisions_answer_coordinate_cli import _run as run_cli
+        from tests.test_decisions_answer_coordinate_cli import _seed_coordinate_item
 
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
