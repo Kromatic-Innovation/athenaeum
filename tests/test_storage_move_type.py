@@ -273,15 +273,25 @@ class TestApply:
         assert not (kb / "wiki" / "soup.md").exists()
         assert storage_move.MoveRecord.from_json(record.to_json()) == record
 
-    def test_a_symlinked_page_is_still_moved(self, kb: Path) -> None:
+    def test_a_page_symlinked_to_a_non_page_file_stops_the_plan(self, kb: Path) -> None:
+        # athenaeum#3486: every page read goes through the store, and the store does
+        # not read a page that is a symlink to a name outside its namespace
+        # (athenaeum#3513). The plan's link scan stops on it, naming the page, and
+        # nothing is moved. (Before, the scan read the link's target directly and the
+        # page was moved; that was athenaeum#3554's behaviour.)
+        from athenaeum.storage import BackendKeyError
+
         wiki = kb / "wiki"
         (wiki / "real.txt").write_bytes((wiki / "soup.md").read_bytes())
         (wiki / "soup.md").unlink()
         (wiki / "soup.md").symlink_to("real.txt")
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
-        record = storage_move.apply_move(plan, _cfg(kb), kb)
-        assert "soup.md" in record.moved
-        assert (_recipes(kb) / "soup.md").is_file() and not (wiki / "soup.md").exists()
+        def listing() -> list[str]:
+            return sorted(str(p) for root in (wiki, _recipes(kb)) for p in root.rglob("*"))
+
+        before = listing()
+        with pytest.raises(BackendKeyError, match="soup.md"):
+            storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        assert listing() == before
 
     def test_a_moved_page_keeps_its_mode_and_modified_time(self, kb: Path) -> None:
         source = kb / "wiki" / "loaf.md"
@@ -362,9 +372,11 @@ class TestAfterTheMove:
         meta, _ = parse_frontmatter((_recipes(moved) / "soup.md").read_text(encoding="utf-8"))
         assert meta["uid"] == "recipe-soup"
 
-    def test_links_from_private_pages_still_resolve(self, moved: Path) -> None:
+    def test_links_from_private_pages_still_resolve(self, moved: Path, content_reader) -> None:
         cfg = _cfg(moved)
-        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        index = load_entity_index(
+            moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
+        )
         assert index.get_by_uid("recipe-soup") == (_recipes(moved) / "soup.md").resolve()
         hit = index.lookup("Pistachio Loaf")
         assert hit is not None and Path(hit.path) == (_recipes(moved) / "loaf.md").resolve()
@@ -376,7 +388,7 @@ class TestAfterTheMove:
         assert out.get("ok") is not False, out
         assert out["frontmatter"]["name"] == "Pistachio Loaf"
 
-    def test_structured_upsert_works(self, moved: Path) -> None:
+    def test_structured_upsert_works(self, moved: Path, content_reader) -> None:
         raw_path = moved / "raw" / "r.md"
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text(
@@ -385,8 +397,10 @@ class TestAfterTheMove:
             encoding="utf-8",
         )
         cfg = _cfg(moved)
-        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = load_entity_index(moved / "wiki", resolve_locator_surfaces(moved, cfg))
+        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
+        index = load_entity_index(
+            moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
+        )
         out = tier0_structured_upsert(raw, index, moved / "wiki", ["recipe", "note"], config=cfg)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter((_recipes(moved) / "loaf.md").read_text(encoding="utf-8"))

@@ -161,6 +161,7 @@ from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
     ConflictError,
+    content_reader_for,
     dir_view,
     load_entity_index,
     local,
@@ -686,8 +687,11 @@ def build_subject_population_report(
 
     prior_by_uid: dict[str, PageDecision] = {d.uid: d for d in (prior_decisions or ())}
 
-    index = load_entity_index(wiki_root)
-    eligible_paths = {c.path for c in discover_wiki_dedupe_candidates(wiki_root, config=config)}
+    reader = content_reader_for(wiki_root.parent, config)
+    index = load_entity_index(wiki_root, reader=reader)
+    eligible_paths = {
+        c.path for c in discover_wiki_dedupe_candidates(wiki_root, config=config, reader=reader)
+    }
 
     report = SubjectPopulationReport()
     entity_types = sorted(types) if types is not None else sorted(DEDUPE_CANDIDATE_TYPES)
@@ -1059,6 +1063,7 @@ def discover_raw_member_candidates(
     seen: dict[str, tuple[str, str, str, Path]] = {}
     if not local.probe(clusters_path).is_file:
         return []
+    reader = content_reader_for(knowledge_root)
     # The operator-named clusters file (not store content).
     for line in _decoded(local.export(clusters_path).read()).splitlines():
         stripped = line.strip()
@@ -1076,6 +1081,7 @@ def discover_raw_member_candidates(
                 path=resolved,
                 origin_scope=resolved.parent.name,
                 memory_type=_infer_raw_memory_type(resolved),
+                reader=reader,
             )
             root = auto_memory_root(am)
             uid = page_id_for_path(am.path, root=root)

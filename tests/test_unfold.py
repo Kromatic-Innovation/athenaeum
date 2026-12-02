@@ -76,6 +76,12 @@ def _base_record(**overrides) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _cache(tmp_path: Path) -> Path:
+    # Outside the knowledge root (``tmp_path``): reading the wiki opens a store there,
+    # and a machine-local kind may not live inside a store location (athenaeum#3486).
+    return tmp_path.with_name(tmp_path.name + "-cache")
+
+
 class TestDirectUnfold:
     def test_untouched_canonical_unfolds_directly(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
@@ -101,7 +107,7 @@ class TestDirectUnfold:
             ),
         )
 
-        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
 
         assert result.action == UNFOLD_DIRECT
         assert result.canonical_slug == "canonical"
@@ -116,7 +122,7 @@ class TestDirectUnfold:
         assert canonical_path.read_text(encoding="utf-8") == (
             "---\nname: Canonical\n---\ncanonical body\n"
         )
-        counters = load_repair_debt_counters(tmp_path / "cache")
+        counters = load_repair_debt_counters(_cache(tmp_path))
         assert counters == {"unfold_direct": 1, "unfold_queued": 0}
 
     def test_ambiguous_sibling_link_is_skipped_not_corrupted(self, tmp_path: Path) -> None:
@@ -148,7 +154,7 @@ class TestDirectUnfold:
             ),
         )
 
-        result = unfold_page(source_a, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_a, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
         assert result.action == UNFOLD_DIRECT
         assert result.details["links_skipped_ambiguous"] == ["linker.md"]
         # Untouched — not corrupted into a wrong slug for either source.
@@ -186,7 +192,7 @@ class TestQueuedCanonicalModified:
             ),
         )
 
-        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
 
         assert result.action == UNFOLD_QUEUED
         assert result.details["reason"] == "canonical_modified_since_fold"
@@ -203,7 +209,7 @@ class TestQueuedCanonicalModified:
         assert "original source text" in description
         assert "canonical body AFTER an edit" in description
 
-        counters = load_repair_debt_counters(tmp_path / "cache")
+        counters = load_repair_debt_counters(_cache(tmp_path))
         assert counters == {"unfold_direct": 0, "unfold_queued": 1}
 
 
@@ -231,7 +237,7 @@ class TestQueuedMissingPinnedFields:
         assert ok is False
         assert reason == "ledger_record_missing_unfold_fields"
 
-        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
         assert result.action == UNFOLD_QUEUED
         assert result.details["reason"] == "ledger_record_missing_unfold_fields"
 
@@ -264,7 +270,7 @@ class TestQueuedNoLedgerRecord:
         _write_tombstone(source_path, name="Source", folded_into="canonical")
         # No provenance file at all.
 
-        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
         assert result.action == UNFOLD_QUEUED
         assert result.details["reason"] == "no_ledger_record"
 
@@ -277,7 +283,7 @@ class TestQueuedMissingFoldTarget:
         # Stamped folded, but no folded_into — a malformed/legacy tombstone.
         source_path.write_text("---\nname: Source\nstatus: folded\n---\nbody\n", encoding="utf-8")
 
-        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+        result = unfold_page(source_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
         assert result.action == UNFOLD_QUEUED
         assert result.canonical_slug is None
         assert result.details["reason"] == "tombstone_missing_fold_target"
@@ -292,7 +298,7 @@ class TestNonTombstoneRefused:
         import pytest
 
         with pytest.raises(ValueError, match="not a tombstone"):
-            unfold_page(live_path, wiki_root=wiki_root, cache_dir=tmp_path / "cache")
+            unfold_page(live_path, wiki_root=wiki_root, cache_dir=_cache(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +308,7 @@ class TestNonTombstoneRefused:
 
 class TestRepairDebtCounters:
     def test_fresh_cache_dir_reads_as_zero(self, tmp_path: Path) -> None:
-        assert load_repair_debt_counters(tmp_path / "cache") == {
+        assert load_repair_debt_counters(_cache(tmp_path)) == {
             "unfold_direct": 0,
             "unfold_queued": 0,
         }
@@ -310,7 +316,7 @@ class TestRepairDebtCounters:
     def test_corrupt_counters_file_fails_open_to_zero(self, tmp_path: Path) -> None:
         from athenaeum.unfold import REPAIR_DEBT_COUNTERS_NAME
 
-        cache_dir = tmp_path / "cache"
+        cache_dir = _cache(tmp_path)
         cache_dir.mkdir()
         (cache_dir / REPAIR_DEBT_COUNTERS_NAME).write_text("not json", encoding="utf-8")
         assert load_repair_debt_counters(cache_dir) == {"unfold_direct": 0, "unfold_queued": 0}
@@ -318,7 +324,7 @@ class TestRepairDebtCounters:
     def test_counters_accumulate_across_calls(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        cache_dir = tmp_path / "cache"
+        cache_dir = _cache(tmp_path)
 
         _write_live(wiki_root / "canonical.md", name="Canonical", body="body\n")
         for i in range(2):

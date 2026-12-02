@@ -2253,7 +2253,7 @@ class TestIngestAnswersUsageAccounting:
 
 
 def test_corrected_source_no_longer_regenerates_conflict(
-    pending_path: Path, raw_root: Path
+    pending_path: Path, raw_root: Path, content_reader
 ) -> None:
     """Regression / real acceptance (issue athenaeum#197).
 
@@ -2301,7 +2301,9 @@ def test_corrected_source_no_longer_regenerates_conflict(
     def _members_on_disk() -> list[AutoMemoryFile]:
         """Rebuild the member cluster from whatever survives on disk."""
         return [
-            AutoMemoryFile(path=p, origin_scope="scope", memory_type="reference")
+            AutoMemoryFile(
+                path=p, origin_scope="scope", memory_type="reference", reader=content_reader
+            )
             for p in sorted((raw_root / "auto-memory/scope").glob("*.md"))
         ]
 

@@ -89,13 +89,14 @@ _PRE_578_MAX_TOKENS = {
 }
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -145,10 +146,10 @@ def _mock_client(payload_text: str = '{"ok": true}') -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
-def _all_direct_builder_params() -> dict[str, dict]:
+def _all_direct_builder_params(content_reader) -> dict[str, dict]:
     """Call sites with a standalone ``*_params`` / ``build_*_request_params``
     builder function — these can be invoked directly with no mocked client."""
-    raw = _make_raw("Some rich source text with entities.")
+    raw = _make_raw("Some rich source text with entities.", content_reader=content_reader)
     create_action = _entity_action("create")
     update_action = _entity_action("update")
     proposal, views = _reasoning_proposal()
@@ -173,14 +174,18 @@ def _all_direct_builder_params() -> dict[str, dict]:
     }
 
 
-def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
+def _write_am(scope_dir: Path, filename: str, body: str, content_reader) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
     path.write_text(
         "---\nname: probe\ntype: feedback\n---\n" + body + "\n", encoding="utf-8"
     )
     return AutoMemoryFile(
-        path=path, origin_scope="scope-x", memory_type="feedback", name="probe"
+        path=path,
+        origin_scope="scope-x",
+        memory_type="feedback",
+        name="probe",
+        reader=content_reader,
     )
 
 
@@ -193,7 +198,7 @@ def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
 _FIXTURE_DIR = Path(tempfile.mkdtemp(prefix="athenaeum-thinking-seam-"))
 
 
-def _all_inline_call_site_params() -> dict[str, dict]:
+def _all_inline_call_site_params(content_reader) -> dict[str, dict]:
     """Call sites with NO standalone builder — the params dict is built
     inline inside ``client.messages.create(...)``. Captured via a mocked
     client's ``call_args.kwargs``."""
@@ -206,8 +211,18 @@ def _all_inline_call_site_params() -> dict[str, dict]:
     client = _mock_client('{"detected": false}')
     scope = _FIXTURE_DIR / "scope"
     members = [
-        _write_am(scope, "feedback_a.md", "Always commit directly to develop."),
-        _write_am(scope, "feedback_b.md", "Never commit directly to develop."),
+        _write_am(
+            scope,
+            "feedback_a.md",
+            "Always commit directly to develop.",
+            content_reader=content_reader,
+        ),
+        _write_am(
+            scope,
+            "feedback_b.md",
+            "Never commit directly to develop.",
+            content_reader=content_reader,
+        ),
     ]
     detect_contradictions(members, client)
     params["contradictions.detect_contradictions"] = dict(
@@ -217,10 +232,10 @@ def _all_inline_call_site_params() -> dict[str, dict]:
     return params
 
 
-def _all_params() -> dict[str, dict]:
+def _all_params(content_reader) -> dict[str, dict]:
     merged = {}
-    merged.update(_all_direct_builder_params())
-    merged.update(_all_inline_call_site_params())
+    merged.update(_all_direct_builder_params(content_reader=content_reader))
+    merged.update(_all_inline_call_site_params(content_reader=content_reader))
     return merged
 
 
@@ -230,17 +245,17 @@ def _all_params() -> dict[str, dict]:
 
 
 class TestNoBudgetTokensAnywhere:
-    @pytest.mark.parametrize("label", sorted(_all_params()))
-    def test_no_budget_tokens_key(self, label: str) -> None:
-        params = _all_params()[label]
+    @pytest.mark.parametrize("label", sorted(_all_params(content_reader=None)))
+    def test_no_budget_tokens_key(self, label: str, content_reader) -> None:
+        params = _all_params(content_reader=content_reader)[label]
         assert "budget_tokens" not in params, label
         # Also assert it never sneaks in nested under "thinking".
         assert "budget_tokens" not in params.get("thinking", {}), label
 
-    def test_no_budget_tokens_substring_in_serialized_params(self) -> None:
+    def test_no_budget_tokens_substring_in_serialized_params(self, content_reader) -> None:
         # Belt-and-suspenders: the literal string must not appear anywhere in
         # any call site's built params, not just as a top-level dict key.
-        for label, params in _all_params().items():
+        for label, params in _all_params(content_reader=content_reader).items():
             rendered = json.dumps(params, default=str)
             assert "budget_tokens" not in rendered, label
 
@@ -270,8 +285,8 @@ _EXPECTED_THINKING_TYPE = {
 
 class TestThinkingKeyPresentPerStage:
     @pytest.mark.parametrize("label", sorted(_EXPECTED_THINKING_TYPE))
-    def test_thinking_key_present_with_expected_posture(self, label: str) -> None:
-        params = _all_params()[label]
+    def test_thinking_key_present_with_expected_posture(self, label: str, content_reader) -> None:
+        params = _all_params(content_reader=content_reader)[label]
         assert "thinking" in params, f"{label} sent no explicit thinking value"
         assert params["thinking"] is not None, label
         assert params["thinking"] == {"type": _EXPECTED_THINKING_TYPE[label]}, label
@@ -294,10 +309,10 @@ class TestThinkingKeyPresentPerStage:
         query_topics.extract_topics("Tell me about the Q1 roadmap review.")
         assert fake.calls[0]["thinking"] == {"type": "disabled"}
 
-    def test_every_registered_stage_has_a_declared_posture(self) -> None:
+    def test_every_registered_stage_has_a_declared_posture(self, content_reader) -> None:
         # No stage in _all_params() is missing from the expectation table —
         # catches a future call site added without a thinking value.
-        for label in _all_params():
+        for label in _all_params(content_reader=content_reader):
             assert label in _EXPECTED_THINKING_TYPE, (
                 f"{label} has no declared expected thinking posture in this test"
             )
@@ -335,9 +350,9 @@ class TestMaxTokensNeverShrinks:
         ],
     )
     def test_stage_max_tokens_at_least_pre_578_value(
-        self, label: str, current: str, pre_578_key: str
+        self, label: str, current: str, pre_578_key: str, content_reader
     ) -> None:
-        params = _all_params()[label]
+        params = _all_params(content_reader=content_reader)[label]
         assert params[current] >= _PRE_578_MAX_TOKENS[pre_578_key], label
 
     def test_resolver_max_tokens_ge_pre_578(self) -> None:
@@ -368,9 +383,9 @@ class TestMaxTokensNeverShrinks:
 
 
 class TestNoXhighOrMaxWithDisabledThinking:
-    @pytest.mark.parametrize("label", sorted(_all_params()))
-    def test_effort_and_thinking_are_compatible(self, label: str) -> None:
-        params = _all_params()[label]
+    @pytest.mark.parametrize("label", sorted(_all_params(content_reader=None)))
+    def test_effort_and_thinking_are_compatible(self, label: str, content_reader) -> None:
+        params = _all_params(content_reader=content_reader)[label]
         output_config = params.get("output_config")
         effort = None
         if isinstance(output_config, dict):
@@ -382,12 +397,12 @@ class TestNoXhighOrMaxWithDisabledThinking:
                 "400s on Opus 5"
             )
 
-    def test_no_call_site_sets_output_config_at_all_today(self) -> None:
+    def test_no_call_site_sets_output_config_at_all_today(self, content_reader) -> None:
         # Today no stage sets output_config.effort (out of scope per issue
         # athenaeum#578 — that's a separate future tuning pass). This test documents
         # the current state so the guard above stays meaningful: if this
         # ever flips true, the xhigh/max guard above is what protects us.
-        for label, params in _all_params().items():
+        for label, params in _all_params(content_reader=content_reader).items():
             assert "output_config" not in params, label
 
 
@@ -409,8 +424,8 @@ class TestClaudeCliHonorsMaxTokensFalseStillGetsThinking:
 
     _CLI_CONFIG = {"llm": {"provider": "claude-cli"}}
 
-    def test_tier2_request_params_on_cli_config_still_has_thinking(self) -> None:
-        raw = _make_raw("Some rich source text with entities.")
+    def test_tier2_request_params_on_cli_config_still_has_thinking(self, content_reader) -> None:
+        raw = _make_raw("Some rich source text with entities.", content_reader=content_reader)
         params = tier2_request_params(
             raw, [], ["person", "reference"], [], ["internal"], config=self._CLI_CONFIG
         )
@@ -596,7 +611,7 @@ class TestAdaptiveCallSiteEndToEndSkipsThinking:
     fake client returns a [thinking_block, text_block] response, and the parsed
     proposal must reflect the TEXT block's JSON, never the thinking block."""
 
-    def _members(self, tmp_path: Path):
+    def _members(self, tmp_path: Path, content_reader):
         from athenaeum.contradictions import ContradictionResult
 
         scope = tmp_path / "scope"
@@ -609,7 +624,11 @@ class TestAdaptiveCallSiteEndToEndSkipsThinking:
                 encoding="utf-8",
             )
             return AutoMemoryFile(
-                path=path, origin_scope="scope-x", memory_type="feedback", name="probe"
+                path=path,
+                origin_scope="scope-x",
+                memory_type="feedback",
+                name="probe",
+                reader=content_reader,
             )
 
         a = _write("a.md", "Alice is German.")
@@ -624,11 +643,11 @@ class TestAdaptiveCallSiteEndToEndSkipsThinking:
         return detector, [a, b]
 
     def test_resolver_reads_text_block_not_thinking_block(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.resolutions import propose_resolution
 
-        detector, members = self._members(tmp_path)
+        detector, members = self._members(tmp_path, content_reader=content_reader)
 
         answer = (
             '{"recommended_winner": "b", "action": "keep_b", '
@@ -651,7 +670,7 @@ class TestAdaptiveCallSiteEndToEndSkipsThinking:
         assert proposal.recommended_winner == "b"
         assert proposal.confidence == pytest.approx(0.92)
 
-    def test_resolver_would_degrade_without_helper(self, tmp_path: Path) -> None:
+    def test_resolver_would_degrade_without_helper(self, tmp_path: Path, content_reader) -> None:
         # Control that pins WHY this matters: feeding the resolver a response
         # whose content[0] is a thinking block, a bare content[0].text read
         # would raise AttributeError -> the resolver's malformed-response
@@ -661,7 +680,7 @@ class TestAdaptiveCallSiteEndToEndSkipsThinking:
         # extracting the text block, not by the degrade path.
         from athenaeum.resolutions import propose_resolution
 
-        detector, members = self._members(tmp_path)
+        detector, members = self._members(tmp_path, content_reader=content_reader)
         client = MagicMock()
         client.messages.create.return_value = _adaptive_response(
             '{"recommended_winner": "a", "action": "keep_a", '

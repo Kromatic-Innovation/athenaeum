@@ -213,12 +213,12 @@ class TestLoadParityCases:
 
 
 class TestMaterialiseMembers:
-    def test_writes_frontmatter_and_body_round_trip(self, tmp_path: Path) -> None:
+    def test_writes_frontmatter_and_body_round_trip(self, tmp_path: Path, content_reader) -> None:
         case = _case(
             "c1",
             (_member("a.md", "the body text", {"type": "project", "name": "a-name"}),),
         )
-        members = materialise_members(case, tmp_path / "scope")
+        members = materialise_members(case, tmp_path / "scope", reader=content_reader)
         assert len(members) == 1
         am = members[0]
         assert am.path.is_file()
@@ -1355,7 +1355,7 @@ class TestReportWriteIsCreateOnly:
         assert written.read_text(encoding="utf-8") == render_report(report)
 
     def test_materialised_members_are_private_files_in_the_scratch_directory(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         import stat
 
@@ -1366,6 +1366,6 @@ class TestReportWriteIsCreateOnly:
             declared_detector=None,
             source="detector",
         )
-        members = materialise_members(case, tmp_path / "scope-c1")
+        members = materialise_members(case, tmp_path / "scope-c1", reader=content_reader)
         assert members[0].path.read_text(encoding="utf-8").startswith("---\ntype: feedback\n---\n")
         assert stat.S_IMODE(members[0].path.stat().st_mode) == 0o600

@@ -556,14 +556,14 @@ class TestBatchModeCLI:
 
 class TestProcessBatchRunPerKnobClientRouting:
     def test_tier2_batch_uses_client_tier3_batch_uses_write_client(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         contents = [
             "Standalone fact about WidgetRoute gadget.\n",
         ]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
 
         classify_client = _FakeClient(_scripted_responder, allow_sync=False)
         write_client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -601,14 +601,14 @@ class TestProcessBatchRunPerKnobClientRouting:
         )
         assert classify_client is not write_client
 
-    def test_no_write_client_falls_back_to_client_ac6(self, tmp_path: Path) -> None:
+    def test_no_write_client_falls_back_to_client_ac6(self, tmp_path: Path, content_reader) -> None:
         """AC6: every pre-athenaeum#841 caller only ever passed the one
         positional ``client`` — omitting ``write_client`` must still serve
         BOTH batches off that ONE client, byte-identical to before."""
         contents = ["Standalone fact about WidgetSame gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
 
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
@@ -1126,12 +1126,12 @@ class TestBatchResultPathScrub:
     """
 
     def test_create_scrubs_third_party_address_from_batch_result(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         contents = ["Standalone fact about WidgetLeaky gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_address_leaking_create_responder, allow_sync=False)
 
         result = process_batch_run(
@@ -1655,7 +1655,7 @@ class TestSamePageMerges:
         assert page.index(ref0) < page.index(ref1)
 
     def test_same_target_merges_tag_same_page_multi_merge_surface(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#1289: a page targeted by more than one merge this
         run (the scenario above) is the declared SURFACE_SAME_PAGE_MULTI_MERGE
@@ -1669,8 +1669,8 @@ class TestSamePageMerges:
             "Acme Corp update two.\n",
         ]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
         usage = TokenUsage()
@@ -1695,7 +1695,7 @@ class TestSamePageMerges:
         assert usage.input_tokens >= 200
 
     def test_batch_write_false_does_not_tag_same_page_multi_merge_surface(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#1289: when the write knob is not batched AT ALL
         this run (``batch_write=False``), EVERY merge routes through
@@ -1704,8 +1704,8 @@ class TestSamePageMerges:
         merge in this mode must stay unattributed."""
         contents = ["Acme Corp update one.\n"]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
         usage = TokenUsage()
@@ -2311,12 +2311,12 @@ class TestProcessBatchRunDeadlineSpill:
     """AC4 + AC5: the spill persists a handle and books in-flight refs."""
 
     def test_tier2_spill_records_a_classify_handle_and_keeps_raw_on_disk(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         contents = ["Standalone fact about WidgetSpill gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
@@ -2362,12 +2362,12 @@ class TestProcessBatchRunDeadlineSpill:
         # And the second phase never ran: only the tier-2 batch was submitted.
         assert len(client.batches.submitted) == 1
 
-    def test_tier3_spill_records_a_write_handle(self, tmp_path: Path) -> None:
+    def test_tier3_spill_records_a_write_handle(self, tmp_path: Path, content_reader) -> None:
         """The tier-3 batch spills on its own: classify landed, write did not."""
         contents = ["Standalone fact about WidgetWrite gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         # Two clients so the phases can end differently: classify ends at
@@ -2403,12 +2403,14 @@ class TestProcessBatchRunDeadlineSpill:
         assert len(classify_client.batches.submitted) == 1
         assert len(write_client.batches.submitted) == 1
 
-    def test_no_deadline_preserves_todays_behaviour_exactly(self, tmp_path: Path) -> None:
+    def test_no_deadline_preserves_todays_behaviour_exactly(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """AC1: ``deadline=None`` records no handle and books no in-flight refs."""
         contents = ["Standalone fact about WidgetPlain gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
-        raw_files = discover_raw_files(root / "raw")
-        index = load_entity_index(root / "wiki")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
+        index = load_entity_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -2564,18 +2566,19 @@ def _spill_a_classify_batch(
     contents: list[str],
     *,
     with_acme: bool = False,
+    content_reader,
 ) -> tuple[Path, Path, _FakeClient, TokenUsage, list[Any]]:
     """Submit a tier-2 batch and spill it at the deadline. Returns the pieces."""
     root = _seed_root(tmp_path, name, contents, with_acme=with_acme)
     cache_dir = tmp_path / f"{name}-cache"
     cache_dir.mkdir()
     client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
-    raw_files = discover_raw_files(root / "raw")
+    raw_files = discover_raw_files(root / "raw", reader=content_reader)
     usage = TokenUsage()
 
     spilled = process_batch_run(
         raw_files,
-        load_entity_index(root / "wiki"),
+        load_entity_index(root / "wiki", reader=content_reader),
         root / "wiki",
         client,
         FALLBACK_TYPES,
@@ -2603,10 +2606,11 @@ def _collect(
     *,
     write_client: _FakeClient | None = None,
     now: datetime | None = None,
+    content_reader,
 ) -> Any:
     """Run one collect pass over *cache_dir*'s handles against *root*."""
     return collect_pending_batches(
-        load_entity_index(root / "wiki"),
+        load_entity_index(root / "wiki", reader=content_reader),
         root / "wiki",
         client,
         FALLBACK_TYPES,
@@ -2624,14 +2628,17 @@ def _collect(
 
 class TestCollectPendingBatches:
     def test_collect_applies_a_classify_handle_end_to_end(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2 + AC3 + AC7: results land through finalize; handle retires."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "c1", ["Standalone fact about WidgetCollect gadget.\n"]
+            tmp_path,
+            "c1",
+            ["Standalone fact about WidgetCollect gadget.\n"],
+            content_reader=content_reader,
         )
-        index = load_entity_index(root / "wiki")
+        index = load_entity_index(root / "wiki", reader=content_reader)
 
         out = collect_pending_batches(
             index,
@@ -2661,7 +2668,7 @@ class TestCollectPendingBatches:
         assert out.retired_handles and out.kept_handles == []
 
     def test_collect_forwards_the_person_registry(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """athenaeum#2653: a collected batch parses with the same person hints.
 
@@ -2673,7 +2680,10 @@ class TestCollectPendingBatches:
 
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, _raws = _spill_a_classify_batch(
-            tmp_path, "c-reg", ["Standalone fact about WidgetRegistry gadget.\n"]
+            tmp_path,
+            "c-reg",
+            ["Standalone fact about WidgetRegistry gadget.\n"],
+            content_reader=content_reader,
         )
         registry = PersonRegistry(root / "wiki")
         seen: dict[str, Any] = {}
@@ -2685,7 +2695,7 @@ class TestCollectPendingBatches:
 
         monkeypatch.setattr("athenaeum.batch.process_batch_run", _spy)
         collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -2724,7 +2734,7 @@ class TestCollectPendingBatches:
         assert old is not None and old.from_person_hint is False
 
     def test_collect_books_usage_with_the_handles_knob_and_model(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC5: token usage lands via add_batch_tokens, per knob AND per model.
 
@@ -2734,7 +2744,10 @@ class TestCollectPendingBatches:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, _submit_usage, _raws = _spill_a_classify_batch(
-            tmp_path, "c2", ["Standalone fact about WidgetUsage gadget.\n"]
+            tmp_path,
+            "c2",
+            ["Standalone fact about WidgetUsage gadget.\n"],
+            content_reader=content_reader,
         )
         handle = next(iter(batch_state.load(cache_dir).values()))
         assert handle.knob == "classify"
@@ -2742,7 +2755,7 @@ class TestCollectPendingBatches:
 
         usage = TokenUsage()
         collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -2761,7 +2774,7 @@ class TestCollectPendingBatches:
         assert usage.per_model[DEFAULT_CLASSIFY_MODEL]["batch_input_tokens"] > 0
 
     def test_collect_applies_a_write_handle_from_its_stored_context(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A tier-3 spill collects too — its application context rides the handle.
 
@@ -2779,12 +2792,12 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _scripted_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
         usage = TokenUsage()
 
         spilled = process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2805,7 +2818,7 @@ class TestCollectPendingBatches:
 
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2826,7 +2839,7 @@ class TestCollectPendingBatches:
         assert batch_state.load(cache_dir) == {}
 
     def test_collected_merge_updates_the_existing_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A spilled tier-3 MERGE applies its anchored ops on collect."""
         _patch_uids(monkeypatch)
@@ -2842,13 +2855,13 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _scripted_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
         usage = TokenUsage()
         page = root / "wiki" / "acme1234-acme-corp.md"
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2869,7 +2882,7 @@ class TestCollectPendingBatches:
 
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2890,7 +2903,7 @@ class TestCollectPendingBatches:
         assert batch_state.load(cache_dir) == {}
 
     def test_collected_merge_citation_only_skips_body_rewrite(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#1463: the batch transport makes the SAME
         citation-only decision as the synchronous transport on a response
@@ -2931,13 +2944,13 @@ class TestCollectPendingBatches:
         write_client = _FakeClient(
             _citation_only_responder, allow_sync=False, never_end=True
         )
-        raw_files = discover_raw_files(root / "raw")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
         usage = TokenUsage()
         page = root / "wiki" / "acme1234-acme-corp.md"
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2953,7 +2966,7 @@ class TestCollectPendingBatches:
         )
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -2979,18 +2992,21 @@ class TestCollectPendingBatches:
         assert batch_state.load(cache_dir) == {}
 
     def test_a_batch_that_has_not_ended_keeps_its_handle(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Still in flight: keep the handle, keep the lease, do NOT resubmit."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "c5", ["Standalone fact about WidgetPending gadget.\n"]
+            tmp_path,
+            "c5",
+            ["Standalone fact about WidgetPending gadget.\n"],
+            content_reader=content_reader,
         )
         client.batches._never_end = True  # still running at collect time
         submitted_before = len(client.batches.submitted)
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3012,17 +3028,20 @@ class TestCollectPendingBatches:
         assert raw_files[0].path.exists()
 
     def test_a_leased_raw_file_that_vanished_is_dropped_not_applied(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A result whose raw file is gone cannot finalize, so it is dropped."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "c6", ["Standalone fact about WidgetGone gadget.\n"]
+            tmp_path,
+            "c6",
+            ["Standalone fact about WidgetGone gadget.\n"],
+            content_reader=content_reader,
         )
         raw_files[0].path.unlink()
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3041,14 +3060,14 @@ class TestCollectPendingBatches:
         # file that no longer exists.
         assert batch_state.load(cache_dir) == {}
 
-    def test_no_handles_is_a_no_op(self, tmp_path: Path) -> None:
+    def test_no_handles_is_a_no_op(self, tmp_path: Path, content_reader) -> None:
         cache_dir = tmp_path / "empty-cache"
         cache_dir.mkdir()
         root = _seed_root(tmp_path, "c7", [])
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3066,7 +3085,7 @@ class TestCollectPendingBatches:
 
 class TestCollectOrderingAndIndexFreshness:
     def test_collected_creations_are_tier1_matchable_by_the_next_claim(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC6: a collected tier-2 handle's creations are in the index first.
 
@@ -3077,10 +3096,13 @@ class TestCollectOrderingAndIndexFreshness:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, _raws = _spill_a_classify_batch(
-            tmp_path, "o1", ["Standalone fact about WidgetFresh gadget.\n"]
+            tmp_path,
+            "o1",
+            ["Standalone fact about WidgetFresh gadget.\n"],
+            content_reader=content_reader,
         )
         collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3094,17 +3116,17 @@ class TestCollectOrderingAndIndexFreshness:
         )
 
         # The index the claim loop would build next sees the created page...
-        fresh_index = load_entity_index(root / "wiki")
+        fresh_index = load_entity_index(root / "wiki", reader=content_reader)
         assert "widgetfresh" in _index_names(fresh_index)
         # ...and a newly-claimed file naming it tier-1 matches, rather than
         # paying for a tier-2 classify to rediscover it.
         later = _seed_root(tmp_path, "o1-later", ["More on WidgetFresh gadget.\n"])
-        later_raw = discover_raw_files(later / "raw")[0]
+        later_raw = discover_raw_files(later / "raw", reader=content_reader)[0]
         matched = tier1_programmatic_match(later_raw, fresh_index, config=None)
         assert [name for name, _uid, _path in matched] == ["widgetfresh"]
 
     def test_collect_precedes_the_claim_loop_and_any_new_submit(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1: asserted by CALL SEQUENCE, not by reading the code.
 
@@ -3114,7 +3136,10 @@ class TestCollectOrderingAndIndexFreshness:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, _usage, _raws = _spill_a_classify_batch(
-            tmp_path, "o2", ["Standalone fact about WidgetOrder gadget.\n"]
+            tmp_path,
+            "o2",
+            ["Standalone fact about WidgetOrder gadget.\n"],
+            content_reader=content_reader,
         )
         # A second, unleased file for this run to claim and submit.
         _write_extra_raw(root, "Standalone fact about WidgetSecond gadget.\n")
@@ -3175,12 +3200,15 @@ class TestCollectOrderingAndIndexFreshness:
         assert sequence.index("submit-write") < sequence.index("claim")
 
     def test_a_collect_only_run_succeeds_and_reports_progress(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4: collecting a prior batch is the whole of a valid run."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, _usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "o3", ["Standalone fact about WidgetOnly gadget.\n"]
+            tmp_path,
+            "o3",
+            ["Standalone fact about WidgetOnly gadget.\n"],
+            content_reader=content_reader,
         )
         monkeypatch.setattr(batch_state, "resolve_cache_dir", lambda: cache_dir)
         _clean_env(monkeypatch)
@@ -3203,12 +3231,15 @@ class TestCollectOrderingAndIndexFreshness:
         assert stats.get("zero_yield") is not True
 
     def test_dry_run_collects_nothing_and_retires_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC8."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, _usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "o4", ["Standalone fact about WidgetDry gadget.\n"]
+            tmp_path,
+            "o4",
+            ["Standalone fact about WidgetDry gadget.\n"],
+            content_reader=content_reader,
         )
         before = batch_state.load(cache_dir)
         monkeypatch.setattr(batch_state, "resolve_cache_dir", lambda: cache_dir)
@@ -3228,7 +3259,7 @@ class TestCollectOrderingAndIndexFreshness:
         assert not list((root / "wiki").glob("*widgetdry*"))
 
     def test_a_collected_file_with_a_failed_request_writes_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2: the all-or-nothing guarantee survives the across-run split.
 
@@ -3251,11 +3282,11 @@ class TestCollectOrderingAndIndexFreshness:
             never_end=True,
             fail_marker="WidgetBad",
         )
-        raw_files = discover_raw_files(root / "raw")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -3272,7 +3303,7 @@ class TestCollectOrderingAndIndexFreshness:
         write_client.batches._never_end = False
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             classify_client,
             FALLBACK_TYPES,
@@ -3318,18 +3349,21 @@ class TestCollectOrderingAndIndexFreshness:
 
 class TestHandleReconciliation:
     def test_in_flight_batch_keeps_the_handle_and_extends_the_lease(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1. Keeping WITHOUT extending is a resubmit decision in disguise."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r1", ["Standalone fact about WidgetInflight gadget.\n"]
+            tmp_path,
+            "r1",
+            ["Standalone fact about WidgetInflight gadget.\n"],
+            content_reader=content_reader,
         )
         client.batches._never_end = True
         before = next(iter(batch_state.load(cache_dir).values())).leased_until
         submitted_before = len(client.batches.submitted)
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation == {"in-flight": 1}
         assert out.kept_handles and out.retired_handles == []
@@ -3341,7 +3375,7 @@ class TestHandleReconciliation:
         assert raw_files[0].path.exists()
 
     def test_a_per_request_expired_result_takes_the_per_file_failure_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2: NOT billed, NOT in flight — raw stays, ref fails, lease freed.
 
@@ -3360,11 +3394,11 @@ class TestHandleReconciliation:
             never_end=True,
             expire_marker="WidgetExpired",
         )
-        raw_files = discover_raw_files(root / "raw")
+        raw_files = discover_raw_files(root / "raw", reader=content_reader)
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki"),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3379,7 +3413,7 @@ class TestHandleReconciliation:
         )
         client.batches._never_end = False
 
-        out = _collect(root, cache_dir, client, TokenUsage())
+        out = _collect(root, cache_dir, client, TokenUsage(), content_reader=content_reader)
 
         assert out.reconciliation.get("request-expired") == 1
         # Handle-level: NOT kept. The batch ended; only the request expired.
@@ -3390,12 +3424,15 @@ class TestHandleReconciliation:
         assert batch_state.load(cache_dir) == {}
 
     def test_a_404_on_retrieve_retires_the_handle_and_records_the_waste(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3 + AC8: unretrievable → retired, refs released, waste recorded."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r3", ["Standalone fact about WidgetGone404 gadget.\n"]
+            tmp_path,
+            "r3",
+            ["Standalone fact about WidgetGone404 gadget.\n"],
+            content_reader=content_reader,
         )
 
         def gone(batch_id: str) -> Any:
@@ -3409,7 +3446,7 @@ class TestHandleReconciliation:
 
         client.batches.retrieve = gone  # type: ignore[method-assign]
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation == {"unretrievable": 1}
         assert out.retired_handles and out.kept_handles == []
@@ -3423,7 +3460,7 @@ class TestHandleReconciliation:
         assert ledger[0]["knob"] == "classify"
 
     def test_a_transient_retrieve_failure_never_retires_a_live_batch(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3's guard: only an authoritative 404 retires. Everything else waits.
 
@@ -3433,7 +3470,10 @@ class TestHandleReconciliation:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r4", ["Standalone fact about WidgetFlaky gadget.\n"]
+            tmp_path,
+            "r4",
+            ["Standalone fact about WidgetFlaky gadget.\n"],
+            content_reader=content_reader,
         )
 
         def flaky(batch_id: str) -> Any:
@@ -3443,7 +3483,7 @@ class TestHandleReconciliation:
 
         client.batches.retrieve = flaky  # type: ignore[method-assign]
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation == {"retrieve-error": 1}
         assert out.kept_handles and out.retired_handles == []
@@ -3453,12 +3493,15 @@ class TestHandleReconciliation:
         ) == []
 
     def test_a_handle_past_the_retention_window_retires_without_a_retrieve(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3: past retention is decidable locally, so it decides locally."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r5", ["Standalone fact about WidgetOld gadget.\n"]
+            tmp_path,
+            "r5",
+            ["Standalone fact about WidgetOld gadget.\n"],
+            content_reader=content_reader,
         )
         retrieves: list[str] = []
         real_retrieve = client.batches.retrieve
@@ -3474,8 +3517,8 @@ class TestHandleReconciliation:
             cache_dir,
             client,
             usage,
-            now=datetime.now(timezone.utc)
-            + timedelta(days=BATCH_RETENTION_DAYS + 1),
+            now=datetime.now(timezone.utc) + timedelta(days=BATCH_RETENTION_DAYS + 1),
+            content_reader=content_reader,
         )
 
         assert out.reconciliation == {"retention-expired": 1}
@@ -3486,7 +3529,7 @@ class TestHandleReconciliation:
         assert [r["reason"] for r in ledger] == ["retention-expired"]
 
     def test_a_mutated_raw_file_never_has_a_stale_result_applied(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC5, the case most likely to be missed.
 
@@ -3497,13 +3540,16 @@ class TestHandleReconciliation:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r6", ["Standalone fact about WidgetMutant gadget.\n"]
+            tmp_path,
+            "r6",
+            ["Standalone fact about WidgetMutant gadget.\n"],
+            content_reader=content_reader,
         )
         raw_files[0].path.write_text(
             "Something else entirely about WidgetOther.\n", encoding="utf-8"
         )
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation.get("raw-mutated") == 1
         assert out.created == 0
@@ -3516,23 +3562,26 @@ class TestHandleReconciliation:
         assert batch_state.load(cache_dir) == {}
 
     def test_a_missing_raw_file_is_dropped_and_the_handle_still_retires(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r7", ["Standalone fact about WidgetVanish gadget.\n"]
+            tmp_path,
+            "r7",
+            ["Standalone fact about WidgetVanish gadget.\n"],
+            content_reader=content_reader,
         )
         raw_files[0].path.unlink()
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation.get("raw-missing") == 1
         assert out.created == 0
         assert batch_state.load(cache_dir) == {}
 
     def test_an_expired_lease_does_not_stop_a_retrievable_batch_collecting(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC6: retention beats lease expiry when both apply.
 
@@ -3542,7 +3591,10 @@ class TestHandleReconciliation:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r8", ["Standalone fact about WidgetStale gadget.\n"]
+            tmp_path,
+            "r8",
+            ["Standalone fact about WidgetStale gadget.\n"],
+            content_reader=content_reader,
         )
         # Expire the lease the way the claim loop's own sweep does.
         released = batch_state.release_expired_leases(
@@ -3551,7 +3603,7 @@ class TestHandleReconciliation:
         assert released
         assert next(iter(batch_state.load(cache_dir).values())).leased_until is None
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.created == 1
         assert out.collected_refs == [raw_files[0].ref]
@@ -3559,12 +3611,15 @@ class TestHandleReconciliation:
         assert batch_state.load(cache_dir) == {}
 
     def test_a_write_handle_with_no_usable_context_retires_and_is_recorded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC7 + AC8: a handle that cannot be applied is never silent."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, raw_files = _spill_a_classify_batch(
-            tmp_path, "r9", ["Standalone fact about WidgetNoCtx gadget.\n"]
+            tmp_path,
+            "r9",
+            ["Standalone fact about WidgetNoCtx gadget.\n"],
+            content_reader=content_reader,
         )
         # A pre-athenaeum#1145 shaped handle: a write knob with no work document.
         stored = batch_state.load(cache_dir)
@@ -3577,7 +3632,7 @@ class TestHandleReconciliation:
             config=None,
         )
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation == {"no-context": 1}
         assert batch_state.load(cache_dir) == {}
@@ -3586,13 +3641,20 @@ class TestHandleReconciliation:
         assert [r["reason"] for r in ledger] == ["no-context"]
 
     def test_reconciliation_reaches_the_run_summary(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         """AC7: no outcome is silent — the tally rides the run-summary line."""
         _patch_uids(monkeypatch)
         caplog.set_level(logging.INFO, logger="athenaeum")
         root, cache_dir, client, _usage, _raws = _spill_a_classify_batch(
-            tmp_path, "r10", ["Standalone fact about WidgetSummary gadget.\n"]
+            tmp_path,
+            "r10",
+            ["Standalone fact about WidgetSummary gadget.\n"],
+            content_reader=content_reader,
         )
         client.batches._never_end = True
         monkeypatch.setattr(batch_state, "resolve_cache_dir", lambda: cache_dir)
@@ -3617,7 +3679,7 @@ class TestHandleReconciliation:
         assert summary and "reconciled=in-flight:1" in summary[-1]
 
     def test_one_vanished_ref_does_not_stop_its_siblings_collecting(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4: the handle retires cleanly FOR THE REMAINING REFS.
 
@@ -3632,6 +3694,7 @@ class TestHandleReconciliation:
                 "Standalone fact about WidgetKeeps gadget.\n",
                 "Standalone fact about WidgetLoses gadget.\n",
             ],
+            content_reader=content_reader,
         )
         assert len(raw_files) == 2
         loser = next(
@@ -3640,7 +3703,7 @@ class TestHandleReconciliation:
         keeper = next(r for r in raw_files if r is not loser)
         loser.path.unlink()
 
-        out = _collect(root, cache_dir, client, usage)
+        out = _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert out.reconciliation.get("raw-missing") == 1
         assert out.reconciliation.get("collected") == 1
@@ -3670,12 +3733,13 @@ class TestPerKnobBatchTransport:
         *,
         batch_classify: bool,
         batch_write: bool,
+        content_reader,
     ) -> tuple[Path, _FakeClient, Any]:
         root = _seed_root(tmp_path, name, [content])
         client = _FakeClient(_scripted_responder, allow_sync=True)
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3701,7 +3765,7 @@ class TestPerKnobBatchTransport:
         }
 
     def test_write_batched_classify_synchronous(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The motivating combination: discount the expensive knob only."""
         _patch_uids(monkeypatch)
@@ -3711,6 +3775,7 @@ class TestPerKnobBatchTransport:
             "Standalone fact about WidgetMixedA gadget.\n",
             batch_classify=False,
             batch_write=True,
+            content_reader=content_reader,
         )
 
         assert result.created == 1
@@ -3721,7 +3786,7 @@ class TestPerKnobBatchTransport:
         assert self._batched_knobs(client) == {"write"}
 
     def test_classify_batched_write_synchronous(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The mirror image, so an accepted config is never a broken one."""
         _patch_uids(monkeypatch)
@@ -3731,6 +3796,7 @@ class TestPerKnobBatchTransport:
             "Standalone fact about WidgetMixedB gadget.\n",
             batch_classify=True,
             batch_write=False,
+            content_reader=content_reader,
         )
 
         assert result.created == 1
@@ -3741,7 +3807,7 @@ class TestPerKnobBatchTransport:
         assert DEFAULT_CLASSIFY_MODEL not in [c["model"] for c in client.sync_calls]
 
     def test_both_knobs_batched_is_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The pre-athenaeum#1175 default: two batches, no synchronous calls."""
         _patch_uids(monkeypatch)
@@ -3751,6 +3817,7 @@ class TestPerKnobBatchTransport:
             "Standalone fact about WidgetBoth gadget.\n",
             batch_classify=True,
             batch_write=True,
+            content_reader=content_reader,
         )
 
         assert result.created == 1
@@ -3759,7 +3826,7 @@ class TestPerKnobBatchTransport:
         assert len(client.batches.submitted) == 2
 
     def test_an_unbatched_write_merge_updates_the_page_synchronously(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """An unbatched merge routes down the path same-page groups already take.
 
@@ -3772,8 +3839,8 @@ class TestPerKnobBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=True)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3794,7 +3861,7 @@ class TestPerKnobBatchTransport:
         assert self._batched_knobs(client) == {"classify"}
 
     def test_a_synchronous_classify_still_counts_one_api_call_per_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The athenaeum#220 budget must not be charged twice for one call.
 
@@ -3811,8 +3878,8 @@ class TestPerKnobBatchTransport:
         usage = TokenUsage()
 
         process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3830,7 +3897,7 @@ class TestPerKnobBatchTransport:
         assert usage.api_calls == 2
 
     def test_a_run_defaults_to_batching_both_knobs(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC: a caller that passes neither flag is byte-identical to before."""
         _patch_uids(monkeypatch)
@@ -3840,8 +3907,8 @@ class TestPerKnobBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3901,7 +3968,7 @@ class TestPerKnobBatchTransport:
 
 class TestBatchSpendReservation:
     def test_a_submit_reserves_and_a_collect_settles_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2 + AC3: reserved at submit, superseded by a settlement at collect."""
         _patch_uids(monkeypatch)
@@ -3913,8 +3980,8 @@ class TestBatchSpendReservation:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -3951,12 +4018,15 @@ class TestBatchSpendReservation:
             assert "delta_usd" in record
 
     def test_a_spilled_batch_leaves_an_outstanding_reservation(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The gap this closes: a submit run exits, its cost unbilled."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, _usage, _raws = _spill_a_classify_batch(
-            tmp_path, "s2", ["Standalone fact about WidgetOutstanding gadget.\n"]
+            tmp_path,
+            "s2",
+            ["Standalone fact about WidgetOutstanding gadget.\n"],
+            content_reader=content_reader,
         )
 
         outstanding = spend.outstanding_reservations(
@@ -3969,16 +4039,19 @@ class TestBatchSpendReservation:
         ) == pytest.approx(outstanding[0]["est_usd"])
 
     def test_the_collect_settles_a_reservation_from_an_earlier_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC3: the settlement carries the COLLECT run's day, not the submit's."""
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, _raws = _spill_a_classify_batch(
-            tmp_path, "s3", ["Standalone fact about WidgetSettle gadget.\n"]
+            tmp_path,
+            "s3",
+            ["Standalone fact about WidgetSettle gadget.\n"],
+            content_reader=content_reader,
         )
         assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)
 
-        _collect(root, cache_dir, client, usage)
+        _collect(root, cache_dir, client, usage, content_reader=content_reader)
 
         assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
         settled = [
@@ -3991,7 +4064,7 @@ class TestBatchSpendReservation:
         assert settled[0]["actual_input_tokens"] > 0
 
     def test_reservations_are_priced_at_the_batch_discount(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC5. Pricing at the synchronous rate trips the ceiling ~2x too early.
 
@@ -4001,7 +4074,10 @@ class TestBatchSpendReservation:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, _client, _usage, _raws = _spill_a_classify_batch(
-            tmp_path, "s4", ["Standalone fact about WidgetPrice gadget.\n"]
+            tmp_path,
+            "s4",
+            ["Standalone fact about WidgetPrice gadget.\n"],
+            content_reader=content_reader,
         )
         record = spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)[0]
 
@@ -4026,7 +4102,7 @@ class TestBatchSpendReservation:
         )
 
     def test_a_large_outstanding_reservation_refuses_a_new_submit(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4, the whole point: the ceiling stops being blind to in-flight cost.
 
@@ -4080,8 +4156,8 @@ class TestBatchSpendReservation:
         # pre-submit gate is unchanged, it just sees more.
         client = _FakeClient(_scripted_responder, allow_sync=False)
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4128,7 +4204,7 @@ class TestBatchSpendReservation:
         )
 
     def test_an_all_expired_batch_settles_to_zero(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC6: the API documents an expired request as NOT billed."""
         _patch_uids(monkeypatch)
@@ -4142,8 +4218,8 @@ class TestBatchSpendReservation:
         )
 
         process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4167,7 +4243,7 @@ class TestBatchSpendReservation:
         assert spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir) == []
 
     def test_a_handle_retired_uncollected_settles_at_the_estimate(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC6: never a permanent phantom charge, and never a false zero.
 
@@ -4177,7 +4253,10 @@ class TestBatchSpendReservation:
         """
         _patch_uids(monkeypatch)
         root, cache_dir, client, usage, _raws = _spill_a_classify_batch(
-            tmp_path, "s8", ["Standalone fact about WidgetPhantom gadget.\n"]
+            tmp_path,
+            "s8",
+            ["Standalone fact about WidgetPhantom gadget.\n"],
+            content_reader=content_reader,
         )
         reserved = spend.outstanding_reservations(root / "wiki", cache_dir=cache_dir)[0]
 
@@ -4186,8 +4265,8 @@ class TestBatchSpendReservation:
             cache_dir,
             client,
             usage,
-            now=datetime.now(timezone.utc)
-            + timedelta(days=BATCH_RETENTION_DAYS + 1),
+            now=datetime.now(timezone.utc) + timedelta(days=BATCH_RETENTION_DAYS + 1),
+            content_reader=content_reader,
         )
         assert out.reconciliation == {"retention-expired": 1}
 
@@ -4325,7 +4404,7 @@ def _seed_oversized_acme_root(
 
 class TestPageSizeGateBatchTransport:
     def test_oversized_page_is_merged_and_flagged_on_the_batched_write_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2078 AC1: batch_write=True. The gate no longer
         refuses at ASSEMBLY -- the over-threshold page becomes a normal
@@ -4337,8 +4416,8 @@ class TestPageSizeGateBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4360,7 +4439,7 @@ class TestPageSizeGateBatchTransport:
         assert meta["needs_split"] is True
 
     def test_oversized_page_is_merged_and_flagged_on_the_sync_merges_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2078 AC1: batch_write=False routes the merge to
         the finalize-time sync_merges fallback, which must also merge into
@@ -4372,8 +4451,8 @@ class TestPageSizeGateBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=True)
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4395,7 +4474,7 @@ class TestPageSizeGateBatchTransport:
         assert meta["needs_split"] is True
 
     def test_under_threshold_page_still_merges_on_both_sub_transports(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Regression guard: the small (pre-existing fixture) Acme page must
         merge exactly as before on BOTH the batched-write assembly path and
@@ -4407,8 +4486,8 @@ class TestPageSizeGateBatchTransport:
         )
         client_batched = _FakeClient(_scripted_responder, allow_sync=False)
         result_batched = process_batch_run(
-            discover_raw_files(root_batched / "raw"),
-            load_entity_index(root_batched / "wiki"),
+            discover_raw_files(root_batched / "raw", reader=content_reader),
+            load_entity_index(root_batched / "wiki", reader=content_reader),
             root_batched / "wiki",
             client_batched,
             FALLBACK_TYPES,
@@ -4432,8 +4511,8 @@ class TestPageSizeGateBatchTransport:
         )
         client_sync = _FakeClient(_scripted_responder, allow_sync=True)
         result_sync = process_batch_run(
-            discover_raw_files(root_sync / "raw"),
-            load_entity_index(root_sync / "wiki"),
+            discover_raw_files(root_sync / "raw", reader=content_reader),
+            load_entity_index(root_sync / "wiki", reader=content_reader),
             root_sync / "wiki",
             client_sync,
             FALLBACK_TYPES,
@@ -4455,7 +4534,7 @@ class TestPageSizeGateBatchTransport:
 
 class TestThinkingOnlyTruncationBatchTransport:
     def test_thinking_only_max_tokens_merge_falls_back_not_raises(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2110: ``process_batch_run`` reaches the same
         ``tier3_merge`` as the sync path, so a thinking-only ``max_tokens``
@@ -4489,8 +4568,8 @@ class TestThinkingOnlyTruncationBatchTransport:
         client.messages.create = create
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4512,7 +4591,7 @@ class TestThinkingOnlyTruncationBatchTransport:
         ).read_text(encoding="utf-8")
 
     def test_batched_write_thinking_only_max_tokens_merge_falls_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2110: the DEFAULT ``batch_write=True`` finalize loop
         is its own ``parse_merge_ops_response`` call site (it does not go
@@ -4537,8 +4616,8 @@ class TestThinkingOnlyTruncationBatchTransport:
         client.messages.create = create
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,
@@ -4561,7 +4640,7 @@ class TestThinkingOnlyTruncationBatchTransport:
         ).read_text(encoding="utf-8")
 
     def test_batched_write_thinking_only_max_tokens_create_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2112: the finalize loop's CREATE branch is its own
         ``response_text`` call site beside the merge branch athenaeum#2110
@@ -4584,8 +4663,8 @@ class TestThinkingOnlyTruncationBatchTransport:
         )
 
         result = process_batch_run(
-            discover_raw_files(root / "raw"),
-            load_entity_index(root / "wiki"),
+            discover_raw_files(root / "raw", reader=content_reader),
+            load_entity_index(root / "wiki", reader=content_reader),
             root / "wiki",
             client,
             FALLBACK_TYPES,

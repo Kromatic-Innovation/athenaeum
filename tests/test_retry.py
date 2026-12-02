@@ -61,13 +61,14 @@ def _no_sleep(_seconds: float) -> None:
     return None
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -220,13 +221,16 @@ class TestClassificationRetryIntegration:
     def test_classify_retries_529_then_processes(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
         """A 529 on the first classify call is retried; the file is processed
         (entities returned), not deferred."""
         # Patch the helper's sleep so the test doesn't wait on backoff.
         monkeypatch.setattr("athenaeum._retry.time.sleep", _no_sleep)
 
-        raw = _make_raw("Met with Alice Zhang, who leads product at Acme Corp.")
+        raw = _make_raw(
+            "Met with Alice Zhang, who leads product at Acme Corp.", content_reader=content_reader
+        )
 
         ok_response = MagicMock()
         ok_response.content = [
@@ -266,12 +270,13 @@ class TestClassificationRetryIntegration:
     def test_classify_persistent_529_raises_transient(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
         """A persistent 529 surfaces as TransientAPIError (not a generic
         Exception), so the librarian can log it distinctly."""
         monkeypatch.setattr("athenaeum._retry.time.sleep", _no_sleep)
 
-        raw = _make_raw("Some substantive content about Acme Corp.")
+        raw = _make_raw("Some substantive content about Acme Corp.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = _overloaded_error()
 

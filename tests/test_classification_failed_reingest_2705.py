@@ -71,7 +71,7 @@ def _reingest_notes(raw: Path) -> list[Path]:
 
 
 class TestAnswerAppliesAfterRawConsumed:
-    def test_raise_consume_answer_reingests(self, roots: tuple[Path, Path]) -> None:
+    def test_raise_consume_answer_reingests(self, roots: tuple[Path, Path], content_reader) -> None:
         pending, raw = roots
         qid = _raise_question(pending, raw)
         # The librarian consumes the raw note on its normal schedule.
@@ -99,9 +99,9 @@ class TestAnswerAppliesAfterRawConsumed:
         assert meta["original_source"] == f"raw/{RAW_REF}"
         assert "program lead at Example Labs" in body
         assert answer in body
-        discovered = {f.path for f in discover_raw_files(raw)}
+        discovered = {f.path for f in discover_raw_files(raw, reader=content_reader)}
         assert note in discovered
-        (rf,) = [f for f in discover_raw_files(raw) if f.path == note]
+        (rf,) = [f for f in discover_raw_files(raw, reader=content_reader) if f.path == note]
         assert rf.uuid8 == qid[:8]  # canonical `<ts>-<8hex>.md` name
 
     def test_rerun_is_idempotent(self, roots: tuple[Path, Path]) -> None:

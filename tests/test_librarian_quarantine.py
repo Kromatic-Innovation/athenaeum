@@ -53,8 +53,16 @@ from athenaeum.quarantine import list_pending_quarantine, quarantine_file, relea
 from tests.test_librarian_deadline import _seed_knowledge_root
 
 
-def _make_raw(path: Path = Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md")) -> RawFile:
-    return RawFile(path=path, source="sessions", timestamp="20240407T120000Z", uuid8="aabb0011")
+def _make_raw(
+    path: Path = Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"), *, content_reader
+) -> RawFile:
+    return RawFile(
+        path=path,
+        source="sessions",
+        timestamp="20240407T120000Z",
+        uuid8="aabb0011",
+        reader=content_reader,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -116,9 +124,9 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     assert _load_quarantine_candidates(tmp_path) == {}
 
 
-def test_record_crosses_threshold_exactly_once(tmp_path: Path) -> None:
+def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
-    raw = _make_raw()
+    raw = _make_raw(content_reader=content_reader)
     assert (
         _record_bound_violation(ledger, raw, bound="bytes", detail="d1", threshold=2) is None
     )
@@ -135,12 +143,12 @@ def test_record_crosses_threshold_exactly_once(tmp_path: Path) -> None:
     assert ledger[raw.ref]["violations"] == 3
 
 
-def test_content_change_resets_consecutive_count(tmp_path: Path) -> None:
+def test_content_change_resets_consecutive_count(tmp_path: Path, content_reader) -> None:
     """Mirrors athenaeum#663's identical test for the stuck-file ledger."""
     ledger: dict = {}
     fpath = tmp_path / "20240407T120000Z-aabb0011.md"
     fpath.write_text("original content", encoding="utf-8")
-    raw1 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="")
+    raw1 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="", reader=content_reader)
     _record_bound_violation(ledger, raw1, bound="bytes", detail="d", threshold=3)
     _record_bound_violation(ledger, raw1, bound="bytes", detail="d", threshold=3)
     assert ledger[raw1.ref]["violations"] == 2
@@ -148,13 +156,14 @@ def test_content_change_resets_consecutive_count(tmp_path: Path) -> None:
     # Same ref (same path), but the file's mtime/size changed underneath it
     # (an edit) — a fresh attempt.
     fpath.write_text("EDITED, hopefully no longer oversized", encoding="utf-8")
-    raw2 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="")
+    raw2 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="", reader=content_reader)
     _record_bound_violation(ledger, raw2, bound="bytes", detail="d", threshold=3)
     assert ledger[raw1.ref]["violations"] == 1
 
 
 def test_llm_calls_bound_uses_content_hash_not_stat_so_mtime_change_alone_does_not_reset(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """Code-review finding (athenaeum#898): for ``llm_calls``/``wall_clock`` the
     fingerprint must be a CONTENT hash, not the ``bytes`` bound's stat-based
@@ -172,14 +181,14 @@ def test_llm_calls_bound_uses_content_hash_not_stat_so_mtime_change_alone_does_n
     ledger: dict = {}
     fpath = tmp_path / "20240407T120000Z-aabb0011.md"
     fpath.write_text("a slow-to-classify file", encoding="utf-8")
-    raw1 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="")
+    raw1 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="", reader=content_reader)
     _record_bound_violation(ledger, raw1, bound="llm_calls", detail="d", threshold=3)
 
     # Touch ONLY the mtime — byte-identical content, as a redeploy that
     # doesn't preserve timestamps would produce.
     st = fpath.stat()
     os.utime(fpath, (st.st_atime + 10_000, st.st_mtime + 10_000))
-    raw2 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="")
+    raw2 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="", reader=content_reader)
     crossed = _record_bound_violation(ledger, raw2, bound="llm_calls", detail="d", threshold=3)
 
     # The streak CONTINUED (2, not reset to 1) — proves the fingerprint is
@@ -189,7 +198,7 @@ def test_llm_calls_bound_uses_content_hash_not_stat_so_mtime_change_alone_does_n
 
     # A GENUINE content edit still resets it, same as the bytes bound.
     fpath.write_text("a DIFFERENT slow-to-classify file", encoding="utf-8")
-    raw3 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="")
+    raw3 = RawFile(path=fpath, source="sessions", timestamp="", uuid8="", reader=content_reader)
     _record_bound_violation(ledger, raw3, bound="llm_calls", detail="d", threshold=3)
     assert ledger[raw1.ref]["violations"] == 1
 
@@ -200,7 +209,10 @@ def test_llm_calls_bound_uses_content_hash_not_stat_so_mtime_change_alone_does_n
 
 
 def test_oversized_file_is_quarantined_after_n_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    content_reader,
 ) -> None:
     """AC 1/3/4/7: a file over the byte bound never reaches process_one (zero
     LLM cost), and after the (default 2) consecutive-run threshold is moved
@@ -250,7 +262,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
 
     # Moved out of the discovery set (AC 4).
     assert not raw_file.exists()
-    assert discover_raw_files(root / "raw") == []
+    assert discover_raw_files(root / "raw", reader=content_reader) == []
     moved = root / "wiki" / "_quarantine" / "sessions" / raw_file.name
     assert moved.exists()
 
@@ -535,7 +547,10 @@ def test_budget_looping_file_lands_partial_progress_and_is_quarantined_after_n_r
 
 
 def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    content_reader,
 ) -> None:
     """AC 2/3/4/5/6/7 (issue athenaeum#994): the wall-clock bound (independent
     of the call-count bound above) drives the SAME full crossing ->
@@ -708,7 +723,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
         root / "wiki", root / "raw", quarantine_id=pending[0]["id"], note="reviewed"
     )
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(root / "raw")}
+    refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(root / "wiki") == []
 
@@ -720,7 +735,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
 
 
 def test_release_quarantine_returns_file_to_discovery_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     root = _seed_knowledge_root(tmp_path, n_files=1)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
@@ -739,7 +754,7 @@ def test_release_quarantine_returns_file_to_discovery_set(
         max_runtime=0,
     )
     assert not raw_file.exists()
-    assert discover_raw_files(root / "raw") == []
+    assert discover_raw_files(root / "raw", reader=content_reader) == []
 
     pending = list_pending_quarantine(root / "wiki")
     assert len(pending) == 1
@@ -755,6 +770,6 @@ def test_release_quarantine_returns_file_to_discovery_set(
     # Back in the discovery set (AC 6) — no code change, no automatic
     # un-quarantine, purely the operator decision.
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(root / "raw")}
+    refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(root / "wiki") == []

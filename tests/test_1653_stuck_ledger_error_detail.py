@@ -61,13 +61,14 @@ from tests.test_librarian_deadline import _seed_knowledge_root
 _SECRET_PAYLOAD_MARKER = "PII-SECRET-RAW-FILE-PAYLOAD-MARKER"
 
 
-def _make_raw(content: str, name: str = "aabb0011") -> RawFile:
+def _make_raw(content: str, name: str = "aabb0011", *, content_reader) -> RawFile:
     return RawFile(
         path=Path(f"/tmp/fake/sessions/20240407T120000Z-{name}.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8=name,
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -184,9 +185,9 @@ class TestErrorDetailHelper:
 
 
 class TestRecordStuckFailureErrorDetail:
-    def test_sets_last_error_detail_when_given(self) -> None:
+    def test_sets_last_error_detail_when_given(self, content_reader) -> None:
         ledger: dict = {}
-        raw = _make_raw("content")
+        raw = _make_raw("content", content_reader=content_reader)
         entry = _record_stuck_failure(
             ledger,
             raw,
@@ -202,9 +203,9 @@ class TestRecordStuckFailureErrorDetail:
         # ever annotated, so last_action must never appear.
         assert "last_action" not in entry
 
-    def test_clears_stale_detail_when_none(self) -> None:
+    def test_clears_stale_detail_when_none(self, content_reader) -> None:
         ledger: dict = {}
-        raw = _make_raw("content")
+        raw = _make_raw("content", content_reader=content_reader)
         _record_stuck_failure(
             ledger,
             raw,
@@ -224,12 +225,12 @@ class TestRecordStuckFailureErrorDetail:
         )
         assert "last_error_detail" not in ledger[raw.ref]
 
-    def test_omitted_error_detail_defaults_to_none_and_sets_nothing(self) -> None:
+    def test_omitted_error_detail_defaults_to_none_and_sets_nothing(self, content_reader) -> None:
         """Byte-identical to pre-athenaeum#1653 behavior for a caller that
         does not pass error_detail at all (matches every existing test in
         tests/test_librarian_stuck_files.py)."""
         ledger: dict = {}
-        raw = _make_raw("content")
+        raw = _make_raw("content", content_reader=content_reader)
         entry = _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=1)
         assert entry is not None
         assert "last_error_detail" not in entry
@@ -242,8 +243,8 @@ class TestRecordStuckFailureErrorDetail:
 
 
 class TestHardInvariantUnchanged:
-    def test_last_error_and_held_stuck_summary_unaffected_by_detail(self) -> None:
-        raw = _make_raw("content")
+    def test_last_error_and_held_stuck_summary_unaffected_by_detail(self, content_reader) -> None:
+        raw = _make_raw("content", content_reader=content_reader)
         detail = (
             "status_code=400 request_id=req_1 error.type=invalid_request_error error.message=bad"
         )
@@ -307,9 +308,9 @@ class TestHardInvariantUnchanged:
 
 class TestPreChangeLedgerCompatibility:
     def test_old_ledger_without_detail_field_loads_and_summarises_identically(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        raw = _make_raw("content")
+        raw = _make_raw("content", content_reader=content_reader)
         old_entry = {
             "hash": stuck_content_hash(raw),
             "failures": 3,

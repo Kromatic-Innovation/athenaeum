@@ -379,6 +379,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "created_root_dirs",
         "policy",
         "ref_for_path",
+        "content_reader",
         "register_index",
         "register_cache_invalidator",
         "sync_locations",
@@ -397,6 +398,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     gated = {
         "read",
         "stat",
+        "size",
         "meta",
         "put",
         "append",
@@ -432,6 +434,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
     attempts = [
         lambda: store.read(ref),
         lambda: store.stat(ref),
+        lambda: store.size(ref),
         lambda: store.put(ref, b"x"),
         lambda: store.append(store.ledgers.ref("_e.jsonl"), b"x"),
         lambda: store.delete(ref),

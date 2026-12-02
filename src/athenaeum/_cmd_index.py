@@ -1009,10 +1009,12 @@ def _evaluate_ingest_trigger(
     from athenaeum.librarian import REASONING_TRIGGER_STAMP_NAME, _load_timestamp_stamp
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import evaluate_triggers
+    from athenaeum.storage import content_reader_for
 
     quiesce_state = read_quiesce_state(knowledge_root)
-    backlog_files = len(discover_raw_files(raw_root, config))
-    backlog_bytes = discover_raw_backlog_bytes(raw_root, config)
+    reader = content_reader_for(knowledge_root, config)
+    backlog_files = len(discover_raw_files(raw_root, config, reader=reader))
+    backlog_bytes = discover_raw_backlog_bytes(raw_root, config, reader=reader)
     stamp_path = resolve_cache_dir(cache_dir) / REASONING_TRIGGER_STAMP_NAME
     last_run = _load_timestamp_stamp(stamp_path)
     since_last_run = (

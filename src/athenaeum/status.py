@@ -97,6 +97,7 @@ from athenaeum.run_summary_log import read_latest_embedder_counts, read_refusal_
 from athenaeum.storage import (
     BackendKeyError,
     HistoryError,
+    content_reader_for,
     dir_view,
     has_repository,
     load_config,
@@ -697,7 +698,9 @@ def status(knowledge_root: Path) -> StatusInfo:
     # `librarian.non_intake_sources` exclusions are honoured here too — a
     # backlog count that included dirs the librarian will never process would
     # report work that is never going to drain.
-    raw_files = discover_raw_files(raw_root, config)
+    raw_files = discover_raw_files(
+        raw_root, config, reader=content_reader_for(knowledge_root, config)
+    )
     raw_pending = len(raw_files)
 
     # Issue athenaeum#1597 AC3: is this backlog dominated by permanently-held

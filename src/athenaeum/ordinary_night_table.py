@@ -69,7 +69,7 @@ from athenaeum.librarian import librarian_max_api_calls, librarian_max_runtime
 from athenaeum.measurement_docs import append_measurement_section, code_revision
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
-from athenaeum.storage import load_config
+from athenaeum.storage import content_reader_for, load_config
 
 SECTION_HEADING = "## Ordinary-night steady state"
 REPRODUCE_COMMAND = "athenaeum measure ordinary-night"
@@ -124,7 +124,9 @@ def measure_files_per_day(
     """
     raw_root = knowledge_root / "raw"
     resolved_config = config if config is not None else load_config(knowledge_root)
-    files = discover_raw_files(raw_root, resolved_config)
+    files = discover_raw_files(
+        raw_root, resolved_config, reader=content_reader_for(knowledge_root, resolved_config)
+    )
 
     reference = now if now is not None else datetime.now(timezone.utc)
     cutoff = reference - timedelta(days=window_days)

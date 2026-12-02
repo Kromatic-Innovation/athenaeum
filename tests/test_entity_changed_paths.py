@@ -26,27 +26,31 @@ from athenaeum.librarian import _prioritize_caller_scoped_raw, ingest, run, sess
 from athenaeum.models import RawFile
 
 
-def _raw(path: Path, ts: str = "20240410T120000Z") -> RawFile:
-    return RawFile(path=path, source="sessions", timestamp=ts, uuid8="aabbccdd")
+def _raw(path: Path, ts: str = "20240410T120000Z", *, content_reader) -> RawFile:
+    return RawFile(
+        path=path, source="sessions", timestamp=ts, uuid8="aabbccdd", reader=content_reader
+    )
 
 
 class TestPrioritizeCallerScopedRaw:
-    def test_no_changed_set_returns_input_unchanged(self, tmp_path: Path) -> None:
+    def test_no_changed_set_returns_input_unchanged(self, tmp_path: Path, content_reader) -> None:
         # The nightly run passes no caller scope — discovery order must survive
         # byte-for-byte, and the SAME list object is handed back.
-        files = [_raw(tmp_path / f"{i}.md") for i in range(3)]
+        files = [_raw(tmp_path / f"{i}.md", content_reader=content_reader) for i in range(3)]
         out, n = _prioritize_caller_scoped_raw(files, None)
         assert out is files
         assert n == 0
 
-    def test_empty_changed_set_returns_input_unchanged(self, tmp_path: Path) -> None:
-        files = [_raw(tmp_path / f"{i}.md") for i in range(3)]
+    def test_empty_changed_set_returns_input_unchanged(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        files = [_raw(tmp_path / f"{i}.md", content_reader=content_reader) for i in range(3)]
         out, n = _prioritize_caller_scoped_raw(files, set())
         assert out is files
         assert n == 0
 
-    def test_callers_files_move_to_the_front(self, tmp_path: Path) -> None:
-        files = [_raw(tmp_path / f"{i}.md") for i in range(5)]
+    def test_callers_files_move_to_the_front(self, tmp_path: Path, content_reader) -> None:
+        files = [_raw(tmp_path / f"{i}.md", content_reader=content_reader) for i in range(5)]
         changed = {tmp_path / "3.md", tmp_path / "4.md"}
 
         out, n = _prioritize_caller_scoped_raw(files, changed)
@@ -54,10 +58,10 @@ class TestPrioritizeCallerScopedRaw:
         assert n == 2
         assert [p.path.name for p in out] == ["3.md", "4.md", "0.md", "1.md", "2.md"]
 
-    def test_is_a_stable_partition_not_a_sort(self, tmp_path: Path) -> None:
+    def test_is_a_stable_partition_not_a_sort(self, tmp_path: Path, content_reader) -> None:
         # Both groups keep their discovery order among themselves, so the
         # backlog's own ordering (and its fair-share question) is untouched.
-        files = [_raw(tmp_path / f"{i}.md") for i in range(6)]
+        files = [_raw(tmp_path / f"{i}.md", content_reader=content_reader) for i in range(6)]
         changed = {tmp_path / "4.md", tmp_path / "1.md"}
 
         out, _ = _prioritize_caller_scoped_raw(files, changed)
@@ -72,20 +76,23 @@ class TestPrioritizeCallerScopedRaw:
         ]
 
     def test_changed_set_matching_nothing_leaves_order_alone(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        files = [_raw(tmp_path / f"{i}.md") for i in range(3)]
+        files = [_raw(tmp_path / f"{i}.md", content_reader=content_reader) for i in range(3)]
         out, n = _prioritize_caller_scoped_raw(files, {tmp_path / "elsewhere.md"})
         assert out is files
         assert n == 0
 
     def test_matches_an_unresolved_spelling_of_the_same_file(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         (tmp_path / "sub").mkdir()
         target = tmp_path / "sub" / "a.md"
         target.write_text("x", encoding="utf-8")
-        files = [_raw(tmp_path / "b.md"), _raw(target)]
+        files = [
+            _raw(tmp_path / "b.md", content_reader=content_reader),
+            _raw(target, content_reader=content_reader),
+        ]
 
         out, n = _prioritize_caller_scoped_raw(
             files, {tmp_path / "sub" / ".." / "sub" / "a.md"}

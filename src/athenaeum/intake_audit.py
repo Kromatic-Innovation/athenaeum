@@ -102,7 +102,7 @@ from athenaeum.intake import (
     RAW_FILE_RE,
     auto_memory_type_from_frontmatter,
 )
-from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.models import ContentReader, RawFile, parse_frontmatter
 from athenaeum.storage import load_config, local
 
 log = logging.getLogger(__name__)
@@ -312,6 +312,8 @@ def discover_unclaimed_shape_rule_candidates(
     raw_root: Path,
     knowledge_root: Path,
     config: dict[str, Any] | None = None,
+    *,
+    reader: ContentReader,
 ) -> list[RawFile]:
     """Wrap :func:`find_unclaimed_raw_files` as :class:`RawFile` candidates
     for the shape-rule phase (issue athenaeum#1133).
@@ -368,6 +370,7 @@ def discover_unclaimed_shape_rule_candidates(
                 timestamp="",
                 uuid8="",
                 max_content_bytes=raw_file_max_bytes,
+                reader=reader,
             )
         )
     return out

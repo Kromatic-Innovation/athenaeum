@@ -192,7 +192,7 @@ class TestStampClaimKindConflict:
 
 
 class TestClaimKindRoundTrip:
-    def test_tier0_passthrough_preserves_claim_kind(self, tmp_path: Path) -> None:
+    def test_tier0_passthrough_preserves_claim_kind(self, tmp_path: Path, content_reader) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         raw = tmp_path / "raw.md"
@@ -214,8 +214,9 @@ class TestClaimKindRoundTrip:
             timestamp="20240407T120000Z",
             uuid8="aabb0011",
             _content=raw.read_text(encoding="utf-8"),
+            reader=content_reader,
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         entity = tier0_passthrough(rf, index, wiki_root, ["reference"])
         assert entity is not None
         written = (wiki_root / entity.filename).read_text(encoding="utf-8")

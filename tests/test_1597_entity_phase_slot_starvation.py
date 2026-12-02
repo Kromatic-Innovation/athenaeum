@@ -119,7 +119,13 @@ def _all_raw_paths(root: Path) -> set[Path]:
 
 
 def _write_scaled_stuck_ledger(
-    root: Path, refs: list[str], *, error: str, escalated: bool = True, failures: int = 3
+    root: Path,
+    refs: list[str],
+    *,
+    error: str,
+    escalated: bool = True,
+    failures: int = 3,
+    content_reader,
 ) -> None:
     """Mark *refs* stuck with *error*, keyed on their real content hash — the
     production shape (athenaeum#1597's live ledger), scaled down. Reuses the
@@ -139,6 +145,7 @@ def _write_scaled_stuck_ledger(
             source=ref.split("/")[0],
             timestamp="20240410T120000Z",
             uuid8="aabbccdd",
+            reader=content_reader,
         )
         existing[ref] = {
             "failures": failures,
@@ -169,7 +176,7 @@ def _write_scaled_stuck_ledger(
 
 class TestAthenaeum1322RegressionPinNotAC2Evidence:
     def test_a_dominant_stuck_set_does_not_starve_workable_backlog_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # 30 person-error + 5 bad-request stuck (matching the live ledger's
         # ~86/14 split) sit ahead of 4 perfectly workable files in the SAME
@@ -181,8 +188,12 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
             f"relationship-stub/{p.name}" for p in (root / "raw" / "relationship-stub").glob("*.md")
         )
         stuck_refs, workable_refs = all_refs[:35], all_refs[35:]
-        _write_scaled_stuck_ledger(root, stuck_refs[:30], error="ProviderRefusalError")
-        _write_scaled_stuck_ledger(root, stuck_refs[30:35], error="BadRequestError")
+        _write_scaled_stuck_ledger(
+            root, stuck_refs[:30], error="ProviderRefusalError", content_reader=content_reader
+        )
+        _write_scaled_stuck_ledger(
+            root, stuck_refs[30:35], error="BadRequestError", content_reader=content_reader
+        )
         assert len(workable_refs) == 4
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
@@ -206,7 +217,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         ), "the dominant stuck set consumed slots the workable files needed"
 
     def test_a_dominant_stuck_set_does_not_starve_a_caller_scoped_compile(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # The SECOND door into the window (athenaeum#1322's own docstring):
         # the athenaeum#900 caller-scoped pin. `compile_changed` names the
@@ -220,8 +231,12 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
             f"relationship-stub/{p.name}" for p in (root / "raw" / "relationship-stub").glob("*.md")
         )
         stuck_refs, workable_refs = all_refs[:35], all_refs[35:]
-        _write_scaled_stuck_ledger(root, stuck_refs[:30], error="ProviderRefusalError")
-        _write_scaled_stuck_ledger(root, stuck_refs[30:35], error="BadRequestError")
+        _write_scaled_stuck_ledger(
+            root, stuck_refs[:30], error="ProviderRefusalError", content_reader=content_reader
+        )
+        _write_scaled_stuck_ledger(
+            root, stuck_refs[30:35], error="BadRequestError", content_reader=content_reader
+        )
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         seen: list[str] = []
@@ -248,6 +263,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         # Sanity-checks this file's fixtures against the CODE's own reporting:
         # a fully-stuck backlog (no workable files at all) reads
@@ -262,7 +278,9 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
         all_refs = sorted(
             f"relationship-stub/{p.name}" for p in (root / "raw" / "relationship-stub").glob("*.md")
         )
-        _write_scaled_stuck_ledger(root, all_refs, error="ProviderRefusalError")
+        _write_scaled_stuck_ledger(
+            root, all_refs, error="ProviderRefusalError", content_reader=content_reader
+        )
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
         with caplog.at_level("INFO", logger="athenaeum.librarian"):
@@ -301,7 +319,7 @@ class TestAthenaeum1322RegressionPinNotAC2Evidence:
 
 class TestStuckBacklogWarningOnStatus:
     def _seed_status_knowledge(
-        self, tmp_path: Path, *, n_stuck: int, n_workable: int, error: str
+        self, tmp_path: Path, *, n_stuck: int, n_workable: int, error: str, content_reader
     ) -> Path:
         root = tmp_path / "knowledge"
         wiki = root / "wiki"
@@ -319,14 +337,20 @@ class TestStuckBacklogWarningOnStatus:
         all_refs = sorted(f"relationship-stub/{p.name}" for p in raw.glob("*.md"))
         stuck_refs = all_refs[:n_stuck]
         if stuck_refs:
-            _write_scaled_stuck_ledger(root, stuck_refs, error=error)
+            _write_scaled_stuck_ledger(root, stuck_refs, error=error, content_reader=content_reader)
         return root
 
-    def test_a_backlog_dominated_by_a_permanent_refusal_is_surfaced(self, tmp_path: Path) -> None:
+    def test_a_backlog_dominated_by_a_permanent_refusal_is_surfaced(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # 30 of 31 pending raw files are permanently held (97%, above the 90%
         # alert ratio) — the live shape (355/358 = 99%), scaled down.
         root = self._seed_status_knowledge(
-            tmp_path, n_stuck=30, n_workable=1, error="ProviderRefusalError"
+            tmp_path,
+            n_stuck=30,
+            n_workable=1,
+            error="ProviderRefusalError",
+            content_reader=content_reader,
         )
 
         info = status(root)
@@ -344,11 +368,17 @@ class TestStuckBacklogWarningOnStatus:
         assert "ProviderRefusalError" in rendered
         assert "30/31" in rendered
 
-    def test_a_backlog_with_healthy_headroom_is_not_alarmed(self, tmp_path: Path) -> None:
+    def test_a_backlog_with_healthy_headroom_is_not_alarmed(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # Only 3 of 10 pending files are stuck (30%, below the 90% ratio) --
         # a genuine backlog awaiting capacity, not a starved one.
         root = self._seed_status_knowledge(
-            tmp_path, n_stuck=3, n_workable=7, error="ProviderRefusalError"
+            tmp_path,
+            n_stuck=3,
+            n_workable=7,
+            error="ProviderRefusalError",
+            content_reader=content_reader,
         )
 
         info = status(root)
@@ -357,7 +387,9 @@ class TestStuckBacklogWarningOnStatus:
         rendered = format_status(info)
         assert "entity phase starved" not in rendered
 
-    def test_dominant_error_is_correctly_identified_among_two(self, tmp_path: Path) -> None:
+    def test_dominant_error_is_correctly_identified_among_two(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # AC4: BadRequestError and ProviderRefusalError coexist in the
         # live ledger. The WARNING must name whichever dominates, not
         # whichever sorts first / was written last.
@@ -376,14 +408,19 @@ class TestStuckBacklogWarningOnStatus:
         all_refs = sorted(f"relationship-stub/{p.name}" for p in raw.glob("*.md"))
         # 30 person-error, 5 bad-request, 1 not-yet-escalated transient — the
         # exact proportions in tests/fixtures/athenaeum_1597/stuck_files_shape.json.
-        _write_scaled_stuck_ledger(root, all_refs[:30], error="ProviderRefusalError")
-        _write_scaled_stuck_ledger(root, all_refs[30:35], error="BadRequestError")
+        _write_scaled_stuck_ledger(
+            root, all_refs[:30], error="ProviderRefusalError", content_reader=content_reader
+        )
+        _write_scaled_stuck_ledger(
+            root, all_refs[30:35], error="BadRequestError", content_reader=content_reader
+        )
         _write_scaled_stuck_ledger(
             root,
             all_refs[35:36],
             error="TransientAPIError:TimeoutExpired",
             escalated=False,
             failures=1,
+            content_reader=content_reader,
         )
 
         info = status(root)
@@ -396,7 +433,9 @@ class TestStuckBacklogWarningOnStatus:
         # it is still retryable, unlike the two escalated errors.
         assert warning["held"] == 35
 
-    def test_fixture_ledger_shape_reproduces_the_live_ratio(self, tmp_path: Path) -> None:
+    def test_fixture_ledger_shape_reproduces_the_live_ratio(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # Drops the committed fixture (a scrubbed, proportionally-scaled copy
         # of the live wiki/_stuck_files.json) directly into a knowledge root
         # and confirms `status` reads it exactly as it would in production.
@@ -431,6 +470,7 @@ class TestStuckBacklogWarningOnStatus:
                 source=ref.split("/")[0],
                 timestamp="20240410T120000Z",
                 uuid8="aabbccdd",
+                reader=content_reader,
             )
             rekeyed[ref] = {**entry, "hash": _stuck_content_hash(raw_obj)}
         (wiki / STUCK_MANIFEST_NAME).write_text(

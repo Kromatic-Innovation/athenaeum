@@ -275,6 +275,7 @@ def _write_member(
     valid_until: str | None = None,
     origin_scope: str = "scope-x",
     body: str = "the claim",
+    content_reader,
 ) -> AutoMemoryFile:
     fm: list[str] = ["---", "name: probe", "type: feedback"]
     if valid_from is not None:
@@ -295,22 +296,24 @@ def _write_member(
         name="probe",
         valid_from=valid_from or "",
         valid_until=valid_until or "",
+        reader=content_reader,
     )
 
 
 class TestDetectorScopeHeader:
-    def test_scope_header_includes_org_locale(self, tmp_path: Path) -> None:
+    def test_scope_header_includes_org_locale(self, tmp_path: Path, content_reader) -> None:
         am = _write_member(
             tmp_path,
             "a.md",
             scope_block={"org": "kromatic/platform", "locale": "en-US"},
+            content_reader=content_reader,
         )
         header = _member_scope_header(am)
         assert "org: kromatic/platform" in header
         assert "locale: en-US" in header
 
-    def test_scope_header_empty_without_scope(self, tmp_path: Path) -> None:
-        am = _write_member(tmp_path, "a.md")
+    def test_scope_header_empty_without_scope(self, tmp_path: Path, content_reader) -> None:
+        am = _write_member(tmp_path, "a.md", content_reader=content_reader)
         assert _member_scope_header(am) == ""
 
 
@@ -330,41 +333,84 @@ def _detected(members: list[AutoMemoryFile]) -> ContradictionResult:
 
 
 class TestScopeVerdictProposal:
-    def test_disjoint_org_returns_not_a_conflict(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md", scope_block={"org": "kromatic/platform"})
-        b = _write_member(tmp_path, "b.md", scope_block={"org": "kromatic/marketing"})
+    def test_disjoint_org_returns_not_a_conflict(self, tmp_path: Path, content_reader) -> None:
+        a = _write_member(
+            tmp_path,
+            "a.md",
+            scope_block={"org": "kromatic/platform"},
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            tmp_path,
+            "b.md",
+            scope_block={"org": "kromatic/marketing"},
+            content_reader=content_reader,
+        )
         prop = _scope_verdict_proposal(_detected([a, b]), [a, b], _CFG)
         assert prop is not None
         assert prop.action == "not_a_conflict"
         assert prop.confidence == 1.0
         assert "disjoint scope" in prop.rationale
 
-    def test_override_returns_not_a_conflict_both_active(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md", scope_block={"org": "kromatic/platform"})
-        b = _write_member(tmp_path, "b.md", scope_block={"org": "kromatic"})
+    def test_override_returns_not_a_conflict_both_active(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = _write_member(
+            tmp_path,
+            "a.md",
+            scope_block={"org": "kromatic/platform"},
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            tmp_path, "b.md", scope_block={"org": "kromatic"}, content_reader=content_reader
+        )
         prop = _scope_verdict_proposal(_detected([a, b]), [a, b], _CFG)
         assert prop is not None
         assert prop.action == "not_a_conflict"
         assert "override" in prop.rationale
 
-    def test_overlap_falls_through(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md", scope_block={"org": "kromatic"})
-        b = _write_member(tmp_path, "b.md", scope_block={"org": "kromatic"})
+    def test_overlap_falls_through(self, tmp_path: Path, content_reader) -> None:
+        a = _write_member(
+            tmp_path, "a.md", scope_block={"org": "kromatic"}, content_reader=content_reader
+        )
+        b = _write_member(
+            tmp_path, "b.md", scope_block={"org": "kromatic"}, content_reader=content_reader
+        )
         assert _scope_verdict_proposal(_detected([a, b]), [a, b], _CFG) is None
 
-    def test_no_scope_config_is_noop(self, tmp_path: Path) -> None:
+    def test_no_scope_config_is_noop(self, tmp_path: Path, content_reader) -> None:
         # Fresh install (no tree) → org values inert → not the scope path.
-        a = _write_member(tmp_path, "a.md", scope_block={"org": "kromatic/platform"})
-        b = _write_member(tmp_path, "b.md", scope_block={"org": "kromatic/marketing"})
+        a = _write_member(
+            tmp_path,
+            "a.md",
+            scope_block={"org": "kromatic/platform"},
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            tmp_path,
+            "b.md",
+            scope_block={"org": "kromatic/marketing"},
+            content_reader=content_reader,
+        )
         assert _scope_verdict_proposal(_detected([a, b]), [a, b], None) is None
 
     def test_propose_resolution_short_circuits_without_client(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # No Anthropic client, but the scope verdict resolves it deterministically
         # (a client-less run would otherwise return the degraded fallback).
-        a = _write_member(tmp_path, "a.md", scope_block={"org": "kromatic/platform"})
-        b = _write_member(tmp_path, "b.md", scope_block={"org": "kromatic/marketing"})
+        a = _write_member(
+            tmp_path,
+            "a.md",
+            scope_block={"org": "kromatic/platform"},
+            content_reader=content_reader,
+        )
+        b = _write_member(
+            tmp_path,
+            "b.md",
+            scope_block={"org": "kromatic/marketing"},
+            content_reader=content_reader,
+        )
         prop = propose_resolution(_detected([a, b]), [a, b], client=None, config=_CFG)
         assert prop.action == "not_a_conflict"
         assert prop.confidence == 1.0
@@ -397,9 +443,13 @@ class TestScopeEnactment:
         assert flip_action("scope_a") == "scope_b"
         assert flip_action("scope_b") == "scope_a"
 
-    def test_scope_a_narrows_side_a_until_before_b_from(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md", body="A rule")  # open window
-        b = _write_member(tmp_path, "b.md", valid_from="2026-04-01")
+    def test_scope_a_narrows_side_a_until_before_b_from(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = _write_member(
+            tmp_path, "a.md", body="A rule", content_reader=content_reader
+        )  # open window
+        b = _write_member(tmp_path, "b.md", valid_from="2026-04-01", content_reader=content_reader)
         narrowed = enact_resolution(_scope_proposal("scope_a"), [a.path, b.path])
         assert narrowed == a.path
         # a.valid_until closed to the day BEFORE b.valid_from → disjoint.
@@ -407,27 +457,29 @@ class TestScopeEnactment:
         # b is untouched — both members stay active.
         assert "superseded_by" not in b.path.read_text(encoding="utf-8")
 
-    def test_scope_b_narrows_side_b(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md", valid_from="2026-07-01")
-        b = _write_member(tmp_path, "b.md", body="B rule")
+    def test_scope_b_narrows_side_b(self, tmp_path: Path, content_reader) -> None:
+        a = _write_member(tmp_path, "a.md", valid_from="2026-07-01", content_reader=content_reader)
+        b = _write_member(tmp_path, "b.md", body="B rule", content_reader=content_reader)
         narrowed = enact_resolution(_scope_proposal("scope_b"), [a.path, b.path])
         assert narrowed == b.path
         assert _valid_until(b.path) == date(2026, 6, 30)
 
-    def test_scope_narrow_noop_without_time_boundary(self, tmp_path: Path) -> None:
+    def test_scope_narrow_noop_without_time_boundary(self, tmp_path: Path, content_reader) -> None:
         # Other side has no valid_from → org/locale pinning deferred to the ADR;
         # nothing is narrowed and the pair escalates (return None).
-        a = _write_member(tmp_path, "a.md", body="A rule")
-        b = _write_member(tmp_path, "b.md", body="B rule")
+        a = _write_member(tmp_path, "a.md", body="A rule", content_reader=content_reader)
+        b = _write_member(tmp_path, "b.md", body="B rule", content_reader=content_reader)
         assert enact_resolution(_scope_proposal("scope_a"), [a.path, b.path]) is None
 
-    def test_scope_narrow_only_closes_never_widens(self, tmp_path: Path) -> None:
+    def test_scope_narrow_only_closes_never_widens(self, tmp_path: Path, content_reader) -> None:
         # Existing tighter valid_until on a is preserved.
-        a = _write_member(tmp_path, "a.md", valid_until="2026-01-15", body="A")
-        b = _write_member(tmp_path, "b.md", valid_from="2026-06-01")
+        a = _write_member(
+            tmp_path, "a.md", valid_until="2026-01-15", body="A", content_reader=content_reader
+        )
+        b = _write_member(tmp_path, "b.md", valid_from="2026-06-01", content_reader=content_reader)
         enact_resolution(_scope_proposal("scope_a"), [a.path, b.path])
         assert _valid_until(a.path) == date(2026, 1, 15)
 
-    def test_scope_narrow_missing_side_returns_none(self, tmp_path: Path) -> None:
-        a = _write_member(tmp_path, "a.md")
+    def test_scope_narrow_missing_side_returns_none(self, tmp_path: Path, content_reader) -> None:
+        a = _write_member(tmp_path, "a.md", content_reader=content_reader)
         assert enact_resolution(_scope_proposal("scope_a"), [a.path]) is None

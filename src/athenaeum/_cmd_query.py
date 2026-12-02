@@ -945,7 +945,7 @@ def _read_entity_to_stdout(
     presentation, never behaviour.
     """
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
-    from athenaeum.storage import load_config
+    from athenaeum.storage import content_reader_for, load_config
 
     knowledge_root = local.probe(path.expanduser()).resolved
     config = load_config(knowledge_root)
@@ -954,6 +954,7 @@ def _read_entity_to_stdout(
         knowledge_root,
         config,
         uid,
+        reader=content_reader_for(knowledge_root, config),
         surface_class=surface_class_for_page_class(page_class, config),
         include_excluded=include_excluded,
         usage_classes=usage_classes,

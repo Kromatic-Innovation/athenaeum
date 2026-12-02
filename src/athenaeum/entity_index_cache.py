@@ -71,7 +71,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.models import EntityIndex, PageIndexRecord
+from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
 from athenaeum.storage import PageLocator, dir_view, local
 from athenaeum.storage import load_entity_index as _scan_entity_index
 
@@ -192,16 +192,21 @@ def _write_cache(
 
 
 def load_with_stats(
-    wiki_root: Path, cache_dir: Path, surfaces: "Sequence[Any]" = ()
+    wiki_root: Path,
+    cache_dir: Path,
+    surfaces: "Sequence[Any]" = (),
+    *,
+    reader: ContentReader,
 ) -> tuple[EntityIndex, LoadStats]:
     """Build an :class:`EntityIndex` for *wiki_root*, re-parsing only changed pages.
 
     *surfaces* (athenaeum#2617) are extra indexed surfaces, walked through the
     same :class:`~athenaeum.storage.PageLocator` as the full scan; their pages
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
+    Re-parsed pages are read through *reader* (athenaeum#3486).
     """
     wiki_root = Path(wiki_root)
-    locator = PageLocator(wiki_root, surfaces)
+    locator = PageLocator(wiki_root, surfaces, reader=reader)
     cached = _read_cache(cache_dir, wiki_root)
     cache_was_valid = cached is not None
     old = cached or {}
@@ -224,7 +229,9 @@ def load_with_stats(
             # ``parsed[0]`` (the PageIndexRecord) below -- never ``meta`` --
             # so it is safe to opt into the selective parse EntityIndex's
             # own ``_load`` uses, unlike callers that unpack ``meta`` too.
-            parsed = EntityIndex.read_page_record(fpath, keys=EntityIndex._INDEX_KEYS)
+            parsed = EntityIndex.read_page_record(
+                fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+            )
             record = parsed[0] if parsed is not None else None
             reparsed += 1
         fresh[key] = (stamp, record)
@@ -247,10 +254,14 @@ def load_with_stats(
 
 
 def load_entity_index(
-    wiki_root: Path, cache_dir: Path, surfaces: "Sequence[Any]" = ()
+    wiki_root: Path,
+    cache_dir: Path,
+    surfaces: "Sequence[Any]" = (),
+    *,
+    reader: ContentReader,
 ) -> EntityIndex:
     """:func:`load_with_stats` without the stats."""
-    return load_with_stats(wiki_root, cache_dir, surfaces)[0]
+    return load_with_stats(wiki_root, cache_dir, surfaces, reader=reader)[0]
 
 
 #: A uid safe to splice into a filename glob: no path separator, no glob
@@ -258,7 +269,7 @@ def load_entity_index(
 _FILENAME_SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def page_by_uid_filename(wiki_root: Path, uid: str) -> Path | None:
+def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) -> Path | None:
     """The one page named ``<uid>-*.md`` / ``<uid>.md`` whose frontmatter carries *uid*.
 
     Returns a path only when EXACTLY one such page exists and it indexes as an
@@ -280,7 +291,7 @@ def page_by_uid_filename(wiki_root: Path, uid: str) -> Path | None:
         candidates.append(wiki_root / f"{uid}.md")
     verified: list[Path] = []
     for fpath in candidates:
-        parsed = EntityIndex.read_page_record(fpath)
+        parsed = EntityIndex.read_page_record(fpath, reader=reader)
         if parsed is not None and parsed[0].uid == uid:
             verified.append(fpath)
     return verified[0] if len(verified) == 1 else None
@@ -293,6 +304,7 @@ def locate_entity_page(
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
+    reader: ContentReader,
 ) -> Path | None:
     """Resolve a known *uid* to its entity page, or ``None`` (orphan).
 
@@ -309,11 +321,15 @@ def locate_entity_page(
     """
     wiki_root = Path(wiki_root)
     if entity_index is None and cache_dir is not None:
-        fast = page_by_uid_filename(wiki_root, uid) if not surfaces else None
+        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
         if fast is not None:
             return fast
-        entity_index = load_entity_index(wiki_root, cache_dir, surfaces)
-    index = entity_index if entity_index is not None else _scan_entity_index(wiki_root, surfaces)
+        entity_index = load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
+    index = (
+        entity_index
+        if entity_index is not None
+        else _scan_entity_index(wiki_root, surfaces, reader=reader)
+    )
     page_path = index.get_by_uid(uid)
     if (
         page_path is None
@@ -330,6 +346,7 @@ def entity_index_for_uid(
     *,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
+    reader: ContentReader,
 ) -> EntityIndex:
     """An :class:`EntityIndex` whose ``get_by_uid(uid)`` answers correctly,
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
@@ -354,12 +371,12 @@ def entity_index_for_uid(
     if cache_dir is not None:
         # With extra surfaces the fast path is skipped: it cannot see a second
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
-        fast = page_by_uid_filename(wiki_root, uid) if not surfaces else None
+        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
         if fast is not None:
-            parsed = EntityIndex.read_page_record(fast)
+            parsed = EntityIndex.read_page_record(fast, reader=reader)
             if parsed is not None:
                 return EntityIndex.from_page_records(
-                    wiki_root, [(fast, parsed[0])], PageLocator(wiki_root)
+                    wiki_root, [(fast, parsed[0])], PageLocator(wiki_root, reader=reader)
                 )
-        return load_entity_index(wiki_root, cache_dir, surfaces)
-    return _scan_entity_index(wiki_root, surfaces)
+        return load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
+    return _scan_entity_index(wiki_root, surfaces, reader=reader)

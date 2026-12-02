@@ -110,22 +110,22 @@ class TestAutoMemoryFileBucket:
             "\n".join(lines), encoding="utf-8"
         )
 
-    def test_bucket_propagates_from_frontmatter(self, tmp_path: Path) -> None:
+    def test_bucket_propagates_from_frontmatter(self, tmp_path: Path, content_reader) -> None:
         self._write_member(tmp_path, bucket="daily")
-        files = discover_auto_memory_files(tmp_path)
+        files = discover_auto_memory_files(tmp_path, reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == "daily"
 
-    def test_unset_bucket_is_empty_string(self, tmp_path: Path) -> None:
+    def test_unset_bucket_is_empty_string(self, tmp_path: Path, content_reader) -> None:
         self._write_member(tmp_path, bucket=None)
-        files = discover_auto_memory_files(tmp_path)
+        files = discover_auto_memory_files(tmp_path, reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 
-    def test_invalid_on_disk_bucket_fails_open(self, tmp_path: Path) -> None:
+    def test_invalid_on_disk_bucket_fails_open(self, tmp_path: Path, content_reader) -> None:
         # A hand-edited/corrupted bucket must not crash discovery.
         self._write_member(tmp_path, bucket="monthly")
-        files = discover_auto_memory_files(tmp_path)
+        files = discover_auto_memory_files(tmp_path, reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 
@@ -275,7 +275,7 @@ class TestCorrectionsBucketApply:
         rec.update(overrides)
         return rec
 
-    def test_bucket_applied_on_correction(self, tmp_path: Path) -> None:
+    def test_bucket_applied_on_correction(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
@@ -283,7 +283,7 @@ class TestCorrectionsBucketApply:
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(bucket="daily"),
             _correction_envelope(),
@@ -295,13 +295,13 @@ class TestCorrectionsBucketApply:
         assert result.disposition == "applied"
         assert "bucket: daily" in page.read_text()
 
-    def test_invalid_bucket_raises_tier(self, tmp_path: Path) -> None:
+    def test_invalid_bucket_raises_tier(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         _write_wiki_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(bucket="monthly"),
             _correction_envelope(),
@@ -313,7 +313,9 @@ class TestCorrectionsBucketApply:
         assert result.disposition == "raised-tier"
         assert "bucket" in result.reason
 
-    def test_valid_until_suggestion_fills_absent_bound(self, tmp_path: Path) -> None:
+    def test_valid_until_suggestion_fills_absent_bound(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
@@ -321,7 +323,7 @@ class TestCorrectionsBucketApply:
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
@@ -333,7 +335,9 @@ class TestCorrectionsBucketApply:
         assert result.disposition == "applied"
         assert "valid_until: '2026-08-20'" in page.read_text()
 
-    def test_valid_until_suggestion_never_overrides_explicit(self, tmp_path: Path) -> None:
+    def test_valid_until_suggestion_never_overrides_explicit(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
@@ -348,7 +352,7 @@ class TestCorrectionsBucketApply:
                 "valid_until": "2026-01-01",
             },
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
@@ -373,7 +377,7 @@ class TestCorrectionsBucketApply:
 
 
 class TestMergeCompileBucket:
-    def test_bucket_stamped_on_compiled_page(self, tmp_path: Path) -> None:
+    def test_bucket_stamped_on_compiled_page(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.merge import merge_cluster_row, render_merged_entry
 
         member = tmp_path / "current_focus.md"
@@ -387,14 +391,14 @@ class TestMergeCompileBucket:
             "member_paths": [str(member)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert entry.bucket == "daily"
 
         rendered = render_merged_entry(entry)
         assert "bucket: daily" in rendered
 
-    def test_unset_bucket_omitted_from_compiled_page(self, tmp_path: Path) -> None:
+    def test_unset_bucket_omitted_from_compiled_page(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.merge import merge_cluster_row, render_merged_entry
 
         member = tmp_path / "current_focus.md"
@@ -407,13 +411,13 @@ class TestMergeCompileBucket:
             "member_paths": [str(member)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert entry.bucket == ""
         assert "bucket:" not in render_merged_entry(entry)
 
     def test_most_durable_active_member_wins_on_disagreement(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#1840 replaced athenaeum#904's first-non-empty-member-
         wins fold with most-durable-wins. ``weekly`` beats ``daily`` under
@@ -436,13 +440,13 @@ class TestMergeCompileBucket:
             "member_paths": [str(m1), str(m2)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert entry.bucket == "weekly"
 
         reversed_row = dict(row, member_paths=[str(m2), str(m1)])
         reversed_entry = merge_cluster_row(
-            reversed_row, extra_roots=[tmp_path], am_by_path={}
+            reversed_row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert reversed_entry is not None
         assert reversed_entry.bucket == "weekly"
@@ -640,7 +644,7 @@ class TestDecayAnchorPrecedence:
     stamp -> ``date.today()``, and the horizon is measured from THAT date."""
 
     def test_counter_example_old_file_does_not_get_today_plus_one(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A file dated 2026-05-10, classified ``daily``, expires 2026-05-11
         — not tomorrow.
@@ -652,7 +656,7 @@ class TestDecayAnchorPrecedence:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-a", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-a", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
 
@@ -676,7 +680,7 @@ class TestDecayAnchorPrecedence:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         assert 1 <= resolve_decay_horizon_days("daily", None) <= 2
 
-    def test_valid_from_outranks_the_filename_stamp(self, tmp_path: Path) -> None:
+    def test_valid_from_outranks_the_filename_stamp(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(
             tmp_path,
             "20260510T120000Z-deadbeef.md",
@@ -684,22 +688,22 @@ class TestDecayAnchorPrecedence:
             valid_from="2026-07-01",
         )
         entry = merge_cluster_row(
-            _row("c-1840-b", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-b", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-07-02"
 
     def test_falls_back_to_today_when_no_valid_from_and_no_stamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         member = _write_member(tmp_path, "project_current_focus.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-c", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-c", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == (date.today() + timedelta(days=1)).isoformat()
 
-    def test_as_of_rewinds_the_today_fallback(self, tmp_path: Path) -> None:
+    def test_as_of_rewinds_the_today_fallback(self, tmp_path: Path, content_reader) -> None:
         """``as_of`` (compile-as-of) is the "today" the fallback anchor uses,
         so a rewound compile derives the window it WOULD have derived then."""
         member = _write_member(tmp_path, "project_current_focus.md", bucket="daily")
@@ -708,12 +712,13 @@ class TestDecayAnchorPrecedence:
             extra_roots=[tmp_path],
             am_by_path={},
             as_of=date(2026, 3, 1),
+            reader=content_reader,
         )
         assert entry is not None
         assert entry.valid_until == "2026-03-02"
 
     def test_anchor_helper_tolerates_a_malformed_valid_from(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """``AutoMemoryFile.valid_from`` is normalized to ``YYYY-MM-DD`` (or
         ``""``) at construction by ``validity_bound_str``, so the compile
@@ -729,12 +734,13 @@ class TestDecayAnchorPrecedence:
             memory_type="feedback",
             bucket="daily",
             valid_from="2026-13-99",
+            reader=content_reader,
         )
         assert _decay_anchor_date(am) == date(2026, 5, 10)
         assert _derive_page_valid_until(am) == "2026-05-11"
 
     def test_impossible_calendar_stamp_falls_through_to_today(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """``RAW_FILE_RE`` pins eight DIGITS, not a valid calendar date, so
         a hand-renamed file can match the pattern and still not be a date."""
@@ -744,12 +750,13 @@ class TestDecayAnchorPrecedence:
             extra_roots=[tmp_path],
             am_by_path={},
             as_of=date(2026, 3, 1),
+            reader=content_reader,
         )
         assert entry is not None
         assert entry.valid_until == "2026-03-02"
 
     def test_malformed_valid_from_falls_through_to_the_stamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         member = _write_member(
             tmp_path,
@@ -758,24 +765,24 @@ class TestDecayAnchorPrecedence:
             valid_from="not-a-date",
         )
         entry = merge_cluster_row(
-            _row("c-1840-e", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-e", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-05-11"
 
     def test_operator_horizon_override_moves_the_window(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", "10")
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="weekly")
         entry = merge_cluster_row(
-            _row("c-1840-f", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-f", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-05-20"
 
     def test_config_yaml_horizon_threads_through_merge_cluster_row(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
@@ -784,6 +791,7 @@ class TestDecayAnchorPrecedence:
             extra_roots=[tmp_path],
             am_by_path={},
             config={"decay": {"daily_horizon_days": 4}},
+            reader=content_reader,
         )
         assert entry is not None
         assert entry.valid_until == "2026-05-14"
@@ -793,7 +801,7 @@ class TestDurableWritesNoValidUntil:
     """AC3: ``bucket: durable`` writes no ``valid_until`` key at ANY layer."""
 
     def test_durable_page_has_no_valid_until_anywhere(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", "99")
         monkeypatch.setenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", "99")
@@ -801,7 +809,7 @@ class TestDurableWritesNoValidUntil:
             tmp_path, "20260510T120000Z-deadbeef.md", bucket="durable"
         )
         entry = merge_cluster_row(
-            _row("c-1840-h", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-h", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == "durable"
@@ -814,7 +822,7 @@ class TestDurableWritesNoValidUntil:
         assert all("valid_until" not in src for src in entry.sources)
 
     def test_durable_member_declaring_its_own_valid_until_still_gets_none(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC3 beats AC4 when the two collide on a durable member.
 
@@ -839,7 +847,7 @@ class TestDurableWritesNoValidUntil:
             valid_until="2027-06-30",
         )
         entry = merge_cluster_row(
-            _row("c-1840-h2", durable), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-h2", durable), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == "durable"
@@ -858,15 +866,15 @@ class TestDurableWritesNoValidUntil:
             valid_until="2027-06-30",
         )
         control = merge_cluster_row(
-            _row("c-1840-h3", daily), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-h3", daily), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert control is not None
         assert control.valid_until == "2027-06-30"
 
-    def test_unbucketed_page_has_no_valid_until(self, tmp_path: Path) -> None:
+    def test_unbucketed_page_has_no_valid_until(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md")
         entry = merge_cluster_row(
-            _row("c-1840-i", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-i", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == ""
@@ -889,7 +897,7 @@ class TestDeclaredValidUntilIsNeverOverridden:
     )
 
     def test_member_declared_bound_wins_over_the_derived_one(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         member = _write_member(
             tmp_path,
@@ -898,14 +906,14 @@ class TestDeclaredValidUntilIsNeverOverridden:
             valid_until="2026-12-31",
         )
         entry = merge_cluster_row(
-            _row("c-1840-j", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-j", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-12-31"
         assert entry.valid_until != "2026-05-11"
 
     def test_per_source_bound_is_byte_identical_with_and_without_a_bucket(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The derivation touches only the PAGE layer: compiling the same
         member with and without ``bucket:`` yields identical ``sources``."""
@@ -924,10 +932,10 @@ class TestDeclaredValidUntilIsNeverOverridden:
         )
 
         with_bucket = merge_cluster_row(
-            _row("c-1840-k", bucketed), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-k", bucketed), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         without_bucket = merge_cluster_row(
-            _row("c-1840-k", plain), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-k", plain), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert with_bucket is not None and without_bucket is not None
         assert with_bucket.sources == without_bucket.sources
@@ -941,10 +949,10 @@ class TestPageValidUntilRendering:
     """AC5: ``MergedWikiEntry.valid_until`` renders next to ``bucket``, and
     is omitted entirely at its default."""
 
-    def test_rendered_next_to_bucket(self, tmp_path: Path) -> None:
+    def test_rendered_next_to_bucket(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-l", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-l", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         rendered = render_merged_entry(entry)
@@ -955,23 +963,23 @@ class TestPageValidUntilRendering:
         assert keys.index("valid_until") == keys.index("bucket") + 1
 
     def test_round_trips_through_the_shared_expiry_predicate(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Not a parallel validity concept: the rendered key is the one
         ``models.valid_until_expired`` has always read."""
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-m", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-m", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         meta, _body = parse_frontmatter(render_merged_entry(entry))
         assert valid_until_expired(meta, date(2026, 5, 12)) is True
         assert valid_until_expired(meta, date(2026, 5, 11)) is False
 
-    def test_omitted_at_default(self, tmp_path: Path) -> None:
+    def test_omitted_at_default(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "project_notes.md")
         entry = merge_cluster_row(
-            _row("c-1840-n", member), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-n", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         meta, _body = parse_frontmatter(render_merged_entry(entry))
@@ -985,7 +993,7 @@ class TestMostDurableWinsFold:
     ``{daily, daily}`` -> ``daily``."""
 
     def _fold(
-        self, tmp_path: Path, buckets: list[str], cluster_id: str
+        self, tmp_path: Path, buckets: list[str], cluster_id: str, content_reader
     ) -> tuple[str, str]:
         paths = [
             _write_member(
@@ -994,28 +1002,34 @@ class TestMostDurableWinsFold:
             for i, b in enumerate(buckets)
         ]
         entry = merge_cluster_row(
-            _row(cluster_id, *paths), extra_roots=[tmp_path], am_by_path={}
+            _row(cluster_id, *paths), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         return entry.bucket, entry.valid_until
 
-    def test_daily_then_durable_folds_to_durable(self, tmp_path: Path) -> None:
-        bucket, valid_until = self._fold(tmp_path, ["daily", "durable"], "c-1840-o")
+    def test_daily_then_durable_folds_to_durable(self, tmp_path: Path, content_reader) -> None:
+        bucket, valid_until = self._fold(
+            tmp_path, ["daily", "durable"], "c-1840-o", content_reader=content_reader
+        )
         assert bucket == "durable"
         assert valid_until == ""
 
-    def test_durable_then_daily_folds_to_durable(self, tmp_path: Path) -> None:
+    def test_durable_then_daily_folds_to_durable(self, tmp_path: Path, content_reader) -> None:
         """Order-independent — the athenaeum#904 fold returned whichever
         bucket happened to come first in the cluster row."""
-        bucket, valid_until = self._fold(tmp_path, ["durable", "daily"], "c-1840-p")
+        bucket, valid_until = self._fold(
+            tmp_path, ["durable", "daily"], "c-1840-p", content_reader=content_reader
+        )
         assert bucket == "durable"
         assert valid_until == ""
 
     def test_daily_then_weekly_folds_to_weekly_with_a_seven_day_horizon(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", raising=False)
-        bucket, valid_until = self._fold(tmp_path, ["daily", "weekly"], "c-1840-q")
+        bucket, valid_until = self._fold(
+            tmp_path, ["daily", "weekly"], "c-1840-q", content_reader=content_reader
+        )
         assert bucket == "weekly"
         # The weekly member is the second one, dated 2026-05-11; the horizon
         # is anchored on the SAME member that won the fold, so bucket and
@@ -1025,19 +1039,21 @@ class TestMostDurableWinsFold:
             date.fromisoformat(valid_until) - date(2026, 5, 11)
         ).days == resolve_decay_horizon_days("weekly", None) == 7
 
-    def test_daily_and_daily_folds_to_daily(self, tmp_path: Path) -> None:
-        bucket, valid_until = self._fold(tmp_path, ["daily", "daily"], "c-1840-r")
+    def test_daily_and_daily_folds_to_daily(self, tmp_path: Path, content_reader) -> None:
+        bucket, valid_until = self._fold(
+            tmp_path, ["daily", "daily"], "c-1840-r", content_reader=content_reader
+        )
         assert bucket == "daily"
         # Ties keep the FIRST member at the winning level (2026-05-10).
         assert valid_until == "2026-05-11"
 
     def test_unbucketed_members_are_skipped_not_treated_as_durable(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         m1 = _write_member(tmp_path, "project_no_bucket.md")
         m2 = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-s", m1, m2), extra_roots=[tmp_path], am_by_path={}
+            _row("c-1840-s", m1, m2), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == "daily"
@@ -1055,7 +1071,7 @@ class TestDownstreamSwitchOn:
     """
 
     def _compile_into_wiki(
-        self, tmp_path: Path, *, bucket: str, filename: str
+        self, tmp_path: Path, *, bucket: str, filename: str, content_reader
     ) -> tuple[Path, Path]:
         members_dir = tmp_path / "members"
         wiki_root = tmp_path / "wiki"
@@ -1063,7 +1079,10 @@ class TestDownstreamSwitchOn:
         wiki_root.mkdir(exist_ok=True)
         member = _write_member(members_dir, filename, bucket=bucket)
         entry = merge_cluster_row(
-            _row(f"c-{filename}", member), extra_roots=[members_dir], am_by_path={}
+            _row(f"c-{filename}", member),
+            extra_roots=[members_dir],
+            am_by_path={},
+            reader=content_reader,
         )
         assert entry is not None
         page = wiki_root / entry.filename
@@ -1071,12 +1090,15 @@ class TestDownstreamSwitchOn:
         return wiki_root, page
 
     def test_expired_compiled_page_is_on_the_sweep_kill_list(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.decay_sweep import build_sweep_report
 
         wiki_root, page = self._compile_into_wiki(
-            tmp_path, bucket="daily", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="daily",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         report = build_sweep_report(wiki_root, as_of=date(2026, 6, 1))
         assert report.scanned == 1
@@ -1084,54 +1106,69 @@ class TestDownstreamSwitchOn:
         assert report.kill[0].valid_until == "2026-05-11"
         assert report.retained == []
 
-    def test_unexpired_compiled_page_is_retained(self, tmp_path: Path) -> None:
+    def test_unexpired_compiled_page_is_retained(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.decay_sweep import build_sweep_report
 
         wiki_root, page = self._compile_into_wiki(
-            tmp_path, bucket="daily", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="daily",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         report = build_sweep_report(wiki_root, as_of=date(2026, 5, 11))
         assert report.kill == []
         assert [p for p, _reason in report.retained] == [page]
 
     def test_durable_compiled_page_is_never_even_scanned(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Out of scope, asserted: this issue does not widen the sweep's
         daily-only retirement scope."""
         from athenaeum.decay_sweep import build_sweep_report
 
         wiki_root, _page = self._compile_into_wiki(
-            tmp_path, bucket="durable", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="durable",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         report = build_sweep_report(wiki_root, as_of=date(2027, 1, 1))
         assert report.scanned == 0
         assert report.kill == []
 
-    def test_weekly_compiled_page_is_not_swept(self, tmp_path: Path) -> None:
+    def test_weekly_compiled_page_is_not_swept(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.decay_sweep import build_sweep_report
 
         wiki_root, _page = self._compile_into_wiki(
-            tmp_path, bucket="weekly", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="weekly",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         report = build_sweep_report(wiki_root, as_of=date(2027, 1, 1))
         assert report.scanned == 0
 
     def test_expired_compiled_page_is_deprioritized_for_currency(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         _wiki_root, page = self._compile_into_wiki(
-            tmp_path, bucket="daily", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="daily",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         meta, _body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert _is_deprioritized_for_currency(meta, as_of=date(2026, 6, 1)) is True
         assert _is_deprioritized_for_currency(meta, as_of=date(2026, 5, 11)) is False
 
     def test_durable_compiled_page_is_never_deprioritized(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         _wiki_root, page = self._compile_into_wiki(
-            tmp_path, bucket="durable", filename="20260510T120000Z-deadbeef.md"
+            tmp_path,
+            bucket="durable",
+            filename="20260510T120000Z-deadbeef.md",
+            content_reader=content_reader,
         )
         meta, _body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert _is_deprioritized_for_currency(meta, as_of=date(2030, 1, 1)) is False

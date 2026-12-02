@@ -14,6 +14,7 @@ from athenaeum.sensitivity_routing import SensitivityRoutingError, _vault_root_f
 from athenaeum.storage import (
     StorageConfigError,
     configured_routes,
+    content_reader_for,
     page_write_root_for_class,
     resolve_adapter_for_class,
     route_for,
@@ -193,10 +194,12 @@ def test_routes_read_and_write_the_fixture(tmp_path: Path) -> None:
     assert page_write_root_for_class("recipe", ROUTES, root) == root / "shared"
     surface = pii.surface_class_for_page_class("person", ROUTES)
     assert surface_root_for_class(surface, ROUTES, root) == root / "vault"
-    read = pii.read_entity(root, ROUTES, UID, surface_class=surface, include_excluded=True)
+    read = pii.read_entity(root, ROUTES, UID, surface_class=surface, include_excluded=True,
+    reader=content_reader_for(root, ROUTES))
     assert read is not None
     assert read.contact == {"emails": ["alex@example.org"], "nickname": ["Al"]}
-    withheld = pii.read_entity(root, ROUTES, UID, surface_class=surface, include_excluded=False)
+    withheld = pii.read_entity(root, ROUTES, UID, surface_class=surface, include_excluded=False,
+    reader=content_reader_for(root, ROUTES))
     assert withheld is not None and "alex@example.org" not in repr(dataclasses.asdict(withheld))
     # Records already on disk were read in place and not moved.
     assert (root / "vault" / f"{UID}.md").exists()

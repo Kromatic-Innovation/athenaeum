@@ -500,7 +500,10 @@ class TestReresolveCorrectGateIntegration:
             pending,
         )
 
-        pr = tmp_path / "projects"
+        # Outside the knowledge root (``tmp_path``): the transcript is read through the
+        # local export surface, which refuses a path inside a store location
+        # (athenaeum#3486); inside it the gate would see the transcript as unavailable.
+        pr = tmp_path.with_name(tmp_path.name + "-projects")
         _write_transcript(pr, "scope-x", "sess1", [_user_record("Tristan is German.")])
         client = _fake_client(_payload("correct_a", winner="a", confidence=0.05))
         reresolve_open_questions(
@@ -518,7 +521,7 @@ class TestReresolveCorrectGateIntegration:
 
 
 class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
-    def test_run1_persists_run2_authorizes(self, tmp_path: Path) -> None:
+    def test_run1_persists_run2_authorizes(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
         from athenaeum.runlock import RunLock
 
@@ -587,7 +590,7 @@ class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
         # RunLock (issue athenaeum#2038).
         with RunLock(knowledge_root) as lock:
             discovered = discover_auto_memory_files(
-                knowledge_root, projects_root=pr, lock=lock
+                knowledge_root, projects_root=pr, lock=lock, reader=content_reader
             )
         recovered_names = {am.name: am.origin_session_id for am in discovered}
         assert recovered_names.get("winning") == "sess1"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage import (
     SurfaceNotIndexedError,
+    content_reader_for,
     load_entity_index,
     note_vault_page,
     page_write_root_for_class,
@@ -53,7 +55,7 @@ def _cfg(route: dict[str, Any] | None = None, **tables: Any) -> dict[str, Any]:
     return {"storage": storage}
 
 
-def _raw(tmp_path: Path) -> RawFile:
+def _raw(tmp_path: Path, content_reader) -> RawFile:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / "20260201T000000Z-aabbccdd.md"
@@ -64,6 +66,7 @@ def _raw(tmp_path: Path) -> RawFile:
         timestamp="20260201T000000Z",
         uuid8="aabbccdd",
         _content="source\n",
+        reader=content_reader,
     )
 
 
@@ -80,11 +83,13 @@ def _entity(etype: str = "reference", name: str = "Locker Combination", uid: str
     )
 
 
-def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None):
+def _compile(
+    tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None, content_reader
+):
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki)
-    result = ProcessingResult(raw_file=_raw(tmp_path))
+    index = load_entity_index(wiki, reader=content_reader)
+    result = ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader))
     _apply_tier3_results(
         result,
         new_entities=entities,
@@ -94,7 +99,7 @@ def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | N
         wiki_root=wiki,
         index=index,
         config=cfg,
-        raw=_raw(tmp_path),
+        raw=_raw(tmp_path, content_reader=content_reader),
     )
     return result, index
 
@@ -102,6 +107,27 @@ def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | N
 @pytest.fixture(autouse=True)
 def _counts() -> None:
     reset_vault_page_counts()
+
+
+@pytest.fixture(autouse=True)
+def _cache_outside_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    # These tests use tmp_path as the knowledge root, and a read of a vault page is
+    # audited to the machine-local cache, which may not sit inside a store location.
+    import tempfile
+
+    cache = tempfile.mkdtemp(prefix="athenaeum-vault-pages-cache-")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", cache)
+    # ... and only the install itself (a system owner caller) may read a vault.
+    from athenaeum.request_context import Caller, acting_as
+    from athenaeum.storage import local
+
+    # Other tests in this process may have declared store locations that were never
+    # forgotten; the audit ledger would then be refused inside one of them.
+    local._reset_store_locations()
+    with acting_as(Caller.system("cli")):
+        yield
+    local._reset_store_locations()
+    shutil.rmtree(cache, ignore_errors=True)
 
 
 class TestWriteGuard:
@@ -134,8 +160,15 @@ class TestWriteGuard:
 
 
 class TestCompileWrite:
-    def test_entity_creation_writes_to_the_vault_outside_every_index(self, tmp_path: Path) -> None:
-        result, index = _compile(tmp_path, [_entity(), _entity("concept", "Plain", "c-1")], _cfg())
+    def test_entity_creation_writes_to_the_vault_outside_every_index(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        result, index = _compile(
+            tmp_path,
+            [_entity(), _entity("concept", "Plain", "c-1")],
+            _cfg(),
+            content_reader=content_reader,
+        )
         assert len(list((tmp_path / "vault").glob("*.md"))) == 1
         assert not [p for p in (tmp_path / "wiki").glob("*.md") if "locker" in p.name.lower()]
         assert index.lookup("Locker Combination") is None  # not in the main name index
@@ -145,31 +178,42 @@ class TestCompileWrite:
         assert len(result.created) == 2
 
     def test_a_name_already_in_the_vault_is_an_update_not_a_second_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        _compile(tmp_path, [_entity()], _cfg())
+        _compile(tmp_path, [_entity()], _cfg(), content_reader=content_reader)
         before = {p.name: p.read_bytes() for p in (tmp_path / "vault").glob("*.md")}
-        result, _ = _compile(tmp_path, [_entity(uid="ref-0002")], _cfg())
+        result, _ = _compile(
+            tmp_path, [_entity(uid="ref-0002")], _cfg(), content_reader=content_reader
+        )
         after = {p.name: p.read_bytes() for p in (tmp_path / "vault").glob("*.md")}
         assert before == after
         assert result.created == [] and result.retain_raw is True
         assert vault_page_counts() == {"vault": 1}
 
-    def test_lookup_is_scoped_to_the_vault(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity("concept", "Shared Name", "c-1")], _cfg())
+    def test_lookup_is_scoped_to_the_vault(self, tmp_path: Path, content_reader) -> None:
+        _compile(
+            tmp_path,
+            [_entity("concept", "Shared Name", "c-1")],
+            _cfg(),
+            content_reader=content_reader,
+        )
         dest = destination_for_entity("reference", _cfg(), tmp_path)
-        assert vault_page_exists(dest, "Shared Name") is False  # main page, not the vault's
-        _compile(tmp_path, [_entity(name="Vault Only")], _cfg())
-        assert vault_page_exists(dest, "Vault Only") is True
-        assert load_entity_index(tmp_path / "wiki").lookup("Vault Only") is None
+        assert (
+            vault_page_exists(dest, "Shared Name", reader=content_reader) is False
+        )  # main page, not the vault's
+        _compile(tmp_path, [_entity(name="Vault Only")], _cfg(), content_reader=content_reader)
+        assert vault_page_exists(dest, "Vault Only", reader=content_reader) is True
+        assert (
+            load_entity_index(tmp_path / "wiki", reader=content_reader).lookup("Vault Only") is None
+        )
         plain = destination_for_entity("concept", _cfg(), tmp_path)
-        assert vault_page_exists(plain, "Vault Only") is False
+        assert vault_page_exists(plain, "Vault Only", reader=content_reader) is False
 
     def test_counts_hold_no_page_text(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         with caplog.at_level("DEBUG"):
-            _compile(tmp_path, [_entity()], _cfg())
+            _compile(tmp_path, [_entity()], _cfg(), content_reader=content_reader)
         assert MARKER not in caplog.text and "Locker Combination" not in caplog.text
         assert json.dumps(vault_page_counts()) == '{"vault": 1}'
         note_vault_page(None)
@@ -207,10 +251,10 @@ class TestCompileWrite:
 
 class TestNotInAnyIndex:
     def test_keyword_index_merge_discovery_and_locator_skip_the_vault(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         cfg = _cfg()
-        _compile(tmp_path, [_entity()], cfg)
+        _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         (tmp_path / "wiki" / "ok.md").write_text(
             "---\nname: Ok\ntype: concept\n---\n\nplain public page\n", encoding="utf-8"
         )
@@ -219,38 +263,47 @@ class TestNotInAnyIndex:
         cache = tmp_path / "cache"
         FTS5Backend().build_index(tmp_path / "wiki", cache, extra_roots=roots, config=cfg)
         assert query_fts5_index(MARKER, cache) == []
-        assert load_entity_index(tmp_path / "wiki").get_by_uid("ref-0001") is None
-        found = discover_wiki_dedupe_candidates(tmp_path / "wiki", config=cfg)
+        assert (
+            load_entity_index(tmp_path / "wiki", reader=content_reader).get_by_uid("ref-0001")
+            is None
+        )
+        found = discover_wiki_dedupe_candidates(
+            tmp_path / "wiki", config=cfg, reader=content_reader
+        )
         assert all(MARKER not in c.path.read_text() for c in found)
 
-    def test_a_vault_typed_page_in_wiki_is_not_a_merge_candidate(self, tmp_path: Path) -> None:
+    def test_a_vault_typed_page_in_wiki_is_not_a_merge_candidate(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         cfg = _cfg({"page_type": "project", "to": ["vault"]})
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "p.md").write_text(
             f"---\nname: P\ntype: project\n---\n\n{MARKER}\n", encoding="utf-8"
         )
-        assert discover_wiki_dedupe_candidates(wiki, config=cfg) == []
+        assert discover_wiki_dedupe_candidates(wiki, config=cfg, reader=content_reader) == []
 
 
 class TestReadByUid:
-    def _seed(self, tmp_path: Path) -> None:
+    def _seed(self, tmp_path: Path, content_reader) -> None:
         (tmp_path / "wiki").mkdir(exist_ok=True)
-        _compile(tmp_path, [_entity()], _cfg())
+        _compile(tmp_path, [_entity()], _cfg(), content_reader=content_reader)
 
-    def test_read_with_the_flag_returns_the_page(self, tmp_path: Path) -> None:
-        self._seed(tmp_path)
+    def test_read_with_the_flag_returns_the_page(self, tmp_path: Path, content_reader) -> None:
+        self._seed(tmp_path, content_reader=content_reader)
         got = pii.read_entity(
-            tmp_path, _cfg(), "ref-0001", surface_class="reference", include_excluded=True
+            tmp_path, _cfg(), "ref-0001", surface_class="reference", include_excluded=True,
+            reader=content_reader_for(tmp_path, _cfg())
         )
         assert got is not None and not got.withheld
         assert MARKER in got.body and got.frontmatter["name"] == "Locker Combination"
 
     def test_read_without_the_flag_says_withheld_and_carries_no_value(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        self._seed(tmp_path)
-        got = pii.read_entity(tmp_path, _cfg(), "ref-0001", surface_class="reference")
+        self._seed(tmp_path, content_reader=content_reader)
+        got = pii.read_entity(tmp_path, _cfg(), "ref-0001", surface_class="reference",
+        reader=content_reader_for(tmp_path, _cfg()))
         assert got is not None and got.withheld is True
         payload = json.dumps(got.to_dict(), default=str)
         assert MARKER not in payload and "Locker" not in payload
@@ -258,30 +311,39 @@ class TestReadByUid:
         assert got.to_dict()["withheld"] is True
 
     def test_unknown_uid_is_none_and_unrouted_type_never_reads_a_record_as_a_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        self._seed(tmp_path)
-        assert pii.read_entity(tmp_path, _cfg(), "nope", surface_class="reference") is None
+        self._seed(tmp_path, content_reader=content_reader)
+        assert pii.read_entity(tmp_path, _cfg(), "nope", surface_class="reference",
+        reader=content_reader_for(tmp_path, _cfg())) is None
         # same files, but no page-type rule: a record found by uid is not a page
         cfg = {"storage": {"mapping": {"reference": "excluded"}}}
         assert (
-            pii.read_entity(tmp_path, cfg, "ref-0001", surface_class="reference") is None
+            pii.read_entity(tmp_path, cfg, "ref-0001", surface_class="reference",
+            reader=content_reader_for(tmp_path, cfg)) is None
         )
 
     def test_a_person_page_in_a_vault_is_read_by_its_type(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # A rule names the type; the read must find the page by the page's own
         # type. (athenaeum#3173: no built-in mapping gives ``person`` another
         # surface class any more, so the two names agree.)
         cfg = _cfg({"page_type": "person", "to": ["vault"]})
-        _compile(tmp_path, [_entity("person", "Dana Example", "per-0001")], cfg)
+        _compile(
+            tmp_path,
+            [_entity("person", "Dana Example", "per-0001")],
+            cfg,
+            content_reader=content_reader,
+        )
         surface = pii.surface_class_for_page_class("person", cfg)
         got = pii.read_entity(
-            tmp_path, cfg, "per-0001", surface_class=surface, include_excluded=True
+            tmp_path, cfg, "per-0001", surface_class=surface, include_excluded=True,
+            reader=content_reader_for(tmp_path, cfg)
         )
         assert got is not None and MARKER in got.body
-        shut = pii.read_entity(tmp_path, cfg, "per-0001", surface_class=surface)
+        shut = pii.read_entity(tmp_path, cfg, "per-0001", surface_class=surface,
+        reader=content_reader_for(tmp_path, cfg))
         assert shut is not None and shut.withheld is True
         via_mcp = json.loads(
             entity_read(
@@ -290,8 +352,8 @@ class TestReadByUid:
         )
         assert MARKER in via_mcp["body"]
 
-    def test_mcp_entity_read_reaches_a_vault_page(self, tmp_path: Path) -> None:
-        self._seed(tmp_path)
+    def test_mcp_entity_read_reaches_a_vault_page(self, tmp_path: Path, content_reader) -> None:
+        self._seed(tmp_path, content_reader=content_reader)
         cfg = _cfg()
         open_ = json.loads(
             entity_read(
@@ -317,9 +379,11 @@ class TestReadByUid:
 
 
 class TestLinkRule:
-    def test_a_link_from_the_main_store_to_a_vault_page_is_refused(self, tmp_path: Path) -> None:
+    def test_a_link_from_the_main_store_to_a_vault_page_is_refused(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         cfg = _cfg()
-        _compile(tmp_path, [_entity()], cfg)
+        _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         wiki = tmp_path / "wiki"
         page = wiki / "main-page.md"
         text = (
@@ -330,9 +394,11 @@ class TestLinkRule:
         by_name = "---\nname: Main\ntype: concept\nuid: m-1\n---\n\nSee [[Locker Combination]].\n"
         assert admit_page_write(wiki, page, by_name, config=cfg, source="test") is False
 
-    def test_unrelated_links_and_vault_to_vault_links_are_admitted(self, tmp_path: Path) -> None:
+    def test_unrelated_links_and_vault_to_vault_links_are_admitted(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         cfg = _cfg()
-        _compile(tmp_path, [_entity()], cfg)
+        _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         wiki = tmp_path / "wiki"
         ok = "---\nname: Main\ntype: concept\nuid: m-1\n---\n\nSee [[Somewhere Else]].\n"
         assert admit_page_write(wiki, wiki / "m.md", ok, config=cfg, source="test") is True
@@ -349,14 +415,16 @@ class TestLinkRule:
 
 def test_record_placement_places_a_record_about_a_vault_page_in_its_vault(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     # The page is in no index, but it is one entity: a record about it goes to
     # the vault its type is routed to, never "unplaceable".
     cfg = _cfg()
-    _compile(tmp_path, [_entity()], cfg)
-    got = pii.record_placement(tmp_path, cfg, "ref-0001")
+    _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
+    got = pii.record_placement(tmp_path, cfg, "ref-0001", reader=content_reader_for(tmp_path, cfg))
     assert (got.kind, got.targets) == ("vault", ("vault",))
-    assert pii.record_placement(tmp_path, cfg, "no-such-uid", field="x").kind == "unplaceable"
+    assert pii.record_placement(tmp_path, cfg, "no-such-uid", field="x",
+    reader=content_reader_for(tmp_path, cfg)).kind == "unplaceable"
 
 
 class TestPageProbeFailsClosed:

@@ -170,6 +170,7 @@ def _load_golden(layer: str) -> dict[str, dict[str, Any]]:
 def _materialise_members(
     scope_dir: Path,
     case: dict[str, Any],
+    content_reader,
 ) -> list[AutoMemoryFile]:
     scope_dir.mkdir(parents=True, exist_ok=True)
     members: list[AutoMemoryFile] = []
@@ -192,6 +193,7 @@ def _materialise_members(
                 source_ref=str(fm.get("source_ref", "")),
                 valid_from=str(fm.get("valid_from", "")),
                 valid_until=str(fm.get("valid_until", "")),
+                reader=content_reader,
             )
         )
     return members
@@ -272,7 +274,7 @@ def _params(ids: list[str]) -> list[Any]:
 
 @pytest.mark.skipif(not _DETECTOR_IDS, reason=_EMPTY_LAYER_REASON)
 @pytest.mark.parametrize("case_id", _params(_DETECTOR_IDS) or ["_placeholder_"])
-def test_detector_replay(case_id: str, tmp_path: Path) -> None:
+def test_detector_replay(case_id: str, tmp_path: Path, content_reader) -> None:
     golden = _load_golden(LAYER_DETECTOR)
     assert case_id in golden, (
         f"recorded fixture {case_id!r} has no matching golden-set case "
@@ -281,7 +283,7 @@ def test_detector_replay(case_id: str, tmp_path: Path) -> None:
     )
     case = golden[case_id]
     scope_dir = tmp_path / f"scope-{case_id}"
-    members = _materialise_members(scope_dir, case)
+    members = _materialise_members(scope_dir, case, content_reader=content_reader)
 
     # replay_client enforces the staleness contract on messages.create —
     # any drift in the current prompt from the fixture's stored hash
@@ -330,7 +332,7 @@ def _detector_result(case: dict[str, Any], members: list[AutoMemoryFile]) -> Con
 
 @pytest.mark.skipif(not _RESOLVER_IDS, reason=_EMPTY_LAYER_REASON)
 @pytest.mark.parametrize("case_id", _params(_RESOLVER_IDS) or ["_placeholder_"])
-def test_resolver_replay(case_id: str, tmp_path: Path) -> None:
+def test_resolver_replay(case_id: str, tmp_path: Path, content_reader) -> None:
     golden = _load_golden(LAYER_RESOLVER)
     assert case_id in golden, (
         f"recorded fixture {case_id!r} has no matching golden-set case "
@@ -339,7 +341,7 @@ def test_resolver_replay(case_id: str, tmp_path: Path) -> None:
     )
     case = golden[case_id]
     scope_dir = tmp_path / f"scope-{case_id}"
-    members = _materialise_members(scope_dir, case)
+    members = _materialise_members(scope_dir, case, content_reader=content_reader)
     detector = _detector_result(case, members)
 
     client = replay_client(LAYER_RESOLVER, case_id)

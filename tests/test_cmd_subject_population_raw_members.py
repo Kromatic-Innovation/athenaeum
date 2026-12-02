@@ -76,7 +76,7 @@ class TestIncludeRawMembersDryRun:
         wiki.mkdir(parents=True)
         raw = _raw_file(knowledge, "scope-a", "feedback_one.md", name="widget")
         before = raw.read_bytes()
-        clusters_path = knowledge / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = tmp_path / "operator" / "_librarian-clusters-fixture.jsonl"
         _clusters_file(clusters_path, [f"scope-a/{raw.name}"])
 
         _stub_client(monkeypatch)
@@ -112,7 +112,7 @@ class TestIncludeRawMembersApply:
         wiki = knowledge / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw_file(knowledge, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = knowledge / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = tmp_path / "operator" / "_librarian-clusters-fixture.jsonl"
         _clusters_file(clusters_path, [f"scope-a/{raw.name}"])
         _init_git_repo(knowledge)
         _commit_all(knowledge)
@@ -159,7 +159,7 @@ class TestIncludeRawMembersApply:
         wiki = knowledge / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw_file(knowledge, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = knowledge / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = tmp_path / "operator" / "_librarian-clusters-fixture.jsonl"
         _clusters_file(clusters_path, [f"scope-a/{raw.name}"])
         _init_git_repo(knowledge)
         _commit_all(knowledge)

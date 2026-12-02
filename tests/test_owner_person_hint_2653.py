@@ -54,10 +54,12 @@ def _write_person(wiki: Path, uid: str, name: str, body: str = "Body.\n") -> Pat
     return path
 
 
-def _raw(path: Path, content: str) -> RawFile:
+def _raw(path: Path, content: str, content_reader) -> RawFile:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=path.parent.name, timestamp="", uuid8="")
+    return RawFile(
+        path=path, source=path.parent.name, timestamp="", uuid8="", reader=content_reader
+    )
 
 
 class _Queued:
@@ -76,11 +78,11 @@ class _Queued:
         return response
 
 
-def _corpus(tmp_path: Path) -> tuple[Path, Path, EntityIndex, PersonRegistry]:
+def _corpus(tmp_path: Path, content_reader) -> tuple[Path, Path, EntityIndex, PersonRegistry]:
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     owner_page = _write_person(wiki, OWNER_UID, "Riley Quill", "The owner.\n")
-    return wiki, owner_page, load_entity_index(wiki), PersonRegistry(wiki)
+    return wiki, owner_page, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
 
 
 def _ops(text: str) -> str:
@@ -88,21 +90,29 @@ def _ops(text: str) -> str:
 
 
 class TestCandidateHelper:
-    def test_owner_offered_with_no_literal_match(self, tmp_path: Path) -> None:
-        wiki, _, index, registry = _corpus(tmp_path)
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "I prefer short emails.")
+    def test_owner_offered_with_no_literal_match(self, tmp_path: Path, content_reader) -> None:
+        wiki, _, index, registry = _corpus(tmp_path, content_reader=content_reader)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
+        )
         hs = build_person_hints(raw, wiki, index, registry, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
         assert hs.candidates[0]["role"] == "owner"
         assert hs.owner_uid == OWNER_UID
 
-    def test_owner_in_reserved_slot_outside_candidate_cap(self, tmp_path: Path) -> None:
-        wiki, _, index, registry = _corpus(tmp_path)
+    def test_owner_in_reserved_slot_outside_candidate_cap(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        wiki, _, index, registry = _corpus(tmp_path, content_reader=content_reader)
         names = [f"Person Number{chr(97 + i)}x" for i in range(PERSON_HINT_MAX_CANDIDATES + 3)]
         for i, n in enumerate(names):
             _write_person(wiki, f"p{i:07d}", n)
-        index, registry = load_entity_index(wiki), PersonRegistry(wiki)
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "Met " + ", ".join(names) + ".")
+        index, registry = load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md",
+            "Met " + ", ".join(names) + ".",
+            content_reader=content_reader,
+        )
         hs = build_person_hints(raw, wiki, index, registry, CONFIG)
         assert len(hs.candidates) == PERSON_HINT_MAX_CANDIDATES + 1
         assert hs.candidates[-1]["uid"] == OWNER_UID
@@ -111,36 +121,56 @@ class TestCandidateHelper:
         assert len(plain.candidates) == PERSON_HINT_MAX_CANDIDATES
         assert plain.owner_uid is None
 
-    def test_owner_deduplicated_when_matched_literally(self, tmp_path: Path) -> None:
-        wiki, _, index, registry = _corpus(tmp_path)
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "Riley Quill decided to ship Friday.")
+    def test_owner_deduplicated_when_matched_literally(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        wiki, _, index, registry = _corpus(tmp_path, content_reader=content_reader)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md",
+            "Riley Quill decided to ship Friday.",
+            content_reader=content_reader,
+        )
         hs = build_person_hints(raw, wiki, index, registry, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
         assert hs.candidates[0]["role"] == "owner"
 
-    def test_no_owner_is_unchanged(self, tmp_path: Path) -> None:
-        wiki, _, index, registry = _corpus(tmp_path)
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "I prefer short emails.")
+    def test_no_owner_is_unchanged(self, tmp_path: Path, content_reader) -> None:
+        wiki, _, index, registry = _corpus(tmp_path, content_reader=content_reader)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
+        )
         for cfg in (None, {}, {"owner": {"aliases": ["Riley Quill"]}}):
             hs = build_person_hints(raw, wiki, index, registry, cfg)
             assert hs.candidates == [] and hs.owner_uid is None
 
-    def test_owner_without_a_page_is_not_offered(self, tmp_path: Path) -> None:
-        wiki, owner_page, _, _ = _corpus(tmp_path)
+    def test_owner_without_a_page_is_not_offered(self, tmp_path: Path, content_reader) -> None:
+        wiki, owner_page, _, _ = _corpus(tmp_path, content_reader=content_reader)
         owner_page.unlink()
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "I prefer short emails.")
-        hs = build_person_hints(raw, wiki, load_entity_index(wiki), PersonRegistry(wiki), CONFIG)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
+        )
+        hs = build_person_hints(
+            raw, wiki, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki), CONFIG
+        )
         assert hs.candidates == []
 
-    def test_works_without_a_registry(self, tmp_path: Path) -> None:
-        wiki, _, index, _ = _corpus(tmp_path)
-        raw = _raw(tmp_path / "raw" / "s" / "a.md", "I prefer short emails.")
+    def test_works_without_a_registry(self, tmp_path: Path, content_reader) -> None:
+        wiki, _, index, _ = _corpus(tmp_path, content_reader=content_reader)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
+        )
         hs = build_person_hints(raw, wiki, index, None, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
 
-    def test_structured_jsonl_machine_records_get_no_owner(self, tmp_path: Path) -> None:
-        wiki, _, index, registry = _corpus(tmp_path)
-        raw = _raw(tmp_path / "raw" / "s" / "a.jsonl", '{"email": "x@example.com"}\n')
+    def test_structured_jsonl_machine_records_get_no_owner(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        wiki, _, index, registry = _corpus(tmp_path, content_reader=content_reader)
+        raw = _raw(
+            tmp_path / "raw" / "s" / "a.jsonl",
+            '{"email": "x@example.com"}\n',
+            content_reader=content_reader,
+        )
         assert build_person_hints(raw, wiki, index, registry, CONFIG).candidates == []
 
     def test_owner_claim_exempt_from_fanout_cap(self) -> None:
@@ -216,10 +246,12 @@ class TestPromptText:
         assert PERSON_HINT_VERIFY_NOTE in note(OWNER_UID, None)
 
 
-def _run_sync(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry):
+def _run_sync(
+    wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry, content_reader
+):
     return process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         VALID_TYPES,
@@ -231,10 +263,12 @@ def _run_sync(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, re
     )
 
 
-def _run_batch(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry):
+def _run_batch(
+    wiki: Path, raw: RawFile, client: _Queued, config: dict | None, registry, content_reader
+):
     return process_batch_run(
         [raw],
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         VALID_TYPES,
@@ -252,14 +286,18 @@ def _run_batch(wiki: Path, raw: RawFile, client: _Queued, config: dict | None, r
 
 @pytest.mark.parametrize("transport", ["sync", "batch"])
 class TestRoutingAndParity:
-    def _go(self, transport, wiki, raw, client, config, registry):
+    def _go(self, transport, wiki, raw, client, config, registry, content_reader):
         fn = _run_sync if transport == "sync" else _run_batch
-        return fn(wiki, raw, client, config, registry)
+        return fn(wiki, raw, client, config, registry, content_reader)
 
-    def test_first_person_claim_updates_owner_page(self, transport, tmp_path: Path) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+    def test_first_person_claim_updates_owner_page(
+        self, transport, tmp_path: Path, content_reader
+    ) -> None:
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         raw = _raw(
-            tmp_path / "knowledge" / "raw" / "s" / "a.md", "I decided to move standup to 9am."
+            tmp_path / "knowledge" / "raw" / "s" / "a.md",
+            "I decided to move standup to 9am.",
+            content_reader=content_reader,
         )
         client = _Queued(
             [
@@ -267,17 +305,21 @@ class TestRoutingAndParity:
                 _ops("- Moved standup to 9am."),
             ]
         )
-        self._go(transport, wiki, raw, client, CONFIG, registry)
+        self._go(transport, wiki, raw, client, CONFIG, registry, content_reader=content_reader)
         assert "- Moved standup to 9am." in owner_page.read_text(encoding="utf-8")
         classify_prompt = client.calls[0]["messages"][0]["content"]
         assert f"{OWNER_UID}: Riley Quill (owner)" in classify_prompt
         merge_prompt = client.calls[1]["messages"][0]["content"]
         assert PERSON_HINT_OWNER_VERIFY_NOTE.strip().splitlines()[0] in merge_prompt
 
-    def test_preference_lands_in_preferences_section(self, transport, tmp_path: Path) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+    def test_preference_lands_in_preferences_section(
+        self, transport, tmp_path: Path, content_reader
+    ) -> None:
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         raw = _raw(
-            tmp_path / "knowledge" / "raw" / "s" / "a.md", "I prefer concise status updates."
+            tmp_path / "knowledge" / "raw" / "s" / "a.md",
+            "I prefer concise status updates.",
+            content_reader=content_reader,
         )
         client = _Queued(
             [
@@ -292,30 +334,36 @@ class TestRoutingAndParity:
                 _ops("## Preferences\n\n- Concise status updates."),
             ]
         )
-        self._go(transport, wiki, raw, client, CONFIG, registry)
+        self._go(transport, wiki, raw, client, CONFIG, registry, content_reader=content_reader)
         body = owner_page.read_text(encoding="utf-8")
         assert "## Preferences\n\n- Concise status updates." in body
         merge_prompt = client.calls[1]["messages"][0]["content"]
         assert "Preference:" in merge_prompt and "## Preferences" in merge_prompt
 
-    def test_invented_uid_is_dropped(self, transport, tmp_path: Path) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+    def test_invented_uid_is_dropped(self, transport, tmp_path: Path, content_reader) -> None:
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         before = owner_page.read_text(encoding="utf-8")
-        raw = _raw(tmp_path / "knowledge" / "raw" / "s" / "a.md", "I like tea.")
+        raw = _raw(
+            tmp_path / "knowledge" / "raw" / "s" / "a.md",
+            "I like tea.",
+            content_reader=content_reader,
+        )
         client = _Queued(
             [json.dumps([{"candidate_uid": "ghost999", "observations": "Likes tea."}])]
         )
-        self._go(transport, wiki, raw, client, CONFIG, registry)
+        self._go(transport, wiki, raw, client, CONFIG, registry, content_reader=content_reader)
         assert owner_page.read_text(encoding="utf-8") == before
         assert len(client.calls) == 1  # no write call for an invented uid
 
     def test_tier3_verify_subject_mismatch_leaves_owner_page(
-        self, transport, tmp_path: Path
+        self, transport, tmp_path: Path, content_reader
     ) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         before = owner_page.read_text(encoding="utf-8")
         raw = _raw(
-            tmp_path / "knowledge" / "raw" / "s" / "a.md", "My manager said she prefers email."
+            tmp_path / "knowledge" / "raw" / "s" / "a.md",
+            "My manager said she prefers email.",
+            content_reader=content_reader,
         )
         client = _Queued(
             [
@@ -323,36 +371,41 @@ class TestRoutingAndParity:
                 json.dumps({"ops": [], "adds_new_claim": False, "subject_mismatch": True}),
             ]
         )
-        self._go(transport, wiki, raw, client, CONFIG, registry)
+        self._go(transport, wiki, raw, client, CONFIG, registry, content_reader=content_reader)
         assert owner_page.read_text(encoding="utf-8") == before
         assert len(client.calls) == 2
 
     def test_no_owner_configured_owner_claim_is_dropped_and_prompt_unchanged(
-        self, transport, tmp_path: Path
+        self, transport, tmp_path: Path, content_reader
     ) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         before = owner_page.read_text(encoding="utf-8")
-        raw = _raw(tmp_path / "knowledge" / "raw" / "s" / "a.md", "I prefer tea.")
+        raw = _raw(
+            tmp_path / "knowledge" / "raw" / "s" / "a.md",
+            "I prefer tea.",
+            content_reader=content_reader,
+        )
         client = _Queued(
             [json.dumps([{"candidate_uid": OWNER_UID, "observations": "Prefers tea."}])]
         )
-        self._go(transport, wiki, raw, client, None, registry)
+        self._go(transport, wiki, raw, client, None, registry, content_reader=content_reader)
         assert owner_page.read_text(encoding="utf-8") == before
         prompt = client.calls[0]["messages"][0]["content"]
         assert "Person hints" not in prompt and "(owner)" not in prompt
 
 
 class TestParityAcrossTransports:
-    def test_same_input_same_candidates_and_same_page(self, tmp_path: Path) -> None:
+    def test_same_input_same_candidates_and_same_page(self, tmp_path: Path, content_reader) -> None:
         outcomes = []
         for transport, fn in (("sync", _run_sync), ("batch", _run_batch)):
             root = tmp_path / transport
-            wiki, owner_page, _, registry = _corpus(root)
+            wiki, owner_page, _, registry = _corpus(root, content_reader=content_reader)
             _write_person(wiki, "alice001", "Alice Zhang")
             registry = PersonRegistry(wiki)
             raw = _raw(
                 root / "knowledge" / "raw" / "s" / "a.md",
                 "Alice Zhang agreed. I prefer concise status updates.",
+                content_reader=content_reader,
             )
             client = _Queued(
                 [
@@ -369,7 +422,7 @@ class TestParityAcrossTransports:
                     _ops("## Preferences\n\n- Concise updates."),
                 ]
             )
-            fn(wiki, raw, client, CONFIG, registry)
+            fn(wiki, raw, client, CONFIG, registry, content_reader)
             classify_prompt = client.calls[0]["messages"][0]["content"]
             candidates = classify_prompt.split("Candidates:")[1]
             outcomes.append(
@@ -388,9 +441,9 @@ class TestSourceAgnostic:
     """The hint path never looks at which transport wrote the raw file."""
 
     def test_remember_write_raw_and_auto_memory_path_raw_route_to_owner(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        wiki, owner_page, _, registry = _corpus(tmp_path)
+        wiki, owner_page, _, registry = _corpus(tmp_path, content_reader=content_reader)
         raw_root = tmp_path / "knowledge" / "raw"
         # stdio and HTTP both write through ``remember_write``; the session
         # subdirectory is the only difference between them.
@@ -398,11 +451,12 @@ class TestSourceAgnostic:
         remember_write(raw_root, "I never want release notes in prose.", "remote-session")
         from athenaeum.intake import discover_raw_files
 
-        files = discover_raw_files(raw_root)
+        files = discover_raw_files(raw_root, reader=content_reader)
         assert len(files) == 2
         auto = _raw(
             raw_root / "auto-memory" / "scope" / "feedback_notes.md",
             "---\nname: feedback_notes\ntype: feedback\n---\nI like terse commit messages.\n",
+            content_reader=content_reader,
         )
         for i, raw in enumerate([*files, auto]):
             claim = f"Preference: item {i}."
@@ -412,5 +466,5 @@ class TestSourceAgnostic:
                     _ops(f"## Preferences\n\n- item {i}."),
                 ]
             )
-            _run_sync(wiki, raw, client, CONFIG, registry)
+            _run_sync(wiki, raw, client, CONFIG, registry, content_reader=content_reader)
             assert f"- item {i}." in owner_page.read_text(encoding="utf-8")

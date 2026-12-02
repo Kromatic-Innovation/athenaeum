@@ -159,11 +159,11 @@ def _write_auto_memory_root(tmp_path: Path) -> Path:
 
 
 class TestFilterNeverIngest:
-    def test_refuses_matching_file_keeps_legit(self, tmp_path: Path) -> None:
+    def test_refuses_matching_file_keeps_legit(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert len(files) == 2
 
         cache_dir = tmp_path / "cache"
@@ -173,11 +173,11 @@ class TestFilterNeverIngest:
         assert len(refused) == 1
         assert refused[0].class_slug == "mirror-of-live-source"
 
-    def test_refused_file_never_deleted_from_disk(self, tmp_path: Path) -> None:
+    def test_refused_file_never_deleted_from_disk(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         refused_path = next(
             f.path for f in files if f.path.name == "reference_montserrat_cover_font.md"
         )
@@ -188,11 +188,13 @@ class TestFilterNeverIngest:
         assert refused_path.exists()
         assert refused_path.read_text(encoding="utf-8") == original_text
 
-    def test_dry_run_still_reports_the_refusal_to_the_caller(self, tmp_path: Path) -> None:
+    def test_dry_run_still_reports_the_refusal_to_the_caller(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         cache_dir = tmp_path / "cache"
 
         kept, refused = filter_never_ingest(
@@ -201,11 +203,11 @@ class TestFilterNeverIngest:
 
         assert len(refused) == 1  # still reported to the caller
 
-    def test_no_classes_enabled_is_a_complete_noop(self, tmp_path: Path) -> None:
+    def test_no_classes_enabled_is_a_complete_noop(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         manifest = _manifest(classes=())
 
         kept, refused = filter_never_ingest(files, manifest, cache_dir=tmp_path / "cache")
@@ -221,18 +223,32 @@ class TestNoRefusalLedgerWritten:
     """
 
     def test_filter_never_ingest_creates_no_refusal_ledger_file(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.intake import discover_auto_memory_files
 
         knowledge_root = _write_auto_memory_root(tmp_path)
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         cache_dir = tmp_path / "cache"
 
         kept, refused = filter_never_ingest(files, _manifest(), cache_dir=cache_dir)
 
         assert len(refused) == 1  # the refusal itself is unchanged
         assert not list(tmp_path.rglob("_never_ingest_refusals.jsonl"))
+
+
+def _place_manifest(
+    root: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Put the authority manifest outside the knowledge root and point the env at it.
+
+    The run reads the knowledge root through a store, and an operator-named file may
+    not live inside a store location (athenaeum#3486).
+    """
+    op = root.with_name(root.name + "-operator")
+    op.mkdir(exist_ok=True)
+    (op / "authority-manifest.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("ATHENAEUM_AUTHORITY_MANIFEST", str(op / "authority-manifest.yaml"))
 
 
 def _write_all_refused_auto_memory_root(tmp_path: Path) -> Path:
@@ -268,14 +284,12 @@ class TestLibrarianWiring:
     (via the on-disk authority manifest) BEFORE clustering."""
 
     def test_refused_auto_memory_file_excluded_before_clustering(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.librarian import RunContext, TokenUsage, _run_auto_memory_phase
 
         knowledge_root = _write_all_refused_auto_memory_root(tmp_path)
-        (knowledge_root / "authority-manifest.yaml").write_text(
-            _MANIFEST_YAML, encoding="utf-8"
-        )
+        _place_manifest(knowledge_root, monkeypatch, _MANIFEST_YAML)
 
         ctx = RunContext(
             raw_root=knowledge_root / "raw",
@@ -418,13 +432,15 @@ never_ingest_classes:
 """
 
 
-def _raw_from_content(raw_dir: Path, content: str, *, filename: str = "note.md"):
+def _raw_from_content(raw_dir: Path, content: str, *, filename: str = "note.md", content_reader):
     from athenaeum.models import RawFile
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=ENTITY_SOURCE_DIR, timestamp="", uuid8="")
+    return RawFile(
+        path=path, source=ENTITY_SOURCE_DIR, timestamp="", uuid8="", reader=content_reader
+    )
 
 
 class TestEntityTierWiring:
@@ -441,13 +457,17 @@ class TestEntityTierWiring:
         "---\nThe cover uses Montserrat, set in assets/styles/cover.css.\n"
     )
 
-    def test_refused_file_never_reaches_the_llm_tiers(self, tmp_path: Path) -> None:
+    def test_refused_file_never_reaches_the_llm_tiers(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import process_one
         from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw_from_content(tmp_path / "raw" / ENTITY_SOURCE_DIR, self._MATCHING_CONTENT)
+        raw = _raw_from_content(
+            tmp_path / "raw" / ENTITY_SOURCE_DIR,
+            self._MATCHING_CONTENT,
+            content_reader=content_reader,
+        )
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
 
         client = MagicMock()
@@ -456,7 +476,7 @@ class TestEntityTierWiring:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -470,7 +490,7 @@ class TestEntityTierWiring:
         assert not result.escalated
         assert result.skipped == ["never-ingest:mirror-of-live-source"]
 
-    def test_refused_file_sets_retain_raw_by_design(self, tmp_path: Path) -> None:
+    def test_refused_file_sets_retain_raw_by_design(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#2363: the never-ingest return path sets BOTH
         ``retain_raw`` (so the entity loop keeps the file on disk at all)
         and ``retain_raw_by_design`` (so the entity loop does NOT count this
@@ -484,12 +504,16 @@ class TestEntityTierWiring:
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw_from_content(tmp_path / "raw" / ENTITY_SOURCE_DIR, self._MATCHING_CONTENT)
+        raw = _raw_from_content(
+            tmp_path / "raw" / ENTITY_SOURCE_DIR,
+            self._MATCHING_CONTENT,
+            content_reader=content_reader,
+        )
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -501,20 +525,24 @@ class TestEntityTierWiring:
         assert result.retain_raw_by_design is True
 
     def test_refused_file_never_deleted_and_no_wiki_page_written(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.librarian import process_one
         from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw_from_content(tmp_path / "raw" / ENTITY_SOURCE_DIR, self._MATCHING_CONTENT)
+        raw = _raw_from_content(
+            tmp_path / "raw" / ENTITY_SOURCE_DIR,
+            self._MATCHING_CONTENT,
+            content_reader=content_reader,
+        )
         original_text = raw.path.read_text(encoding="utf-8")
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
 
         process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -528,7 +556,7 @@ class TestEntityTierWiring:
         assert list(wiki.glob("*.md")) == []
 
     def test_refused_entity_tier_file_creates_no_refusal_ledger(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Issue athenaeum#2468: a test per removed writer asserting the run
         no longer creates that file. FAILS on pre-athenaeum#2468 code, which
@@ -541,12 +569,16 @@ class TestEntityTierWiring:
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw_from_content(tmp_path / "raw" / ENTITY_SOURCE_DIR, self._MATCHING_CONTENT)
+        raw = _raw_from_content(
+            tmp_path / "raw" / ENTITY_SOURCE_DIR,
+            self._MATCHING_CONTENT,
+            content_reader=content_reader,
+        )
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -559,7 +591,7 @@ class TestEntityTierWiring:
         assert result.retain_raw_by_design is True
         assert not list(tmp_path.rglob("_never_ingest_refusals.jsonl"))
 
-    def test_no_manifest_threaded_is_a_complete_noop(self, tmp_path: Path) -> None:
+    def test_no_manifest_threaded_is_a_complete_noop(self, tmp_path: Path, content_reader) -> None:
         """``never_ingest_manifest=None`` (the default -- every pre-athenaeum#968
         caller) must behave byte-identically to before this issue: the
         matching content reaches Tier 1 normally instead of being refused.
@@ -572,11 +604,15 @@ class TestEntityTierWiring:
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = _raw_from_content(tmp_path / "raw" / ENTITY_SOURCE_DIR, self._MATCHING_CONTENT)
+        raw = _raw_from_content(
+            tmp_path / "raw" / ENTITY_SOURCE_DIR,
+            self._MATCHING_CONTENT,
+            content_reader=content_reader,
+        )
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -599,7 +635,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
     """
 
     def test_discovery_set_unchanged_with_and_without_never_ingest_classes(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.intake import discover_raw_files
 
@@ -609,22 +645,29 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
             "---\nThe cover uses Montserrat, set in assets/styles/cover.css.\n"
         )
         non_matching = "---\nname: Ordinary note\n---\nNothing special here.\n"
-        _raw_from_content(raw_root / ENTITY_SOURCE_DIR, matching, filename="a.md")
-        _raw_from_content(raw_root / ENTITY_SOURCE_DIR, non_matching, filename="b.md")
+        _raw_from_content(
+            raw_root / ENTITY_SOURCE_DIR, matching, filename="a.md", content_reader=content_reader
+        )
+        _raw_from_content(
+            raw_root / ENTITY_SOURCE_DIR,
+            non_matching,
+            filename="b.md",
+            content_reader=content_reader,
+        )
 
         # discover_raw_files takes no manifest argument at all -- it cannot
         # be influenced by never_ingest_classes even in principle. This test
         # pins that contract: the returned ref set is identical regardless
         # of what a caller does with never-ingest classification downstream.
-        refs_before = sorted(r.ref for r in discover_raw_files(raw_root))
-        refs_after = sorted(r.ref for r in discover_raw_files(raw_root))
+        refs_before = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
+        refs_after = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
         assert refs_before == refs_after == [
             f"{ENTITY_SOURCE_DIR}/a.md",
             f"{ENTITY_SOURCE_DIR}/b.md",
         ]
 
     def test_process_one_refusal_does_not_touch_discovery_output(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """End-to-end: even after `process_one` has refused a file (via a
         manifest a CALLER threaded in), a FRESH `discover_raw_files` call
@@ -640,17 +683,19 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
             "---\nname: Montserrat cover font\ntopics:\n  - webfont-embedding\n"
             "---\nThe cover uses Montserrat, set in assets/styles/cover.css.\n"
         )
-        _raw_from_content(raw_root / ENTITY_SOURCE_DIR, matching, filename="a.md")
+        _raw_from_content(
+            raw_root / ENTITY_SOURCE_DIR, matching, filename="a.md", content_reader=content_reader
+        )
 
-        refs_before = sorted(r.ref for r in discover_raw_files(raw_root))
+        refs_before = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        raw = discover_raw_files(raw_root)[0]
+        raw = discover_raw_files(raw_root, reader=content_reader)[0]
         manifest = parse_authority_manifest(_ENTITY_MANIFEST_YAML)
         process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             None,
             valid_types=["person", "company"],
@@ -659,7 +704,7 @@ class TestDiscoverRawFilesUnaffectedByNeverIngest:
             never_ingest_manifest=manifest,
         )
 
-        refs_after = sorted(r.ref for r in discover_raw_files(raw_root))
+        refs_after = sorted(r.ref for r in discover_raw_files(raw_root, reader=content_reader))
         assert refs_before == refs_after == [f"{ENTITY_SOURCE_DIR}/a.md"]
 
 
@@ -673,7 +718,7 @@ _RUN_LEVEL_MATCHING_CONTENT = (
 )
 
 
-def _seed_run_level_root(tmp_path: Path) -> Path:
+def _seed_run_level_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Minimal knowledge root for a full ``run()``: wiki/_schema, a git
     repo, and an authority manifest declaring the never-ingest class the
     raw content written by each test below triggers. Mirrors
@@ -690,7 +735,7 @@ def _seed_run_level_root(tmp_path: Path) -> Path:
     (wiki / "_schema" / "access-levels.md").write_text(
         "# Access\n\n| Level |\n|-------|\n| internal |\n"
     )
-    (root / "authority-manifest.yaml").write_text(_ENTITY_MANIFEST_YAML, encoding="utf-8")
+    _place_manifest(root, monkeypatch, _ENTITY_MANIFEST_YAML)
     (root / "raw" / "sessions").mkdir(parents=True)
     for cmd in (
         ["git", "init", "-q", "-b", "test-branch"],
@@ -729,7 +774,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
         original = raw_path.read_text(encoding="utf-8")
 
@@ -760,7 +805,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
         original = raw_path.read_text(encoding="utf-8")
 
@@ -803,7 +848,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import _load_stuck_ledger, run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
 
         client = MagicMock()
@@ -862,7 +907,7 @@ class TestNeverIngestWindowStarvation:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         sessions = root / "raw" / "sessions"
 
         # Three never-ingest raws, timestamped so discovery (oldest-first)

@@ -101,6 +101,7 @@ def v1_workspace(tmp_path: Path) -> Path:
     (root / "wiki").mkdir(parents=True)
     for page in sorted((V1_DIR / "wiki").glob("*.md")):
         (root / "wiki" / page.name).write_bytes(page.read_bytes())
+    _op(root).mkdir()
     return root
 
 
@@ -111,9 +112,19 @@ def workspace(tmp_path: Path) -> Path:
     (root / "wiki").mkdir(parents=True)
     for page in sorted((CLAUSE_DIR / "wiki").glob("*.md")):
         (root / "wiki" / page.name).write_bytes(page.read_bytes())
-    (root / "rewrite_body.md").write_bytes((CLAUSE_DIR / "rewrite_body.md").read_bytes())
-    (root / "resolutions.json").write_bytes((CLAUSE_DIR / "resolutions.json").read_bytes())
+    _op(root).mkdir()
+    (_op(root) / "rewrite_body.md").write_bytes((CLAUSE_DIR / "rewrite_body.md").read_bytes())
+    (_op(root) / "resolutions.json").write_bytes((CLAUSE_DIR / "resolutions.json").read_bytes())
     return root
+
+
+def _op(root: Path) -> Path:
+    """Operator-named files (report, rulings, rewrite body) beside the knowledge root.
+
+    Reading the wiki opens a store on the knowledge root, and an operator-named file
+    may not live inside a store location (athenaeum#3486).
+    """
+    return root.parent / "operator"
 
 
 def _digests(wiki: Path) -> dict[str, str]:
@@ -123,7 +134,7 @@ def _digests(wiki: Path) -> dict[str, str]:
 
 
 def _dry_run(root: Path, *extra: str) -> tuple[int, dict]:
-    report_path = root / "report.json"
+    report_path = _op(root) / "report.json"
     rc = main(
         [
             "decompose-page",
@@ -150,13 +161,13 @@ def _apply_argv(root: Path, *extra: str) -> list[str]:
         "--subject-until",
         SUBJECT_UNTIL,
         "--report",
-        str(root / "report.json"),
+        str(_op(root) / "report.json"),
         "--split-clauses",
         "--apply",
         "--resolutions",
-        str(root / "resolutions.json"),
+        str(_op(root) / "resolutions.json"),
         "--rewrite-body",
-        str(root / "rewrite_body.md"),
+        str(_op(root) / "rewrite_body.md"),
         "--description",
         DESCRIPTION,
         *extra,
@@ -181,7 +192,7 @@ class TestDefaultPathBackwardsCompatibility:
         assert report.version == DECOMPOSE_REPORT_VERSION == 1
 
     def test_the_cli_dry_run_also_matches_the_golden_report(self, v1_workspace: Path) -> None:
-        report_path = v1_workspace / "report.json"
+        report_path = _op(v1_workspace) / "report.json"
         rc = main(
             [
                 "decompose-page",
@@ -574,7 +585,7 @@ class TestApplyRefusals:
         before = _digests(workspace / "wiki")
         argv = _apply_argv(workspace)
         argv.remove("--resolutions")
-        argv.remove(str(workspace / "resolutions.json"))
+        argv.remove(str(_op(workspace) / "resolutions.json"))
         assert main(argv) == 1
         assert _digests(workspace / "wiki") == before
 
@@ -658,7 +669,7 @@ class TestDomainErrors:
         report = build_report(
             workspace / "wiki", SOURCE_UID, subject_until=SUBJECT_UNTIL, split_clauses=True
         )
-        out = workspace / "r.json"
+        out = _op(workspace) / "r.json"
         write_report(report, out)
         assert json.loads(out.read_text())["version"] == 2
 
@@ -674,7 +685,7 @@ class TestDomainErrors:
                 report,
                 workspace / "wiki",
                 resolutions={},
-                rewrite_body=(workspace / "rewrite_body.md").read_text(),
+                rewrite_body=(_op(workspace) / "rewrite_body.md").read_text(),
                 description=DESCRIPTION,
             )
         assert _digests(workspace / "wiki") == before

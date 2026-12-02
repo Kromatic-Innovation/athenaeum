@@ -153,7 +153,7 @@ def test_observations_carry_the_planted_answer_tokens() -> None:
     )
 
 
-def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path) -> None:
+def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path, content_reader) -> None:
     """page -> observations -> librarian (scripted client) -> page whose
     answer_tokens survive. See module docstring for exactly what this does
     and does not establish."""
@@ -165,7 +165,7 @@ def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path) -> N
     from tests.evals.corpus import ObservationStream
 
     ObservationStream(observations=observations).materialize(stream_root)
-    raws = discover_raw_files(stream_root / "raw")
+    raws = discover_raw_files(stream_root / "raw", reader=content_reader)
     assert len(raws) == len(observations), "materialized stream is not fully discoverable"
 
     by_body = {obs.body: obs for obs in observations}
@@ -180,7 +180,7 @@ def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path) -> N
             f"discovered raw file not traceable to an observation: {raw.path}"
         )
         state["observation"] = observation
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         process_one(
             raw,
             index,

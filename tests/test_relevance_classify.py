@@ -87,6 +87,12 @@ class _Responder:
         return tb._scripted_responder(params)
 
 
+def _cache(root: Path) -> Path:
+    # Outside the knowledge root: reading the wiki opens a store there, and a
+    # machine-local kind may not live inside a store location (athenaeum#3486).
+    return root.with_name(root.name + "-cache")
+
+
 def _run(root: Path, monkeypatch, responder, *, batch: bool, expect_rc: int = 0):
     import anthropic as anthropic_mod
 
@@ -95,7 +101,7 @@ def _run(root: Path, monkeypatch, responder, *, batch: bool, expect_rc: int = 0)
     tb._clean_env(monkeypatch)
     tb._patch_uids(monkeypatch)
     tb._freeze_recorded_at(monkeypatch)
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / "cache"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
     client = tb._FakeClient(responder, allow_sync=True)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
     rc = run(
@@ -116,7 +122,7 @@ def _raw(root: Path, n: int, text: str) -> Path:
 
 
 def _reasons(root: Path) -> list[str]:
-    return sorted(r.reason for r in iter_drops(root / "cache"))
+    return sorted(r.reason for r in iter_drops(_cache(root)))
 
 
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["sync", "batch"])

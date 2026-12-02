@@ -161,6 +161,7 @@ from athenaeum.storage.backend import (
     check_data,
     check_delete_expect,
     check_limit,
+    check_max_bytes,
     check_put_expect,
     logical_name,
     page_names,
@@ -501,7 +502,7 @@ class FilesBackend:
         self._sensitive = sensitive
         del hand_edited  # versions hash every namespace's content
         self.capabilities = Capabilities(
-            read_many=True, read_stream=True, append=True, move=True, directories=True
+            read_many=True, read_stream=True, append=True, move=True, size=True, directories=True
         )
 
     # -- addressing -------------------------------------------------------
@@ -887,8 +888,14 @@ class FilesBackend:
         digest = hashlib.sha256(data).hexdigest()[:32]
         return f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{digest}"
 
-    def _read_state(self, t: _Target) -> tuple[os.stat_result, bytes] | None:
-        """``(stat, bytes)`` of a regular file, ``None`` when there is none."""
+    def _read_state(
+        self, t: _Target, *, limit: int | None = None
+    ) -> tuple[os.stat_result, bytes] | None:
+        """``(stat, bytes)`` of a regular file, ``None`` when there is none.
+
+        With *limit*, at most that many bytes are read (athenaeum#3486): a file that
+        grew after a size check is not read in full.
+        """
         try:
             with self._followed(t) as (dfd, name):
                 fd = self._open_regular(name, dfd)
@@ -901,7 +908,7 @@ class FilesBackend:
         if fd is None:
             return None
         with os.fdopen(fd, "rb") as fh:
-            return os.fstat(fh.fileno()), fh.read()
+            return os.fstat(fh.fileno()), (fh.read() if limit is None else fh.read(limit))
 
     @staticmethod
     def _open_regular(name: str, dir_fd: int) -> int | None:
@@ -1023,12 +1030,19 @@ class FilesBackend:
 
     # -- required ---------------------------------------------------------------------------
 
-    def read(self, key: Key) -> bytes:
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        limit = check_max_bytes(max_bytes)
         with self._target(key) as t:
-            state = self._read_state(t)
+            state = self._read_state(t, limit=limit)
         if state is None:
             raise NotFoundError(f"{key} does not exist")
         return state[1]
+
+    def size(self, key: Key) -> int | None:
+        """The size of a regular file from ``stat`` alone: the content is not read."""
+        with self._target(key) as t:
+            st = self._stat_regular(t)
+        return None if st is None else st.st_size
 
     def stat(self, key: Key) -> Meta | None:
         """Metadata of *key*, or ``None``; ``Meta.key`` names the object as its directory stores it.

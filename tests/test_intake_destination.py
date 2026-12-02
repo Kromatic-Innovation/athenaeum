@@ -118,7 +118,7 @@ class TestDecisionDrivesTheRoot:
         assert dest.fallback and "archive" in dest.fallback
 
 
-def _raw(tmp_path: Path) -> RawFile:
+def _raw(tmp_path: Path, content_reader) -> RawFile:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / "20260201T000000Z-aabbccdd.md"
@@ -129,6 +129,7 @@ def _raw(tmp_path: Path) -> RawFile:
         timestamp="20260201T000000Z",
         uuid8="aabbccdd",
         _content="source\n",
+        reader=content_reader,
     )
 
 
@@ -145,12 +146,12 @@ def _entity(etype: str, uid: str) -> WikiEntity:
     )
 
 
-def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None) -> set[str]:
+def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None, content_reader) -> set[str]:
     root = tmp_path / "sync"
     wiki = root / "wiki"
     wiki.mkdir(parents=True)
     _apply_tier3_results(
-        ProcessingResult(raw_file=_raw(root)),
+        ProcessingResult(raw_file=_raw(root, content_reader=content_reader)),
         new_entities=[
             _entity("concept", "c-1"),
             _entity("project", "n-1"),
@@ -160,9 +161,9 @@ def _sync_paths(tmp_path: Path, cfg: dict[str, Any] | None) -> set[str]:
         updated_uids=[],
         escalations=[],
         wiki_root=wiki,
-        index=load_entity_index(wiki),
+        index=load_entity_index(wiki, reader=content_reader),
         config=cfg,
-        raw=_raw(root),
+        raw=_raw(root, content_reader=content_reader),
     )
     return {p.relative_to(root).as_posix() for p in root.rglob("*.md") if "raw" not in p.parts}
 
@@ -180,8 +181,10 @@ class TestBothTransports:
             assert "destination_for_new_entity(" in src, mod.__name__
             assert "page_write_root_for_class(" not in src, mod.__name__
 
-    def test_sync_transport_pages_land_where_the_mapping_says(self, tmp_path: Path) -> None:
-        paths = _sync_paths(tmp_path, CFG)
+    def test_sync_transport_pages_land_where_the_mapping_says(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        paths = _sync_paths(tmp_path, CFG, content_reader=content_reader)
         assert any(p.startswith("recipes/") for p in paths)
         assert any(p.startswith("notes/") for p in paths)
         assert any(p.startswith("wiki/") for p in paths)

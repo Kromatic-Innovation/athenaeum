@@ -261,7 +261,7 @@ class TestPromptsRequestInlineMarkers:
 
 
 class TestTwoSourceMergeMarksPerClaim:
-    def _two_member_entry(self, tmp_path: Path):
+    def _two_member_entry(self, tmp_path: Path, content_reader):
         from athenaeum.merge import merge_cluster_row
 
         a = _member(
@@ -285,19 +285,21 @@ class TestTwoSourceMergeMarksPerClaim:
             "member_paths": [str(a), str(b)],
             "centroid_score": 0.9,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
         assert entry is not None
         return entry
 
     def test_each_sentence_carries_the_marker_of_its_own_source(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The issue's headline criterion. Member A's claim cites A's source and
         NOT B's; member B's cites B's and not A's. Before this issue both
         sentences resolved only to the page-level union of both."""
         from athenaeum.merge import render_merged_entry
 
-        rendered = render_merged_entry(self._two_member_entry(tmp_path))
+        rendered = render_merged_entry(
+            self._two_member_entry(tmp_path, content_reader=content_reader)
+        )
         lines = rendered.splitlines()
         founded = next(line for line in lines if "founded Kromatic" in line)
         based = next(line for line in lines if "based in San Francisco" in line)
@@ -308,13 +310,15 @@ class TestTwoSourceMergeMarksPerClaim:
         assert "[^src-1]" not in based
 
     def test_every_marker_resolves_to_a_definition_on_the_page(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A marker pointing at nothing is worse than no marker — it looks like
         provenance and is not."""
         from athenaeum.merge import render_merged_entry
 
-        rendered = render_merged_entry(self._two_member_entry(tmp_path))
+        rendered = render_merged_entry(
+            self._two_member_entry(tmp_path, content_reader=content_reader)
+        )
         definitions = parse_footnote_definitions(rendered)
         assert set(resolve_markers(rendered)) <= set(definitions)
         assert "`sess-a#turn1`" in definitions["src-1"]
@@ -324,13 +328,15 @@ class TestTwoSourceMergeMarksPerClaim:
         assert "sess-b" not in definitions["src-1"]
         assert "sess-a" not in definitions["src-2"]
 
-    def test_compiled_page_measures_as_fully_cited(self, tmp_path: Path) -> None:
+    def test_compiled_page_measures_as_fully_cited(self, tmp_path: Path, content_reader) -> None:
         """The compile is the one writer that can guarantee this, so the
         post-check must report zero uncited prose on its output."""
-        entry = self._two_member_entry(tmp_path)
+        entry = self._two_member_entry(tmp_path, content_reader=content_reader)
         assert unmarked_sentence_ratio(entry.body).unmarked == 0
 
-    def test_a_member_citing_two_sources_marks_with_both(self, tmp_path: Path) -> None:
+    def test_a_member_citing_two_sources_marks_with_both(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Honest granularity: a marker attaches at MEMBER granularity, so a
         member citing two sources marks with both. That is a real improvement
         on the page-level union and is not true per-sentence provenance —
@@ -349,12 +355,13 @@ class TestTwoSourceMergeMarksPerClaim:
             {"cluster_id": "c-2", "member_paths": [str(path)], "centroid_score": 1.0},
             extra_roots=[tmp_path],
             am_by_path={},
+            reader=content_reader,
         )
         assert entry is not None
         assert "One claim from two sources.[^src-1][^src-2]" in entry.body
 
     def test_deduped_paragraph_keeps_the_first_citing_members_marker(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Dedupe runs on the UNMARKED text — stamping first would make two
         members' identical wording differ and defeat the exact-match compare.
@@ -375,6 +382,7 @@ class TestTwoSourceMergeMarksPerClaim:
             {"cluster_id": "c-3", "member_paths": [str(a), str(b)], "centroid_score": 1.0},
             extra_roots=[tmp_path],
             am_by_path={},
+            reader=content_reader,
         )
         assert entry is not None
         assert entry.body.count(shared) == 1

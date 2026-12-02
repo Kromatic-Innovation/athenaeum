@@ -217,6 +217,7 @@ from athenaeum.merge import (
 from athenaeum.models import (
     ACCESS_LEVELS,
     AutoMemoryFile,
+    ContentReader,
     EntityAction,
     EntityIndex,
     EscalationItem,
@@ -227,7 +228,6 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
     configure_model_rates,
-    load_schema_list,
     parse_access,
     parse_frontmatter,
     parse_frontmatter_selective,
@@ -324,10 +324,12 @@ from athenaeum.storage import (
     StorageConfigError,
     StorageTargetError,
     apply_to_targets,
+    content_reader_for,
     discard_counts,
     discarded_page_types,
     load_config,
     load_entity_index,
+    load_schema_list,
     note_discard,
     note_vault_page,
     open_store,
@@ -2941,7 +2943,9 @@ def _apply_tier3_results(
             # athenaeum#3174: a page of a type routed to a vault is looked up
             # in that vault only; a name already held there is an update, not
             # a second page, so nothing is created and the raw is kept.
-            if vault_page_exists(_dest, _e.name):
+            if vault_page_exists(
+                _dest, _e.name, reader=content_reader_for(wiki_root.parent, _page_config)
+            ):
                 log.warning("  Refused (page already in vault %s)", _dest.vault)
                 result.retain_raw = True
                 _create_vaults.append(None)
@@ -6245,6 +6249,9 @@ class RunContext:
     staged_import: bool = False
     api_key: str | None = None
     config: dict[str, Any] | None = None
+    #: Issue athenaeum#3486: the run's store content reader, opened on first use by
+    #: :meth:`content_reader` (every raw file, page and schema read goes through it).
+    _content_reader: ContentReader | None = field(default=None, init=False, repr=False)
     provider: str = "api"
     head_at_start: str | None = None
     #: Issue athenaeum#2615: per-surface git pull/push bookkeeping (empty and
@@ -6719,6 +6726,12 @@ class RunContext:
     audit_on_touch_client: Any = None
     audit_on_touch_client_resolved: bool = False
     audit_on_touch_model: str = ""
+
+    def content_reader(self) -> ContentReader:
+        """The reader of this run's store content, opened once (athenaeum#3486)."""
+        if self._content_reader is None:
+            self._content_reader = content_reader_for(self.knowledge_root, self.config)
+        return self._content_reader
 
     def resolve_audit_on_touch_client(self) -> Any:
         """Lazily build (and cache) this run's audit-on-touch LLM client.
@@ -8129,7 +8142,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
         )
 
     unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-        ctx.raw_root, ctx.knowledge_root, ctx.config
+        ctx.raw_root, ctx.knowledge_root, ctx.config, reader=ctx.content_reader()
     )
     _shape_rules_calls_before = ctx.usage.api_calls
     summary = run_shape_rule_phase(
@@ -9314,7 +9327,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
             and time.monotonic() >= corrections_deadline
         )
 
-    index = load_entity_index(ctx.wiki_root)
+    index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
     _corrections_calls_before = ctx.usage.api_calls
     summary = run_correction_phase(
         raw_root=ctx.raw_root,
@@ -9919,7 +9932,9 @@ def _note_processed_outcome(ctx: RunContext, raw: RawFile, result: Any) -> None:
         ctx.note_outcome(raw, "dropped", skipped[-1] if skipped else None)
 
 
-def _resolve_schema_lists(wiki_root: Path) -> tuple[list[str], list[str], list[str]]:
+def _resolve_schema_lists(
+    wiki_root: Path, reader: ContentReader
+) -> tuple[list[str], list[str], list[str]]:
     """The corpus's ``(types, tags, access)`` vocabularies, with fallbacks.
 
     Extracted (issue athenaeum#1145) so the pending-batch collect phase and the
@@ -9928,9 +9943,9 @@ def _resolve_schema_lists(wiki_root: Path) -> tuple[list[str], list[str], list[s
     vocabularies the submitting run used.
     """
     schema_path = wiki_root / "_schema"
-    valid_types = load_schema_list(schema_path, "types.md") or sorted(KNOWN_TYPES)
-    valid_tags = load_schema_list(schema_path, "tags.md") or FALLBACK_TAGS
-    valid_access = load_schema_list(schema_path, "access-levels.md") or FALLBACK_ACCESS
+    valid_types = load_schema_list(reader, schema_path, "types.md") or sorted(KNOWN_TYPES)
+    valid_tags = load_schema_list(reader, schema_path, "tags.md") or FALLBACK_TAGS
+    valid_access = load_schema_list(reader, schema_path, "access-levels.md") or FALLBACK_ACCESS
     return valid_types, valid_tags, valid_access
 
 
@@ -9962,9 +9977,13 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
 
     from athenaeum.batch import collect_pending_batches
 
-    valid_types, valid_tags, valid_access = _resolve_schema_lists(ctx.wiki_root)
+    valid_types, valid_tags, valid_access = _resolve_schema_lists(
+        ctx.wiki_root, ctx.content_reader()
+    )
     index = load_entity_index(
-        ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
+        ctx.wiki_root,
+        resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+        reader=ctx.content_reader(),
     )
     assert ctx.max_api_calls is not None
     outcome = collect_pending_batches(
@@ -10078,7 +10097,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # files' results, which the named files must not drag in.
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
-        ctx.raw_files = discover_raw_files(ctx.raw_root, ctx.config)
+        _raw_reader = ctx.content_reader()
+        ctx.raw_files = discover_raw_files(ctx.raw_root, ctx.config, reader=_raw_reader)
         _discovered_raw = list(ctx.raw_files)
         # Issue athenaeum#1143: a leased raw file is NOT claimable (see below).
         _apply_pending_batch_leases(ctx)
@@ -10279,13 +10299,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ", ".join(ctx.starved_sources),
                 )
 
-            valid_types, valid_tags, valid_access = _resolve_schema_lists(ctx.wiki_root)
+            valid_types, valid_tags, valid_access = _resolve_schema_lists(
+                ctx.wiki_root, ctx.content_reader()
+            )
 
             # athenaeum#2617: the index also covers the indexed surfaces outside
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
             index = load_entity_index(
-                ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
+                ctx.wiki_root,
+                resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+                reader=ctx.content_reader(),
             )
             log.info("Loaded %d wiki entries into index", len(index))
 
@@ -12111,7 +12135,9 @@ def _bridge_owner_memories(
             config=ctx.config,
             raw_root=ctx.raw_root,
             index=load_entity_index(
-                ctx.wiki_root, resolve_locator_surfaces(ctx.knowledge_root, ctx.config)
+                ctx.wiki_root,
+                resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
+                reader=ctx.content_reader(),
             ),
             person_registry=PersonRegistry(
                 resolve_person_registry_root(ctx.knowledge_root, ctx.config)
@@ -12269,6 +12295,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         projects_root=ctx.projects_root,  # issue athenaeum#1452
         lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
         staged_import=ctx.staged_import,  # issue athenaeum#2736
+        reader=ctx.content_reader(),
     )
     if not auto_memory_files:
         return None
@@ -13267,7 +13294,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.drain_advisor import build_advisory
 
             _advisory = build_advisory(
-                backlog=len(discover_raw_files(ctx.raw_root, ctx.config)),
+                backlog=len(
+                    discover_raw_files(ctx.raw_root, ctx.config, reader=ctx.content_reader())
+                ),
                 ledger_records=spend.read_ledger(
                     spend.resolve_ledger_path(ctx.config, wiki_root=ctx.wiki_root)
                 ),

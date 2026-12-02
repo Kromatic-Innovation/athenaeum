@@ -156,7 +156,7 @@ class TestExcludedSurfaceFailsClosed:
         hits = backend.query("alice contact phone email", Path("unused"), wiki_root=wiki_root, n=10)
         assert all("alice-contact" not in fname for fname, _name, _score in hits)
 
-    def test_excluded_from_merge_proposals(self, tmp_path: Path) -> None:
+    def test_excluded_from_merge_proposals(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         wiki_root = knowledge_root / "wiki"
         _write_page(wiki_root, "a.md", page_type="concept", name="A", body="a")
@@ -174,7 +174,9 @@ class TestExcludedSurfaceFailsClosed:
         # glob candidate — by construction, not a athenaeum#427-specific filter.
         names = {
             c.path.name
-            for c in discover_wiki_dedupe_candidates(wiki_root, config=EXCLUDED_CONFIG)
+            for c in discover_wiki_dedupe_candidates(
+                wiki_root, config=EXCLUDED_CONFIG, reader=content_reader
+            )
         }
         assert "alice-contact.md" not in names
         assert names == {"a.md", "b.md"}
@@ -237,13 +239,17 @@ class TestPiiFlagBeltAndSuspenders:
         hits = backend.query("XYZZY", Path("unused"), wiki_root=wiki_root, n=10)
         assert hits == []
 
-    def test_flagged_page_excluded_from_merge_candidates(self, tmp_path: Path) -> None:
+    def test_flagged_page_excluded_from_merge_candidates(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         _write_page(
             wiki_root, "a.md", page_type="concept", name="A", body="a", extra="pii: true\n"
         )
         _write_page(wiki_root, "b.md", page_type="concept", name="B", body="b")
-        names = {c.path.name for c in discover_wiki_dedupe_candidates(wiki_root)}
+        names = {
+            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        }
         assert names == {"b.md"}
 
 

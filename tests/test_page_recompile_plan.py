@@ -1189,7 +1189,7 @@ class TestAC12UsageAttribution:
 
 class TestShortlist:
     def test_name_alias_and_search_lookup_with_no_model_call(
-        self, wiki_root: Path
+        self, wiki_root: Path, content_reader
     ) -> None:
         from athenaeum.page_recompile_plan import UnitLabel
 
@@ -1200,7 +1200,7 @@ class TestShortlist:
             "aliases:\n  - Beta Limited\n---\nBeta.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1215,12 +1215,12 @@ class TestShortlist:
         assert [candidate.uid for candidate in shortlist] == ["c-beta"]
 
     def test_the_page_being_planned_is_never_its_own_target(
-        self, wiki_root: Path
+        self, wiki_root: Path, content_reader
     ) -> None:
         from athenaeum.page_recompile_plan import UnitLabel
 
         _write_page(wiki_root, uid="c-acme", name="Acme", body="Acme.\n")
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1342,14 +1342,14 @@ class TestPlanPageEligibility:
         assert result.plan is not None
 
     def test_a_blocked_page_is_refused_by_its_own_reason(
-        self, wiki_root: Path
+        self, wiki_root: Path, content_reader
     ) -> None:
         """A page whose frontmatter parses to a non-mapping is `blocked`,
         not planned. Reached by poking the index directly, because such a
         page has no uid for EntityIndex to key on."""
         path = wiki_root / "weird.md"
         path.write_text("---\n- a\n- b\n---\nBody.[^src-1]\n", encoding="utf-8")
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         index._by_uid["c-weird"] = path
         client = _StubClient([])
         result = plan_page(

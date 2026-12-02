@@ -100,13 +100,14 @@ from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_comparator_enabled,
 from athenaeum.models import (
     AutoMemoryFile,
     ConflictType,
+    ContentReader,
     ContradictionResult,
     TokenUsage,
     estimate_prompt_tokens,
 )
 from athenaeum.provider import resolve_max_tokens
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
-from athenaeum.storage import ConflictError, RunLock, dir_view, local
+from athenaeum.storage import ConflictError, RunLock, content_reader_for, dir_view, local
 from athenaeum.verdicts import VERDICT_VALUES
 
 if TYPE_CHECKING:
@@ -220,9 +221,13 @@ def load_parity_cases(path: Path, *, source: str = "") -> list[ParityCase]:
     return cases
 
 
-def materialise_members(case: ParityCase, dest_dir: Path) -> list[AutoMemoryFile]:
+def materialise_members(
+    case: ParityCase, dest_dir: Path, *, reader: ContentReader
+) -> list[AutoMemoryFile]:
     """Write *case*'s members to disk under *dest_dir* and return the
-    resolved :class:`~athenaeum.models.AutoMemoryFile` list.
+    resolved :class:`~athenaeum.models.AutoMemoryFile` list, each reading its
+    body back through *reader* (athenaeum#3486; *dest_dir* must be a path the
+    reader's store classifies).
 
     This is the ONE copy of the eval suites' ``_materialise_members`` shape
     (``tests/evals/test_detector_eval.py:44`` and its
@@ -257,6 +262,7 @@ def materialise_members(case: ParityCase, dest_dir: Path) -> list[AutoMemoryFile
                 source_ref=str(fm.get("source_ref", "")),
                 valid_from=str(fm.get("valid_from", "")),
                 valid_until=str(fm.get("valid_until", "")),
+                reader=reader,
             )
         )
     return members
@@ -265,7 +271,8 @@ def materialise_members(case: ParityCase, dest_dir: Path) -> list[AutoMemoryFile
 def _case_scope_dir(workdir: Path, case: ParityCase) -> Path:
     """The on-disk materialisation directory for *case*, under *workdir*.
 
-    ``workdir / case.source / f"scope-{case.case_id}"`` — the LEAF name,
+    ``workdir / "raw" / case.source / f"scope-{case.case_id}"`` — under ``raw/`` so a
+    store opened at *workdir* classifies it (athenaeum#3486) — the LEAF name,
     ``scope-<case_id>``, is not an arbitrary choice: it is the SAME
     scope-directory convention ``tests/evals/test_detector_eval.py`` /
     ``tests/evals/test_resolver_eval.py`` already use (``scope_dir = tmp_path
@@ -293,7 +300,7 @@ def _case_scope_dir(workdir: Path, case: ParityCase) -> Path:
     identically, or their call counts and cost figures could diverge) share
     one implementation rather than two copies that could drift apart.
     """
-    return workdir / case.source / f"scope-{case.case_id}"
+    return workdir / "raw" / case.source / f"scope-{case.case_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -743,6 +750,7 @@ def project_shadow_parity(
         config,
     )
 
+    reader = content_reader_for(workdir)
     pairable_cluster_count = 0
     projected_detector_calls = 0
     projected_comparator_calls = 0
@@ -751,7 +759,7 @@ def project_shadow_parity(
 
     for case in cases:
         dest_dir = _case_scope_dir(workdir, case)
-        members = materialise_members(case, dest_dir)
+        members = materialise_members(case, dest_dir, reader=reader)
 
         pair_count = planned_pair_count(members)
         projected_comparator_calls += pair_count
@@ -1175,10 +1183,11 @@ def run_shadow_parity(
     # loop, mirrors merge_clusters_to_wiki's caller-held lock lifecycle --
     # see this function's own docstring.
     dir_view(workdir).ensure_dir()
+    reader = content_reader_for(workdir)
     with RunLock(workdir) as lock:
         for case in cases:
             dest_dir = _case_scope_dir(workdir, case)
-            members = materialise_members(case, dest_dir)
+            members = materialise_members(case, dest_dir, reader=reader)
 
             try:
                 if case.declared_detector is not None:

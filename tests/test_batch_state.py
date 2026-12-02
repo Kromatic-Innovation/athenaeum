@@ -32,14 +32,16 @@ from athenaeum.storage import local
 NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=timezone.utc)
 
 
-def _raw(tmp_path: Path, source: str, name: str, body: str = "hello") -> RawFile:
+def _raw(tmp_path: Path, source: str, name: str, body: str = "hello", *, content_reader) -> RawFile:
     """A RawFile on disk under ``<tmp_path>/raw/<source>/<name>``."""
     path = tmp_path / "raw" / source / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     stem = name.removesuffix(".md")
     timestamp, _, uuid8 = stem.rpartition("-")
-    return RawFile(path=path, source=source, timestamp=timestamp, uuid8=uuid8)
+    return RawFile(
+        path=path, source=source, timestamp=timestamp, uuid8=uuid8, reader=content_reader
+    )
 
 
 def _record(cache_dir: Path, raws: dict[str, RawFile], **kw: object) -> object:
@@ -64,13 +66,20 @@ class TestModuleContract:
         ):
             assert callable(getattr(batch_state, name)), name
 
-    def test_store_lives_at_pending_batches_json(self, tmp_path: Path) -> None:
+    def test_store_lives_at_pending_batches_json(self, tmp_path: Path, content_reader) -> None:
         assert batch_state.store_path(tmp_path) == tmp_path / "pending_batches.json"
-        _record(tmp_path, {"cid-1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+        _record(
+            tmp_path,
+            {
+                "cid-1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         assert (tmp_path / "pending_batches.json").exists()
 
     def test_writes_go_through_the_local_state_face(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A torn store is a store that fails open into a double-submit."""
         calls: list[Path] = []
@@ -81,7 +90,14 @@ class TestModuleContract:
             return real(self, value, **kw)  # type: ignore[arg-type]
 
         monkeypatch.setattr(local.State, "put", spy)
-        _record(tmp_path, {"cid-1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+        _record(
+            tmp_path,
+            {
+                "cid-1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         assert calls == [tmp_path / "pending_batches.json"]
 
     def test_resolve_cache_dir_honors_env(
@@ -184,25 +200,39 @@ class TestFailOpen:
         assert batch_state.leased_refs(tmp_path, now=NOW) == set()
 
     def test_unwritable_store_warns_and_does_not_raise(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         def boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only filesystem")
 
         monkeypatch.setattr(local.State, "put", boom)
         with caplog.at_level(logging.WARNING, logger="athenaeum.batch_state"):
-            _record(tmp_path, {"c1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+            _record(
+                tmp_path,
+                {
+                    "c1": _raw(
+                        tmp_path,
+                        "s",
+                        "2026-01-01T00-00-00-aaaaaaaa.md",
+                        content_reader=content_reader,
+                    )
+                },
+            )
         assert "write failed" in caplog.text
 
     def test_a_corrupt_store_does_not_break_the_claim_pass(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The end-to-end fail-open assertion the AC asks for."""
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
         batch_state.store_path(cache_dir).write_text("{{{ truncated", encoding="utf-8")
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         ctx = SimpleNamespace(raw_files=[raw], dry_run=False)
         librarian._apply_pending_batch_leases(ctx)  # type: ignore[arg-type]
         assert ctx.raw_files == [raw]
@@ -214,9 +244,23 @@ class TestFailOpen:
 
 
 class TestHandleContents:
-    def test_records_ref_absolute_path_and_hash_per_custom_id(self, tmp_path: Path) -> None:
-        a = _raw(tmp_path, "src-a", "2026-01-01T00-00-00-aaaaaaaa.md", body="alpha")
-        b = _raw(tmp_path, "src-b", "2026-01-02T00-00-00-bbbbbbbb.md", body="beta")
+    def test_records_ref_absolute_path_and_hash_per_custom_id(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = _raw(
+            tmp_path,
+            "src-a",
+            "2026-01-01T00-00-00-aaaaaaaa.md",
+            body="alpha",
+            content_reader=content_reader,
+        )
+        b = _raw(
+            tmp_path,
+            "src-b",
+            "2026-01-02T00-00-00-bbbbbbbb.md",
+            body="beta",
+            content_reader=content_reader,
+        )
         _record(tmp_path, {"cid-a": a, "cid-b": b})
         handle = batch_state.load(tmp_path)["msgbatch_1"]
         assert set(handle.refs) == {"cid-a", "cid-b"}
@@ -227,7 +271,7 @@ class TestHandleContents:
         assert handle.refs["cid-a"].content_hash != handle.refs["cid-b"].content_hash
 
     def test_hash_is_the_documented_algorithm_not_merely_content_dependent(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Pinned to an INDEPENDENTLY computed expectation.
 
@@ -237,7 +281,13 @@ class TestHandleContents:
         part of the contract, not an implementation detail.
         """
         expected = hashlib.sha256(b"alpha").hexdigest()[:16]
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", body="alpha")
+        raw = _raw(
+            tmp_path,
+            "s",
+            "2026-01-01T00-00-00-aaaaaaaa.md",
+            body="alpha",
+            content_reader=content_reader,
+        )
         assert batch_state.content_hash(raw.path) == expected
         _record(tmp_path, {"cid-a": raw})
         assert batch_state.load(tmp_path)["msgbatch_1"].refs["cid-a"].content_hash == expected
@@ -247,18 +297,32 @@ class TestHandleContents:
         _record(tmp_path, {"cid-a": SimpleNamespace(ref="s/a.md", path="")})
         assert batch_state.load(tmp_path)["msgbatch_1"].refs == {}
 
-    def test_hash_is_taken_at_claim_time_not_read_time(self, tmp_path: Path) -> None:
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", body="original")
+    def test_hash_is_taken_at_claim_time_not_read_time(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        raw = _raw(
+            tmp_path,
+            "s",
+            "2026-01-01T00-00-00-aaaaaaaa.md",
+            body="original",
+            content_reader=content_reader,
+        )
         claimed = batch_state.content_hash(raw.path)
         _record(tmp_path, {"cid-a": raw})
         raw.path.write_text("rewritten under the batch", encoding="utf-8")
         stored = batch_state.load(tmp_path)["msgbatch_1"].refs["cid-a"].content_hash
         assert stored == claimed != batch_state.content_hash(raw.path)
 
-    def test_records_batch_id_knob_submitted_at_and_phase(self, tmp_path: Path) -> None:
+    def test_records_batch_id_knob_submitted_at_and_phase(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _record(
             tmp_path,
-            {"cid-a": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")},
+            {
+                "cid-a": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
             batch_id="msgbatch_write",
             knob="write",
         )
@@ -268,9 +332,15 @@ class TestHandleContents:
         assert handle.submitted_at == "2026-08-26T12:00:00Z"
         assert handle.phase == batch_state.DEFAULT_PHASE == "submitted"
 
-    def test_unreadable_raw_file_hashes_empty_rather_than_raising(self, tmp_path: Path) -> None:
+    def test_unreadable_raw_file_hashes_empty_rather_than_raising(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         missing = RawFile(
-            path=tmp_path / "gone.md", source="s", timestamp="2026-01-01", uuid8="aaaaaaaa"
+            path=tmp_path / "gone.md",
+            source="s",
+            timestamp="2026-01-01",
+            uuid8="aaaaaaaa",
+            reader=content_reader,
         )
         _record(tmp_path, {"cid-a": missing})
         assert batch_state.load(tmp_path)["msgbatch_1"].refs["cid-a"].content_hash == ""
@@ -279,8 +349,8 @@ class TestHandleContents:
         assert _record(tmp_path, {}, batch_id="") is None
         assert batch_state.load(tmp_path) == {}
 
-    def test_re_recording_replaces_and_re_leases(self, tmp_path: Path) -> None:
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+    def test_re_recording_replaces_and_re_leases(self, tmp_path: Path, content_reader) -> None:
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(tmp_path, {"cid-a": raw})
         first = batch_state.load(tmp_path)["msgbatch_1"].leased_until
         _record(tmp_path, {"cid-a": raw}, now=NOW + timedelta(hours=1))
@@ -299,8 +369,17 @@ class TestLeaseResolution:
         assert config.DEFAULT_BATCH_LEASE_SECONDS == 259200.0 == 72 * 3600
         assert config.resolve_batch_lease_seconds(None) == 259200.0
 
-    def test_leased_until_is_now_plus_the_resolved_lease(self, tmp_path: Path) -> None:
-        _record(tmp_path, {"cid-a": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+    def test_leased_until_is_now_plus_the_resolved_lease(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        _record(
+            tmp_path,
+            {
+                "cid-a": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         assert batch_state.load(tmp_path)["msgbatch_1"].leased_until == "2026-08-29T12:00:00Z"
 
     def test_yaml_overrides_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -333,7 +412,7 @@ class TestLeaseResolution:
         assert config.resolve_batch_lease_seconds(cfg) is None
 
     def test_record_handle_honors_a_yaml_lease_length_passed_through(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The shape a real submit-side caller uses: ``config=ctx.config``.
 
@@ -344,24 +423,35 @@ class TestLeaseResolution:
         monkeypatch.delenv("ATHENAEUM_BATCH_LEASE_SECONDS", raising=False)
         _record(
             tmp_path,
-            {"cid-a": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")},
+            {
+                "cid-a": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
             config={"librarian": {"batch_lease_seconds": 3600}},
         )
         assert batch_state.load(tmp_path)["msgbatch_1"].leased_until == "2026-08-26T13:00:00Z"
 
     def test_record_handle_config_none_falls_back_to_the_default(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         monkeypatch.delenv("ATHENAEUM_BATCH_LEASE_SECONDS", raising=False)
-        _record(tmp_path, {"cid-a": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+        _record(
+            tmp_path,
+            {
+                "cid-a": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         assert batch_state.load(tmp_path)["msgbatch_1"].leased_until == "2026-08-29T12:00:00Z"
 
     def test_disabled_leasing_records_a_handle_with_no_lease(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The explicit opt-out: the handle is still recorded, nothing is held."""
         monkeypatch.setenv("ATHENAEUM_BATCH_LEASE_SECONDS", "0")
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(tmp_path, {"cid-a": raw})
         handle = batch_state.load(tmp_path)["msgbatch_1"]
         assert handle.leased_until is None
@@ -375,23 +465,25 @@ class TestLeaseResolution:
 
 
 class TestClaimLoopFiltering:
-    def test_leased_refs_reports_live_leases_only(self, tmp_path: Path) -> None:
-        a = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
-        b = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md")
+    def test_leased_refs_reports_live_leases_only(self, tmp_path: Path, content_reader) -> None:
+        a = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
+        b = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md", content_reader=content_reader)
         _record(tmp_path, {"c1": a, "c2": b})
         assert batch_state.leased_refs(tmp_path, now=NOW + timedelta(hours=1)) == {a.ref, b.ref}
         assert batch_state.leased_refs(tmp_path, now=NOW + timedelta(days=4)) == set()
 
-    def test_lease_expires_at_leased_until_not_one_tick_after(self, tmp_path: Path) -> None:
+    def test_lease_expires_at_leased_until_not_one_tick_after(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Pins the tie-break so a future ``>`` -> ``>=`` edit cannot flip it."""
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(tmp_path, {"c1": raw})
         expiry = NOW + timedelta(seconds=config.DEFAULT_BATCH_LEASE_SECONDS)
         assert batch_state.leased_refs(tmp_path, now=expiry - timedelta(seconds=1)) == {raw.ref}
         assert batch_state.leased_refs(tmp_path, now=expiry) == set()
 
     @pytest.mark.skipif(not hasattr(time, "tzset"), reason="POSIX tzset only")
-    def test_a_naive_now_is_read_as_utc_not_local(self, tmp_path: Path) -> None:
+    def test_a_naive_now_is_read_as_utc_not_local(self, tmp_path: Path, content_reader) -> None:
         """A naive ``now`` must not be reinterpreted as LOCAL time.
 
         Run under a deliberately non-UTC local zone (UTC+14). Under a plain
@@ -408,7 +500,9 @@ class TestClaimLoopFiltering:
         try:
             os.environ["TZ"] = "Pacific/Kiritimati"  # UTC+14, no DST
             time.tzset()
-            raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+            raw = _raw(
+                tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+            )
             _record(tmp_path, {"c1": raw}, now=NOW.replace(tzinfo=None))
             handle = batch_state.load(tmp_path)["msgbatch_1"]
             assert handle.leased_until == "2026-08-29T12:00:00Z"
@@ -422,7 +516,7 @@ class TestClaimLoopFiltering:
             time.tzset()
 
     def test_claim_pass_drops_leased_files_and_keeps_the_rest(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Regression guard for athenaeum#1190: this test previously called
         :func:`~athenaeum.librarian._apply_pending_batch_leases`, which reaches
@@ -440,23 +534,27 @@ class TestClaimLoopFiltering:
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
         monkeypatch.setattr(batch_state, "_now", lambda: NOW)
-        leased = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
-        free = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md")
+        leased = _raw(
+            tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+        )
+        free = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md", content_reader=content_reader)
         _record(cache_dir, {"c1": leased})
         ctx = SimpleNamespace(raw_files=[leased, free], dry_run=False)
         librarian._apply_pending_batch_leases(ctx)  # type: ignore[arg-type]
         assert [r.ref for r in ctx.raw_files] == [free.ref]
 
     def test_discover_raw_files_still_returns_leased_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Discovery stays pure filesystem enumeration — the filter is the
         claim loop's job, never ``discover_raw_files``'s."""
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
-        leased = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        leased = _raw(
+            tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+        )
         _record(cache_dir, {"c1": leased})
-        discovered = discover_raw_files(tmp_path / "raw")
+        discovered = discover_raw_files(tmp_path / "raw", reader=content_reader)
         assert [r.ref for r in discovered] == [leased.ref]
 
     def test_claim_loop_is_wired_immediately_after_discovery(self) -> None:
@@ -484,9 +582,11 @@ class TestClaimLoopFiltering:
 
 
 class TestExpiredLeaseRelease:
-    def test_release_expired_leases_clears_only_the_expired(self, tmp_path: Path) -> None:
-        old = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
-        new = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md")
+    def test_release_expired_leases_clears_only_the_expired(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        old = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
+        new = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md", content_reader=content_reader)
         _record(tmp_path, {"c1": old}, batch_id="old", now=NOW - timedelta(days=4))
         _record(tmp_path, {"c2": new}, batch_id="new", now=NOW)
         assert batch_state.release_expired_leases(tmp_path, now=NOW) == ["old"]
@@ -494,27 +594,36 @@ class TestExpiredLeaseRelease:
         assert handles["old"].leased_until is None
         assert handles["new"].leased_until is not None
 
-    def test_expired_handle_is_kept_so_it_can_still_be_collected(self, tmp_path: Path) -> None:
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+    def test_expired_handle_is_kept_so_it_can_still_be_collected(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(tmp_path, {"c1": raw}, now=NOW - timedelta(days=4))
         batch_state.release_expired_leases(tmp_path, now=NOW)
         handle = batch_state.load(tmp_path)["msgbatch_1"]
         assert handle.refs["c1"].ref == raw.ref
         assert handle.batch_id == "msgbatch_1"
 
-    def test_nothing_expired_writes_nothing(self, tmp_path: Path) -> None:
-        _record(tmp_path, {"c1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+    def test_nothing_expired_writes_nothing(self, tmp_path: Path, content_reader) -> None:
+        _record(
+            tmp_path,
+            {
+                "c1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         before = batch_state.store_path(tmp_path).read_bytes()
         assert batch_state.release_expired_leases(tmp_path, now=NOW) == []
         assert batch_state.store_path(tmp_path).read_bytes() == before
 
     def test_next_claim_pass_releases_and_the_refs_become_claimable(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The AC end to end: an abandoned batch cannot strand its intake."""
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(cache_dir, {"c1": raw}, now=NOW - timedelta(days=4))
         ctx = SimpleNamespace(raw_files=[raw], dry_run=False)
         librarian._apply_pending_batch_leases(ctx)  # type: ignore[arg-type]
@@ -546,19 +655,27 @@ class TestCleanExitPaths:
         assert not unpaired, f"clean exit path(s) at line(s) {unpaired} do not sweep leases"
 
     def test_sweep_releases_expired_and_persists_live(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
         _record(
             cache_dir,
-            {"c1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")},
+            {
+                "c1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
             batch_id="stale",
             now=datetime.now(timezone.utc) - timedelta(days=4),
         )
         _record(
             cache_dir,
-            {"c2": _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md")},
+            {
+                "c2": _raw(
+                    tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md", content_reader=content_reader
+                )
+            },
             batch_id="live",
             now=datetime.now(timezone.utc),
         )
@@ -575,15 +692,31 @@ class TestCleanExitPaths:
         librarian._sweep_pending_batch_leases()
         assert not batch_state.store_path(cache_dir).exists()
 
-    def test_retiring_the_last_handle_removes_the_store(self, tmp_path: Path) -> None:
+    def test_retiring_the_last_handle_removes_the_store(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """No stale residue: a fully-collected machine keeps no sidecar."""
-        _record(tmp_path, {"c1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+        _record(
+            tmp_path,
+            {
+                "c1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         batch_state.retire_handle(tmp_path, "msgbatch_1")
         assert batch_state.load(tmp_path) == {}
         assert not batch_state.store_path(tmp_path).exists()
 
-    def test_retire_is_a_no_op_for_an_unknown_batch(self, tmp_path: Path) -> None:
-        _record(tmp_path, {"c1": _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")})
+    def test_retire_is_a_no_op_for_an_unknown_batch(self, tmp_path: Path, content_reader) -> None:
+        _record(
+            tmp_path,
+            {
+                "c1": _raw(
+                    tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+                )
+            },
+        )
         batch_state.retire_handle(tmp_path, "never-recorded")
         batch_state.retire_handle(tmp_path, "")
         assert set(batch_state.load(tmp_path)) == {"msgbatch_1"}
@@ -596,11 +729,11 @@ class TestCleanExitPaths:
 
 class TestDryRun:
     def test_dry_run_claim_pass_writes_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         _record(cache_dir, {"c1": raw}, now=datetime.now(timezone.utc) - timedelta(days=4))
         before = batch_state.store_path(cache_dir).read_bytes()
         ctx = SimpleNamespace(raw_files=[raw], dry_run=True)
@@ -608,25 +741,29 @@ class TestDryRun:
         assert batch_state.store_path(cache_dir).read_bytes() == before
 
     def test_dry_run_on_a_clean_machine_creates_no_store(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
-        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
+        raw = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader)
         ctx = SimpleNamespace(raw_files=[raw], dry_run=True)
         librarian._apply_pending_batch_leases(ctx)  # type: ignore[arg-type]
         assert not batch_state.store_path(cache_dir).exists()
 
     def test_dry_run_still_sees_the_same_claimable_set(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Not writing must not mean not filtering — a dry run reports what a
         real run would claim."""
         cache_dir = tmp_path / "cache"
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
-        leased = _raw(tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md")
-        free = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md")
-        expired = _raw(tmp_path, "s", "2026-01-03T00-00-00-cccccccc.md")
+        leased = _raw(
+            tmp_path, "s", "2026-01-01T00-00-00-aaaaaaaa.md", content_reader=content_reader
+        )
+        free = _raw(tmp_path, "s", "2026-01-02T00-00-00-bbbbbbbb.md", content_reader=content_reader)
+        expired = _raw(
+            tmp_path, "s", "2026-01-03T00-00-00-cccccccc.md", content_reader=content_reader
+        )
         _record(cache_dir, {"c1": leased}, batch_id="live", now=datetime.now(timezone.utc))
         _record(
             cache_dir,

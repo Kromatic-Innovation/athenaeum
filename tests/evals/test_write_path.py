@@ -508,6 +508,7 @@ def test_auto_memory_filename_is_stable_and_collision_resistant() -> None:
 
 def test_compile_native_memory_files_materializes_under_auto_memory_and_skips_memory_md(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     """The discoverability proof issue athenaeum#1830 turns on: a file
     materialised by this function must actually be found by
@@ -548,7 +549,7 @@ def test_compile_native_memory_files_materializes_under_auto_memory_and_skips_me
     assert not (auto_memory_dir / "MEMORY.md").exists()
     assert (auto_memory_dir / "reference_policy-notes.md").exists()
 
-    discovered = discover_auto_memory_files(knowledge_root)
+    discovered = discover_auto_memory_files(knowledge_root, reader=content_reader)
     discovered_paths = {f.path.name for f in discovered}
     assert "reference_policy-notes.md" in discovered_paths, (
         f"discover_auto_memory_files did not find the materialised file -- "

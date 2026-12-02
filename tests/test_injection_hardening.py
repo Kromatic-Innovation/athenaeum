@@ -207,16 +207,20 @@ _DEFANG_CASES = [
 
 
 class TestDefangCollapse:
-    def _write_am(self, tmp_path: Path, body: str) -> AutoMemoryFile:
+    def _write_am(self, tmp_path: Path, body: str, content_reader) -> AutoMemoryFile:
         path = tmp_path / "m.md"
         path.write_text("---\nname: probe\ntype: feedback\n---\n" + body + "\n", "utf-8")
         return AutoMemoryFile(
-            path=path, origin_scope="scope-x", memory_type="feedback", name="probe"
+            path=path,
+            origin_scope="scope-x",
+            memory_type="feedback",
+            name="probe",
+            reader=content_reader,
         )
 
-    def test_member_snippet_byte_identical_to_legacy(self, tmp_path: Path) -> None:
+    def test_member_snippet_byte_identical_to_legacy(self, tmp_path: Path, content_reader) -> None:
         for case in _DEFANG_CASES:
-            am = self._write_am(tmp_path, case)
+            am = self._write_am(tmp_path, case, content_reader=content_reader)
             expected = _legacy_memory_defang(case.strip())[:PER_MEMBER_BODY_CHARS].strip()
             assert contradictions._member_snippet(am) == expected
 

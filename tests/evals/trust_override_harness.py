@@ -79,6 +79,7 @@ def _write_case_member(
     source: str,
     entity_type: str,
     field: str,
+    content_reader,
 ) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
@@ -98,6 +99,7 @@ def _write_case_member(
         memory_type=entity_type,
         name="probe",
         source_type="user-stated",
+        reader=content_reader,
     )
 
 
@@ -137,6 +139,7 @@ def run_case(
     tmp_path: Path,
     *,
     config: dict[str, Any] | None,
+    content_reader,
 ) -> TrustOverrideCaseResult:
     """Run one case through the real resolver path and score it.
 
@@ -147,12 +150,22 @@ def run_case(
     """
     scope_dir = tmp_path / f"scope-{case.case_id}"
     a = _write_case_member(
-        scope_dir, "a.md", case.a_body, source=case.a_source,
-        entity_type=case.entity_type, field=case.field,
+        scope_dir,
+        "a.md",
+        case.a_body,
+        source=case.a_source,
+        entity_type=case.entity_type,
+        field=case.field,
+        content_reader=content_reader,
     )
     b = _write_case_member(
-        scope_dir, "b.md", case.b_body, source=case.b_source,
-        entity_type=case.entity_type, field=case.field,
+        scope_dir,
+        "b.md",
+        case.b_body,
+        source=case.b_source,
+        entity_type=case.entity_type,
+        field=case.field,
+        content_reader=content_reader,
     )
     members = [a, b]
     detector = _detector_result(members, case)

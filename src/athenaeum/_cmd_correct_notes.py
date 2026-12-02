@@ -119,6 +119,11 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     except NoteCorrectionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except local.LocalRefusal as exc:
+        # A batch file inside a store location is refused (athenaeum#3486).
+        message = " ".join(str(exc).split())
+        print(f"error: the batch cannot be read from {args.batch}: {message}", file=sys.stderr)
+        return 1
 
     if envelope.source_uid != args.uid:
         print(

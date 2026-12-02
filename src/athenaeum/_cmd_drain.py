@@ -112,7 +112,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     from athenaeum import drain, drain_advisor, spend
     from athenaeum._cli_shared import _acquire_or_exit
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
-    from athenaeum.storage import load_config
+    from athenaeum.storage import content_reader_for, load_config
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()
@@ -142,7 +142,9 @@ def cmd_drain(args: argparse.Namespace) -> int:
         return 1
 
     # Backlog + up-front cost estimate.
-    backlog = len(discover_raw_files(raw_root, config))
+    backlog = len(
+        discover_raw_files(raw_root, config, reader=content_reader_for(raw_root.parent, config))
+    )
     if backlog == 0:
         print("Raw backlog is empty — nothing to drain.")
         return 0

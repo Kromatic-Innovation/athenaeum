@@ -240,6 +240,7 @@ from athenaeum.storage import (
     ConflictError,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
+    content_reader_for,
     dir_view,
     load_entity_index,
     note_vault_page,
@@ -1228,7 +1229,9 @@ def compute_apply(
             )
             # athenaeum#3174: a name the vault already holds is an update
             # there; the lookup runs in the vault only.
-            if vault_page_exists(dest, entity.name):
+            if vault_page_exists(
+                dest, entity.name, reader=content_reader_for(wiki_root.parent, config)
+            ):
                 issues.append(
                     PlanIssue(
                         "vault-page-exists",
@@ -2529,7 +2532,11 @@ def write_apply(
             )
 
     for attempt in range(_MAX_APPLY_ATTEMPTS):
-        index = load_entity_index(wiki_root, resolve_locator_surfaces(wiki_root.parent, config))
+        index = load_entity_index(
+            wiki_root,
+            resolve_locator_surfaces(wiki_root.parent, config),
+            reader=content_reader_for(wiki_root.parent, config),
+        )
         page_path = index.get_by_uid(plan.uid)
         if page_path is None:
             return ApplyOutcome(

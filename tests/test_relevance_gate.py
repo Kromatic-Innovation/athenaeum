@@ -18,6 +18,7 @@ from athenaeum.relevance_policy import (
     gate_raw_content,
     load_relevance_policy,
 )
+from tests.reader_support import reader_over
 
 POLICY = (
     "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -158,6 +159,12 @@ def test_filter_relevance_never_partitions_and_never_deletes(tmp_path):
 # --- process_one / run() on both transports, and their parity ------------------
 
 
+def _cache(root: Path) -> Path:
+    # Outside the knowledge root: reading the wiki opens a store there, and a
+    # machine-local kind may not live inside a store location (athenaeum#3486).
+    return root.with_name(root.name + "-cache")
+
+
 def _run(root: Path, monkeypatch, *, batch: bool):
     import anthropic as anthropic_mod
 
@@ -167,7 +174,7 @@ def _run(root: Path, monkeypatch, *, batch: bool):
     client.messages.create.side_effect = AssertionError("LLM tier reached")
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / "cache"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
     return run(
         raw_root=root / "raw",
         wiki_root=root / "wiki",
@@ -187,7 +194,7 @@ def test_whole_raw_never_is_dropped_recorded_and_deleted(tmp_path, monkeypatch, 
     assert not raw.exists()  # deleted on processing, exactly as today
     assert _pages(root) == []  # passthrough did NOT compile it
     client.messages.create.assert_not_called()
-    rows = iter_drops(root / "cache")
+    rows = iter_drops(_cache(root))
     assert len(rows) == 1
     assert rows[0].reason.startswith("relevance-policy: never tag=personal")
 
@@ -205,7 +212,7 @@ def test_mixed_raw_compiles_only_uncovered_items(tmp_path, monkeypatch, batch):
     assert len(pages) == 1
     body = pages[0].read_text()
     assert "platform team" in body and "oat milk" not in body
-    rows = iter_drops(root / "cache")
+    rows = iter_drops(_cache(root))
     assert len(rows) == 1 and rows[0].reason.startswith("relevance-policy: never")
 
 
@@ -223,7 +230,7 @@ def test_batch_parity_with_librarian(tmp_path, monkeypatch):
         outcomes.append(
             (
                 sorted(p.name for p in _pages(root)),
-                sorted(r.reason for r in iter_drops(root / "cache")),
+                sorted(r.reason for r in iter_drops(_cache(root))),
                 sorted(p.name for p in sess.glob("*.md")),
             )
         )
@@ -239,7 +246,7 @@ def test_no_policy_file_behaviour_unchanged(tmp_path, monkeypatch, batch):
     rc, _ = _run(root, monkeypatch, batch=batch)
     assert rc == 0
     assert len(_pages(root)) == 1  # compiled as before
-    assert iter_drops(root / "cache") == []
+    assert iter_drops(_cache(root)) == []
 
 
 def test_invalid_policy_fails_closed_and_keeps_raw(tmp_path, monkeypatch):
@@ -260,7 +267,7 @@ def test_auto_memory_phase_drops_covered_file_but_never_deletes_it(tmp_path, mon
     from athenaeum.librarian import RunContext, TokenUsage, _run_auto_memory_phase
 
     root = _seed(tmp_path)
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / "cache"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache(root)))
     auto = root / "raw" / "auto-memory" / "_unscoped"
     auto.mkdir(parents=True)
     covered = auto / "user_oat_milk.md"
@@ -284,7 +291,7 @@ def test_auto_memory_phase_drops_covered_file_but_never_deletes_it(tmp_path, mon
     _run_auto_memory_phase(ctx)
 
     assert covered.exists()
-    rows = iter_drops(root / "cache")
+    rows = iter_drops(_cache(root))
     assert len(rows) == 1 and rows[0].reason.startswith("relevance-policy: never tag=personal")
     assert rows[0].raw_ref == "auto-memory/_unscoped/user_oat_milk.md"
 
@@ -321,7 +328,7 @@ def _collect_after_policy_change(tmp_path, monkeypatch, content):
 
     monkeypatch.setattr(tb, "_scripted_responder", no_observations)
     root, cache_dir, client, usage, raw_files = tb._spill_a_classify_batch(
-        tmp_path, "rp", [content]
+        tmp_path, "rp", [content], content_reader=reader_over(tmp_path)
     )
     # The policy arrives AFTER the batch was submitted.
     (root / "wiki" / "_schema").mkdir(exist_ok=True)
@@ -335,7 +342,14 @@ def _collect_after_policy_change(tmp_path, monkeypatch, content):
         return no_observations(params)
 
     write_client = tb._FakeClient(responder, allow_sync=True)
-    out = tb._collect(root, cache_dir, client, usage, write_client=write_client)
+    out = tb._collect(
+        root,
+        cache_dir,
+        client,
+        usage,
+        write_client=write_client,
+        content_reader=reader_over(root),
+    )
     return root, raw_files, out, write_prompts
 
 
@@ -381,6 +395,6 @@ def test_a_route_row_after_a_never_row_does_not_let_the_note_through(
     assert not raw.exists()
     assert _pages(root) == []
     client.messages.create.assert_not_called()
-    rows = iter_drops(root / "cache")
+    rows = iter_drops(_cache(root))
     assert len(rows) == 1
     assert rows[0].reason.startswith("relevance-policy: never tag=personal")

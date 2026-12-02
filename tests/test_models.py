@@ -25,7 +25,6 @@ from athenaeum.models import (
     generate_uid,
     is_inactive_memory,
     is_tombstone,
-    load_schema_list,
     parse_asserter,
     parse_deprecated,
     parse_frontmatter,
@@ -39,7 +38,7 @@ from athenaeum.models import (
     stamp_tombstone,
     tombstone_target,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, load_schema_list
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -474,7 +473,7 @@ class TestMixedWidthUids:
     """Pages with 8-hex (legacy) and 16-hex uids coexist in one store."""
 
     @pytest.mark.parametrize("uid", ["3fa8c2d1", "7b2e9a04c1d85f36"])
-    def test_load_find_and_round_trip(self, tmp_path: Path, uid: str) -> None:
+    def test_load_find_and_round_trip(self, tmp_path: Path, uid: str, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         other = "3fa8c2d1" if len(uid) == 16 else "7b2e9a04c1d85f36"
@@ -484,7 +483,7 @@ class TestMixedWidthUids:
         (wiki / entity.filename).write_text(text, encoding="utf-8")
         (wiki / sibling.filename).write_text(sibling.render(), encoding="utf-8")
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         assert index.get_by_uid(uid) == wiki / entity.filename
         assert index.get_by_uid(other) == wiki / sibling.filename
         assert index.lookup("Acme Corp") is not None
@@ -543,13 +542,13 @@ class TestWikiEntity:
 
 
 class TestEntityIndex:
-    def test_loads_pages(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_loads_pages(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         # Should have loaded 3 pages (skipping _index.md and MEMORY.md)
         assert len(index._by_name) >= 3  # names + aliases
 
-    def test_lookup_by_name(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_lookup_by_name(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         result = index.lookup("Acme Corp")
         assert result is not None
         # Still a plain (uid, path) unpack via positional access -- IndexEntry
@@ -558,36 +557,38 @@ class TestEntityIndex:
         assert uid == "a1b2c3d4"
         assert path.name == "a1b2c3d4-acme-corp.md"
 
-    def test_lookup_by_alias(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_lookup_by_alias(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         result = index.lookup("Acme")
         assert result is not None
         assert result.uid == "a1b2c3d4"
 
-    def test_lookup_case_insensitive(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_lookup_case_insensitive(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         result = index.lookup("acme corp")
         assert result is not None
 
-    def test_lookup_old_format(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_lookup_old_format(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         result = index.lookup("Auth tokens must use system keychain")
         assert result is not None
         # Old format has no uid, so it returns the name
         assert result.uid == "Auth tokens must use system keychain"
 
-    def test_lookup_missing(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_lookup_missing(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         assert index.lookup("Nonexistent Entity") is None
 
-    def test_lookup_carries_type(self, wiki_dir: Path) -> None:
+    def test_lookup_carries_type(self, wiki_dir: Path, content_reader) -> None:
         """Issue athenaeum#1169: EntityIndex._load carries `type:` into IndexEntry."""
-        index = load_entity_index(wiki_dir)
+        index = load_entity_index(wiki_dir, reader=content_reader)
         result = index.lookup("Acme Corp")
         assert result is not None
         assert result.type == "company"
 
-    def test_lookup_untyped_page_is_kept_with_none_type(self, tmp_path: Path) -> None:
+    def test_lookup_untyped_page_is_kept_with_none_type(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Issue athenaeum#1169: a page with no `type:` is indexed and KEPT,
         with an explicit `type=None` rather than a silently-defaulted value."""
         wiki = tmp_path / "wiki"
@@ -595,44 +596,44 @@ class TestEntityIndex:
         (wiki / "untyped-note.md").write_text(
             "---\nname: Untyped Note\n---\n\nNo type field here.\n"
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = index.lookup("Untyped Note")
         assert result is not None
         assert result.type is None
 
-    def test_has_entity_format(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_has_entity_format(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         entity_page = wiki_dir / "a1b2c3d4-acme-corp.md"
         old_page = wiki_dir / "feedback_keychain_auth.md"
         assert index.has_entity_format(entity_page) is True
         assert index.has_entity_format(old_page) is False
 
-    def test_get_by_uid(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_get_by_uid(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         path = index.get_by_uid("a1b2c3d4")
         assert path is not None
         assert path.name == "a1b2c3d4-acme-corp.md"
 
-    def test_get_by_uid_missing(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_get_by_uid_missing(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         assert index.get_by_uid("nonexistent") is None
 
-    def test_get_by_uid_after_register(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_get_by_uid_after_register(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         entity = WikiEntity(uid="newuid01", type="tool", name="New Tool")
         index.register(entity)
         path = index.get_by_uid("newuid01")
         assert path is not None
         assert path.name == entity.filename
 
-    def test_has_entity_format_after_register(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_has_entity_format_after_register(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         entity = WikiEntity(uid="reg12345", type="tool", name="New Tool")
         index.register(entity)
         assert index.has_entity_format(wiki_dir / entity.filename) is True
 
-    def test_register(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_register(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         entity = WikiEntity(
             uid="new12345",
             type="person",
@@ -643,8 +644,8 @@ class TestEntityIndex:
         assert index.lookup("New Person") is not None
         assert index.lookup("NP") is not None
 
-    def test_skips_underscore_and_memory(self, wiki_dir: Path) -> None:
-        index = load_entity_index(wiki_dir)
+    def test_skips_underscore_and_memory(self, wiki_dir: Path, content_reader) -> None:
+        index = load_entity_index(wiki_dir, reader=content_reader)
         # _index.md and MEMORY.md should not be indexed
         assert index.lookup("Index") is None
         assert index.lookup("Memory Index") is None
@@ -656,14 +657,14 @@ class TestEntityIndex:
 
 
 class TestLoadSchemaList:
-    def test_schema_path_that_is_a_file_returns_empty(self, tmp_path: Path) -> None:
+    def test_schema_path_that_is_a_file_returns_empty(self, tmp_path: Path, content_reader) -> None:
         """athenaeum#3482: a file where the schema directory should be is [], not an error."""
         not_a_dir = tmp_path / "schema"
         not_a_dir.write_text("x", encoding="utf-8")
-        assert load_schema_list(not_a_dir, "types.md") == []
+        assert load_schema_list(content_reader, not_a_dir, "types.md") == []
 
     def test_read_does_not_expand_tilde(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """athenaeum#3482: the read path takes a path literally, as Path.read_text did."""
         home = tmp_path / "home"
@@ -671,29 +672,29 @@ class TestLoadSchemaList:
         (home / "types.md").write_text("| a |\n|---|\n| person |\n", encoding="utf-8")
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.chdir(tmp_path)
-        assert load_schema_list(Path("~"), "types.md") == []
+        assert load_schema_list(content_reader, Path("~"), "types.md") == []
 
-    def test_load_types(self, schema_dir: Path) -> None:
-        types = load_schema_list(schema_dir, "types.md")
+    def test_load_types(self, schema_dir: Path, content_reader) -> None:
+        types = load_schema_list(content_reader, schema_dir, "types.md")
         assert "person" in types
         assert "company" in types
         assert "concept" in types
         assert "tool" in types
 
-    def test_load_access(self, schema_dir: Path) -> None:
-        levels = load_schema_list(schema_dir, "access-levels.md")
+    def test_load_access(self, schema_dir: Path, content_reader) -> None:
+        levels = load_schema_list(content_reader, schema_dir, "access-levels.md")
         assert "open" in levels
         assert "internal" in levels
         assert "confidential" in levels
         assert "personal" in levels
 
-    def test_load_tags(self, schema_dir: Path) -> None:
-        tags = load_schema_list(schema_dir, "tags.md")
+    def test_load_tags(self, schema_dir: Path, content_reader) -> None:
+        tags = load_schema_list(content_reader, schema_dir, "tags.md")
         assert "fintech" in tags
         assert "devops" in tags
 
-    def test_missing_file(self, tmp_path: Path) -> None:
-        result = load_schema_list(tmp_path, "nonexistent.md")
+    def test_missing_file(self, tmp_path: Path, content_reader) -> None:
+        result = load_schema_list(content_reader, tmp_path, "nonexistent.md")
         assert result == []
 
 
@@ -1390,29 +1391,31 @@ class TestTombstoneRepresentation:
 
 
 class TestAutoMemoryFileInactive:
-    def test_defaults_active(self, tmp_path: Path) -> None:
+    def test_defaults_active(self, tmp_path: Path, content_reader) -> None:
         am = AutoMemoryFile(
-            path=tmp_path / "m.md", origin_scope="s", memory_type="feedback"
+            path=tmp_path / "m.md", origin_scope="s", memory_type="feedback", reader=content_reader
         )
         assert am.superseded_by == ""
         assert am.deprecated is False
         assert am.is_inactive() is False
 
-    def test_superseded_by_makes_inactive(self, tmp_path: Path) -> None:
+    def test_superseded_by_makes_inactive(self, tmp_path: Path, content_reader) -> None:
         am = AutoMemoryFile(
             path=tmp_path / "m.md",
             origin_scope="s",
             memory_type="feedback",
             superseded_by="Winner",
+            reader=content_reader,
         )
         assert am.is_inactive() is True
 
-    def test_deprecated_makes_inactive(self, tmp_path: Path) -> None:
+    def test_deprecated_makes_inactive(self, tmp_path: Path, content_reader) -> None:
         am = AutoMemoryFile(
             path=tmp_path / "m.md",
             origin_scope="s",
             memory_type="feedback",
             deprecated=True,
+            reader=content_reader,
         )
         assert am.is_inactive() is True
 
@@ -1634,16 +1637,16 @@ class TestWikiEntityChannelSplitRoundTrip:
 
 
 class TestAutoMemoryFileChannelSplitDefaults:
-    def test_defaults_are_empty(self, tmp_path: Path) -> None:
+    def test_defaults_are_empty(self, tmp_path: Path, content_reader) -> None:
         # Legacy files without the new fields must construct cleanly.
         am = AutoMemoryFile(
-            path=tmp_path / "m.md", origin_scope="s", memory_type="feedback"
+            path=tmp_path / "m.md", origin_scope="s", memory_type="feedback", reader=content_reader
         )
         assert am.model == ""
         assert am.on_behalf_of == ""
         assert am.asserter == {}
 
-    def test_carries_new_fields(self, tmp_path: Path) -> None:
+    def test_carries_new_fields(self, tmp_path: Path, content_reader) -> None:
         am = AutoMemoryFile(
             path=tmp_path / "m.md",
             origin_scope="s",
@@ -1652,6 +1655,7 @@ class TestAutoMemoryFileChannelSplitDefaults:
             model="claude-opus-4-7",
             on_behalf_of="alice",
             asserter={"iss": "local", "sub": "alice"},
+            reader=content_reader,
         )
         assert am.source_type == "model-prior"
         assert am.model == "claude-opus-4-7"
@@ -1881,7 +1885,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         return p
 
     def test_read_page_record_matches_full_parse_derived_record(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         text = textwrap.dedent(
             """\
@@ -1916,7 +1920,9 @@ class TestEntityIndexSelectiveParseEquivalence:
         # default (no `keys=`) is a full parse, kept that way for every
         # OTHER direct caller of this method (see the regression test
         # below), so exercise the same opted-in call `_load` makes.
-        parsed = EntityIndex.read_page_record(fpath, keys=EntityIndex._INDEX_KEYS)
+        parsed = EntityIndex.read_page_record(
+            fpath, keys=EntityIndex._INDEX_KEYS, reader=content_reader
+        )
         assert parsed is not None
         record, meta = parsed
         assert record.uid == "42"
@@ -1929,7 +1935,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         assert set(meta) <= {"uid", "name", "type", "metadata", "aliases"}
 
     def test_full_index_build_unaffected_by_long_tail_fields(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         pages = {
             "a.md": (
@@ -1945,7 +1951,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         for fname, body in pages.items():
             self._write(tmp_path, fname, body)
 
-        index = load_entity_index(tmp_path)
+        index = load_entity_index(tmp_path, reader=content_reader)
         assert index.lookup("a") is not None
         assert index.lookup("a").uid == "1"
         assert index.lookup("b").type == "project"
@@ -1953,7 +1959,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         assert list(index.pages_of_type("project"))[0][1] == "B"
 
     def test_read_page_record_default_keeps_full_meta_for_direct_callers(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Regression test: ``read_page_record``'s *keys* parameter must
         default to a FULL parse, not the index's own reduced key set.
@@ -1984,7 +1990,9 @@ class TestEntityIndexSelectiveParseEquivalence:
         fpath = tmp_path / "folded-page.md"
         fpath.write_text(text, encoding="utf-8")
 
-        parsed = EntityIndex.read_page_record(fpath)  # no `keys=` -> full parse
+        parsed = EntityIndex.read_page_record(
+            fpath, reader=content_reader
+        )  # no `keys=` -> full parse
         assert parsed is not None
         _record, meta = parsed
         assert is_tombstone(meta) is True
@@ -1992,7 +2000,7 @@ class TestEntityIndexSelectiveParseEquivalence:
         assert meta[FOLDED_INTO_FIELD] == "real-page"
 
     def test_read_page_record_opted_in_keys_omit_tombstone_fields(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The flip side of the regression test above: EntityIndex's OWN
         opt-in call (``keys=EntityIndex._INDEX_KEYS``) deliberately does NOT
@@ -2012,7 +2020,9 @@ class TestEntityIndexSelectiveParseEquivalence:
         fpath = tmp_path / "folded-page.md"
         fpath.write_text(text, encoding="utf-8")
 
-        parsed = EntityIndex.read_page_record(fpath, keys=EntityIndex._INDEX_KEYS)
+        parsed = EntityIndex.read_page_record(
+            fpath, keys=EntityIndex._INDEX_KEYS, reader=content_reader
+        )
         assert parsed is not None
         _record, meta = parsed
         assert "status" not in meta

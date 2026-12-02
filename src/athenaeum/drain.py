@@ -316,7 +316,13 @@ def run_drain(
     from athenaeum.librarian import run as librarian_run
 
     run_fn = run_fn or librarian_run
-    backlog_fn = backlog_fn or (lambda root: len(discover_raw_files(root, config)))
+    from athenaeum.storage import content_reader_for
+
+    backlog_fn = backlog_fn or (
+        lambda root: len(
+            discover_raw_files(root, config, reader=content_reader_for(root.parent, config))
+        )
+    )
     ledger_path = ledger_path or spend.resolve_ledger_path(config, wiki_root=wiki_root)
 
     # Issue athenaeum#568 (H1): the cumulative dollar ceiling below is only as trustworthy

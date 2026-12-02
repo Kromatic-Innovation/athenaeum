@@ -76,11 +76,13 @@ def _page(wiki: Path, filename: str, *, uid: str, name: str) -> Path:
     return path
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "draft.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "draft.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source="frontier-enrichment", timestamp="", uuid8="")
+    return RawFile(
+        path=path, source="frontier-enrichment", timestamp="", uuid8="", reader=content_reader
+    )
 
 
 def _asserting_classify_client() -> MagicMock:
@@ -101,19 +103,20 @@ class TestUidBindPicksRightPage:
     """AC1 + AC5: three pages share the file's declared name; the uid wins."""
 
     def test_binds_to_the_uid_named_page_among_three_same_name_pages(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _page(wiki, "pat-001.md", uid="pat-001", name="Pat")
         target = _page(wiki, "pat-002.md", uid="pat-002", name="Pat")
         _page(wiki, "pat-003.md", uid="pat-003", name="Pat")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: pat-002\nname: Pat\n"
             "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
             "Observed: Pat shipped the quarterly report early.\n",
+            content_reader=content_reader,
         )
 
         captured_actions: list[object] = []
@@ -170,17 +173,18 @@ class TestUidBindUnknownFallsBack:
     miss is recorded."""
 
     def test_unknown_uid_falls_back_and_records_the_miss(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: no-such-uid\nname: Nobody Indexed\n"
             "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
             "Observed: nothing in particular.\n",
+            content_reader=content_reader,
         )
 
         classify_calls: list[object] = []
@@ -218,17 +222,18 @@ class TestUidBindNameMismatch:
     bound page's name; the disagreement is only ever counted."""
 
     def test_mismatched_name_still_binds_by_uid_and_counts(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         target = _page(wiki, "pat-002.md", uid="pat-002", name="Pat")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: pat-002\nname: Patricia\n"
             "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
             "Observed: Patricia shipped the quarterly report early.\n",
+            content_reader=content_reader,
         )
 
         captured_actions: list[object] = []

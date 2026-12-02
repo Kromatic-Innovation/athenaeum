@@ -83,7 +83,7 @@ def duplicate_topic_wiki(tmp_path: Path) -> Path:
 
 class TestDiscoverCandidates:
     def test_type_filter_includes_concept_reference_principle(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
@@ -93,33 +93,33 @@ class TestDiscoverCandidates:
         _write_page(wiki_root, "c.md", page_type="principle", body="c")
         _write_page(wiki_root, "person.md", page_type="person", body="d")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root)
+        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"a.md", "b.md", "c.md"}
 
-    def test_archived_tag_excluded(self, tmp_path: Path) -> None:
+    def test_archived_tag_excluded(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
         _write_page(wiki_root, "live.md", body="live")
         _write_page(wiki_root, "old.md", tags=["archived"], body="old")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root)
+        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 
-    def test_superseded_by_excluded(self, tmp_path: Path) -> None:
+    def test_superseded_by_excluded(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
         _write_page(wiki_root, "live.md", body="live")
         _write_page(wiki_root, "old.md", superseded_by="live", body="old")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root)
+        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"live.md"}
 
-    def test_auto_prefixed_and_sidecar_files_excluded(self, tmp_path: Path) -> None:
+    def test_auto_prefixed_and_sidecar_files_excluded(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -128,7 +128,7 @@ class TestDiscoverCandidates:
         (wiki_root / "_pending_merges.md").write_text("# Pending Merges\n")
         _write_page(wiki_root, "real.md", body="real")
 
-        candidates = discover_wiki_dedupe_candidates(wiki_root)
+        candidates = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         names = {c.path.name for c in candidates}
         assert names == {"real.md"}
 
@@ -421,7 +421,7 @@ class TestResolveWikiEmbeddingsObservability:
     """
 
     def test_real_vectors_branch_records_chromadb_default_and_no_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         import logging
 
@@ -434,7 +434,7 @@ class TestResolveWikiEmbeddingsObservability:
         wiki_root = tmp_path / "knowledge" / "wiki"
         _write_page(wiki_root, "a.md", body=_BODY_A)
         _write_page(wiki_root, "b.md", body=_BODY_B)
-        files = discover_wiki_dedupe_candidates(wiki_root)
+        files = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
 
         caplog.set_level(logging.WARNING, logger="athenaeum.wiki_dedupe")
         embeddings, sources = _resolve_wiki_embeddings(
@@ -445,7 +445,11 @@ class TestResolveWikiEmbeddingsObservability:
         assert not caplog.records
 
     def test_fallback_branch_warns_once_and_records_fallback_hashing(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
         import logging
 
@@ -459,7 +463,7 @@ class TestResolveWikiEmbeddingsObservability:
         wiki_root = tmp_path / "knowledge" / "wiki"
         _write_page(wiki_root, "a.md", body=_BODY_A)
         _write_page(wiki_root, "b.md", body=_BODY_B)
-        files = wiki_dedupe_module.discover_wiki_dedupe_candidates(wiki_root)
+        files = wiki_dedupe_module.discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
 
         def _none_provider(texts: list[str]) -> list[list[float]] | None:
             return None
@@ -799,7 +803,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
         assert cos_old == 1.0
 
     def test_chunk_and_mean_pool_representation_stays_below_threshold(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.vecmath import cosine as vec_cosine
         from athenaeum.wiki_dedupe import (
@@ -823,7 +827,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
         def stub_provider(texts: list[str]) -> list[list[float]]:
             return [vector_map[t] for t in texts]
 
-        files = discover_wiki_dedupe_candidates(wiki_root)
+        files = discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
         by_name = {am.path.name: am for am in files}
         embeddings, sources = _resolve_wiki_embeddings(
             files, embedding_provider=stub_provider
@@ -937,7 +941,7 @@ class TestWikiDedupeMinBodyCharsKnob:
     _SHORT_BODY = "A short stub page with almost no distinguishing content."
     _LONG_BODY = _SHARED_LEDE + _DIVERGENT_BODY_A  # well over any small floor
 
-    def test_default_off_short_page_still_eligible(self, tmp_path: Path) -> None:
+    def test_default_off_short_page_still_eligible(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -945,17 +949,23 @@ class TestWikiDedupeMinBodyCharsKnob:
         _write_page(wiki_root, "long.md", body=self._LONG_BODY)
 
         # No config at all (existing call sites) ...
-        names = {c.path.name for c in discover_wiki_dedupe_candidates(wiki_root)}
+        names = {
+            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+        }
         assert names == {"short.md", "long.md"}
 
         # ... and an explicit config with the knob simply absent.
         names = {
             c.path.name
-            for c in discover_wiki_dedupe_candidates(wiki_root, config={"librarian": {}})
+            for c in discover_wiki_dedupe_candidates(
+                wiki_root, config={"librarian": {}}, reader=content_reader
+            )
         }
         assert names == {"short.md", "long.md"}
 
-    def test_configured_floor_excludes_short_page_only(self, tmp_path: Path) -> None:
+    def test_configured_floor_excludes_short_page_only(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         wiki_root = tmp_path / "wiki"
@@ -963,7 +973,9 @@ class TestWikiDedupeMinBodyCharsKnob:
         _write_page(wiki_root, "long.md", body=self._LONG_BODY)
 
         config = {"librarian": {"wiki_dedupe_min_body_chars": 200}}
-        candidates = discover_wiki_dedupe_candidates(wiki_root, config=config)
+        candidates = discover_wiki_dedupe_candidates(
+            wiki_root, config=config, reader=content_reader
+        )
         names = {c.path.name for c in candidates}
         assert names == {"long.md"}
 

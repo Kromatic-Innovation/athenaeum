@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from athenaeum.models import load_schema_list, parse_frontmatter
+from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import (
     FALLBACK_TYPES,
     KNOWN_TYPES,
@@ -31,6 +31,7 @@ from athenaeum.schemas import (
     WikiBase,
     validate_wiki_meta,
 )
+from athenaeum.storage import load_schema_list
 
 # --- Required-field enforcement ---
 
@@ -456,7 +457,7 @@ class TestSchemaAlignment971:
         assert m.type == "feedback"
 
     def test_every_known_type_declared_reserved_or_a_documented_fold(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC4: every type writable by any code path (``KNOWN_TYPES``, the
         fallback :func:`athenaeum.corrections.process_correction_record`'s
@@ -486,7 +487,7 @@ class TestSchemaAlignment971:
             "| preference | ... |\n"
             "| incident | ... |\n"
         )
-        declared = set(load_schema_list(schema_dir, "types.md"))
+        declared = set(load_schema_list(content_reader, schema_dir, "types.md"))
         reserved = {"auto-memory"}
         unaccounted = KNOWN_TYPES - declared - reserved
         assert unaccounted == set(), (

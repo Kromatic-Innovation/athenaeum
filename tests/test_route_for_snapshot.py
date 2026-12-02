@@ -20,7 +20,7 @@ from athenaeum import pii
 from athenaeum.corrections import process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity_routing import SensitivityRoutingError, _vault_root_for_class
-from athenaeum.storage import EXCLUDED, StorageConfigError, load_entity_index
+from athenaeum.storage import EXCLUDED, StorageConfigError, content_reader_for, load_entity_index
 
 UID = "person-alex"
 
@@ -102,9 +102,11 @@ def test_read_path_join_is_unchanged(tmp_path: Path, name: str) -> None:
         # athenaeum#3170: a sensitive read of an off-corpus mapping that no rule
         # declares is refused rather than answered from a built-in field list.
         with pytest.raises(importlib.import_module("athenaeum.storage").UndeclaredVaultDataError):
-            pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True)
+            pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True,
+            reader=content_reader_for(root, cfg))
         return
-    read = pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True)
+    read = pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True,
+    reader=content_reader_for(root, cfg))
     expected = _reference_read_fields(cfg, record)
     assert read is not None
     assert {k: list(v) for k, v in read.contact.items()} == expected
@@ -168,7 +170,7 @@ def _corrections_cfg(extra_fields: list[str] | None, mapping: dict[str, str]) ->
     }
 
 
-def _apply(root: Path, cfg: dict[str, Any]) -> Any:
+def _apply(root: Path, cfg: dict[str, Any], content_reader) -> Any:
     record = {
         "record": "correction",
         "target": {"type": "person", "handle": {"alt_emails": "alex@example.org"}},
@@ -191,16 +193,18 @@ def _apply(root: Path, cfg: dict[str, Any]) -> Any:
     return process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         registry_entities=registry,
         config=cfg,
     )
 
 
-def test_corrections_unrouted_field_writes_the_page(tmp_path: Path) -> None:
+def test_corrections_unrouted_field_writes_the_page(tmp_path: Path, content_reader) -> None:
     root = _fixture_root(tmp_path)
-    result = _apply(root, _corrections_cfg(None, {"pii": "excluded"}))
+    result = _apply(
+        root, _corrections_cfg(None, {"pii": "excluded"}), content_reader=content_reader
+    )
     assert result.disposition == "applied"
     meta, _ = parse_frontmatter((root / "wiki" / "alex.md").read_text(encoding="utf-8"))
     assert meta["bounced"] == "2026-08-06"
@@ -208,18 +212,24 @@ def test_corrections_unrouted_field_writes_the_page(tmp_path: Path) -> None:
     assert "bounced" not in record
 
 
-def test_corrections_routed_field_writes_the_surface_record(tmp_path: Path) -> None:
+def test_corrections_routed_field_writes_the_surface_record(tmp_path: Path, content_reader) -> None:
     root = _fixture_root(tmp_path)
     page = root / "wiki" / "alex.md"
     before = page.read_text(encoding="utf-8")
-    result = _apply(root, _corrections_cfg(["bounced"], {"pii": "excluded"}))
+    result = _apply(
+        root, _corrections_cfg(["bounced"], {"pii": "excluded"}), content_reader=content_reader
+    )
     assert result.disposition == "routed-elsewhere"
     assert page.read_text(encoding="utf-8") == before
     record, _ = parse_frontmatter((root / "excluded" / f"{UID}.md").read_text(encoding="utf-8"))
     assert record["bounced"] == "2026-08-06"
 
 
-def test_corrections_routed_to_unknown_adapter_still_raises(tmp_path: Path) -> None:
+def test_corrections_routed_to_unknown_adapter_still_raises(tmp_path: Path, content_reader) -> None:
     root = _fixture_root(tmp_path)
     with pytest.raises(StorageConfigError):
-        _apply(root, _corrections_cfg(["bounced"], {"pii": "no-such-adapter"}))
+        _apply(
+            root,
+            _corrections_cfg(["bounced"], {"pii": "no-such-adapter"}),
+            content_reader=content_reader,
+        )

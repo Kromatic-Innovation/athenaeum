@@ -21,13 +21,13 @@ from tests.test_relevance_gate import POLICY, _seed
 NEVER_ONLY = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
 
 
-def _prompt(root: Path, policy_text: str | None) -> str:
+def _prompt(root: Path, policy_text: str | None, content_reader) -> str:
     if policy_text is not None:
         (root / "wiki" / "_schema" / "relevance-policy.md").write_text(policy_text)
     policy = load_relevance_policy(root / "wiki")
     raw_path = root / "raw" / "sessions" / "20260101T000000Z-aaaaaaaa.md"
     raw_path.write_text("Some note.\n")
-    raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa")
+    raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa", reader=content_reader)
     params = tier2_request_params(
         raw, [], ["person"], ["personal"], ["internal"], root / "wiki",
         relevance_policy=policy,
@@ -41,19 +41,21 @@ def test_no_always_rule_renders_nothing(tmp_path):
     assert render_relevance_always_section(load_relevance_policy(root / "wiki")) == ""
 
 
-def test_prompt_without_always_rule_is_byte_identical_to_no_policy(tmp_path):
+def test_prompt_without_always_rule_is_byte_identical_to_no_policy(tmp_path, content_reader):
     # A type-keyed `never` rule renders neither the always block nor the
     # category block, so the prompt must equal the no-policy prompt exactly.
-    baseline = _prompt(_seed(tmp_path / "a", None), None)
+    baseline = _prompt(_seed(tmp_path / "a", None), None, content_reader=content_reader)
     type_never = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | company | | |\n"
-    assert _prompt(_seed(tmp_path / "b", type_never), None) == baseline
+    assert (
+        _prompt(_seed(tmp_path / "b", type_never), None, content_reader=content_reader) == baseline
+    )
     assert "Relevance hints" not in baseline
 
 
-def test_always_rule_is_rendered_beside_the_observation_filter(tmp_path):
+def test_always_rule_is_rendered_beside_the_observation_filter(tmp_path, content_reader):
     root = _seed(tmp_path)
     (root / "wiki" / "_schema" / "observation-filter.md").write_text("Capture decisions.\n")
-    prompt = _prompt(root, POLICY)
+    prompt = _prompt(root, POLICY, content_reader=content_reader)
     assert "## Observation filter (what to capture)" in prompt
     assert "## Relevance hints (what this deployment wants kept)" in prompt
     assert "- tag `personal/travel`" in prompt

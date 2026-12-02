@@ -114,11 +114,11 @@ def _classified(name: str, *, observations: str = "") -> ClassifiedEntity:
     )
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ class TestAC4NoAddressNamedNewEntity:
 
 class TestSyncTransportWiring:
     def test_resolved_address_produces_update_not_create(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -394,6 +394,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Saw alex@example.org at the widget calibration meeting.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: Any, **_kwargs: Any) -> list[ClassifiedEntity]:
@@ -418,7 +419,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -439,7 +440,7 @@ class TestSyncTransportWiring:
         assert sorted(p.name for p in wiki.glob("*.md")) == ["alex.md"]
 
     def test_declined_address_escalates_even_as_the_only_classification(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -447,6 +448,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "A note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: Any, **_kwargs: Any) -> list[ClassifiedEntity]:
@@ -471,7 +473,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -504,7 +506,7 @@ class TestOverBudgetInterleave:
     never gets to finish because the budget trips first)."""
 
     def test_declined_address_escalation_survives_the_budget_trip(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -512,6 +514,7 @@ class TestOverBudgetInterleave:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Widget Alpha shipped. Also a note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: Any, **_kwargs: Any) -> list[ClassifiedEntity]:
@@ -548,7 +551,7 @@ class TestOverBudgetInterleave:
         with pytest.raises(RawFileOverBudgetError):
             process_one(
                 raw,
-                load_entity_index(wiki),
+                load_entity_index(wiki, reader=content_reader),
                 wiki,
                 classify_client,
                 valid_types=VALID_TYPES,
@@ -660,7 +663,9 @@ def _classify_or_merge_responder(
 
 
 class TestBatchTransportParity:
-    def test_resolved_address_produces_update_not_create(self, tmp_path: Path) -> None:
+    def test_resolved_address_produces_update_not_create(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
         _write_page(wiki, "alex", name="Alex Widget")
@@ -673,12 +678,13 @@ class TestBatchTransportParity:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Saw alex@example.org at the widget calibration meeting.\n",
+            content_reader=content_reader,
         )
 
         client = _fake_client(_classify_or_merge_responder("alex@example.org"))
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             VALID_TYPES,
@@ -702,19 +708,22 @@ class TestBatchTransportParity:
         assert sorted(p.name for p in wiki.glob("*.md")) == ["alex.md"]
         assert not raw.path.exists()
 
-    def test_declined_address_escalates_on_st_done_early_branch(self, tmp_path: Path) -> None:
+    def test_declined_address_escalates_on_st_done_early_branch(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw(
             knowledge / "raw" / "producer",
             "A note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
         )
 
         client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             VALID_TYPES,
@@ -743,7 +752,9 @@ class TestBatchTransportParity:
         assert all(p.name == "_pending_questions.md" for p in pages)
         assert not raw.path.exists()
 
-    def test_mixed_resolve_and_decline_in_the_same_finalize_pass(self, tmp_path: Path) -> None:
+    def test_mixed_resolve_and_decline_in_the_same_finalize_pass(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """athenaeum#1126 QA blocking finding: neither prior batch test
         proves batch.py:854's ``escalations = list(st.address_escalations)``
         reaches ``tier4_escalate`` on the non-``st.done`` finalize path — one
@@ -765,6 +776,7 @@ class TestBatchTransportParity:
             knowledge / "raw" / "producer",
             "Saw alex@example.org at the widget calibration meeting. Also a "
             "note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
         )
 
         client = _fake_client(
@@ -772,7 +784,7 @@ class TestBatchTransportParity:
         )
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             client,
             VALID_TYPES,
@@ -841,7 +853,7 @@ class TestEntityIndexCoherence2180:
     """
 
     def test_create_edit_and_demote_mid_run_give_identical_results(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -864,7 +876,7 @@ class TestEntityIndexCoherence2180:
 
         # The run's own starting index: exactly what `librarian.process_one`
         # / `batch.process_batch_run` hold as `index` at compile start.
-        run_index = load_entity_index(wiki)
+        run_index = load_entity_index(wiki, reader=content_reader)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
 
         def _answer(address: str, *, entity_index: EntityIndex | None) -> tuple[str, str]:
@@ -930,7 +942,7 @@ class TestEntityIndexCoherence2180:
         assert _answer("dave@example.org", entity_index=run_index)[0] == "declined"
 
     def test_n_candidates_cause_at_most_one_full_index_build(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -949,14 +961,14 @@ class TestEntityIndexCoherence2180:
         build_calls: list[int] = []
         original_read = loading._read_page_records
 
-        def _counting_read(locator: Any) -> Any:
+        def _counting_read(locator: Any, reader: Any) -> Any:
             build_calls.append(1)
-            return original_read(locator)
+            return original_read(locator, reader)
 
         monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
         # The one full index build a compile run pays for, at compile start.
-        run_index = load_entity_index(wiki)
+        run_index = load_entity_index(wiki, reader=content_reader)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
         assert len(build_calls) == 1
 
@@ -979,6 +991,7 @@ class TestEntityIndexCoherence2180:
                 knowledge / "raw" / "producer",
                 f"Saw p{i}@example.org today.\n",
                 filename=f"note{i}.md",
+                content_reader=content_reader,
             )
             classify_client = MagicMock()
             classify_client.messages.create.side_effect = AssertionError(

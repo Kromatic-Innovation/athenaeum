@@ -69,77 +69,90 @@ def kb(tmp_path: Path) -> Path:
 
 
 class TestLocator:
-    def test_resolves_uid_and_name_on_an_indexed_surface(self, kb: Path) -> None:
+    def test_resolves_uid_and_name_on_an_indexed_surface(self, kb: Path, content_reader) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         _write(kb / "wiki" / "w.md", "concept-w", "Wiki Thing", typ="concept")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        loc = PageLocator(kb / "wiki", surfaces)
+        loc = PageLocator(kb / "wiki", surfaces, reader=content_reader)
         assert loc.locate_uid("recipe-loaf") == page.resolve()
         assert loc.locate_name("pistachio loaf") == page.resolve()
         assert loc.locate_uid("concept-w") == kb / "wiki" / "w.md"
         assert loc.surface_of(page.resolve()) == "recipes"
         assert loc.surface_of(kb / "wiki" / "w.md") == "wiki"
 
-    def test_non_indexed_surface_is_never_returned(self, kb: Path) -> None:
+    def test_non_indexed_surface_is_never_returned(self, kb: Path, content_reader) -> None:
         _write(kb / "vault" / "secret.md", "recipe-secret", "Secret Sauce")
         _write(kb / "recipes" / "ok.md", "recipe-ok", "Fine")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         assert [s.prefix for s in surfaces] == ["recipes"]
-        loc = PageLocator(kb / "wiki", surfaces)
+        loc = PageLocator(kb / "wiki", surfaces, reader=content_reader)
         assert loc.locate_uid("recipe-secret") is None
         assert loc.locate_name("Secret Sauce") is None
-        assert load_entity_index(kb / "wiki", surfaces).get_by_uid("recipe-secret") is None
+        assert (
+            load_entity_index(kb / "wiki", surfaces, reader=content_reader).get_by_uid(
+                "recipe-secret"
+            )
+            is None
+        )
 
-    def test_same_uid_on_two_surfaces_is_a_named_error(self, kb: Path) -> None:
+    def test_same_uid_on_two_surfaces_is_a_named_error(self, kb: Path, content_reader) -> None:
         _write(kb / "wiki" / "a.md", "recipe-dup", "Dup One")
         _write(kb / "recipes" / "b.md", "recipe-dup", "Dup Two")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         with pytest.raises(AmbiguousPageUidError) as exc:
-            load_entity_index(kb / "wiki", surfaces)
+            load_entity_index(kb / "wiki", surfaces, reader=content_reader)
         assert exc.value.uid == "recipe-dup"
         assert set(exc.value.locations) == {"wiki", "recipes"}
         assert "recipe-dup" in str(exc.value)
         with pytest.raises(AmbiguousPageUidError):
-            PageLocator(kb / "wiki", surfaces).locate_uid("recipe-dup")
+            PageLocator(kb / "wiki", surfaces, reader=content_reader).locate_uid("recipe-dup")
         with pytest.raises(AmbiguousPageUidError):
-            locate_entity_page(kb / "wiki", "recipe-dup", cache_dir=kb / "cache", surfaces=surfaces)
+            locate_entity_page(
+                kb / "wiki",
+                "recipe-dup",
+                cache_dir=kb / "cache",
+                surfaces=surfaces,
+                reader=content_reader,
+            )
 
-    def test_surface_page_never_displaces_a_wiki_name(self, kb: Path) -> None:
+    def test_surface_page_never_displaces_a_wiki_name(self, kb: Path, content_reader) -> None:
         # Seer review on PR athenaeum#2678: a surface page that shares a name or
         # alias with an existing wiki page must not re-route that lookup.
         wiki = _write(kb / "wiki" / "w.md", "concept-w", "Shared Name", typ="concept")
         _write(kb / "recipes" / "r.md", "recipe-r", "Shared Name")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        idx = load_entity_index(kb / "wiki", surfaces)
+        idx = load_entity_index(kb / "wiki", surfaces, reader=content_reader)
         hit = idx.lookup("shared name")
         assert hit is not None and hit.path == wiki
         assert idx.get_by_uid("recipe-r") is not None  # still reachable by uid
-        cached = load_cached_entity_index(kb / "wiki", cache_dir=kb / "cache", surfaces=surfaces)
+        cached = load_cached_entity_index(
+            kb / "wiki", cache_dir=kb / "cache", surfaces=surfaces, reader=content_reader
+        )
         hit = cached.lookup("shared name")
         assert hit is not None and hit.path == wiki
 
-    def test_no_extra_surfaces_behaves_as_before(self, kb: Path) -> None:
+    def test_no_extra_surfaces_behaves_as_before(self, kb: Path, content_reader) -> None:
         _write(kb / "wiki" / "a.md", "recipe-a", "A")
         _write(kb / "recipes" / "b.md", "recipe-b", "B")  # not configured
         assert resolve_locator_surfaces(kb, {}) == []
-        idx = load_entity_index(kb / "wiki")
+        idx = load_entity_index(kb / "wiki", reader=content_reader)
         assert idx.get_by_uid("recipe-a") == kb / "wiki" / "a.md"
         assert idx.get_by_uid("recipe-b") is None
         assert len(idx) == 1
 
-    def test_cached_index_covers_surfaces(self, kb: Path) -> None:
+    def test_cached_index_covers_surfaces(self, kb: Path, content_reader) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         cache = kb / "cache"
         for _ in range(2):  # cold, then warm
-            idx = load_cached_entity_index(kb / "wiki", cache, surfaces)
+            idx = load_cached_entity_index(kb / "wiki", cache, surfaces, reader=content_reader)
             assert idx.get_by_uid("recipe-loaf") == page.resolve()
         by_uid = entity_index_for_uid(
-            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces
+            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
         )
         assert by_uid.get_by_uid("recipe-loaf") == page.resolve()
         found = locate_entity_page(
-            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces
+            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
         )
         assert found == page.resolve()
 
@@ -173,7 +186,9 @@ class TestReadPath:
         )
         _write(kb / "wiki" / "c.md", "concept-c", "Zephyrloaf Other", typ="concept")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        cache = kb / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = kb.with_name(kb.name + "-cache")
         get_backend("fts5").build_index(kb / "wiki", cache, extra_roots=surfaces)
         rendered = recall_search(
             kb / "wiki",
@@ -196,7 +211,7 @@ class TestReadPath:
 
 
 class TestStructuredUpsert:
-    def test_upsert_finds_and_updates_a_surface_page(self, kb: Path) -> None:
+    def test_upsert_finds_and_updates_a_surface_page(self, kb: Path, content_reader) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         raw_path = kb / "raw" / "r.md"
         raw_path.parent.mkdir(parents=True)
@@ -205,8 +220,10 @@ class TestStructuredUpsert:
             "## Notes\n\nTry less sugar.\n",
             encoding="utf-8",
         )
-        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="")
-        index = load_entity_index(kb / "wiki", resolve_locator_surfaces(kb, CONFIG))
+        raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
+        index = load_entity_index(
+            kb / "wiki", resolve_locator_surfaces(kb, CONFIG), reader=content_reader
+        )
         out = tier0_structured_upsert(raw, index, kb / "wiki", ["recipe", "concept"], config=CONFIG)
         assert out is not None and out.status == "applied", out
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))

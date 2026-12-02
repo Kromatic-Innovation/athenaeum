@@ -109,7 +109,9 @@ class TestModelFillFromWriteCitedRecord:
     """AC4: model filled from the writing tool_use's assistant record, as
     shown by a fixture transcript where the model changes mid-session."""
 
-    def test_model_changes_mid_session_fills_latest_writer(self, tmp_path: Path) -> None:
+    def test_model_changes_mid_session_fills_latest_writer(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -141,11 +143,13 @@ class TestModelFillFromWriteCitedRecord:
             ],
         )
 
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.model == "claude-haiku-4-0"
         assert entry.source_type in AI_ATTRIBUTED_SOURCE_TYPES
 
-    def test_explicit_model_is_never_overwritten(self, tmp_path: Path) -> None:
+    def test_explicit_model_is_never_overwritten(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -160,7 +164,9 @@ class TestModelFillFromWriteCitedRecord:
             "body\n"
         )
         _write_memory(knowledge_root, filename, text)
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.model == "caller-declared-model"
 
 
@@ -168,7 +174,9 @@ class TestModelFallbackToSessionAssistantModel:
     """Rung 2: the session's own first assistant-turn model, mirroring
     ``transcript_verify._assistant_model`` without a second file read."""
 
-    def test_falls_back_to_first_assistant_model_in_session(self, tmp_path: Path) -> None:
+    def test_falls_back_to_first_assistant_model_in_session(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -192,10 +200,12 @@ class TestModelFallbackToSessionAssistantModel:
                 _text_record("unrelated", 2),
             ],
         )
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.model == "claude-sonnet-4-5"
 
-    def test_unknown_when_nothing_resolves(self, tmp_path: Path) -> None:
+    def test_unknown_when_nothing_resolves(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -205,10 +215,14 @@ class TestModelFallbackToSessionAssistantModel:
             "source_type: inferred\n---\nbody\n"
         )
         _write_memory(knowledge_root, filename, text)
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.model == "unknown"
 
-    def test_non_ai_attributed_type_gets_no_model_fill(self, tmp_path: Path) -> None:
+    def test_non_ai_attributed_type_gets_no_model_fill(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -218,12 +232,16 @@ class TestModelFallbackToSessionAssistantModel:
             "source_type: user-stated\n---\nbody\n"
         )
         _write_memory(knowledge_root, filename, text)
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.model == ""
 
 
 class TestSourceRefFillForAIAttributed:
-    def test_empty_source_ref_filled_with_best_effort_ref(self, tmp_path: Path) -> None:
+    def test_empty_source_ref_filled_with_best_effort_ref(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -233,10 +251,12 @@ class TestSourceRefFillForAIAttributed:
             "source_type: inferred\n---\nbody\n"
         )
         _write_memory(knowledge_root, filename, text)
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.source_ref == "sess-e#turn3"
 
-    def test_explicit_source_ref_is_never_overwritten(self, tmp_path: Path) -> None:
+    def test_explicit_source_ref_is_never_overwritten(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
         _write_config(knowledge_root)
@@ -246,7 +266,9 @@ class TestSourceRefFillForAIAttributed:
             "source_type: inferred\nsource_ref: already-set:ref\n---\nbody\n"
         )
         _write_memory(knowledge_root, filename, text)
-        (entry,) = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        (entry,) = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert entry.source_ref == "already-set:ref"
 
 
@@ -255,7 +277,7 @@ class TestTranscriptReadBudget:
     one per transcript per run."""
 
     def test_three_memories_sharing_a_scope_scan_each_transcript_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         projects_root = tmp_path / "projects"
@@ -283,7 +305,9 @@ class TestTranscriptReadBudget:
 
         monkeypatch.setattr(session_recovery, "_scan_transcript", counting_scan)
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=projects_root)
+        files = discover_auto_memory_files(
+            knowledge_root, projects_root=projects_root, reader=content_reader
+        )
         assert len(files) == 3
         assert all(f.model == "claude-x" for f in files)
         # One scan of the ONE transcript file in the scope, no matter how

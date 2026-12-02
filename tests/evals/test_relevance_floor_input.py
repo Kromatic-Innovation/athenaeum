@@ -114,7 +114,8 @@ def test_run_pull_api_honours_a_written_fts5_floor(tmp_path: Path) -> None:
     corpus = build_corpus("core")
     probe = _pull_probe(corpus)
     wiki_root = corpus.materialize(tmp_path)
-    cache_dir = tmp_path / "cache"
+    # Outside the store (athenaeum#3486).
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
     get_backend("fts5").build_index(wiki_root, cache_dir)
 
     north_star_cli.write_relevance_floor_config(
@@ -170,7 +171,8 @@ def test_run_push_breadcrumb_pull_api_honours_a_written_fts5_floor(tmp_path: Pat
     probe = _pull_probe(corpus)
     knowledge_root = tmp_path
     wiki_root = corpus.materialize(knowledge_root)
-    cache_dir = knowledge_root / "cache"
+    # Outside the store (athenaeum#3486).
+    cache_dir = knowledge_root.with_name(knowledge_root.name + "-cache")
     hook_home = knowledge_root / "hook_home"
     get_backend("fts5").build_index(wiki_root, cache_dir)
 

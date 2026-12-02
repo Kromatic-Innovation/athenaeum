@@ -53,7 +53,10 @@ __all__ = [
     "UndeclaredVaultDataError",
     "WIKI_MARKDOWN_EMBEDDED",
     "apply_to_targets",
+    "all_sources_authorized",
     "as_indexed_surface",
+    "content_reader_for",
+    "is_page_authorized_at",
     "available_adapters",
     "configured_excluded_fields",
     "configured_excluded_read_mapping",
@@ -75,6 +78,7 @@ __all__ = [
     "known_backing_stores",
     "load_config",
     "load_entity_index",
+    "load_schema_list",
     "local",
     "location_for_class",
     "note_discard",
@@ -211,7 +215,16 @@ __all__ = [
 ]
 
 
-_LOADING_NAMES = frozenset({"PageLocator", "load_config", "load_entity_index"})
+_LOADING_NAMES = frozenset(
+    {
+        "PageLocator",
+        "all_sources_authorized",
+        "is_page_authorized_at",
+        "load_config",
+        "load_entity_index",
+        "load_schema_list",
+    }
+)
 
 #: Names served from the backend modules (athenaeum#3234), each from its own
 #: module so that asking for one never imports ``routing`` (and so ``config``).
@@ -257,6 +270,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "acting_as": ("athenaeum.request_context", "acting_as"),
     "NoCallerError": ("athenaeum.storage.facade", "NoCallerError"),
     "StorageFacade": ("athenaeum.storage.facade", "StorageFacade"),
+    "content_reader_for": ("athenaeum.storage.facade", "content_reader_for"),
     "open_facade": ("athenaeum.storage.facade", "open_store"),
     "place_file": ("athenaeum.storage.facade", "place_file"),
     "GIT_MISSING_MESSAGE": ("athenaeum.storage.backends.git", "GIT_MISSING_MESSAGE"),

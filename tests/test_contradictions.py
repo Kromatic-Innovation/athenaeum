@@ -42,6 +42,7 @@ def _write_am(
     body: str,
     *,
     origin_scope: str = "scope-x",
+    content_reader,
 ) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
@@ -54,6 +55,7 @@ def _write_am(
         origin_scope=origin_scope,
         memory_type="feedback",
         name="probe",
+        reader=content_reader,
     )
 
 
@@ -84,17 +86,20 @@ class TestPositiveDetection:
     def test_contradiction_detected_with_two_members(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         scope = tmp_path / "scope"
         m1 = _write_am(
             scope,
             "feedback_a.md",
             "Always commit directly to develop. Do not park on WIP.",
+            content_reader=content_reader,
         )
         m2 = _write_am(
             scope,
             "feedback_b.md",
             "Park prior-session debris on a WIP branch. Do not commit directly.",
+            content_reader=content_reader,
         )
         payload = (
             '{"detected": true, "conflict_type": "prescriptive", '
@@ -115,10 +120,10 @@ class TestPositiveDetection:
         assert "WIP" in result.conflicting_passages[1]
         assert "rationale" in result.rationale or len(result.rationale) > 0
 
-    def test_factual_conflict_type_supported(self, tmp_path: Path) -> None:
+    def test_factual_conflict_type_supported(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "X is in city A.")
-        m2 = _write_am(scope, "b.md", "X is in city B.")
+        m1 = _write_am(scope, "a.md", "X is in city A.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "X is in city B.", content_reader=content_reader)
         payload = (
             '{"detected": true, "conflict_type": "factual", '
             f'"members_involved": ["{m1.origin_scope}/{m1.path.name}", '
@@ -130,12 +135,12 @@ class TestPositiveDetection:
         assert result.detected is True
         assert result.conflict_type == "factual"
 
-    def test_stance_conflict_type_supported(self, tmp_path: Path) -> None:
+    def test_stance_conflict_type_supported(self, tmp_path: Path, content_reader) -> None:
         # Issue athenaeum#327: `stance` routes an evaluative (opinion) pair to the
         # resolver's opinion-attribution short-circuit.
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "Tabs are better than spaces.")
-        m2 = _write_am(scope, "b.md", "Spaces are better than tabs.")
+        m1 = _write_am(scope, "a.md", "Tabs are better than spaces.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "Spaces are better than tabs.", content_reader=content_reader)
         payload = (
             '{"detected": true, "conflict_type": "stance", '
             f'"members_involved": ["{m1.origin_scope}/{m1.path.name}", '
@@ -148,11 +153,11 @@ class TestPositiveDetection:
         assert result.detected is True
         assert result.conflict_type == "stance"
 
-    def test_prose_before_json_is_tolerated(self, tmp_path: Path) -> None:
+    def test_prose_before_json_is_tolerated(self, tmp_path: Path, content_reader) -> None:
         """Detector is allowed to prefix or suffix the JSON with prose."""
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "Facts A.")
-        m2 = _write_am(scope, "b.md", "Facts B.")
+        m1 = _write_am(scope, "a.md", "Facts A.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "Facts B.", content_reader=content_reader)
         payload = (
             "Here is the analysis:\n"
             '{"detected": true, "conflict_type": "factual", '
@@ -165,7 +170,7 @@ class TestPositiveDetection:
         result = detect_contradictions([m1, m2], _fake_client(payload))
         assert result.detected is True
 
-    def test_fenced_json_response_is_tolerated(self, tmp_path: Path) -> None:
+    def test_fenced_json_response_is_tolerated(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#219: fence-wrapped output + trailing brace span must parse.
 
         The 2026-06-11 nightly run dropped 38 clusters on this shape —
@@ -173,8 +178,8 @@ class TestPositiveDetection:
         prose's braces and json.loads raised ``Extra data``.
         """
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "Facts A.")
-        m2 = _write_am(scope, "b.md", "Facts B.")
+        m1 = _write_am(scope, "a.md", "Facts A.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "Facts B.", content_reader=content_reader)
         payload = (
             "```json\n"
             '{"detected": true, "conflict_type": "factual", '
@@ -192,11 +197,12 @@ class TestPositiveDetection:
     def test_bare_fenced_json_response_is_tolerated(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         """Issue athenaeum#219: a bare ``` fence (no language tag) also parses."""
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "Facts A.")
-        m2 = _write_am(scope, "b.md", "Facts B.")
+        m1 = _write_am(scope, "a.md", "Facts A.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "Facts B.", content_reader=content_reader)
         payload = (
             "```\n"
             '{"detected": true, "conflict_type": "factual", '
@@ -216,10 +222,12 @@ class TestPositiveDetection:
 
 
 class TestNegativeDetection:
-    def test_near_duplicates_not_flagged(self, tmp_path: Path) -> None:
+    def test_near_duplicates_not_flagged(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "The build takes 8 minutes.")
-        m2 = _write_am(scope, "b.md", "The build takes about 8 minutes.")
+        m1 = _write_am(scope, "a.md", "The build takes 8 minutes.", content_reader=content_reader)
+        m2 = _write_am(
+            scope, "b.md", "The build takes about 8 minutes.", content_reader=content_reader
+        )
         payload = (
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -231,10 +239,10 @@ class TestNegativeDetection:
         assert result.members_involved == []
         assert result.conflicting_passages == []
 
-    def test_singleton_cluster_short_circuits(self, tmp_path: Path) -> None:
+    def test_singleton_cluster_short_circuits(self, tmp_path: Path, content_reader) -> None:
         """Size-1 clusters cannot contradict themselves; no API call."""
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "Single fact.")
+        m1 = _write_am(scope, "a.md", "Single fact.", content_reader=content_reader)
         client = MagicMock()
         result = detect_contradictions([m1], client)
         assert result.detected is False
@@ -256,10 +264,11 @@ class TestFallback:
         self,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         with caplog.at_level("WARNING"):
             result = detect_contradictions([m1, m2], None)
         assert result.detected is False
@@ -269,10 +278,11 @@ class TestFallback:
     def test_api_exception_falls_back_to_llm_unavailable(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = RuntimeError("api down")
         result = detect_contradictions([m1, m2], client)
@@ -282,10 +292,11 @@ class TestFallback:
     def test_non_json_response_returns_detected_false(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         result = detect_contradictions(
             [m1, m2],
             _fake_client("no json here, just prose"),
@@ -296,11 +307,12 @@ class TestFallback:
     def test_invalid_conflict_type_returns_detected_false(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         """Detector claims detected=true but with an invalid conflict_type."""
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         payload = (
             '{"detected": true, "conflict_type": "stylistic", '
             '"members_involved": [], "conflicting_passages": [], '
@@ -316,11 +328,11 @@ class TestFallback:
 
 
 class TestPromptBuilding:
-    def test_body_is_trimmed_to_per_member_cap(self, tmp_path: Path) -> None:
+    def test_body_is_trimmed_to_per_member_cap(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
         big = "x" * (PER_MEMBER_BODY_CHARS * 3)
-        m1 = _write_am(scope, "a.md", big)
-        m2 = _write_am(scope, "b.md", big)
+        m1 = _write_am(scope, "a.md", big, content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", big, content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -334,11 +346,11 @@ class TestPromptBuilding:
         # Sanity: we still embed the (trimmed) body.
         assert "x" * 100 in user_content
 
-    def test_all_members_mentioned_in_prompt(self, tmp_path: Path) -> None:
+    def test_all_members_mentioned_in_prompt(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "alpha.md", "A body")
-        m2 = _write_am(scope, "bravo.md", "B body")
-        m3 = _write_am(scope, "charlie.md", "C body")
+        m1 = _write_am(scope, "alpha.md", "A body", content_reader=content_reader)
+        m2 = _write_am(scope, "bravo.md", "B body", content_reader=content_reader)
+        m3 = _write_am(scope, "charlie.md", "C body", content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -350,7 +362,7 @@ class TestPromptBuilding:
             assert name in user_content
 
     def test_detector_call_carries_no_cache_control_breakpoint(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Issue athenaeum#927 supersedes athenaeum#790: the breakpoint is REMOVED.
 
@@ -370,8 +382,8 @@ class TestPromptBuilding:
         import athenaeum.contradictions as contradictions_mod
 
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "x")
-        m2 = _write_am(scope, "b.md", "y")
+        m1 = _write_am(scope, "a.md", "x", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "y", content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -409,10 +421,10 @@ class TestContradictionResult:
 
 
 class TestUsageThreading:
-    def test_detector_records_token_and_cache_counts(self, tmp_path: Path) -> None:
+    def test_detector_records_token_and_cache_counts(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "X is true.")
-        m2 = _write_am(scope, "b.md", "X is false.")
+        m1 = _write_am(scope, "a.md", "X is true.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "X is false.", content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -434,25 +446,25 @@ class TestUsageThreading:
         # so the callee must NOT bump api_calls.
         assert usage.api_calls == 0
 
-    def test_offline_records_nothing(self, tmp_path: Path) -> None:
+    def test_offline_records_nothing(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "X is true.")
-        m2 = _write_am(scope, "b.md", "X is false.")
+        m1 = _write_am(scope, "a.md", "X is true.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "X is false.", content_reader=content_reader)
         usage = TokenUsage()
         detect_contradictions([m1, m2], None, usage=usage)
         assert usage.input_tokens == 0
         assert usage.cache_read_input_tokens == 0
         assert usage.api_calls == 0
 
-    def test_detector_tags_c4_contradiction_surface(self, tmp_path: Path) -> None:
+    def test_detector_tags_c4_contradiction_surface(self, tmp_path: Path, content_reader) -> None:
         """Issue athenaeum#1289: the C4 detector is one of the six declared
         non-batched surfaces (batch.py's module docstring) -- this call site
         must always tag it, regardless of caller."""
         from athenaeum.models import SURFACE_C4_CONTRADICTION
 
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "X is true.")
-        m2 = _write_am(scope, "b.md", "X is false.")
+        m1 = _write_am(scope, "a.md", "X is true.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "X is false.", content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '
@@ -478,13 +490,13 @@ class TestDetectionIncomplete:
     failure or a clean verdict does not."""
 
     def test_transient_giveup_flags_incomplete(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         from athenaeum._retry import TransientAPIError
 
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         client = MagicMock()
 
         def _giveup(_call, **_kw):
@@ -496,13 +508,13 @@ class TestDetectionIncomplete:
         assert result.rationale == "llm-unavailable"
         assert result.incomplete is True
 
-    def test_nontransient_failure_not_incomplete(self, tmp_path: Path) -> None:
+    def test_nontransient_failure_not_incomplete(self, tmp_path: Path, content_reader) -> None:
         # A RuntimeError is non-transient: with_retry re-raises immediately (no
         # backoff sleep), and the degrade must NOT flag incomplete — re-running
         # will not cure it.
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = RuntimeError("api down")
         result = detect_contradictions([m1, m2], client)
@@ -510,10 +522,10 @@ class TestDetectionIncomplete:
         assert result.rationale == "llm-unavailable"
         assert result.incomplete is False
 
-    def test_clean_verdict_not_incomplete(self, tmp_path: Path) -> None:
+    def test_clean_verdict_not_incomplete(self, tmp_path: Path, content_reader) -> None:
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "A")
-        m2 = _write_am(scope, "b.md", "B")
+        m1 = _write_am(scope, "a.md", "A", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "B", content_reader=content_reader)
         client = _fake_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], '

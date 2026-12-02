@@ -64,23 +64,28 @@ def _config() -> dict[str, Any]:
     }
 
 
-def _phase(tmp_path: Path, wiki: Path, raw: Path) -> None:
+def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
     run_correction_phase(
         raw_root=raw,
         wiki_root=wiki,
         knowledge_root=tmp_path,
-        index=load_entity_index(wiki),
+        index=load_entity_index(wiki, reader=content_reader),
         config=_config(),
         escalate_one=lambda r, o: True,
         now=date(2026, 8, 6),
     )
 
 
-def _computed_ids(tmp_path: Path, wiki: Path, raw: Path) -> list[str]:
+def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> list[str]:
     ((path, source, envelope),) = find_correction_batches(raw)
     outcome = process_batch_file(
-        path, envelope, source, index=load_entity_index(wiki), knowledge_root=tmp_path,
-        config=_config(), dry_run=True,
+        path,
+        envelope,
+        source,
+        index=load_entity_index(wiki, reader=content_reader),
+        knowledge_root=tmp_path,
+        config=_config(),
+        dry_run=True,
     )
     assert [r.ordinal for r in outcome.results] == [0, 1, 2]
     return [r.correction_id for r in outcome.results]
@@ -90,10 +95,10 @@ def _notes(raw: Path) -> list[Path]:
     return sorted((raw / SUBMITTER).glob("*.md"))
 
 
-def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path) -> None:
+def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw)
-    _phase(tmp_path, wiki, raw)
+    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
+    _phase(tmp_path, wiki, raw, content_reader=content_reader)
     line = default_corrections_ledger_path(wiki).read_text()
     rec = json.loads(line)
     assert rec["raised_tier_refs"] == [0, 1, 2]
@@ -115,10 +120,10 @@ def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path) -> None:
     assert not [t for t in re.findall(r"[0-9a-f]{16}", line) if t in ids]
 
 
-def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path) -> None:
+def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw)
-    _phase(tmp_path, wiki, raw)
+    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
+    _phase(tmp_path, wiki, raw, content_reader=content_reader)
     (note,) = _notes(raw)
     text = note.read_text()
     assert "correction_id=" not in text
@@ -132,18 +137,18 @@ def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path) -> Non
     assert "audit ledger" not in corrections.REDACTED_VALUE_PLACEHOLDER
 
 
-def test_duplicate_handoff_guard_works_on_refs(tmp_path: Path) -> None:
+def test_duplicate_handoff_guard_works_on_refs(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
-    _phase(tmp_path, wiki, raw)
+    _phase(tmp_path, wiki, raw, content_reader=content_reader)
     # Not a git repository: retirement is refused, so the batch is carried over.
     assert (raw / SUBMITTER / f"{BATCH_ID}.jsonl").exists()
-    _phase(tmp_path, wiki, raw)
+    _phase(tmp_path, wiki, raw, content_reader=content_reader)
     assert len(_notes(raw)) == 1
 
 
-def test_old_format_line_still_guards_the_batch(tmp_path: Path) -> None:
+def test_old_format_line_still_guards_the_batch(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw)
+    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
     old = {
         "batch_id": BATCH_ID,
         "records_total": 3,
@@ -152,19 +157,24 @@ def test_old_format_line_still_guards_the_batch(tmp_path: Path) -> None:
         "redacted_correction_payloads": [],
     }
     default_corrections_ledger_path(wiki).write_text(json.dumps(old) + "\n")
-    _phase(tmp_path, wiki, raw)
+    _phase(tmp_path, wiki, raw, content_reader=content_reader)
     assert _notes(raw) == []  # every record was already handed off
     # The old line is not rewritten.
     first = default_corrections_ledger_path(wiki).read_text().splitlines()[0]
     assert json.loads(first) == old
 
 
-def test_parked_row_keeps_the_original_ordinal(tmp_path: Path) -> None:
+def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
     ((path, source, envelope),) = find_correction_batches(raw)
     outcome = process_batch_file(
-        path, envelope, source, index=load_entity_index(wiki), knowledge_root=tmp_path,
-        config=_config(), dry_run=True,
+        path,
+        envelope,
+        source,
+        index=load_entity_index(wiki, reader=content_reader),
+        knowledge_root=tmp_path,
+        config=_config(),
+        dry_run=True,
     )
     parked = outcome.results[1]
     parked.disposition = "parked"

@@ -57,12 +57,13 @@ from athenaeum.run_summary_log import (
 )
 
 
-def _raw(source: str, name: str) -> RawFile:
+def _raw(source: str, name: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/nonexistent") / source / name,
         source=source,
         timestamp="20240410T120000Z",
         uuid8="aabbccdd",
+        reader=content_reader,
     )
 
 
@@ -72,11 +73,16 @@ def _raw(source: str, name: str) -> RawFile:
 
 
 class TestRoundRobinBySource:
-    def test_a_later_source_is_reached_despite_an_early_sources_backlog(self) -> None:
+    def test_a_later_source_is_reached_despite_an_early_sources_backlog(
+        self, content_reader
+    ) -> None:
         # THE defect, at the unit level: `auto-memory` alone exceeds the window,
         # so head-truncation gives `mural` nothing forever.
-        files = [_raw("auto-memory", f"a{i}.md") for i in range(80)]
-        files += [_raw("mural-board-summary", f"m{i}.md") for i in range(2126)]
+        files = [_raw("auto-memory", f"a{i}.md", content_reader=content_reader) for i in range(80)]
+        files += [
+            _raw("mural-board-summary", f"m{i}.md", content_reader=content_reader)
+            for i in range(2126)
+        ]
 
         window = round_robin_by_source(files, 50)
 
@@ -85,9 +91,9 @@ class TestRoundRobinBySource:
         # An even split, because both queues are deeper than their share.
         assert sum(1 for f in window if f.source == "mural-board-summary") == 25
 
-    def test_within_source_ordering_is_preserved(self) -> None:
-        files = [_raw("alpha", f"a{i}.md") for i in range(5)]
-        files += [_raw("beta", f"b{i}.md") for i in range(5)]
+    def test_within_source_ordering_is_preserved(self, content_reader) -> None:
+        files = [_raw("alpha", f"a{i}.md", content_reader=content_reader) for i in range(5)]
+        files += [_raw("beta", f"b{i}.md", content_reader=content_reader) for i in range(5)]
 
         window = round_robin_by_source(files, 6)
 
@@ -104,56 +110,68 @@ class TestRoundRobinBySource:
 
     def test_window_is_interleaved_so_a_mid_window_stop_touched_every_source(
         self,
+        content_reader,
     ) -> None:
         # A run that trips its wall-clock deadline part-way through the window
         # must still have touched every source, not only the earliest ones.
-        files = [_raw("alpha", f"a{i}.md") for i in range(5)]
-        files += [_raw("beta", f"b{i}.md") for i in range(5)]
+        files = [_raw("alpha", f"a{i}.md", content_reader=content_reader) for i in range(5)]
+        files += [_raw("beta", f"b{i}.md", content_reader=content_reader) for i in range(5)]
 
         window = round_robin_by_source(files, 4)
 
         assert [f.source for f in window] == ["alpha", "beta", "alpha", "beta"]
 
-    def test_a_shallow_source_does_not_forfeit_the_remainder_to_nobody(self) -> None:
+    def test_a_shallow_source_does_not_forfeit_the_remainder_to_nobody(
+        self, content_reader
+    ) -> None:
         # `beta` has only one file; the rest of the window still fills from
         # `alpha` rather than being left short.
-        files = [_raw("alpha", f"a{i}.md") for i in range(10)]
-        files += [_raw("beta", "b0.md")]
+        files = [_raw("alpha", f"a{i}.md", content_reader=content_reader) for i in range(10)]
+        files += [_raw("beta", "b0.md", content_reader=content_reader)]
 
         window = round_robin_by_source(files, 5)
 
         assert len(window) == 5
         assert sum(1 for f in window if f.source == "beta") == 1
 
-    def test_budget_semantics_are_preserved(self) -> None:
+    def test_budget_semantics_are_preserved(self, content_reader) -> None:
         # AC4: exactly `min(len(files), limit)` slots, never more, never fewer.
-        files = [_raw(f"s{i % 7}", f"f{i}.md") for i in range(200)]
+        files = [_raw(f"s{i % 7}", f"f{i}.md", content_reader=content_reader) for i in range(200)]
         for limit in (0, 1, 7, 50, 199, 200, 500):
             assert len(round_robin_by_source(files, limit)) == min(len(files), limit)
 
-    def test_a_non_positive_limit_yields_an_empty_window(self) -> None:
-        files = [_raw("alpha", "a0.md")]
+    def test_a_non_positive_limit_yields_an_empty_window(self, content_reader) -> None:
+        files = [_raw("alpha", "a0.md", content_reader=content_reader)]
         assert round_robin_by_source(files, 0) == []
         assert round_robin_by_source(files, -3) == []
 
-    def test_an_under_cap_corpus_keeps_discovery_order_verbatim(self) -> None:
+    def test_an_under_cap_corpus_keeps_discovery_order_verbatim(self, content_reader) -> None:
         # Nothing to schedule: the pre-athenaeum#1291 order must survive.
-        files = [_raw("alpha", "a0.md"), _raw("beta", "b0.md"), _raw("alpha", "a1.md")]
+        files = [
+            _raw("alpha", "a0.md", content_reader=content_reader),
+            _raw("beta", "b0.md", content_reader=content_reader),
+            _raw("alpha", "a1.md", content_reader=content_reader),
+        ]
         assert round_robin_by_source(files, 50) == files
 
-    def test_source_turn_order_is_first_appearance_order(self) -> None:
-        files = [_raw("beta", "b0.md"), _raw("alpha", "a0.md")]
+    def test_source_turn_order_is_first_appearance_order(self, content_reader) -> None:
+        files = [
+            _raw("beta", "b0.md", content_reader=content_reader),
+            _raw("alpha", "a0.md", content_reader=content_reader),
+        ]
         window = round_robin_by_source(files + files, 2)
         assert [f.source for f in window] == ["beta", "alpha"]
 
-    def test_no_source_waits_unboundedly_across_repeated_runs(self) -> None:
+    def test_no_source_waits_unboundedly_across_repeated_runs(self, content_reader) -> None:
         # AC1, stated as the property it actually claims: drain the corpus one
         # window at a time, refilling the alphabetically-early source at the
         # drain rate every run (exactly the observed `auto-memory` behaviour),
         # and assert the later source is scheduled within a bounded number of
         # runs rather than never.
-        early = [_raw("auto-memory", f"a{i}.md") for i in range(79)]
-        late = [_raw("zzz-late-source", f"z{i}.md") for i in range(100)]
+        early = [_raw("auto-memory", f"a{i}.md", content_reader=content_reader) for i in range(79)]
+        late = [
+            _raw("zzz-late-source", f"z{i}.md", content_reader=content_reader) for i in range(100)
+        ]
         first_run_scheduling_late = None
         for run_no in range(1, 11):
             window = round_robin_by_source(early + late, 50)
@@ -163,7 +181,10 @@ class TestRoundRobinBySource:
             early = [f for f in early if f.path not in taken]
             late = [f for f in late if f.path not in taken]
             # Refill the early source at (above) the drain rate.
-            early += [_raw("auto-memory", f"refill-{run_no}-{i}.md") for i in range(30)]
+            early += [
+                _raw("auto-memory", f"refill-{run_no}-{i}.md", content_reader=content_reader)
+                for i in range(30)
+            ]
         assert first_run_scheduling_late == 1
         # And the late source is fully drained, not merely nibbled at.
         assert late == []
@@ -179,27 +200,38 @@ class TestTurnOrderRotates:
     previous run's zero-slot sources by the librarian) rotates the head.
     """
 
-    def test_without_rotation_the_same_sources_win_every_run(self) -> None:
+    def test_without_rotation_the_same_sources_win_every_run(self, content_reader) -> None:
         # The property that makes rotation necessary, pinned so the reason for
         # `priority_sources` cannot be refactored away silently.
-        files = [_raw(f"s{i}", f"f{j}.md") for i in range(5) for j in range(10)]
+        files = [
+            _raw(f"s{i}", f"f{j}.md", content_reader=content_reader)
+            for i in range(5)
+            for j in range(10)
+        ]
         first = [f.source for f in round_robin_by_source(files, 3)]
         second = [f.source for f in round_robin_by_source(files, 3)]
         assert first == second == ["s0", "s1", "s2"]
 
-    def test_priority_sources_take_their_turn_first(self) -> None:
-        files = [_raw(f"s{i}", f"f{j}.md") for i in range(5) for j in range(10)]
+    def test_priority_sources_take_their_turn_first(self, content_reader) -> None:
+        files = [
+            _raw(f"s{i}", f"f{j}.md", content_reader=content_reader)
+            for i in range(5)
+            for j in range(10)
+        ]
         window = round_robin_by_source(files, 3, priority_sources=["s3", "s4"])
         assert [f.source for f in window] == ["s3", "s4", "s0"]
 
     def test_a_narrow_window_reaches_every_source_within_a_bounded_run_count(
         self,
+        content_reader,
     ) -> None:
         # AC1 proper: feed each run's zero-slot sources into the next run's
         # priority head, exactly as the librarian does via the ledger, and
         # assert every source is scheduled within ceil(n_sources / limit) runs.
         sources = [f"s{i}" for i in range(5)]
-        files = [_raw(s, f"f{j}.md") for s in sources for j in range(50)]
+        files = [
+            _raw(s, f"f{j}.md", content_reader=content_reader) for s in sources for j in range(50)
+        ]
         limit = 2
         history: list[dict] = []
         ever_scheduled: set[str] = set()
@@ -215,13 +247,15 @@ class TestTurnOrderRotates:
 
     @pytest.mark.parametrize("n_sources", range(2, 13))
     def test_the_ceil_bound_holds_across_every_window_width(
-        self, n_sources: int
+        self, n_sources: int, content_reader
     ) -> None:
         # AC1 as a swept property rather than one hand-picked case: for every
         # source count 2..12 and every window width 1..n+2, every source is
         # scheduled within ceil(n_sources / limit) runs.
         sources = [f"s{i}" for i in range(n_sources)]
-        files = [_raw(s, f"f{j}.md") for s in sources for j in range(200)]
+        files = [
+            _raw(s, f"f{j}.md", content_reader=content_reader) for s in sources for j in range(200)
+        ]
         for limit in range(1, n_sources + 3):
             history: list[dict] = []
             ever_scheduled: set[str] = set()
@@ -234,12 +268,14 @@ class TestTurnOrderRotates:
                 history.append(_record(sorted(set(sources) - scheduled)))
             assert ever_scheduled == set(sources), f"limit={limit}"
 
-    def test_rotation_by_name_alone_would_not_bound_the_wait(self) -> None:
+    def test_rotation_by_name_alone_would_not_bound_the_wait(self, content_reader) -> None:
         # Why `starvation_priority` ages by streak rather than just handing
         # back last run's starved set: with a name-ordered head, a source can
         # keep losing its turn to sources starved only once and never run.
         sources = [f"s{i}" for i in range(5)]
-        files = [_raw(s, f"f{j}.md") for s in sources for j in range(50)]
+        files = [
+            _raw(s, f"f{j}.md", content_reader=content_reader) for s in sources for j in range(50)
+        ]
         priority: list[str] = []
         ever_scheduled: set[str] = set()
         for _ in range(3):
@@ -249,13 +285,17 @@ class TestTurnOrderRotates:
             priority = sorted(set(sources) - scheduled)  # name-ordered, unaged
         assert "s4" not in ever_scheduled
 
-    def test_a_priority_source_with_no_pending_files_costs_nothing(self) -> None:
-        files = [_raw("alpha", f"a{i}.md") for i in range(5)]
+    def test_a_priority_source_with_no_pending_files_costs_nothing(self, content_reader) -> None:
+        files = [_raw("alpha", f"a{i}.md", content_reader=content_reader) for i in range(5)]
         window = round_robin_by_source(files, 2, priority_sources=["gone", "alpha"])
         assert [f.path.name for f in window] == ["a0.md", "a1.md"]
 
-    def test_duplicate_priority_entries_do_not_double_a_sources_turn(self) -> None:
-        files = [_raw(f"s{i}", f"f{j}.md") for i in range(3) for j in range(5)]
+    def test_duplicate_priority_entries_do_not_double_a_sources_turn(self, content_reader) -> None:
+        files = [
+            _raw(f"s{i}", f"f{j}.md", content_reader=content_reader)
+            for i in range(3)
+            for j in range(5)
+        ]
         window = round_robin_by_source(files, 3, priority_sources=["s2", "s2"])
         assert [f.source for f in window] == ["s2", "s0", "s1"]
 

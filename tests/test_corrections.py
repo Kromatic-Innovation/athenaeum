@@ -41,9 +41,10 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import facade_for, has_raw_hold, load_entity_index
+from athenaeum.storage import content_reader_for, facade_for, has_raw_hold, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
+from tests.reader_support import reader_over
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -197,42 +198,42 @@ class TestCorrectionId:
 
 
 class TestResolveTarget:
-    def test_by_uid(self, tmp_path: Path) -> None:
+    def test_by_uid(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         path = resolve_target({"uid": "person-a"}, index=index, registry_entities={})
         assert path is not None
         assert path.name == "p.md"
 
-    def test_by_type_and_name(self, tmp_path: Path) -> None:
+    def test_by_type_and_name(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         path = resolve_target(
             {"type": "person", "name": "Alex Doe"}, index=index, registry_entities={}
         )
         assert path is not None
 
-    def test_cross_type_rejected(self, tmp_path: Path) -> None:
+    def test_cross_type_rejected(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         path = resolve_target(
             {"type": "company", "name": "Alex Doe"}, index=index, registry_entities={}
         )
         assert path is None
 
-    def test_zero_matches_returns_none(self, tmp_path: Path) -> None:
+    def test_zero_matches_returns_none(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         assert resolve_target({"uid": "no-such"}, index=index, registry_entities={}) is None
 
-    def test_handle_resolution(self, tmp_path: Path) -> None:
+    def test_handle_resolution(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "Alex Doe"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {"person-a": {"type": "person", "handles": {"alt_emails": ["alex@example.org"]}}}
         path = resolve_target(
             {"type": "person", "handle": {"alt_emails": "alex@example.org"}},
@@ -241,11 +242,11 @@ class TestResolveTarget:
         )
         assert path is not None
 
-    def test_handle_ambiguous_returns_none(self, tmp_path: Path) -> None:
+    def test_handle_ambiguous_returns_none(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "person-a", "type": "person", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "person-b", "type": "person", "name": "B"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {
             "person-a": {"type": "person", "handles": {"alt_emails": ["x@example.org"]}},
             "person-b": {"type": "person", "handles": {"alt_emails": ["x@example.org"]}},
@@ -257,10 +258,10 @@ class TestResolveTarget:
         )
         assert path is None
 
-    def test_handle_key_not_in_allowlist_returns_none(self, tmp_path: Path) -> None:
+    def test_handle_key_not_in_allowlist_returns_none(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         path = resolve_target(
             {"type": "person", "handle": {"not_a_real_key": "x"}},
             index=index,
@@ -268,12 +269,12 @@ class TestResolveTarget:
         )
         assert path is None
 
-    def test_handle_resolution_apollo_organization_id(self, tmp_path: Path) -> None:
+    def test_handle_resolution_apollo_organization_id(self, tmp_path: Path, content_reader) -> None:
         """issue athenaeum#874: a provider-keyed company correction target
         resolves through registry.json on `apollo_organization_id`."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "c.md", {"uid": "company-acme", "type": "company", "name": "Acme"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {
             "company-acme": {
                 "type": "company",
@@ -296,20 +297,20 @@ class TestResolveTarget:
 
 
 class TestResolveTargetForApply:
-    def test_existing_match_passes_through(self, tmp_path: Path) -> None:
+    def test_existing_match_passes_through(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"uid": "person-a"}, index=index, registry_entities={}
         )
         assert resolution.kind == "existing"
         assert resolution.path is not None and resolution.path.name == "p.md"
 
-    def test_zero_match_handle_is_creatable(self, tmp_path: Path) -> None:
+    def test_zero_match_handle_is_creatable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"type": "company", "handle": {"domains": "acme.example"}},
             index=index,
@@ -322,29 +323,29 @@ class TestResolveTargetForApply:
             handle_value="acme.example",
         )
 
-    def test_zero_match_uid_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_zero_match_uid_stays_unresolvable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"uid": "no-such"}, index=index, registry_entities={}
         )
         assert resolution.kind == "unresolvable"
 
-    def test_zero_match_type_name_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_zero_match_type_name_stays_unresolvable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"type": "company", "name": "Acme Inc"}, index=index, registry_entities={}
         )
         assert resolution.kind == "unresolvable"
 
-    def test_ambiguous_handle_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_ambiguous_handle_stays_unresolvable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "company-a", "type": "company", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "company-b", "type": "company", "name": "B"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {
             "company-a": {"type": "company", "handles": {"domains": ["acme.example"]}},
             "company-b": {"type": "company", "handles": {"domains": ["acme.example"]}},
@@ -356,19 +357,19 @@ class TestResolveTargetForApply:
         )
         assert resolution.kind == "unresolvable"
 
-    def test_missing_type_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_missing_type_stays_unresolvable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"handle": {"domains": "acme.example"}}, index=index, registry_entities={}
         )
         assert resolution.kind == "unresolvable"
 
-    def test_blank_type_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_blank_type_stays_unresolvable(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"type": "  ", "handle": {"domains": "acme.example"}},
             index=index,
@@ -376,10 +377,12 @@ class TestResolveTargetForApply:
         )
         assert resolution.kind == "unresolvable"
 
-    def test_handle_key_not_in_allowlist_stays_unresolvable(self, tmp_path: Path) -> None:
+    def test_handle_key_not_in_allowlist_stays_unresolvable(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         resolution = resolve_target_for_apply(
             {"type": "company", "handle": {"not_a_real_key": "x"}},
             index=index,
@@ -394,10 +397,10 @@ class TestResolveTargetForApply:
 
 
 class TestAllowlistEmptyByDefault:
-    def test_no_config_raises_tier(self, tmp_path: Path) -> None:
+    def test_no_config_raises_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         raw_record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -443,10 +446,10 @@ class TestScalarSetApplier:
         rec.update(overrides)
         return rec
 
-    def test_applies_and_writes_field_sources(self, tmp_path: Path) -> None:
+    def test_applies_and_writes_field_sources(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -460,12 +463,12 @@ class TestScalarSetApplier:
         assert "current_title: VP Engineering" in text
         assert "api:enrichment-vendor" in text
 
-    def test_reapply_is_byte_for_byte_noop(self, tmp_path: Path) -> None:
+    def test_reapply_is_byte_for_byte_noop(self, tmp_path: Path, content_reader) -> None:
         """Re-applying the same batch must be byte-for-byte a no-op --
         no rewrite, no `updated` bump."""
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = self._config()
         envelope = _envelope(submitter="enrichment-service")
         first = process_correction_record(
@@ -482,7 +485,7 @@ class TestScalarSetApplier:
         second = process_correction_record(
             self._record(),
             envelope,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -490,7 +493,7 @@ class TestScalarSetApplier:
         assert second.disposition == "noop"
         assert page.read_text() == after_first
 
-    def test_lower_precedence_defers(self, tmp_path: Path) -> None:
+    def test_lower_precedence_defers(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
@@ -503,7 +506,7 @@ class TestScalarSetApplier:
                 "current_title: CTO\nfield_sources:\n  current_title: 'user:conv-1'",
             )
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         before = page.read_text()
         result = process_correction_record(
             self._record(),
@@ -517,7 +520,7 @@ class TestScalarSetApplier:
         assert page.read_text() == before
 
     def test_absent_field_fills_despite_higher_ranked_page_source(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """§6.2 arbitrates between an incoming claim and an INCUMBENT one. A
         field no one has ever set has no incumbent, so a lower-ranked source
@@ -545,7 +548,7 @@ class TestScalarSetApplier:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -554,7 +557,7 @@ class TestScalarSetApplier:
         assert "current_title: VP Engineering" in page.read_text()
 
     def test_absent_field_fills_despite_newer_page_updated_stamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The equal-rank branch of the same rule (issue athenaeum#865).
 
@@ -581,7 +584,7 @@ class TestScalarSetApplier:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -589,10 +592,12 @@ class TestScalarSetApplier:
         assert result.disposition == "applied"
         assert "current_title: VP Engineering" in page.read_text()
 
-    def test_unparseable_source_raises_tier_not_rank_9(self, tmp_path: Path) -> None:
+    def test_unparseable_source_raises_tier_not_rank_9(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(source="not-a-valid-source-shape!!"),
             _envelope(submitter="enrichment-service"),
@@ -604,10 +609,10 @@ class TestScalarSetApplier:
         assert result.disposition == "raised-tier"
         assert "source" in result.reason
 
-    def test_writer_not_permitted_raises_tier(self, tmp_path: Path) -> None:
+    def test_writer_not_permitted_raises_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="some-other-writer"),
@@ -619,10 +624,10 @@ class TestScalarSetApplier:
         assert result.disposition == "raised-tier"
         assert "not permitted" in result.reason
 
-    def test_target_unresolved_raises_tier(self, tmp_path: Path) -> None:
+    def test_target_unresolved_raises_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(target={"uid": "does-not-exist"}),
             _envelope(submitter="enrichment-service"),
@@ -633,10 +638,10 @@ class TestScalarSetApplier:
         )
         assert result.disposition == "raised-tier"
 
-    def test_bad_op_for_scalar_raises_tier(self, tmp_path: Path) -> None:
+    def test_bad_op_for_scalar_raises_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(op="add"),
             _envelope(submitter="enrichment-service"),
@@ -647,10 +652,10 @@ class TestScalarSetApplier:
         )
         assert result.disposition == "raised-tier"
 
-    def test_unknown_key_raises_tier(self, tmp_path: Path) -> None:
+    def test_unknown_key_raises_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = self._record()
         record["typo_key"] = "oops"
         result = process_correction_record(
@@ -676,12 +681,12 @@ class TestCreateByHandle:
     def _envelope(self, **overrides: object) -> dict:
         return _envelope(submitter="employer-feed", **overrides)
 
-    def test_create_when_absent(self, tmp_path: Path) -> None:
+    def test_create_when_absent(self, tmp_path: Path, content_reader) -> None:
         """Handle target, zero matches -> entity created, carrying the key
         and its provenance."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry: dict = {}
         cfg = _fields_config(
             industry={"shape": "scalar", "writers": ["employer-feed"]},
@@ -721,14 +726,16 @@ class TestCreateByHandle:
         # AC 5: a human can see where it came from.
         assert meta["source"] == "api:apollo"
 
-    def test_create_field_equals_handle_key_no_duplicate(self, tmp_path: Path) -> None:
+    def test_create_field_equals_handle_key_no_duplicate(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The record's own field IS the handle key (the simplest possible
         create -- the correction both keys resolution AND asserts the
         handle value). The entity is still created and reported
         `applied`, not `noop`, and the value is not duplicated."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = _fields_config(domains={"shape": "list", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -756,7 +763,7 @@ class TestCreateByHandle:
             {"value": "acme.example", "source": "script:employer-feed"}
         ]
 
-    def test_idempotent_resubmit_same_batch_twice(self, tmp_path: Path) -> None:
+    def test_idempotent_resubmit_same_batch_twice(self, tmp_path: Path, content_reader) -> None:
         """AC: submitting the same batch twice yields one entity; the
         second pass is a delta-gated no-op, byte-for-byte stable."""
         wiki = tmp_path / "wiki"
@@ -777,7 +784,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -795,7 +802,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -805,7 +812,7 @@ class TestCreateByHandle:
         assert len(pages_after) == 1
         assert pages_after[0].read_text() == after_first
 
-    def test_update_existing_created_earlier(self, tmp_path: Path) -> None:
+    def test_update_existing_created_earlier(self, tmp_path: Path, content_reader) -> None:
         """AC: a subsequent batch carrying the same key updates the entity
         created earlier -- create and update are one path."""
         wiki = tmp_path / "wiki"
@@ -830,7 +837,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             create_record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -850,7 +857,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             update_record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -863,7 +870,9 @@ class TestCreateByHandle:
         assert meta["employee_count"] == "500"  # new field applied
         assert second.entity_path == first.entity_path  # same page, not a new one
 
-    def test_create_by_apollo_organization_id_then_update(self, tmp_path: Path) -> None:
+    def test_create_by_apollo_organization_id_then_update(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """issue athenaeum#874: a zero-match `apollo_organization_id` handle
         target creates the company at tier 0 (the athenaeum#865 path), and a
         second submission carrying the same key updates that page rather
@@ -890,7 +899,7 @@ class TestCreateByHandle:
         first = process_correction_record(
             create_record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -916,7 +925,7 @@ class TestCreateByHandle:
         second = process_correction_record(
             update_record,
             env,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -929,12 +938,12 @@ class TestCreateByHandle:
         assert meta["employee_count"] == "500"  # new field applied
         assert second.entity_path == first.entity_path  # same page, not a new one
 
-    def test_no_key_no_create_uid_target(self, tmp_path: Path) -> None:
+    def test_no_key_no_create_uid_target(self, tmp_path: Path, content_reader) -> None:
         """AC: no external key, behavior unchanged -- an unresolvable uid
         target still raises a tier. No name-only creation."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -956,12 +965,12 @@ class TestCreateByHandle:
         assert result.disposition == "raised-tier"
         assert list(wiki.glob("*.md")) == []
 
-    def test_no_key_no_create_type_name_target(self, tmp_path: Path) -> None:
+    def test_no_key_no_create_type_name_target(self, tmp_path: Path, content_reader) -> None:
         """AC: no name-only creation -- a {type,name} target that resolves
         to nothing still raises, never creates."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -983,13 +992,13 @@ class TestCreateByHandle:
         assert result.disposition == "raised-tier"
         assert list(wiki.glob("*.md")) == []
 
-    def test_ambiguous_handle_still_raises(self, tmp_path: Path) -> None:
+    def test_ambiguous_handle_still_raises(self, tmp_path: Path, content_reader) -> None:
         """A handle resolving to >1 entity still raises -- creating here
         would manufacture a duplicate for an entity that already exists."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "a.md", {"uid": "company-a", "type": "company", "name": "A"})
         _write_page(wiki, "b.md", {"uid": "company-b", "type": "company", "name": "B"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {
             "company-a": {"type": "company", "handles": {"domains": ["acme.example"]}},
             "company-b": {"type": "company", "handles": {"domains": ["acme.example"]}},
@@ -1015,12 +1024,12 @@ class TestCreateByHandle:
         assert result.disposition == "raised-tier"
         assert len(list(wiki.glob("*.md"))) == 2  # unchanged, no third page
 
-    def test_missing_type_on_handle_target_raises(self, tmp_path: Path) -> None:
+    def test_missing_type_on_handle_target_raises(self, tmp_path: Path, content_reader) -> None:
         """A handle target with no declared type cannot create -- the
         submitter must say what kind of entity to make."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -1042,7 +1051,9 @@ class TestCreateByHandle:
         assert result.disposition == "raised-tier"
         assert list(wiki.glob("*.md")) == []
 
-    def test_schema_invalid_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_schema_invalid_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
         """A create that would violate the schema raises a tier; nothing
         is written."""
 
@@ -1063,7 +1074,7 @@ class TestCreateByHandle:
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         cfg = _fields_config(industry={"shape": "scalar", "writers": ["employer-feed"]})
         record = {
             "record": "correction",
@@ -1086,14 +1097,16 @@ class TestCreateByHandle:
         assert "schema" in result.reason.lower()
         assert list(wiki.glob("*.md")) == []
 
-    def test_same_run_second_record_resolves_created_page(self, tmp_path: Path) -> None:
+    def test_same_run_second_record_resolves_created_page(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """athenaeum#865 same-run hole: the registry snapshot is loaded once
         per `process_batch_file` call. A second record in the SAME batch,
         keyed on the same handle as the first, must resolve to the page
         the first record just created -- not create a second page."""
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         env = self._envelope()
         cfg = _fields_config(
             domains={"shape": "list", "writers": ["employer-feed"]},
@@ -1145,7 +1158,7 @@ class TestCreateByHandle:
         assert meta["industry"] == "Software"
 
     def test_dry_run_agrees_with_real_run_same_run_create_then_update(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """issue athenaeum#873: a `dry_run` batch that CREATES an entity (the
         athenaeum#865 tier-0 create-by-handle path) must preview the SAME
@@ -1207,7 +1220,7 @@ class TestCreateByHandle:
                 batch_path,
                 env,
                 "employer-feed",
-                index=load_entity_index(wiki),
+                index=load_entity_index(wiki, reader=reader_over(root)),
                 knowledge_root=root,
                 config=cfg,
                 dry_run=dry_run,
@@ -1245,7 +1258,7 @@ class TestCreateTypeGate971:
         return _envelope(submitter="employer-feed", **overrides)
 
     def test_unrecognized_type_raises_tier_and_writes_nothing(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -1267,7 +1280,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1277,7 +1290,7 @@ class TestCreateTypeGate971:
         assert list(wiki.glob("*.md")) == []
 
     def test_folded_type_user_raises_tier_and_writes_nothing(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # athenaeum#970's fold enforcement teeth: `type: user` on a NEW create is no
         # longer minted verbatim — it must raise a tier, exactly like a
@@ -1299,7 +1312,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1307,7 +1320,7 @@ class TestCreateTypeGate971:
         assert result.disposition == "raised-tier"
         assert list(wiki.glob("*.md")) == []
 
-    def test_recognized_type_still_creates(self, tmp_path: Path) -> None:
+    def test_recognized_type_still_creates(self, tmp_path: Path, content_reader) -> None:
         # Control: a currently-valid type (in KNOWN_TYPES, since this test's
         # tmp wiki has no `_schema/types.md`) is unaffected by the new gate.
         wiki = tmp_path / "wiki"
@@ -1327,7 +1340,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1336,7 +1349,7 @@ class TestCreateTypeGate971:
         assert len(list(wiki.glob("*.md"))) == 1
 
     def test_declared_types_md_gates_over_the_known_types_fallback(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         # When a deployment DOES have a `_schema/types.md`, that declared
         # list — not the code-side KNOWN_TYPES fallback — is authoritative.
@@ -1364,7 +1377,7 @@ class TestCreateTypeGate971:
         result = process_correction_record(
             record,
             self._envelope(),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=cfg,
@@ -1375,7 +1388,7 @@ class TestCreateTypeGate971:
 
 class TestMixedDispositionBatch:
     def test_conformant_record_still_applies_alongside_a_fallthrough_record(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """§8: "A fallthrough is not a failure and never fails a batch:
         conformant records in the same batch apply normally." One malformed
@@ -1414,7 +1427,7 @@ class TestMixedDispositionBatch:
         batch_path = tmp_path / "raw" / "enrichment-service" / "b.jsonl"
         batch_path.parent.mkdir(parents=True)
         batch_path.write_text("\n".join(lines) + "\n")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1479,7 +1492,9 @@ class TestSameWriterSameDaySupersession:
         batch_path.write_text("\n".join(lines) + "\n")
         return batch_path
 
-    def test_same_writer_both_apply_no_pending_questions(self, tmp_path: Path) -> None:
+    def test_same_writer_both_apply_no_pending_questions(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -1494,7 +1509,7 @@ class TestSameWriterSameDaySupersession:
         )
         env = _envelope(submitter="enrichment-service")
         batch_path = self._batch_path(tmp_path, env)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1508,7 +1523,7 @@ class TestSameWriterSameDaySupersession:
         assert "current_title: VP Engineering" in (wiki / "p.md").read_text()
         assert not (wiki / "_pending_questions.md").exists()
 
-    def test_different_writer_field_b_escalates(self, tmp_path: Path) -> None:
+    def test_different_writer_field_b_escalates(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -1525,7 +1540,7 @@ class TestSameWriterSameDaySupersession:
         )
         env = _envelope(submitter="enrichment-service")
         batch_path = self._batch_path(tmp_path, env)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -1587,12 +1602,14 @@ class TestBatchAppliedLaterThanObservedAt:
         path.write_text("\n".join([json.dumps(env), *map(json.dumps, records)]) + "\n")
         return path, env
 
-    def _run(self, tmp_path: Path, wiki: Path, path: Path, env: dict, writer: str):
+    def _run(
+        self, tmp_path: Path, wiki: Path, path: Path, env: dict, writer: str, content_reader
+    ):
         return process_batch_file(
             path,
             env,
             writer,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             config=self._config(),
         )
@@ -1615,20 +1632,20 @@ class TestBatchAppliedLaterThanObservedAt:
             },
         )
 
-    def test_same_writer_next_day_batch_applies_both(self, tmp_path: Path) -> None:
+    def test_same_writer_next_day_batch_applies_both(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki, self._day(-3), "vendor-a")
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0001"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         assert [r.disposition for r in outcome.results] == ["applied", "applied"]
         text = (wiki / "p.md").read_text()
         assert "current_title: VP Engineering" in text
         assert "status: active" in text
 
     def test_page_touched_by_another_after_observed_at_still_defers(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         # Both fields attributed to the same writer, but the page was last
@@ -1637,14 +1654,16 @@ class TestBatchAppliedLaterThanObservedAt:
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0002"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         assert [r.disposition for r in outcome.results] == [
             "deferred-lower-precedence",
             "deferred-lower-precedence",
         ]
         assert "current_title: CTO" in (wiki / "p.md").read_text()
 
-    def test_field_b_defers_when_field_a_applies_outright(self, tmp_path: Path) -> None:
+    def test_field_b_defers_when_field_a_applies_outright(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -1661,7 +1680,7 @@ class TestBatchAppliedLaterThanObservedAt:
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0003"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         # `status` is absent so it fills outright and stamps the page; field B
         # still loses to the pre-batch stamp that is newer than observed_at.
         assert [r.disposition for r in outcome.results] == [
@@ -1671,7 +1690,7 @@ class TestBatchAppliedLaterThanObservedAt:
         assert "current_title: CTO" in (wiki / "p.md").read_text()
 
     def test_second_batch_in_run_defers_against_first_batchs_stamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki, self._day(-3), "vendor-a")
@@ -1681,9 +1700,9 @@ class TestBatchAppliedLaterThanObservedAt:
         p2, e2 = self._batch(
             tmp_path, "b2", "vendor-b", self._day(-2), "20260806T000000Z-bbbb0005", " B"
         )
-        first = self._run(tmp_path, wiki, p1, e1, "vendor-a")
+        first = self._run(tmp_path, wiki, p1, e1, "vendor-a", content_reader)
         assert [r.disposition for r in first.results] == ["applied", "applied"]
-        second = self._run(tmp_path, wiki, p2, e2, "vendor-b")
+        second = self._run(tmp_path, wiki, p2, e2, "vendor-b", content_reader)
         assert [r.disposition for r in second.results] == [
             "deferred-lower-precedence",
             "deferred-lower-precedence",
@@ -1699,10 +1718,10 @@ class TestListOps:
     def _config(self) -> dict:
         return _fields_config(backlinks={"shape": "list", "writers": ["graph-writer"]})
 
-    def test_add_new_value_applies(self, tmp_path: Path) -> None:
+    def test_add_new_value_applies(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1723,14 +1742,14 @@ class TestListOps:
         assert result.disposition == "applied"
         assert "company-b" in page.read_text()
 
-    def test_add_existing_value_is_noop(self, tmp_path: Path) -> None:
+    def test_add_existing_value_is_noop(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
             "p.md",
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-b"]},
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         before = page.read_text()
         record = {
             "record": "correction",
@@ -1752,7 +1771,7 @@ class TestListOps:
         assert result.disposition == "noop"
         assert page.read_text() == before
 
-    def test_remove_absent_value_is_noop(self, tmp_path: Path) -> None:
+    def test_remove_absent_value_is_noop(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
@@ -1760,7 +1779,7 @@ class TestListOps:
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-c"]},
         )
         before = page.read_text()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1781,14 +1800,14 @@ class TestListOps:
         assert result.disposition == "noop"
         assert page.read_text() == before
 
-    def test_remove_present_value_applies(self, tmp_path: Path) -> None:
+    def test_remove_present_value_applies(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
             "p.md",
             {"uid": "person-a", "type": "person", "name": "A", "backlinks": ["company-b"]},
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1821,7 +1840,7 @@ class TestMonotone:
             bounced={"shape": "scalar", "writers": ["delivery-monitor"], "monotone": True}
         )
 
-    def test_any_permitted_writer_can_set(self, tmp_path: Path) -> None:
+    def test_any_permitted_writer_can_set(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         page.write_text(
@@ -1829,7 +1848,7 @@ class TestMonotone:
                 "name: A", "name: A\nfield_sources:\n  bounced: 'user:conv-1'"
             )
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1850,12 +1869,12 @@ class TestMonotone:
         assert result.disposition == "applied"
         assert result.monotone is True
 
-    def test_unset_requires_user_tier(self, tmp_path: Path) -> None:
+    def test_unset_requires_user_tier(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         meta = {"uid": "person-a", "type": "person", "name": "A", "bounced": "2026-08-06"}
         page = _write_page(wiki, "p.md", meta)
         before = page.read_text()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         record = {
             "record": "correction",
             "target": {"uid": "person-a"},
@@ -1880,7 +1899,7 @@ class TestMonotone:
         result2 = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -1888,7 +1907,7 @@ class TestMonotone:
         assert result2.disposition == "applied"
 
     def test_monotone_apply_is_logged_distinctly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """§6.3: "every monotone apply is logged distinctly so the rule is
         auditable" — not just correctly applied, but actually logged."""
@@ -1912,7 +1931,7 @@ class TestMonotone:
             result = process_correction_record(
                 record,
                 _envelope(submitter="delivery-monitor"),
-                index=load_entity_index(wiki),
+                index=load_entity_index(wiki, reader=content_reader),
                 knowledge_root=tmp_path,
                 registry_entities={},
                 config=self._config(),
@@ -2115,12 +2134,14 @@ class TestSensitivityRouting:
             "note": "permanent delivery failure",
         }
 
-    def test_routes_to_sensitive_surface_not_entity_page(self, tmp_path: Path) -> None:
+    def test_routes_to_sensitive_surface_not_entity_page(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         meta = {"uid": "person-alex", "type": "person", "name": "Alex Doe"}
         page = _write_page(wiki, "p.md", meta)
         before = page.read_text()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         registry = {
             "person-alex": {"type": "person", "handles": {"alt_emails": ["alex@example.org"]}}
         }
@@ -2154,7 +2175,7 @@ class TestSensitivityRouting:
 
         assert pii.iter_contact_records(excluded_root) == [surface_file]
 
-    def test_reapply_to_sensitive_surface_is_noop(self, tmp_path: Path) -> None:
+    def test_reapply_to_sensitive_surface_is_noop(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-alex", "type": "person", "name": "Alex Doe"})
         registry = {
@@ -2164,7 +2185,7 @@ class TestSensitivityRouting:
         first = process_correction_record(
             self._record(),
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -2173,7 +2194,7 @@ class TestSensitivityRouting:
         second = process_correction_record(
             self._record(),
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=cfg,
@@ -2181,7 +2202,7 @@ class TestSensitivityRouting:
         assert second.disposition == "noop"
 
     def test_reads_through_a_legacy_json_record_and_migrates_on_write(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """issue athenaeum#872 backward compatibility: a uid a PRE-FIX run wrote as
         ``{uid}.json`` (the shape `_write_surface_record` minted before this
@@ -2204,7 +2225,7 @@ class TestSensitivityRouting:
         result = process_correction_record(
             self._record(),  # bounced=2026-08-06, monotone set -- applies over any prior value
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities=registry,
             config=self._config(),
@@ -2263,15 +2284,15 @@ class TestSensitivityRoutingUsageClass:
         base.update(overrides)
         return base
 
-    def _setup(self, tmp_path: Path) -> tuple[EntityIndex, dict, Path]:
+    def _setup(self, tmp_path: Path, content_reader) -> tuple[EntityIndex, dict, Path]:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-alex", "type": "person", "name": "Alex Doe"})
-        return load_entity_index(wiki), {}, tmp_path / "excluded"
+        return load_entity_index(wiki, reader=content_reader), {}, tmp_path / "excluded"
 
     def test_correction_carries_a_class_agrees_with_classify_contact_value(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        index, registry, excluded_root = self._setup(tmp_path)
+        index, registry, excluded_root = self._setup(tmp_path, content_reader=content_reader)
         result = process_correction_record(
             self._record(usage_class="observed"),
             _envelope(submitter="delivery-monitor"),
@@ -2314,13 +2335,16 @@ class TestSensitivityRoutingUsageClass:
             surface_class=pii.surface_class_for_page_class("person", self._config()),
             include_excluded=True,
             usage_classes=[pii.USAGE_CLASS_OBSERVED],
+            reader=content_reader_for(tmp_path, self._config())
         )
         assert read is not None
         assert read.contact["alt_emails"] == ["alex@example.org"]
         assert read.classifications["alt_emails"][0].usage_class == pii.USAGE_CLASS_OBSERVED
 
-    def test_correction_without_a_class_stays_unclassified(self, tmp_path: Path) -> None:
-        index, registry, excluded_root = self._setup(tmp_path)
+    def test_correction_without_a_class_stays_unclassified(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        index, registry, excluded_root = self._setup(tmp_path, content_reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="delivery-monitor"),
@@ -2348,13 +2372,13 @@ class TestSensitivityRoutingUsageClass:
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(tmp_path, self._config())
         )
         assert read is not None
         assert read.classifications["alt_emails"][0].usage_class == pii.USAGE_CLASS_UNCLASSIFIED
 
-    def test_correction_cannot_downgrade(self, tmp_path: Path) -> None:
-        index, registry, excluded_root = self._setup(tmp_path)
+    def test_correction_cannot_downgrade(self, tmp_path: Path, content_reader) -> None:
+        index, registry, excluded_root = self._setup(tmp_path, content_reader=content_reader)
         cfg = self._config()
         first = process_correction_record(
             self._record(usage_class="observed"),
@@ -2397,8 +2421,8 @@ class TestSensitivityRoutingUsageClass:
         assert classification.usage_class == pii.USAGE_CLASS_OBSERVED
         assert classification.source == "api:delivery-monitor:2026-08-06"
 
-    def test_invalid_usage_class_value_raises_tier(self, tmp_path: Path) -> None:
-        index, registry, _ = self._setup(tmp_path)
+    def test_invalid_usage_class_value_raises_tier(self, tmp_path: Path, content_reader) -> None:
+        index, registry, _ = self._setup(tmp_path, content_reader=content_reader)
         result = process_correction_record(
             self._record(usage_class="premium"),
             _envelope(submitter="delivery-monitor"),
@@ -2410,8 +2434,10 @@ class TestSensitivityRoutingUsageClass:
         assert result.disposition == "raised-tier"
         assert "usage_class" in result.reason
 
-    def test_usage_class_on_non_identifier_field_raises_tier(self, tmp_path: Path) -> None:
-        index, registry, _ = self._setup(tmp_path)
+    def test_usage_class_on_non_identifier_field_raises_tier(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        index, registry, _ = self._setup(tmp_path, content_reader=content_reader)
         cfg = self._config()
         cfg["librarian"]["corrections"]["fields"]["bounced"] = {
             "shape": "scalar",
@@ -2474,10 +2500,10 @@ class TestSchemaEvolution:
             "observed_at": "2026-08-06T00:00:00Z",
         }
 
-    def test_alias_of_routes_to_existing_slot(self, tmp_path: Path) -> None:
+    def test_alias_of_routes_to_existing_slot(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2489,11 +2515,13 @@ class TestSchemaEvolution:
         assert result.disposition == "applied"
         assert "current_title: some-value" in page.read_text()
 
-    def test_propose_amendment_is_held_schema_proposal(self, tmp_path: Path) -> None:
+    def test_propose_amendment_is_held_schema_proposal(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         before = page.read_text()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2505,10 +2533,10 @@ class TestSchemaEvolution:
         assert result.disposition == "held-schema-proposal"
         assert page.read_text() == before
 
-    def test_prose_is_recorded_as_prose(self, tmp_path: Path) -> None:
+    def test_prose_is_recorded_as_prose(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(),
             _envelope(submitter="enrichment-service"),
@@ -2587,7 +2615,7 @@ class TestStorageConflicts:
         return process_correction_record(
             record,
             _envelope(submitter="enrichment-service"),
-            index=load_entity_index(tmp_path / "wiki"),
+            index=load_entity_index(tmp_path / "wiki", reader=reader_over(tmp_path)),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -2766,7 +2794,7 @@ class TestLedgerDenominator:
         with pytest.raises(AssertionError):
             build_ledger_record(outcome)
 
-    def test_final_line_without_trailing_newline(self, tmp_path: Path) -> None:
+    def test_final_line_without_trailing_newline(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         raw = tmp_path / "raw" / "graph-writer"
         raw.mkdir(parents=True)
@@ -2790,7 +2818,7 @@ class TestLedgerDenominator:
         ]
         # No trailing newline on the final line.
         batch.write_text("\n".join(lines))
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         outcome = process_batch_file(
             batch,
             _envelope(
@@ -2813,7 +2841,9 @@ class TestLedgerDenominator:
 
 
 class TestFallthroughHandoff:
-    def test_malformed_records_reach_ordinary_intake_via_handoff(self, tmp_path: Path) -> None:
+    def test_malformed_records_reach_ordinary_intake_via_handoff(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         raw = tmp_path / "raw" / "graph-writer"
         raw.mkdir(parents=True)
@@ -2836,7 +2866,7 @@ class TestFallthroughHandoff:
             ),
         ]
         batch_path.write_text("\n".join(lines) + "\n")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         outcome = process_batch_file(
             batch_path,
             env,
@@ -3084,7 +3114,7 @@ class TestRetireHeldBatch:
             raw_root=root / "raw",
             wiki_root=wiki,
             knowledge_root=root,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=reader_over(root)),
             config=config,
             escalate_one=lambda result, outcome: False,
         )
@@ -3158,7 +3188,9 @@ class TestVolumeBounds:
     def _noop_escalate(self, result: object, outcome: object) -> bool:
         return True
 
-    def test_over_max_records_per_batch_deferred_whole(self, tmp_path: Path) -> None:
+    def test_over_max_records_per_batch_deferred_whole(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         raw = tmp_path / "raw" / "graph-writer"
@@ -3197,7 +3229,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -3206,7 +3238,7 @@ class TestVolumeBounds:
         assert batch.exists()  # untouched, not deferred/mangled
         assert not (wiki / "_corrections_applied.jsonl").exists()
 
-    def test_over_max_batch_bytes_deferred_whole(self, tmp_path: Path) -> None:
+    def test_over_max_batch_bytes_deferred_whole(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         raw = tmp_path / "raw" / "graph-writer"
@@ -3240,7 +3272,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -3248,7 +3280,9 @@ class TestVolumeBounds:
         assert summary["batches_carried_over"] == 1
         assert batch.exists()
 
-    def test_over_max_records_per_run_carries_second_batch(self, tmp_path: Path) -> None:
+    def test_over_max_records_per_run_carries_second_batch(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # issue athenaeum#978 (S3): retirement now refuses against a store
         # that is not versioned rather than falling back to a silent
         # unlink, so this needs a real git repo to observe batch1 retired.
@@ -3300,7 +3334,7 @@ class TestVolumeBounds:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -3367,7 +3401,9 @@ class TestEmailKeyedApply:
             },
         }
 
-    def test_email_keyed_correction_applies_with_no_handoff(self, tmp_path: Path) -> None:
+    def test_email_keyed_correction_applies_with_no_handoff(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
         page = _write_page(
@@ -3411,7 +3447,7 @@ class TestEmailKeyedApply:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=_fail_escalate,
         )
@@ -3450,10 +3486,12 @@ class TestEmailHandleRaisedReasonInHandoff:
             },
         }
 
-    def test_orphan_uid_reason_is_specific_not_generic(self, tmp_path: Path) -> None:
+    def test_orphan_uid_reason_is_specific_not_generic(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         config = self._config()
         # A contact record carrying a uid with NO corresponding entity page
         # -- `_resolve_email_handle`'s orphan-uid branch, a store-consistency
@@ -3489,13 +3527,15 @@ class TestEmailHandleRaisedReasonInHandoff:
         assert "email-handle-orphan-uid" in result.reason
         assert result.reason != "target resolves to zero or several entities"
 
-    def test_ordinary_zero_match_keeps_the_generic_reason(self, tmp_path: Path) -> None:
+    def test_ordinary_zero_match_keeps_the_generic_reason(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """A non-email-handle unresolvable target must not regress: its
         `TargetResolution.reason` is `None`, so the generic wording that
         predates athenaeum#1884 still fires verbatim."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         config = _fields_config(current_title={"shape": "scalar", "writers": ["voltaire"]})
         result = process_correction_record(
             {
@@ -3559,7 +3599,9 @@ class TestParkedEmailNoMatchCorrections:
             "observed_at": observed_at,
         }
 
-    def test_no_match_correction_is_parked_not_handed_off(self, tmp_path: Path) -> None:
+    def test_no_match_correction_is_parked_not_handed_off(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -3582,7 +3624,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3607,7 +3649,9 @@ class TestParkedEmailNoMatchCorrections:
         assert "uid" not in row
         assert "path" not in row
 
-    def test_parked_resolves_on_later_run_once_handle_exists(self, tmp_path: Path) -> None:
+    def test_parked_resolves_on_later_run_once_handle_exists(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -3629,7 +3673,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3651,7 +3695,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 10),
@@ -3666,7 +3710,9 @@ class TestParkedEmailNoMatchCorrections:
         assert "email:msg-7" in written
         assert load_parked_corrections(wiki) == {}
 
-    def test_parked_expires_after_retry_days_and_hands_off(self, tmp_path: Path) -> None:
+    def test_parked_expires_after_retry_days_and_hands_off(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -3688,7 +3734,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3699,7 +3745,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),  # 31 days later -- past the 30-day default
@@ -3714,7 +3760,9 @@ class TestParkedEmailNoMatchCorrections:
         assert "attempt" in text
         assert "email:msg-9" in text  # original source preserved, unredacted
 
-    def test_resubmitting_while_parked_does_not_duplicate(self, tmp_path: Path) -> None:
+    def test_resubmitting_while_parked_does_not_duplicate(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -3733,7 +3781,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3757,7 +3805,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 7),
@@ -3768,7 +3816,7 @@ class TestParkedEmailNoMatchCorrections:
         assert store_after_second[row_id]["first_seen"] == first_seen  # not reset
 
     def test_expired_handoff_is_recorded_raised_tier_and_not_duplicated(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Regression for a Sentry finding on PR#1989 (athenaeum#1988): the
         expiry-handoff branch of `retry_parked_corrections` wrote the
@@ -3800,7 +3848,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
@@ -3815,7 +3863,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),
@@ -3838,7 +3886,7 @@ class TestParkedEmailNoMatchCorrections:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),
@@ -3880,7 +3928,9 @@ class TestListValueIdentityAcrossYamlAndJson:
             employment_history={"shape": "list", "writers": ["enrichment-service"]}
         )
 
-    def _run(self, tmp_path: Path, op: str, value: dict) -> tuple[CorrectionRecordResult, Path]:
+    def _run(
+        self, tmp_path: Path, op: str, value: dict, content_reader
+    ) -> tuple[CorrectionRecordResult, Path]:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True, exist_ok=True)
         page = wiki / "person-h.md"
@@ -3897,14 +3947,16 @@ class TestListValueIdentityAcrossYamlAndJson:
                 "observed_at": "2026-10-30T04:06:00Z",
             },
             _envelope(submitter="enrichment-service"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
         )
         return result, page
 
-    def test_remove_matches_an_entry_whose_date_yaml_parsed(self, tmp_path: Path) -> None:
+    def test_remove_matches_an_entry_whose_date_yaml_parsed(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # The JSON form of the stored entry: the date is a string.
         value = {
             "title": "Director",
@@ -3912,7 +3964,7 @@ class TestListValueIdentityAcrossYamlAndJson:
             "start_date": "2023-10-01",
             "current": True,
         }
-        result, page = self._run(tmp_path, "remove", value)
+        result, page = self._run(tmp_path, "remove", value, content_reader=content_reader)
 
         assert result.disposition == "applied", result.reason
         meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
@@ -3920,18 +3972,20 @@ class TestListValueIdentityAcrossYamlAndJson:
         # The surviving entry keeps its own stored dates.
         assert str(meta["employment_history"][0]["start_date"]) == "2020-02-01"
 
-    def test_remove_ignores_dict_key_order(self, tmp_path: Path) -> None:
+    def test_remove_ignores_dict_key_order(self, tmp_path: Path, content_reader) -> None:
         value = {
             "current": True,
             "start_date": "2023-10-01",
             "organization_name": "Example Corp",
             "title": "Director",
         }
-        result, _ = self._run(tmp_path, "remove", value)
+        result, _ = self._run(tmp_path, "remove", value, content_reader=content_reader)
 
         assert result.disposition == "applied", result.reason
 
-    def test_add_of_an_already_present_entry_is_a_noop(self, tmp_path: Path) -> None:
+    def test_add_of_an_already_present_entry_is_a_noop(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         value = {
             "title": "Lead",
             "organization_name": "Sample Ltd",
@@ -3945,19 +3999,19 @@ class TestListValueIdentityAcrossYamlAndJson:
         page.write_text(self.HISTORY_PAGE, encoding="utf-8")
         before = page.read_text(encoding="utf-8")
 
-        result, _ = self._run(tmp_path, "add", value)
+        result, _ = self._run(tmp_path, "add", value, content_reader=content_reader)
 
         assert result.disposition == "noop", result.reason
         assert page.read_text(encoding="utf-8") == before
 
-    def test_a_different_date_still_does_not_match(self, tmp_path: Path) -> None:
+    def test_a_different_date_still_does_not_match(self, tmp_path: Path, content_reader) -> None:
         value = {
             "title": "Director",
             "organization_name": "Example Corp",
             "start_date": "2023-10-02",
             "current": True,
         }
-        result, _ = self._run(tmp_path, "remove", value)
+        result, _ = self._run(tmp_path, "remove", value, content_reader=content_reader)
 
         assert result.disposition == "noop"
 
@@ -3993,7 +4047,7 @@ class TestRemoveDropsOrphanedContactFacts:
         record.write_text("\n".join(["---", *lines, "---", "", "Synthetic.", ""]), encoding="utf-8")
         return record
 
-    def _remove(self, tmp_path: Path, value: str) -> CorrectionRecordResult:
+    def _remove(self, tmp_path: Path, value: str, content_reader) -> CorrectionRecordResult:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-alex", "type": "person", "name": "Alex Doe"})
         record = {
@@ -4008,14 +4062,14 @@ class TestRemoveDropsOrphanedContactFacts:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
         )
 
     def test_removed_address_drops_its_classification_and_validity(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         excluded_root = tmp_path / "excluded"
         self._write_surface(
@@ -4036,7 +4090,7 @@ class TestRemoveDropsOrphanedContactFacts:
             ],
         )
 
-        result = self._remove(tmp_path, "x@example.org")
+        result = self._remove(tmp_path, "x@example.org", content_reader=content_reader)
 
         assert result.disposition == "routed-elsewhere", result.reason
         meta = pii.read_bounce_record(excluded_root / "person-alex.md")
@@ -4044,7 +4098,9 @@ class TestRemoveDropsOrphanedContactFacts:
         assert meta.get(pii.CONTACT_CLASSIFICATION_FIELD) is None
         assert meta.get(pii.IDENTIFIER_VALIDITY_FIELD) is None
 
-    def test_still_listed_on_another_field_keeps_the_entries(self, tmp_path: Path) -> None:
+    def test_still_listed_on_another_field_keeps_the_entries(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         excluded_root = tmp_path / "excluded"
         self._write_surface(
             excluded_root,
@@ -4066,7 +4122,7 @@ class TestRemoveDropsOrphanedContactFacts:
             ],
         )
 
-        result = self._remove(tmp_path, "x@example.org")
+        result = self._remove(tmp_path, "x@example.org", content_reader=content_reader)
 
         assert result.disposition == "routed-elsewhere", result.reason
         meta = pii.read_bounce_record(excluded_root / "person-alex.md")
@@ -4124,7 +4180,7 @@ class TestAttributionSeamWiring:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=reader_over(tmp_path)),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -4132,7 +4188,7 @@ class TestAttributionSeamWiring:
             dry_run=dry_run,
         )
 
-    def test_observe_mode_is_byte_identical_and_logs(self, tmp_path: Path) -> None:
+    def test_observe_mode_is_byte_identical_and_logs(self, tmp_path: Path, content_reader) -> None:
         without_context = self._add(tmp_path, "quinn@example.org")
         assert without_context.disposition == "routed-elsewhere", without_context.reason
         excluded_root = tmp_path / "excluded"
@@ -4158,7 +4214,7 @@ class TestAttributionSeamWiring:
             for r in rows
         )
 
-    def test_d1_narrow_is_enforced_as_noop(self, tmp_path: Path) -> None:
+    def test_d1_narrow_is_enforced_as_noop(self, tmp_path: Path, content_reader) -> None:
         context = pii_attribution.build_attribution_context(tmp_path, self._config())
         result = self._add(
             tmp_path, "noreply@example.org", attribution_context=context
@@ -4176,7 +4232,9 @@ class TestAttributionSeamWiring:
         assert meta["shadow"] is False
         assert meta["disposition"] == "non-personal"
 
-    def test_dry_run_never_writes_a_log_row_or_suspect_file(self, tmp_path: Path) -> None:
+    def test_dry_run_never_writes_a_log_row_or_suspect_file(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Seer PR review finding (athenaeum#2210): calling the seam at all
         appends a log row as its own side effect, so a dry-run correction
         must never call it — even to preview a D1-narrow enforcement."""
@@ -4239,7 +4297,7 @@ class TestEnforceModeEscalatesASuspectValue:
         return process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=reader_over(tmp_path)),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4247,7 +4305,9 @@ class TestEnforceModeEscalatesASuspectValue:
             dry_run=False,
         )
 
-    def test_enforce_mode_escalates_and_parks_non_shadow(self, tmp_path: Path) -> None:
+    def test_enforce_mode_escalates_and_parks_non_shadow(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         config = self._config("enforce")
         context = pii_attribution.build_attribution_context(tmp_path, config)
         result = self._add(
@@ -4266,7 +4326,9 @@ class TestEnforceModeEscalatesASuspectValue:
         assert meta["shadow"] is False
         assert meta["disposition"] == "suspect"
 
-    def test_observe_mode_still_files_the_suspect_value(self, tmp_path: Path) -> None:
+    def test_observe_mode_still_files_the_suspect_value(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         config = self._config("observe")
         context = pii_attribution.build_attribution_context(tmp_path, config)
         result = self._add(
@@ -4338,7 +4400,7 @@ class TestTrustGraphListRemovalFlip:
             "observed_at": "2026-08-06T00:00:00Z",
         }
 
-    def test_flag_off_defers_like_today(self, tmp_path: Path) -> None:
+    def test_flag_off_defers_like_today(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki)
         cfg = _fields_config(verified_domains={"shape": "list", "writers": ["govdb-feed"]})
@@ -4346,7 +4408,7 @@ class TestTrustGraphListRemovalFlip:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4354,7 +4416,7 @@ class TestTrustGraphListRemovalFlip:
         assert result.disposition == "deferred-lower-precedence"
         assert result.reason == "incoming rank 3 outranked by existing rank 1"
 
-    def test_matching_edge_flips_to_applied(self, tmp_path: Path) -> None:
+    def test_matching_edge_flips_to_applied(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki)
         edges = [
@@ -4369,7 +4431,7 @@ class TestTrustGraphListRemovalFlip:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4415,7 +4477,7 @@ class TestTrustGraphFlagOffByteIdentical:
         }
 
     def test_flag_off_defers_exactly_like_today_even_with_a_matching_edge_configured(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki)
@@ -4431,7 +4493,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4439,7 +4501,9 @@ class TestTrustGraphFlagOffByteIdentical:
         assert result.disposition == "deferred-lower-precedence"
         assert result.reason == "incoming rank 3 outranked by existing rank 1"
 
-    def test_flag_on_no_matching_edge_keeps_todays_reason_text(self, tmp_path: Path) -> None:
+    def test_flag_on_no_matching_edge_keeps_todays_reason_text(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki)
         edges = [
@@ -4454,7 +4518,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4462,7 +4526,7 @@ class TestTrustGraphFlagOffByteIdentical:
         assert result.disposition == "deferred-lower-precedence"
         assert result.reason == "incoming rank 3 outranked by existing rank 1"
 
-    def test_flag_on_matching_edge_flips_the_verdict(self, tmp_path: Path) -> None:
+    def test_flag_on_matching_edge_flips_the_verdict(self, tmp_path: Path, content_reader) -> None:
         """Not an AC1 case -- the control proving the wiring actually does
         something when the operator turns it on with a matching edge."""
         wiki = tmp_path / "wiki"
@@ -4478,7 +4542,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             self._record(),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4486,7 +4550,7 @@ class TestTrustGraphFlagOffByteIdentical:
         assert result.disposition == "applied"
         assert "edge[0]" in result.reason
 
-    def test_flag_on_matching_edge_can_also_defer(self, tmp_path: Path) -> None:
+    def test_flag_on_matching_edge_can_also_defer(self, tmp_path: Path, content_reader) -> None:
         """The OUTRANKED side of the same edge: incoming is the edge's
         `under` selector, so it is now the DEMOTED side -- without the
         edge, `user:` (rank 1) would trivially outrank `api:` (rank 3) and
@@ -4517,7 +4581,7 @@ class TestTrustGraphFlagOffByteIdentical:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4531,7 +4595,9 @@ class TestTrustGraphMonotoneGuardF9:
     alone -- edges are NEVER consulted for a monotone op, in either the
     scalar (`decide_verdict`) or list-removal branch."""
 
-    def test_scalar_matching_edge_cannot_grant_monotone_unset(self, tmp_path: Path) -> None:
+    def test_scalar_matching_edge_cannot_grant_monotone_unset(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -4563,7 +4629,7 @@ class TestTrustGraphMonotoneGuardF9:
         result = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4571,7 +4637,9 @@ class TestTrustGraphMonotoneGuardF9:
         assert result.disposition == "deferred-lower-precedence"
         assert result.reason == "monotone unset requires user: tier"
 
-    def test_list_removal_matching_edge_cannot_grant_monotone_unset(self, tmp_path: Path) -> None:
+    def test_list_removal_matching_edge_cannot_grant_monotone_unset(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         meta = {
             "uid": "person-a",
@@ -4610,7 +4678,7 @@ class TestTrustGraphMonotoneGuardF9:
         result = process_correction_record(
             record,
             _envelope(submitter="delivery-monitor"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4700,7 +4768,9 @@ class TestTrustGraphRuleOriginGuardF5:
         cfg = _fields_config(revenue={"shape": "scalar", "writers": ["govdb-rule"]})
         return _with_trust(cfg, enabled=True, edges=edges)
 
-    def test_general_compile_path_never_promotes_over_user(self, tmp_path: Path) -> None:
+    def test_general_compile_path_never_promotes_over_user(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -4731,7 +4801,7 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
@@ -4739,7 +4809,7 @@ class TestTrustGraphRuleOriginGuardF5:
         assert result.disposition == "deferred-lower-precedence", result.reason
 
     def test_general_compile_path_control_edge_still_fires_against_non_user_incumbent(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Control: the SAME shape of edge DOES promote a rule-compiled
         correction over a non-user/witnessed incumbent -- the guard is
@@ -4770,14 +4840,16 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
         )
         assert result.disposition == "applied", result.reason
 
-    def test_preserved_log_path_never_promotes_over_witnessed(self, tmp_path: Path) -> None:
+    def test_preserved_log_path_never_promotes_over_witnessed(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -4823,7 +4895,7 @@ class TestTrustGraphRuleOriginGuardF5:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-rule"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(edges),
@@ -4836,7 +4908,9 @@ class TestTrustGraphEvidenceKindUnknownAtSeams:
     `docs/design/trust-graph.md` §2.3.1: `unknown` at both seams today, so
     an edge naming a specific evidence kind can never match."""
 
-    def test_evidence_kind_scoped_edge_never_fires_at_seam_1(self, tmp_path: Path) -> None:
+    def test_evidence_kind_scoped_edge_never_fires_at_seam_1(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -4874,7 +4948,7 @@ class TestTrustGraphEvidenceKindUnknownAtSeams:
         result = process_correction_record(
             record,
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=config,
@@ -4902,7 +4976,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
     # rejects this at validation time (`api` is in `_REF_REQUIRED_TYPES`).
     _MALFORMED_EDGES = [{"domain": {"entity_type": "person"}, "over": "api", "under": "user"}]
 
-    def test_raises_and_writes_nothing(self, tmp_path: Path) -> None:
+    def test_raises_and_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
@@ -4943,7 +5017,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
                 raw_root=tmp_path / "raw",
                 wiki_root=wiki,
                 knowledge_root=tmp_path,
-                index=load_entity_index(wiki),
+                index=load_entity_index(wiki, reader=content_reader),
                 config=config,
                 escalate_one=self._noop_escalate,
             )
@@ -4957,7 +5031,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
         assert not (wiki / "_corrections_applied.jsonl").exists()
         assert not (tmp_path / "registry.json").exists()
 
-    def test_flag_off_does_not_even_look_at_the_malformed_edges(self, tmp_path: Path) -> None:
+    def test_flag_off_does_not_even_look_at_the_malformed_edges(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """AC1: with the flag off, the SAME malformed edges list must not
         be resolved at all -- not raise, not warn, not read -- exactly
         today's (pre-fix) behaviour. Proves the new eager call is gated,
@@ -4997,7 +5073,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
             raw_root=tmp_path / "raw",
             wiki_root=wiki,
             knowledge_root=tmp_path,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
         )
@@ -5339,7 +5415,7 @@ class TestAttestationEndToEnd:
         return record
 
     def test_verified_anchored_intact_attestation_beats_a_newer_incoming_date(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC (OQ1 tie-break): the EXISTING claim is `witnessed:`, strongly
         attested, chain-intact -- it wins the tie against an incoming
@@ -5374,7 +5450,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5383,7 +5459,7 @@ class TestAttestationEndToEnd:
         assert "attestation tie-break" in result.reason
 
     def test_unverified_attestation_has_no_effect_observed_at_decides(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1: the SAME setup, but the receipt's strength is `"none"`
         (unverified) -- the newer incoming date wins exactly as it would
@@ -5418,7 +5494,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5427,7 +5503,7 @@ class TestAttestationEndToEnd:
         assert "newer observed_at wins" in result.reason
 
     def test_broken_chain_demotes_exactly_like_unverified(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2: same strong receipt as the first test, but the ledger's
         chain has since broken -- the demotion must be re-derived FRESH at
@@ -5466,7 +5542,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5476,7 +5552,7 @@ class TestAttestationEndToEnd:
         assert "attestation" not in result.reason
 
     def test_no_ledger_at_all_is_byte_identical_to_flag_off(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC5: today's host state -- no ledger directory exists at all.
         No claim ever carries a `witness_ref`, so this must behave
@@ -5499,7 +5575,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="api:govdb", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5508,7 +5584,7 @@ class TestAttestationEndToEnd:
         assert result.reason == "incoming rank 3 outranked by existing rank 1"
 
     def test_witness_ref_with_no_live_ledger_is_byte_identical_to_flag_off(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Seer finding on PR athenaeum#2410 (issue athenaeum#2334): a claim
         carries a `witness_ref` and a receipt exists for it (an orphaned
@@ -5547,7 +5623,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5557,7 +5633,7 @@ class TestAttestationEndToEnd:
         assert "attestation" not in result.reason
 
     def test_witness_ref_naming_a_foreign_ledger_is_byte_identical_to_flag_off(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Seer finding on PR athenaeum#2410 (issue athenaeum#2334): the
         LOCAL ledger is present with its own fully intact chain, but the
@@ -5601,7 +5677,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),
@@ -5611,7 +5687,7 @@ class TestAttestationEndToEnd:
         assert "attestation" not in result.reason
 
     def test_nothing_persisted_when_attestation_decides_the_verdict(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC4: in this seam, a compiled correction's own record never
         carries a `witness_ref` (`docs/design/trust-graph.md` §2.3.1 --
@@ -5654,7 +5730,7 @@ class TestAttestationEndToEnd:
         result = process_correction_record(
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             registry_entities={},
             config=self._config(),

@@ -45,6 +45,7 @@ from athenaeum.storage import (
     route_for_sensitivity_class,
     routed_storage_mapping,
 )
+from tests.reader_support import reader_over
 from tests.test_correspondent_contact_record import (
     EXCLUDED_CONFIG,
     _compile,
@@ -121,14 +122,14 @@ def test_nothing_is_discarded_without_a_rule() -> None:
 # --- AC2: compile write ----------------------------------------------------------
 
 
-def _raw(raw_dir: Path, name: str, content: str) -> RawFile:
+def _raw(raw_dir: Path, name: str, content: str, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / name
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
-def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any]) -> tuple[Path, Any]:
+def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any], content_reader) -> tuple[Path, Any]:
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     wiki.mkdir(parents=True)
@@ -137,12 +138,13 @@ def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any]) -> tuple[Path, Any]:
         "20260810T090000Z-aaaaaaaa.md",
         "---\nuid: note-1\ntype: reference\nname: Support ticket\naccess: internal\n"
         f"ticket_secret: {SENTINEL}\n---\n\nPlain body.\n",
+        content_reader=content_reader,
     )
     client = MagicMock()
     client.messages.create.side_effect = AssertionError("tier 0 must not call the model")
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["reference"],
@@ -153,9 +155,11 @@ def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any]) -> tuple[Path, Any]:
     return knowledge, result
 
 
-def test_compile_writes_the_page_without_the_discarded_field(tmp_path: Path) -> None:
+def test_compile_writes_the_page_without_the_discarded_field(
+    tmp_path: Path, content_reader
+) -> None:
     cfg = _cfg([{"page_type": "reference", "fields": ["ticket_secret"], "to": []}])
-    knowledge, result = _compile_field_raw(tmp_path, cfg)
+    knowledge, result = _compile_field_raw(tmp_path, cfg, content_reader=content_reader)
     assert result.created
     (page,) = (knowledge / "wiki").glob("*.md")
     meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
@@ -166,14 +170,16 @@ def test_compile_writes_the_page_without_the_discarded_field(tmp_path: Path) -> 
     assert discard_counts() == {"storage.routes[0]": 1}
 
 
-def test_compile_keeps_the_field_when_no_rule_says_otherwise(tmp_path: Path) -> None:
-    knowledge, _ = _compile_field_raw(tmp_path, _cfg([]))
+def test_compile_keeps_the_field_when_no_rule_says_otherwise(
+    tmp_path: Path, content_reader
+) -> None:
+    knowledge, _ = _compile_field_raw(tmp_path, _cfg([]), content_reader=content_reader)
     (page,) = (knowledge / "wiki").glob("*.md")
     assert SENTINEL in page.read_text(encoding="utf-8")
     assert discard_counts() == {}
 
 
-def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str) -> Path:
+def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str, content_reader) -> Path:
     from athenaeum.batch import process_batch_run
     from athenaeum.models import TokenUsage
     from tests.test_batch_mode import FALLBACK_ACCESS, FALLBACK_TAGS, _FakeClient
@@ -181,12 +187,17 @@ def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str) -> Path:
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     wiki.mkdir(parents=True)
-    _raw(knowledge / "raw" / "sessions", "20260810T090000Z-aaaaaaaa.md", raw_text)
+    _raw(
+        knowledge / "raw" / "sessions",
+        "20260810T090000Z-aaaaaaaa.md",
+        raw_text,
+        content_reader=content_reader,
+    )
     from athenaeum.intake import discover_raw_files
 
     process_batch_run(
-        discover_raw_files(knowledge / "raw"),
-        load_entity_index(wiki),
+        discover_raw_files(knowledge / "raw", reader=content_reader),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         _FakeClient(lambda params: "[]", allow_sync=False),
         ["reference"],
@@ -205,9 +216,11 @@ _FIELD_RAW = (
 )
 
 
-def test_batch_compile_writes_the_page_without_the_discarded_field(tmp_path: Path) -> None:
+def test_batch_compile_writes_the_page_without_the_discarded_field(
+    tmp_path: Path, content_reader
+) -> None:
     cfg = _cfg([{"page_type": "reference", "fields": ["ticket_secret"], "to": []}])
-    knowledge = _batch_compile(tmp_path, cfg, _FIELD_RAW)
+    knowledge = _batch_compile(tmp_path, cfg, _FIELD_RAW, content_reader=content_reader)
     (page,) = (knowledge / "wiki").glob("*.md")
     text = page.read_text(encoding="utf-8")
     meta, body = parse_frontmatter(text)
@@ -217,19 +230,21 @@ def test_batch_compile_writes_the_page_without_the_discarded_field(tmp_path: Pat
     assert discard_counts() == {"storage.routes[0]": 1}
 
 
-def test_batch_compile_keeps_the_field_when_no_rule_says_otherwise(tmp_path: Path) -> None:
-    knowledge = _batch_compile(tmp_path, _cfg([]), _FIELD_RAW)
+def test_batch_compile_keeps_the_field_when_no_rule_says_otherwise(
+    tmp_path: Path, content_reader
+) -> None:
+    knowledge = _batch_compile(tmp_path, _cfg([]), _FIELD_RAW, content_reader=content_reader)
     (page,) = (knowledge / "wiki").glob("*.md")
     assert SENTINEL in page.read_text(encoding="utf-8")
 
 
-def test_batch_compile_discards_a_free_text_class(tmp_path: Path) -> None:
+def test_batch_compile_discards_a_free_text_class(tmp_path: Path, content_reader) -> None:
     cfg = _free_text_cfg([{"sensitivity_class": "pii", "to": []}])
     raw_text = (
         "---\nuid: note-2\ntype: reference\nname: Mail note\naccess: internal\n---\n\n"
         f"Reach them at {SENTINEL_EMAIL} soon.\n"
     )
-    knowledge = _batch_compile(tmp_path, cfg, raw_text)
+    knowledge = _batch_compile(tmp_path, cfg, raw_text, content_reader=content_reader)
     pages = list((knowledge / "wiki").glob("*.md"))
     assert pages
     assert all(SENTINEL not in p.read_text(encoding="utf-8") for p in pages)
@@ -237,10 +252,12 @@ def test_batch_compile_discards_a_free_text_class(tmp_path: Path) -> None:
     assert discard_counts() == {"storage.routes[0]": 1}
 
 
-def test_screen_raw_for_compile_leaves_the_raw_file_on_disk_untouched(tmp_path: Path) -> None:
+def test_screen_raw_for_compile_leaves_the_raw_file_on_disk_untouched(
+    tmp_path: Path, content_reader
+) -> None:
     from athenaeum.sensitivity_routing import screen_raw_for_compile
 
-    raw = _raw(tmp_path / "raw", "a.md", _FIELD_RAW)
+    raw = _raw(tmp_path / "raw", "a.md", _FIELD_RAW, content_reader=content_reader)
     cfg = _cfg([{"page_type": "reference", "fields": ["ticket_secret"], "to": []}])
     meta, _ = screen_raw_for_compile(raw, config=cfg, knowledge_root=tmp_path)
     assert "ticket_secret" not in meta
@@ -266,6 +283,7 @@ def test_contact_write_discards_the_address_and_keeps_the_page(
         note=_prose_note(address=SENTINEL_EMAIL),
         classified=[_person("Dana Quill")],
         config=cfg,
+        content_reader=reader_over(tmp_path),
     )
     assert len(result.created) == 1  # type: ignore[attr-defined]
     page = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
@@ -322,11 +340,11 @@ def _record(field: str = "ssn", op: str = "set", target: Any = None) -> dict[str
     }
 
 
-def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any]) -> Any:
+def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_reader) -> Any:
     return process_correction_record(
         record,
         ENVELOPE,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         registry_entities={UID: {"type": "person", "handles": {}}},
         config=cfg,
@@ -341,10 +359,11 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_correction_to_a_discarded_field_ends_discarded_and_writes_nothing(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     root = _wiki_root(tmp_path)
     before = _tree(root)
-    result = _apply(root, _corr_cfg(DISCARD_SSN), _record())
+    result = _apply(root, _corr_cfg(DISCARD_SSN), _record(), content_reader=content_reader)
     assert result.disposition == "discarded"
     assert result.value is None and result.target is None
     assert result.correction_id == ""
@@ -353,15 +372,15 @@ def test_correction_to_a_discarded_field_ends_discarded_and_writes_nothing(
     assert discard_counts() == {"storage.routes[0]": 1}
 
 
-def test_correction_to_an_undiscarded_field_is_unchanged(tmp_path: Path) -> None:
+def test_correction_to_an_undiscarded_field_is_unchanged(tmp_path: Path, content_reader) -> None:
     root = _wiki_root(tmp_path)
-    result = _apply(root, _corr_cfg([]), _record())
+    result = _apply(root, _corr_cfg([]), _record(), content_reader=content_reader)
     assert result.disposition == "applied"
     assert discard_counts() == {}
 
 
 def test_discarded_correction_never_escalates_and_leaves_no_trace(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
     root = _wiki_root(tmp_path)
     src = root / "raw" / "intake-bot"
@@ -374,7 +393,7 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: escalated.append(r) or True,
     )
@@ -400,17 +419,23 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
 
 def test_a_failure_before_the_page_type_is_known_does_not_leak_the_value(
     tmp_path: Path,
+    content_reader,
 ) -> None:
     # The target is unresolvable, so no page type is known; the field is named
     # by a discard rule on some page type, so the record is discarded rather
     # than raised with its value into a handoff note.
     root = _wiki_root(tmp_path)
-    result = _apply(root, _corr_cfg(DISCARD_SSN), _record(target={"uid": "nobody"}))
+    result = _apply(
+        root,
+        _corr_cfg(DISCARD_SSN),
+        _record(target={"uid": "nobody"}),
+        content_reader=content_reader,
+    )
     assert result.disposition == "discarded"
     assert result.value is None
 
 
-def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path) -> None:
+def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path, content_reader) -> None:
     root = _wiki_root(tmp_path)
     src = root / "raw" / "intake-bot"
     src.mkdir(parents=True)
@@ -420,7 +445,7 @@ def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path) -> None:
         batch,
         ENVELOPE,
         "intake-bot",
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         knowledge_root=root,
         config=_corr_cfg(DISCARD_SSN),
         registry_entities={UID: {"type": "person", "handles": {}}},
@@ -538,7 +563,7 @@ def test_capture_gate_drops_the_discarded_type_with_no_excerpt() -> None:
     assert not kept.drops
 
 
-def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path) -> None:
+def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path, content_reader) -> None:
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     wiki.mkdir(parents=True)
@@ -546,12 +571,13 @@ def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path) -> N
         knowledge / "raw" / "sessions",
         "20260810T090000Z-bbbbbbbb.md",
         f"---\nuid: d-1\ntype: reference\nname: Day one\n---\n\n{SENTINEL}\n",
+        content_reader=content_reader,
     )
     client = MagicMock()
     client.messages.create.side_effect = AssertionError("not captured: no model call")
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["reference"],
@@ -567,7 +593,9 @@ def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path) -> N
 # --- AC7: one counter per rule in the run summary -------------------------------------
 
 
-def test_run_summary_carries_one_counter_per_rule_and_no_value(tmp_path: Path) -> None:
+def test_run_summary_carries_one_counter_per_rule_and_no_value(
+    tmp_path: Path, content_reader
+) -> None:
     cfg = _cfg(
         [
             {"page_type": "person", "fields": ["ssn"], "to": []},
@@ -583,7 +611,7 @@ def test_run_summary_carries_one_counter_per_rule_and_no_value(tmp_path: Path) -
         knowledge_root=tmp_path,
     )
     root = _wiki_root(tmp_path / "w")
-    _apply(root, _corr_cfg(DISCARD_SSN), _record())
+    _apply(root, _corr_cfg(DISCARD_SSN), _record(), content_reader=content_reader)
     ctx = _make_ctx(tmp_path)
     ctx.emit_run_summary()
     (entry,) = [e for e in ctx.run_profile if e[0] == "discard"]
@@ -619,7 +647,7 @@ def _leaks(dirs: list[Path], allowed: set[Path]) -> list[Path]:
 
 
 def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     cache = tmp_path / "cache"
     cache.mkdir(exist_ok=True)
@@ -629,7 +657,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     k1 = tmp_path / "k1"
     k1.mkdir()
     cfg1 = _cfg([{"page_type": "reference", "fields": ["ticket_secret"], "to": []}])
-    knowledge, _ = _compile_field_raw(k1, cfg1)
+    knowledge, _ = _compile_field_raw(k1, cfg1, content_reader=content_reader)
     allowed.update((knowledge / "raw").rglob("*.md"))
 
     # 2. contact write
@@ -647,6 +675,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
         note=_prose_note(address=SENTINEL_EMAIL),
         classified=[_person("Dana Quill")],
         config=cfg2,
+        content_reader=reader_over(k2),
     )
     allowed.update((knowledge2 / "raw").rglob("*.md"))
 
@@ -661,7 +690,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
         raw_root=root / "raw",
         wiki_root=root / "wiki",
         knowledge_root=root,
-        index=load_entity_index(root / "wiki"),
+        index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: True,
     )
@@ -680,7 +709,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     # 5. batch compile write
     k6 = tmp_path / "k6"
     k6.mkdir()
-    knowledge6 = _batch_compile(k6, cfg1, _FIELD_RAW)
+    knowledge6 = _batch_compile(k6, cfg1, _FIELD_RAW, content_reader=content_reader)
     allowed.update((knowledge6 / "raw").rglob("*.md"))
 
     assert _leaks([k1, k2, root, k4, k6, cache], allowed) == []

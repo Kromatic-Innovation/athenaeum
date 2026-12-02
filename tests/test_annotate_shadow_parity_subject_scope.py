@@ -21,6 +21,7 @@ from athenaeum.cluster_comparator import candidate_pairs, page_from_auto_memory_
 from athenaeum.comparator import DEFAULT_REGISTRY, gate1_separator_relations
 from athenaeum.dimensions import Relation
 from athenaeum.shadow_parity import load_parity_cases, materialise_members
+from tests.reader_support import reader_over
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPT = _REPO_ROOT / "scripts" / "annotate_shadow_parity_subject_scope.py"
@@ -224,14 +225,16 @@ class TestGate1ReachabilityOnTheAnnotatedFixture:
     remain unmet (no ``claude-cli`` subscription auth in this environment).
     """
 
-    def _unknown_and_disjoint_dims(self) -> dict[str, tuple[list[str], list[str]]]:
+    def _unknown_and_disjoint_dims(self, content_reader) -> dict[str, tuple[list[str], list[str]]]:
         results: dict[str, tuple[list[str], list[str]]] = {}
         for source in CORPORA:
             dest, _ = annotate_corpus(source)
             cases = load_parity_cases(dest)
             with tempfile.TemporaryDirectory() as tmp:
                 for case in cases:
-                    members = materialise_members(case, Path(tmp) / case.case_id)
+                    members = materialise_members(
+                        case, Path(tmp) / case.case_id, reader=reader_over(Path(tmp))
+                    )
                     for member_a, member_b in candidate_pairs(members):
                         page_a = page_from_auto_memory_file(member_a)
                         page_b = page_from_auto_memory_file(member_b)
@@ -241,7 +244,9 @@ class TestGate1ReachabilityOnTheAnnotatedFixture:
                         results[case.case_id] = (unknown, disjoint)
         return results
 
-    def test_eighteen_of_nineteen_clusters_have_no_unknown_separator_dims(self) -> None:
+    def test_eighteen_of_nineteen_clusters_have_no_unknown_separator_dims(
+        self, content_reader
+    ) -> None:
         # Before this issue: EVERY pair had unknown_dims == ["subject"]
         # (subject was UNKNOWN on all 18/18 -- the issue's own premise,
         # verified independently against comparator.py/dimensions.py before
@@ -255,22 +260,22 @@ class TestGate1ReachabilityOnTheAnnotatedFixture:
         # precedence_user_over_unsourced_deadline case, for RESOLVER_FLOOR
         # margin). Its members share the clean "atlas-deadline" stem, so it
         # clears too: 18 of 19 cleared, same one holdout as before.
-        results = self._unknown_and_disjoint_dims()
+        results = self._unknown_and_disjoint_dims(content_reader=content_reader)
         assert len(results) == 19
         cleared = [cid for cid, (unknown, _) in results.items() if unknown == []]
         assert len(cleared) == 18
 
-    def test_the_one_unrelated_cluster_still_reads_unknown_on_subject(self) -> None:
+    def test_the_one_unrelated_cluster_still_reads_unknown_on_subject(self, content_reader) -> None:
         # meeting_cadence_different_scenarios: "client-weekly-sync" and
         # "internal-monthly" share no stem -- correctly stays UNKNOWN, never
         # forced EQUAL just to inflate the reachable count.
-        results = self._unknown_and_disjoint_dims()
+        results = self._unknown_and_disjoint_dims(content_reader=content_reader)
         unknown, _ = results["meeting_cadence_different_scenarios"]
         assert unknown == ["subject"]
 
-    def test_deploy_target_cluster_still_exits_at_gate1_on_valid_time(self) -> None:
+    def test_deploy_target_cluster_still_exits_at_gate1_on_valid_time(self, content_reader) -> None:
         # Unaffected by this issue: disjoint valid_from/valid_until windows
         # exit at Gate 1 regardless of subject/scope annotation.
-        results = self._unknown_and_disjoint_dims()
+        results = self._unknown_and_disjoint_dims(content_reader=content_reader)
         unknown, disjoint = results["deploy_target_sequential_snapshot"]
         assert disjoint == ["valid-time"]

@@ -99,7 +99,9 @@ def enum_wiki(tmp_path: Path) -> Path:
 
 
 def _cache(tmp_path: Path) -> Path:
-    return tmp_path / "cache"
+    # Outside the knowledge root (``tmp_path``): reading the wiki opens a store there,
+    # and a machine-local kind may not live inside a store location (athenaeum#3486).
+    return tmp_path.with_name(tmp_path.name + "-cache")
 
 
 class TestBaseEnumeration:

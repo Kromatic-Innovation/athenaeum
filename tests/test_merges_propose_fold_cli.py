@@ -120,6 +120,17 @@ def test_no_write_kind_argument_exists(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _op(tmp_path: Path) -> Path:
+    """Operator-named draft files live beside the knowledge root, not inside it.
+
+    The command opens a store on the knowledge root, and an operator-named file may
+    not live inside a store location (athenaeum#3486).
+    """
+    op = tmp_path.with_name(tmp_path.name + "-operator")
+    op.mkdir(exist_ok=True)
+    return op
+
+
 def test_default_draft_is_canonical_current_text(tmp_path: Path) -> None:
     wiki, canonical, _src_b, _src_c = _seed(tmp_path)
     canonical_text = canonical.read_text(encoding="utf-8")
@@ -152,7 +163,7 @@ def test_draft_file_overrides(tmp_path: Path) -> None:
     wiki, canonical, _src_b, _src_c = _seed(tmp_path)
     canonical_frontmatter = "---\nname: Maria Springer\ntype: concept\n---\n"
     assert canonical.read_text(encoding="utf-8").startswith(canonical_frontmatter)
-    draft = tmp_path / "merged.md"
+    draft = _op(tmp_path) / "merged.md"
     draft.write_text("genuinely content-merged body\n", encoding="utf-8")
     rc, _out = _run(
         [
@@ -219,7 +230,7 @@ def test_body_only_draft_inherits_frontmatter_and_survives_approve(
     prepended, and approving keeps every identity key while gaining aliases."""
     wiki, canonical, src = _frontmatter_keys_wiki(tmp_path)
     before_meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
-    draft = tmp_path / "body.md"
+    draft = _op(tmp_path) / "body.md"
     draft.write_text("# ORCA\n\nMERGED body only\n", encoding="utf-8")
     init_git_repo(wiki)
 
@@ -260,7 +271,7 @@ def test_full_page_draft_with_mismatched_uid_is_refused(tmp_path: Path) -> None:
     """AC2: a draft whose frontmatter `uid` is not the canonical's is refused
     with rc 2, naming both uids, and nothing is written."""
     wiki, _canonical, _src = _frontmatter_keys_wiki(tmp_path)
-    draft = tmp_path / "draft.md"
+    draft = _op(tmp_path) / "draft.md"
     draft.write_text(
         "---\nuid: deadbeef\nname: ORCA\ntype: concept\n---\nMERGED\n",
         encoding="utf-8",
@@ -285,7 +296,7 @@ def test_full_page_draft_without_uid_is_refused_against_uid_canonical(
     """AC2, the absent-vs-present case: a frontmatter block that simply omits
     `uid:` differs from the canonical's uid just as much as a wrong one."""
     wiki, _canonical, _src = _frontmatter_keys_wiki(tmp_path)
-    draft = tmp_path / "draft.md"
+    draft = _op(tmp_path) / "draft.md"
     draft.write_text("---\nname: ORCA\ntype: concept\n---\nMERGED\n", encoding="utf-8")
     rc, payload = _propose(
         tmp_path,
@@ -303,9 +314,9 @@ def test_full_page_draft_without_uid_is_refused_against_uid_canonical(
 def test_dry_run_reports_draft_source_shape_in_text_and_json(tmp_path: Path) -> None:
     """AC4: both dry-run renderings name which shape the draft file is."""
     wiki, _canonical, _src = _frontmatter_keys_wiki(tmp_path)
-    body_only = tmp_path / "body.md"
+    body_only = _op(tmp_path) / "body.md"
     body_only.write_text("MERGED body only\n", encoding="utf-8")
-    full_page = tmp_path / "page.md"
+    full_page = _op(tmp_path) / "page.md"
     full_page.write_text(
         "---\nuid: 63c79893\nname: ORCA\ntype: concept\n---\nMERGED\n",
         encoding="utf-8",
@@ -360,7 +371,7 @@ def test_frontmatterless_canonical_is_refused_before_any_draft_handling(
     wiki.mkdir()
     (wiki / "orca.md").write_text("no frontmatter at all\n", encoding="utf-8")
     _wiki_page(wiki / "dup.md", name="Dup", body="d\n")
-    draft = tmp_path / "body.md"
+    draft = _op(tmp_path) / "body.md"
     draft.write_text("MERGED body only\n", encoding="utf-8")
     rc, payload = _propose(
         tmp_path, "--into", "orca", "--source", "dup", "--draft-file", str(draft)
@@ -1069,7 +1080,7 @@ def test_stem_keyed_proposal_approves_and_leaves_third_page_untouched(
     wiki, canonical, src_a, src_b, third = _orca_wiki(tmp_path, with_third=True)
     assert third is not None
     third_before = third.read_text(encoding="utf-8")
-    draft = tmp_path / "draft.md"
+    draft = _op(tmp_path) / "draft.md"
     draft_text = (
         "---\nuid: 63c79893\nname: ORCA\ntype: concept\n---\nMERGED draft body\n"
     )

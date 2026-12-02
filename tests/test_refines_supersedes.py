@@ -58,6 +58,7 @@ def _write_am(
     supersedes: list[dict[str, str]] | None = None,
     merge_rejected_with: list[str] | None = None,
     origin_scope: str = "scope-x",
+    content_reader,
 ) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
@@ -88,6 +89,7 @@ def _write_am(
         refines=list(refines or []),
         supersedes=list(supersedes or []),
         merge_rejected_with=list(merge_rejected_with or []),
+        reader=content_reader,
     )
 
 
@@ -211,14 +213,11 @@ class TestParseMergeRejectedWith:
 # ---------------------------------------------------------------------------
 
 
-def test_auto_memory_defaults_empty(tmp_path: Path) -> None:
+def test_auto_memory_defaults_empty(tmp_path: Path, content_reader) -> None:
     path = tmp_path / "feedback_x.md"
     path.write_text("---\nname: x\ntype: feedback\n---\nbody\n", encoding="utf-8")
     am = AutoMemoryFile(
-        path=path,
-        origin_scope="scope-x",
-        memory_type="feedback",
-        name="x",
+        path=path, origin_scope="scope-x", memory_type="feedback", name="x", reader=content_reader
     )
     assert am.refines == []
     assert am.supersedes == []
@@ -226,7 +225,7 @@ def test_auto_memory_defaults_empty(tmp_path: Path) -> None:
     assert am.supersedes_names() == []
 
 
-def test_supersedes_names_filters_malformed(tmp_path: Path) -> None:
+def test_supersedes_names_filters_malformed(tmp_path: Path, content_reader) -> None:
     path = tmp_path / "feedback_x.md"
     path.write_text("---\nname: x\n---\n", encoding="utf-8")
     am = AutoMemoryFile(
@@ -239,6 +238,7 @@ def test_supersedes_names_filters_malformed(tmp_path: Path) -> None:
             {"as_of": "2026-01-01"},  # type: ignore[list-item]
             {"name": ""},
         ],
+        reader=content_reader,
     )
     assert am.supersedes_names() == ["old-a"]
 
@@ -249,15 +249,20 @@ def test_supersedes_names_filters_malformed(tmp_path: Path) -> None:
 
 
 class TestResolverAutoPrefer:
-    def test_supersedes_short_circuits_without_llm_call(self, tmp_path: Path) -> None:
+    def test_supersedes_short_circuits_without_llm_call(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         a = _write_am(
             tmp_path / "s",
             "feedback_a.md",
             "new",
             name="memory-a",
             supersedes=[{"name": "memory-b", "as_of": "2026-05-01"}],
+            content_reader=content_reader,
         )
-        b = _write_am(tmp_path / "s", "feedback_b.md", "old", name="memory-b")
+        b = _write_am(
+            tmp_path / "s", "feedback_b.md", "old", name="memory-b", content_reader=content_reader
+        )
         client = MagicMock()
         result = ContradictionResult(
             detected=True,
@@ -277,14 +282,17 @@ class TestResolverAutoPrefer:
         assert proposal.confidence == 1.0
         assert "supersession" in proposal.rationale.lower()
 
-    def test_supersedes_reverse_direction(self, tmp_path: Path) -> None:
-        a = _write_am(tmp_path / "s", "feedback_a.md", "old", name="memory-a")
+    def test_supersedes_reverse_direction(self, tmp_path: Path, content_reader) -> None:
+        a = _write_am(
+            tmp_path / "s", "feedback_a.md", "old", name="memory-a", content_reader=content_reader
+        )
         b = _write_am(
             tmp_path / "s",
             "feedback_b.md",
             "new",
             name="memory-b",
             supersedes=[{"name": "memory-a"}],
+            content_reader=content_reader,
         )
         client = MagicMock()
         result = ContradictionResult(
@@ -301,15 +309,22 @@ class TestResolverAutoPrefer:
         assert proposal.action == "keep_b"
         assert proposal.recommended_winner == "b"
 
-    def test_refines_short_circuits_to_not_a_conflict(self, tmp_path: Path) -> None:
+    def test_refines_short_circuits_to_not_a_conflict(self, tmp_path: Path, content_reader) -> None:
         a = _write_am(
             tmp_path / "s",
             "feedback_a.md",
             "narrow",
             name="memory-a",
             refines=["memory-b"],
+            content_reader=content_reader,
         )
-        b = _write_am(tmp_path / "s", "feedback_b.md", "general", name="memory-b")
+        b = _write_am(
+            tmp_path / "s",
+            "feedback_b.md",
+            "general",
+            name="memory-b",
+            content_reader=content_reader,
+        )
         client = MagicMock()
         result = ContradictionResult(
             detected=True,
@@ -326,10 +341,14 @@ class TestResolverAutoPrefer:
         assert proposal.recommended_winner == "neither"
         assert proposal.confidence == 1.0
 
-    def test_undeclared_pair_falls_through_to_llm(self, tmp_path: Path) -> None:
+    def test_undeclared_pair_falls_through_to_llm(self, tmp_path: Path, content_reader) -> None:
         """No declaration → resolver still calls the client."""
-        a = _write_am(tmp_path / "s", "feedback_a.md", "always X", name="a")
-        b = _write_am(tmp_path / "s", "feedback_b.md", "never X", name="b")
+        a = _write_am(
+            tmp_path / "s", "feedback_a.md", "always X", name="a", content_reader=content_reader
+        )
+        b = _write_am(
+            tmp_path / "s", "feedback_b.md", "never X", name="b", content_reader=content_reader
+        )
         client = MagicMock()
         client.messages.create.return_value.content = [
             MagicMock(
@@ -372,7 +391,9 @@ class TestDeclaredWinnerEdgeCases:
         ]
         return client
 
-    def test_member_echo_below_two_refuses_short_circuit(self, tmp_path: Path) -> None:
+    def test_member_echo_below_two_refuses_short_circuit(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """MUST #1: detector echo <2 → resolver must NOT short-circuit."""
         a = _write_am(
             tmp_path / "s",
@@ -380,8 +401,11 @@ class TestDeclaredWinnerEdgeCases:
             "new",
             name="memory-a",
             supersedes=[{"name": "memory-b"}],
+            content_reader=content_reader,
         )
-        b = _write_am(tmp_path / "s", "feedback_b.md", "old", name="memory-b")
+        b = _write_am(
+            tmp_path / "s", "feedback_b.md", "old", name="memory-b", content_reader=content_reader
+        )
         client = self._llm_reply()
         # members_involved length 0 — detector underspecified the pair.
         result = ContradictionResult(
@@ -395,15 +419,18 @@ class TestDeclaredWinnerEdgeCases:
         # wrong pair.
         client.messages.create.assert_called_once()
 
-    def test_member_echo_one_refuses_short_circuit(self, tmp_path: Path) -> None:
+    def test_member_echo_one_refuses_short_circuit(self, tmp_path: Path, content_reader) -> None:
         a = _write_am(
             tmp_path / "s",
             "feedback_a.md",
             "new",
             name="memory-a",
             supersedes=[{"name": "memory-b"}],
+            content_reader=content_reader,
         )
-        b = _write_am(tmp_path / "s", "feedback_b.md", "old", name="memory-b")
+        b = _write_am(
+            tmp_path / "s", "feedback_b.md", "old", name="memory-b", content_reader=content_reader
+        )
         client = self._llm_reply()
         result = ContradictionResult(
             detected=True,
@@ -415,7 +442,7 @@ class TestDeclaredWinnerEdgeCases:
         client.messages.create.assert_called_once()
 
     def test_mutual_supersedes_escalates_with_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """MUST #3: A↔B mutual supersedes → fall to LLM + WARNING log."""
         a = _write_am(
@@ -424,6 +451,7 @@ class TestDeclaredWinnerEdgeCases:
             "side a",
             name="memory-a",
             supersedes=[{"name": "memory-b"}],
+            content_reader=content_reader,
         )
         b = _write_am(
             tmp_path / "s",
@@ -431,6 +459,7 @@ class TestDeclaredWinnerEdgeCases:
             "side b",
             name="memory-b",
             supersedes=[{"name": "memory-a"}],
+            content_reader=content_reader,
         )
         client = self._llm_reply()
         result = ContradictionResult(
@@ -451,7 +480,7 @@ class TestDeclaredWinnerEdgeCases:
         )
 
     def test_mutual_supersedes_in_merge_returns_none(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
     ) -> None:
         """MUST #3, declared-relationship-primitive side: mutual supersedes
         → no declared verdict. (Ported from ``merge._declared_relationship``,
@@ -464,6 +493,7 @@ class TestDeclaredWinnerEdgeCases:
             "side a",
             name="memory-a",
             supersedes=[{"name": "memory-b"}],
+            content_reader=content_reader,
         )
         b = _write_am(
             tmp_path / "s",
@@ -471,6 +501,7 @@ class TestDeclaredWinnerEdgeCases:
             "side b",
             name="memory-b",
             supersedes=[{"name": "memory-a"}],
+            content_reader=content_reader,
         )
         with caplog.at_level("WARNING", logger="athenaeum.declared_relationships"):
             verdict = declared_relationship(_facts(a), _facts(b))
@@ -479,7 +510,9 @@ class TestDeclaredWinnerEdgeCases:
             "mutual supersedes" in rec.getMessage().lower() for rec in caplog.records
         )
 
-    def test_mixed_refine_plus_supersede_keeps_superseder(self, tmp_path: Path) -> None:
+    def test_mixed_refine_plus_supersede_keeps_superseder(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """MUST #3 doc: A refines B, B supersedes A → keep_b wins."""
         a = _write_am(
             tmp_path / "s",
@@ -487,6 +520,7 @@ class TestDeclaredWinnerEdgeCases:
             "narrow",
             name="memory-a",
             refines=["memory-b"],
+            content_reader=content_reader,
         )
         b = _write_am(
             tmp_path / "s",
@@ -494,6 +528,7 @@ class TestDeclaredWinnerEdgeCases:
             "replacement",
             name="memory-b",
             supersedes=[{"name": "memory-a"}],
+            content_reader=content_reader,
         )
         client = MagicMock()
         result = ContradictionResult(
@@ -511,15 +546,22 @@ class TestDeclaredWinnerEdgeCases:
         assert proposal.recommended_winner == "b"
         assert "supersession" in proposal.rationale.lower()
 
-    def test_slugify_normalizes_case_mismatch(self, tmp_path: Path) -> None:
+    def test_slugify_normalizes_case_mismatch(self, tmp_path: Path, content_reader) -> None:
         """SHOULD #4: A.name 'memory-a' matches B.refines ['Memory-A']."""
-        a = _write_am(tmp_path / "s", "feedback_a.md", "general", name="memory-a")
+        a = _write_am(
+            tmp_path / "s",
+            "feedback_a.md",
+            "general",
+            name="memory-a",
+            content_reader=content_reader,
+        )
         b = _write_am(
             tmp_path / "s",
             "feedback_b.md",
             "narrow",
             name="memory-b",
             refines=["Memory-A"],
+            content_reader=content_reader,
         )
         # declared-relationship-primitive side
         assert declared_relationship(_facts(a), _facts(b)) == "declared-refinement"

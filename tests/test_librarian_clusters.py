@@ -333,6 +333,7 @@ class TestClusterVoltaireFixture:
     def test_all_five_voltaire_files_collapse_to_one_cluster(
         self,
         voltaire_near_duplicate_root: Path,
+        content_reader,
     ) -> None:
         """THE load-bearing acceptance test: 5 voltaire/nanoclaw files → 1 cluster."""
         from athenaeum.clusters import (
@@ -342,7 +343,7 @@ class TestClusterVoltaireFixture:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(voltaire_near_duplicate_root)
+        files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
         cache_dir = _build_vector_index(voltaire_near_duplicate_root, extra_roots)
         clusters = cluster_auto_memory_files(
@@ -378,12 +379,13 @@ class TestClusterVoltaireFixture:
     def test_rationale_human_debuggable(
         self,
         voltaire_near_duplicate_root: Path,
+        content_reader,
     ) -> None:
         from athenaeum.clusters import cluster_auto_memory_files
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(voltaire_near_duplicate_root)
+        files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
         cache_dir = _build_vector_index(voltaire_near_duplicate_root, extra_roots)
         clusters = cluster_auto_memory_files(
@@ -404,7 +406,7 @@ class TestClusterFormationIsCompleteLinkage:
     """
 
     @staticmethod
-    def _chain_files_and_embeddings(tmp_path: Path):
+    def _chain_files_and_embeddings(tmp_path: Path, content_reader):
         import math
 
         from athenaeum.models import AutoMemoryFile
@@ -420,16 +422,20 @@ class TestClusterFormationIsCompleteLinkage:
         for i in range(5):
             path = scope / f"project_chain_{i}.md"
             path.write_text("---\nname: chain\ntype: project\n---\nbody\n", "utf-8")
-            am = AutoMemoryFile(path=path, origin_scope="proj", memory_type="project")
+            am = AutoMemoryFile(
+                path=path, origin_scope="proj", memory_type="project", reader=content_reader
+            )
             files.append(am)
             angle = math.radians(20 * i)
             embeddings[str(path)] = [math.cos(angle), math.sin(angle), 0.0]
         return files, embeddings
 
-    def test_chain_is_not_one_giant_cluster(self, tmp_path: Path) -> None:
+    def test_chain_is_not_one_giant_cluster(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.clusters import cluster_auto_memory_files
 
-        files, embeddings = self._chain_files_and_embeddings(tmp_path)
+        files, embeddings = self._chain_files_and_embeddings(
+            tmp_path, content_reader=content_reader
+        )
         clusters = cluster_auto_memory_files(
             files,
             extra_roots=[tmp_path / "raw" / "auto-memory"],
@@ -449,7 +455,7 @@ class TestClusterFormationIsCompleteLinkage:
             if len(c.member_paths) > 1:
                 assert c.min_pairwise_score >= 0.9
 
-    def test_clique_still_forms_one_cluster(self, tmp_path: Path) -> None:
+    def test_clique_still_forms_one_cluster(self, tmp_path: Path, content_reader) -> None:
         import math
 
         from athenaeum.clusters import cluster_auto_memory_files
@@ -463,7 +469,9 @@ class TestClusterFormationIsCompleteLinkage:
             path = scope / f"project_clique_{i}.md"
             path.write_text("---\nname: clique\ntype: project\n---\nbody\n", "utf-8")
             files.append(
-                AutoMemoryFile(path=path, origin_scope="proj", memory_type="project")
+                AutoMemoryFile(
+                    path=path, origin_scope="proj", memory_type="project", reader=content_reader
+                )
             )
             angle = math.radians(2 * i)
             embeddings[str(path)] = [math.cos(angle), math.sin(angle), 0.0]
@@ -483,13 +491,14 @@ class TestClusterContradictionFixture:
     def test_contradictory_files_cluster_together(
         self,
         contradiction_root: Path,
+        content_reader,
     ) -> None:
         """Same topic, opposing guidance → one cluster. C4 handles the disagreement."""
         from athenaeum.clusters import cluster_auto_memory_files
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(contradiction_root)
+        files = discover_auto_memory_files(contradiction_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(contradiction_root)
         cache_dir = _build_vector_index(contradiction_root, extra_roots)
         clusters = cluster_auto_memory_files(
@@ -508,12 +517,13 @@ class TestSingletonPassthrough:
     def test_two_unrelated_files_yield_two_clusters(
         self,
         singleton_pair_root: Path,
+        content_reader,
     ) -> None:
         from athenaeum.clusters import cluster_auto_memory_files
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
         cache_dir = _build_vector_index(singleton_pair_root, extra_roots)
         clusters = cluster_auto_memory_files(
@@ -537,6 +547,7 @@ class TestFallbackEmbedder:
     def test_fallback_does_not_crash_without_chromadb_index(
         self,
         singleton_pair_root: Path,
+        content_reader,
     ) -> None:
         """With no pre-built index, clustering falls back to hashing-trick vectors.
 
@@ -549,7 +560,7 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
         # Intentionally point at a cache dir with no vector index.
         clusters = cluster_auto_memory_files(
@@ -565,6 +576,7 @@ class TestFallbackEmbedder:
         self,
         singleton_pair_root: Path,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         """Issue athenaeum#1279: the "served from chromadb" count line is INFO (was
         WARNING, issue athenaeum#1032) and names the raw auto-memory C2 cluster
@@ -589,7 +601,7 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
 
         caplog.set_level(logging.INFO, logger="athenaeum.clusters")
@@ -617,6 +629,7 @@ class TestFallbackEmbedder:
         self,
         singleton_pair_root: Path,
         monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
         """Issue athenaeum#1279: ``out_embedder_counts`` tallies PER-FILE, so a run
         whose every affected cluster is a harmless singleton (this issue's
@@ -641,7 +654,7 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
         from athenaeum.search import VectorBackend
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         assert len(files) == 2
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
         served_id = _indexed_id_for(files[0], extra_roots)
@@ -670,7 +683,7 @@ class TestFallbackEmbedder:
         }
 
     def test_out_embedder_counts_none_by_default_is_a_pure_no_op(
-        self, singleton_pair_root: Path
+        self, singleton_pair_root: Path, content_reader
     ) -> None:
         """``out_embedder_counts`` omitted (every pre-athenaeum#1279 caller)
         changes nothing about the return value — the out-param write is
@@ -679,7 +692,7 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
         clusters = cluster_auto_memory_files(
             files,
@@ -693,6 +706,7 @@ class TestFallbackEmbedder:
         self,
         singleton_pair_root: Path,
         monkeypatch: pytest.MonkeyPatch,
+        content_reader,
     ) -> None:
         """Issue athenaeum#1032: when every file's vector is served from the
         chromadb collection (no fallback engaged), every formed cluster
@@ -713,7 +727,7 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
         from athenaeum.search import VectorBackend
 
-        files = discover_auto_memory_files(singleton_pair_root)
+        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         extra_roots = resolve_extra_intake_roots(singleton_pair_root)
         expected_ids = {_indexed_id_for(am, extra_roots) for am in files}
 
@@ -754,7 +768,9 @@ class TestFallbackEmbedder:
             "from pathlib import Path\n"
             "from athenaeum.clusters import _fallback_embeddings\n"
             "from athenaeum.librarian import discover_auto_memory_files\n"
-            f"files = discover_auto_memory_files(Path({str(singleton_pair_root)!r}))\n"
+            "from athenaeum.storage import content_reader_for\n"
+            f"root = Path({str(singleton_pair_root)!r})\n"
+            "files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
             "vecs = _fallback_embeddings(files)\n"
             "payload = json.dumps(vecs, sort_keys=True).encode()\n"
             "sys.stdout.write(hashlib.sha256(payload).hexdigest())\n"

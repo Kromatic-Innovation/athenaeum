@@ -49,6 +49,7 @@ def _write_member(
     refines: list[str] | None = None,
     supersedes: list[dict[str, str]] | None = None,
     origin_scope: str = "scope-x",
+    content_reader,
 ) -> AutoMemoryFile:
     """Write an auto-memory file and return its AutoMemoryFile record."""
     scope_dir.mkdir(parents=True, exist_ok=True)
@@ -87,6 +88,7 @@ def _write_member(
         origin_session_id=origin_session_id,
         refines=list(refines or []),
         supersedes=list(supersedes or []),
+        reader=content_reader,
     )
 
 
@@ -105,10 +107,10 @@ def _detected(members: list[AutoMemoryFile], passages: list[str]) -> Contradicti
 # ---------------------------------------------------------------------------
 
 
-def test_small_bodies_both_included(tmp_path: Path) -> None:
+def test_small_bodies_both_included(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "Member A body content here.")
-    b = _write_member(scope, "b.md", "Member B body content here.")
+    a = _write_member(scope, "a.md", "Member A body content here.", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "Member B body content here.", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
@@ -118,12 +120,12 @@ def test_small_bodies_both_included(tmp_path: Path) -> None:
     assert "truncated" not in msg
 
 
-def test_asymmetric_truncation(tmp_path: Path) -> None:
+def test_asymmetric_truncation(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "small body")
+    a = _write_member(scope, "a.md", "small body", content_reader=content_reader)
     # 20 tokens cap × 4 chars = 80 chars char-cap; make b massively over.
     big_body = "X" * 5000
-    b = _write_member(scope, "b.md", big_body)
+    b = _write_member(scope, "b.md", big_body, content_reader=content_reader)
     cfg = {"resolve": {"full_body_token_cap": 20}}
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
@@ -145,7 +147,7 @@ def test_asymmetric_truncation(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_one_hop_link_resolution(tmp_path: Path) -> None:
+def test_one_hop_link_resolution(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
     # Target memory the link points at — sibling in the same scope dir.
     _write_member(
@@ -154,9 +156,12 @@ def test_one_hop_link_resolution(tmp_path: Path) -> None:
         "Target memory body.",
         name="other-memory",
         description="Other memory short description.",
+        content_reader=content_reader,
     )
-    a = _write_member(scope, "a.md", "See [[other-memory]] for context.")
-    b = _write_member(scope, "b.md", "Unrelated body.")
+    a = _write_member(
+        scope, "a.md", "See [[other-memory]] for context.", content_reader=content_reader
+    )
+    b = _write_member(scope, "b.md", "Unrelated body.", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["See [[other-memory]] for context.", "passage b"]),
         [a, b],
@@ -165,10 +170,12 @@ def test_one_hop_link_resolution(tmp_path: Path) -> None:
     assert "Other memory short description." in msg
 
 
-def test_link_to_nonexistent_target_is_omitted(tmp_path: Path) -> None:
+def test_link_to_nonexistent_target_is_omitted(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "Dangling [[ghost-memory]] reference.")
-    b = _write_member(scope, "b.md", "Body b.")
+    a = _write_member(
+        scope, "a.md", "Dangling [[ghost-memory]] reference.", content_reader=content_reader
+    )
+    b = _write_member(scope, "b.md", "Body b.", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["Dangling [[ghost-memory]] reference.", "passage b"]),
         [a, b],
@@ -178,7 +185,7 @@ def test_link_to_nonexistent_target_is_omitted(tmp_path: Path) -> None:
     assert "link[ghost-memory]" not in msg
 
 
-def test_link_resolution_does_not_recurse(tmp_path: Path) -> None:
+def test_link_resolution_does_not_recurse(tmp_path: Path, content_reader) -> None:
     """One-hop only — a link in the target's body must not be followed."""
     scope = tmp_path / "scope"
     _write_member(
@@ -187,6 +194,7 @@ def test_link_resolution_does_not_recurse(tmp_path: Path) -> None:
         "Deep [[third-memory]] reference.",
         name="other-memory",
         description="Description of other-memory.",
+        content_reader=content_reader,
     )
     _write_member(
         scope,
@@ -194,9 +202,10 @@ def test_link_resolution_does_not_recurse(tmp_path: Path) -> None:
         "Third body.",
         name="third-memory",
         description="MUST_NOT_APPEAR description.",
+        content_reader=content_reader,
     )
-    a = _write_member(scope, "a.md", "See [[other-memory]] here.")
-    b = _write_member(scope, "b.md", "Body b.")
+    a = _write_member(scope, "a.md", "See [[other-memory]] here.", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "Body b.", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["See [[other-memory]] here.", "passage b"]),
         [a, b],
@@ -210,7 +219,7 @@ def test_link_resolution_does_not_recurse(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_timestamps_appear_when_present(tmp_path: Path) -> None:
+def test_timestamps_appear_when_present(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
     a = _write_member(
         scope,
@@ -219,8 +228,9 @@ def test_timestamps_appear_when_present(tmp_path: Path) -> None:
         created_at="2026-05-20",
         updated_at="2026-05-22",
         origin_session_id="session-xyz",
+        content_reader=content_reader,
     )
-    b = _write_member(scope, "b.md", "body b")
+    b = _write_member(scope, "b.md", "body b", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
@@ -230,10 +240,10 @@ def test_timestamps_appear_when_present(tmp_path: Path) -> None:
     assert "originSessionId: session-xyz" in msg
 
 
-def test_timestamps_omitted_when_absent(tmp_path: Path) -> None:
+def test_timestamps_omitted_when_absent(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "body a")
-    b = _write_member(scope, "b.md", "body b")
+    a = _write_member(scope, "a.md", "body a", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "body b", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
@@ -250,10 +260,10 @@ def test_timestamps_omitted_when_absent(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_refines_declaration_appears(tmp_path: Path) -> None:
+def test_refines_declaration_appears(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "body a", refines=["base-rule"])
-    b = _write_member(scope, "b.md", "body b")
+    a = _write_member(scope, "a.md", "body a", refines=["base-rule"], content_reader=content_reader)
+    b = _write_member(scope, "b.md", "body b", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
@@ -262,15 +272,16 @@ def test_refines_declaration_appears(tmp_path: Path) -> None:
     assert "base-rule" in msg
 
 
-def test_supersedes_declaration_appears(tmp_path: Path) -> None:
+def test_supersedes_declaration_appears(tmp_path: Path, content_reader) -> None:
     scope = tmp_path / "scope"
     a = _write_member(
         scope,
         "a.md",
         "body a",
         supersedes=[{"name": "old-memory", "as_of": "2026-01-01", "reason": "stale"}],
+        content_reader=content_reader,
     )
-    b = _write_member(scope, "b.md", "body b")
+    b = _write_member(scope, "b.md", "body b", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
         [a, b],
@@ -304,11 +315,11 @@ def test_token_cap_default(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_user_message_without_config_argument(tmp_path: Path) -> None:
+def test_build_user_message_without_config_argument(tmp_path: Path, content_reader) -> None:
     """Existing two-arg signature still works (config defaults to None)."""
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "body a")
-    b = _write_member(scope, "b.md", "body b")
+    a = _write_member(scope, "a.md", "body a", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "body b", content_reader=content_reader)
     # No third arg.
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
@@ -323,11 +334,11 @@ def test_build_user_message_without_config_argument(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_passage_always_present_with_small_body(tmp_path: Path) -> None:
+def test_passage_always_present_with_small_body(tmp_path: Path, content_reader) -> None:
     """Quine #1 — passage line must appear even when body fits the cap."""
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "Full body of A here.")
-    b = _write_member(scope, "b.md", "Full body of B here.")
+    a = _write_member(scope, "a.md", "Full body of A here.", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "Full body of B here.", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["pinpoint A", "pinpoint B"]),
         [a, b],
@@ -341,12 +352,12 @@ def test_passage_always_present_with_small_body(tmp_path: Path) -> None:
     assert "truncated" not in msg
 
 
-def test_truncation_note_wording_on_asymmetric_path(tmp_path: Path) -> None:
+def test_truncation_note_wording_on_asymmetric_path(tmp_path: Path, content_reader) -> None:
     """Quine #1 — truncation note reads 'passage above is the conflict region'."""
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "small body")
+    a = _write_member(scope, "a.md", "small body", content_reader=content_reader)
     big_body = "Y" * 5000
-    b = _write_member(scope, "b.md", big_body)
+    b = _write_member(scope, "b.md", big_body, content_reader=content_reader)
     cfg = {"resolve": {"full_body_token_cap": 20}}
     msg = _build_user_message(
         _detected([a, b], ["passage a", "passage b"]),
@@ -373,7 +384,7 @@ def test_system_prompt_describes_passage_and_body_contract() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_link_search_space_unions_body_and_passage(tmp_path: Path) -> None:
+def test_link_search_space_unions_body_and_passage(tmp_path: Path, content_reader) -> None:
     """Quine #2 — link in passage must resolve even when body has none."""
     scope = tmp_path / "scope"
     _write_member(
@@ -382,10 +393,13 @@ def test_link_search_space_unions_body_and_passage(tmp_path: Path) -> None:
         "Target body.",
         name="passage-linked",
         description="Passage-linked description string.",
+        content_reader=content_reader,
     )
     # Body has no wikilink; the detector's passage has one.
-    a = _write_member(scope, "a.md", "Body of A without any links inside.")
-    b = _write_member(scope, "b.md", "Body of B.")
+    a = _write_member(
+        scope, "a.md", "Body of A without any links inside.", content_reader=content_reader
+    )
+    b = _write_member(scope, "b.md", "Body of B.", content_reader=content_reader)
     msg = _build_user_message(
         _detected(
             [a, b],
@@ -429,7 +443,7 @@ def test_token_cap_negative_rejected_via_env(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_body_exactly_at_char_cap_is_included(tmp_path: Path) -> None:
+def test_body_exactly_at_char_cap_is_included(tmp_path: Path, content_reader) -> None:
     """Body length == cap*4 chars → included with NO truncation note.
 
     Boundary is ``> char_cap`` (strict), so equal-length bodies stay in.
@@ -437,8 +451,8 @@ def test_body_exactly_at_char_cap_is_included(tmp_path: Path) -> None:
     scope = tmp_path / "scope"
     # cap = 5 tokens × 4 chars/token = 20 chars exactly.
     body = "X" * 20
-    a = _write_member(scope, "a.md", body)
-    b = _write_member(scope, "b.md", "small")
+    a = _write_member(scope, "a.md", body, content_reader=content_reader)
+    b = _write_member(scope, "b.md", "small", content_reader=content_reader)
     cfg = {"resolve": {"full_body_token_cap": 5}}
     msg = _build_user_message(
         _detected([a, b], ["pa", "pb"]),
@@ -451,12 +465,12 @@ def test_body_exactly_at_char_cap_is_included(tmp_path: Path) -> None:
     assert msg.count("truncated") == 0
 
 
-def test_body_one_char_over_cap_is_truncated(tmp_path: Path) -> None:
+def test_body_one_char_over_cap_is_truncated(tmp_path: Path, content_reader) -> None:
     """Body length == cap*4 + 1 chars → truncated, passage only."""
     scope = tmp_path / "scope"
     body = "X" * 21  # 5 tokens × 4 chars = 20, +1 → truncate.
-    a = _write_member(scope, "a.md", body)
-    b = _write_member(scope, "b.md", "small")
+    a = _write_member(scope, "a.md", body, content_reader=content_reader)
+    b = _write_member(scope, "b.md", "small", content_reader=content_reader)
     cfg = {"resolve": {"full_body_token_cap": 5}}
     msg = _build_user_message(
         _detected([a, b], ["pa", "pb"]),
@@ -468,7 +482,7 @@ def test_body_one_char_over_cap_is_truncated(tmp_path: Path) -> None:
     assert "5-token budget" in msg
 
 
-def test_cross_scope_wikilink_silently_dropped(tmp_path: Path) -> None:
+def test_cross_scope_wikilink_silently_dropped(tmp_path: Path, content_reader) -> None:
     """A wikilink whose target lives in a different scope dir is omitted.
 
     Cross-scope link resolution is deliberately out of scope — the
@@ -484,14 +498,16 @@ def test_cross_scope_wikilink_silently_dropped(tmp_path: Path) -> None:
         "target body",
         name="cross-scope-target",
         description="cross-scope description",
+        content_reader=content_reader,
     )
     # …but the linking member lives in scope-a.
     a = _write_member(
         scope_a,
         "a.md",
         "Refers to [[cross-scope-target]] for context.",
+        content_reader=content_reader,
     )
-    b = _write_member(scope_a, "b.md", "another member")
+    b = _write_member(scope_a, "b.md", "another member", content_reader=content_reader)
     msg = _build_user_message(
         _detected([a, b], ["pa", "pb"]),
         [a, b],
@@ -502,7 +518,7 @@ def test_cross_scope_wikilink_silently_dropped(tmp_path: Path) -> None:
 
 
 def test_body_read_failure_falls_back_to_passage_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     """When the body read raises OSError the resolver still emits a prompt.
 
@@ -510,8 +526,8 @@ def test_body_read_failure_falls_back_to_passage_only(
     no body, no crash, passage still present.
     """
     scope = tmp_path / "scope"
-    a = _write_member(scope, "a.md", "secret body content")
-    b = _write_member(scope, "b.md", "other side")
+    a = _write_member(scope, "a.md", "secret body content", content_reader=content_reader)
+    b = _write_member(scope, "b.md", "other side", content_reader=content_reader)
 
     # Patch Path.read_text on the SPECIFIC files so reading them raises.
     # Other reads (e.g. system prompt fixture loads) must still work.

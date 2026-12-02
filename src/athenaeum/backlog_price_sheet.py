@@ -73,7 +73,7 @@ from athenaeum.intake import discover_raw_files
 from athenaeum.measurement_docs import append_measurement_section, code_revision
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
-from athenaeum.storage import load_config
+from athenaeum.storage import content_reader_for, load_config
 
 SECTION_HEADING = "## Backlog price sheet"
 REPRODUCE_COMMAND = "athenaeum measure backlog-price"
@@ -279,7 +279,13 @@ def build_price_sheet(
         backlog = backlog_count
         backlog_source = "operator-supplied"
     else:
-        backlog = len(discover_raw_files(raw_root, resolved_config))
+        backlog = len(
+            discover_raw_files(
+                raw_root,
+                resolved_config,
+                reader=content_reader_for(knowledge_root, resolved_config),
+            )
+        )
         backlog_source = "re-counted, not copied"
 
     ledger = read_ledger(

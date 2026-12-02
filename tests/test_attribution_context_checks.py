@@ -160,7 +160,7 @@ class TestC1InlineElsewhere:
         assert len(calls) == 1
 
     def test_memoized_across_contexts_sharing_the_same_entity_index_object(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """PR review finding (issue athenaeum#2258): several callers build a
         NEW ``AttributionContext`` per record/batch-file but pass in an
@@ -189,7 +189,7 @@ class TestC1InlineElsewhere:
 
         monkeypatch.setattr(pii_attribution, "_build_child_c_indexes", counting_builder)
 
-        shared_index = load_entity_index(wiki_root)
+        shared_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
             knowledge, EXCLUDED_CONFIG, entity_index=shared_index
         )
@@ -203,14 +203,14 @@ class TestC1InlineElsewhere:
 
         # A DIFFERENT EntityIndex object (even describing the same corpus)
         # -> cache miss, a second real build.
-        fresh_index = load_entity_index(wiki_root)
+        fresh_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
             knowledge, EXCLUDED_CONFIG, entity_index=fresh_index
         )
         assert len(calls) == 2
 
     def test_secret_mismatch_on_a_cache_hit_rebuilds_rather_than_going_stale(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """PR review finding, second round (athenaeum#2258): the memo's
         identity key does not by itself cover the HMAC secret a cached pair
@@ -226,7 +226,7 @@ class TestC1InlineElsewhere:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-holder", name="Other Holder", body="x4@example.org\n")
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
 
         calls: list[bytes] = []
         real_builder = pii_attribution._build_child_c_indexes

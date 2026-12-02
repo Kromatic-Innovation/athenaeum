@@ -36,7 +36,7 @@ from tests.storage_wave.test_storage_boundary import (
 SRC = REPO / "src" / "athenaeum"
 STORAGE_DIR = SRC / "storage"
 
-#: Caller the root conftest installs for every test (not the owner).
+#: A request principal that is NOT the owner (the root conftest installs the owner).
 TEST_CALLER_ARGS = {"principal": "test", "transport": "test"}
 
 

@@ -91,7 +91,7 @@ from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.schemas import validate_wiki_meta
-from athenaeum.storage import dir_view, load_entity_index, local
+from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local
 
 log = logging.getLogger(__name__)
 
@@ -738,7 +738,11 @@ def build_report(
     as it would be without the flag. The report is
     :data:`DECOMPOSE_REPORT_VERSION_2`.
     """
-    idx = index if index is not None else load_entity_index(wiki_root)
+    idx = (
+        index
+        if index is not None
+        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+    )
     source_path = idx.get_by_uid(source_uid)
     if source_path is None:
         raise DecomposeError(f"{source_uid}: no wiki page carries this uid")
@@ -1118,7 +1122,11 @@ def apply_report(
     :func:`validate_rewrite`. Checking everything up front is what makes
     "nothing was written" a true statement after a refusal.
     """
-    idx = index if index is not None else load_entity_index(wiki_root)
+    idx = (
+        index
+        if index is not None
+        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+    )
     stamp = today if today is not None else date.today().isoformat()
 
     # A page with no bullets left is already decomposed: there is nothing to

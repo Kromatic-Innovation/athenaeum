@@ -67,10 +67,14 @@ def _seed(tmp_path: Path, *, workable_names: list[str]) -> Path:
     return root
 
 
-def _ledger_entry_for(root: Path, ref: str, *, error: str, failures: int = 3) -> dict:
+def _ledger_entry_for(
+    root: Path, ref: str, *, error: str, failures: int = 3, content_reader
+) -> dict:
     """Build a real, hash-keyed ledger entry for a file that EXISTS on disk."""
     path = root / "raw" / ref
-    raw = RawFile(path=path, source=ref.split("/")[0], timestamp="x", uuid8="x")
+    raw = RawFile(
+        path=path, source=ref.split("/")[0], timestamp="x", uuid8="x", reader=content_reader
+    )
     return {
         "failures": failures,
         "hash": _stuck_content_hash(raw),
@@ -139,12 +143,17 @@ class TestOrphanReapedOnLibrarianRun:
     """
 
     def test_orphan_dropped_live_entry_preserved(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         root = _seed(tmp_path, workable_names=["held.md", "workable.md"])
 
         ledger_path = root / "wiki" / STUCK_MANIFEST_NAME
-        live_entry = _ledger_entry_for(root, "relationship-stub/held.md", error="BadRequestError")
+        live_entry = _ledger_entry_for(
+            root,
+            "relationship-stub/held.md",
+            error="BadRequestError",
+            content_reader=content_reader,
+        )
         orphan_ref = "relationship-stub/deleted-upstream.md"
         ledger_path.write_text(
             json.dumps(
@@ -198,7 +207,7 @@ class TestOrphanReapedOnLibrarianRun:
         assert reloaded["relationship-stub/held.md"]["last_error"] == "BadRequestError"
 
     def test_orphan_reaped_even_when_the_entire_backlog_is_stuck(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # The live-corpus shape (athenaeum#1597): ALL discoverable raw files
         # are held out, so `ctx.raw_files` empties out and the entity loop's
@@ -208,7 +217,12 @@ class TestOrphanReapedOnLibrarianRun:
         root = _seed(tmp_path, workable_names=["held.md"])
 
         ledger_path = root / "wiki" / STUCK_MANIFEST_NAME
-        live_entry = _ledger_entry_for(root, "relationship-stub/held.md", error="BadRequestError")
+        live_entry = _ledger_entry_for(
+            root,
+            "relationship-stub/held.md",
+            error="BadRequestError",
+            content_reader=content_reader,
+        )
         orphan_ref = "drive/8cd64194-gone.md"
         ledger_path.write_text(
             json.dumps(

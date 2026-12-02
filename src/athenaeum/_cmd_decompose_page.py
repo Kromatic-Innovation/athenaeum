@@ -237,6 +237,12 @@ def cmd_decompose_page(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"error: reading --resolutions/--rewrite-body failed: {exc}", file=sys.stderr)
         return 1
+    except local.LocalRefusal as exc:
+        # An operator-named input inside a store is refused (athenaeum#3486): a
+        # refusal, not a crash.
+        message = " ".join(str(exc).split())
+        print(f"error: --resolutions/--rewrite-body cannot be read: {message}", file=sys.stderr)
+        return 1
 
     cfg = load_config(knowledge_root)
     lock = _acquire_or_exit(knowledge_root, args, cfg)

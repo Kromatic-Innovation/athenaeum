@@ -1381,6 +1381,9 @@ def _find_short_name_matches(
     token_key = token.strip().lower()
     entity_type_key = entity_type.strip().lower() if entity_type else ""
     read_keys = EntityIndex._INDEX_KEYS | {"status", "folded_into"}
+    from athenaeum.storage import content_reader_for
+
+    reader = content_reader_for(Path(wiki_root).parent)
     matches: list[_ShortNameMatch] = []
     wiki_dir = Path(wiki_root)
     top_level_pages = sorted(
@@ -1389,7 +1392,7 @@ def _find_short_name_matches(
     for fpath in (wiki_dir / name for name in top_level_pages):
         if fpath.name.startswith("_"):
             continue
-        parsed = EntityIndex.read_page_record(fpath, keys=read_keys)
+        parsed = EntityIndex.read_page_record(fpath, reader=reader, keys=read_keys)
         if parsed is None:
             continue
         record, meta = parsed
@@ -9252,7 +9255,7 @@ def _reresolve_open_questions_impl(
         return 0
 
     knowledge_root = knowledge_root_from_pending(pending_path)
-    from athenaeum.storage import load_config
+    from athenaeum.storage import content_reader_for, load_config
 
     # On-disk config (defaulted) drives intake-root DISCOVERY so member-file
     # resolution works even when the caller passes a sparse config dict (e.g.
@@ -9265,7 +9268,9 @@ def _reresolve_open_questions_impl(
     # Discover auto-memory members once and index by every handle a block's
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
-    am_files = discover_auto_memory_files(knowledge_root, config=disk_config)
+    am_files = discover_auto_memory_files(
+        knowledge_root, config=disk_config, reader=content_reader_for(knowledge_root, disk_config)
+    )
     am_by_ref: dict[str, AutoMemoryFile] = {}
     for am in am_files:
         am_by_ref.setdefault(f"{am.origin_scope}/{am.path.name}", am)

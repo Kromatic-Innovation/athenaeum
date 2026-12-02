@@ -93,11 +93,11 @@ def _prose_note(*, address: str = _ADDRESS, with_key: bool = True) -> str:
     return "\n".join(lines)
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "summary.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "summary.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _write_page(
@@ -206,19 +206,23 @@ class TestClassifyRoute:
 
 
 class TestCorrespondentReader:
-    def test_reads_the_producers_key(self, tmp_path: Path) -> None:
+    def test_reads_the_producers_key(self, tmp_path: Path, content_reader) -> None:
         note = _prose_note().replace(
             "---\n\n# Pricing",
             f'correspondent_name: "{_DISPLAY}"\n---\n\n# Pricing',
         )
-        raw = _raw(tmp_path / "raw" / "voltaire", note)
+        raw = _raw(tmp_path / "raw" / "voltaire", note, content_reader=content_reader)
         ref = correspondent_from_raw(raw)
         assert ref.address == _ADDRESS
         assert ref.display_name == _DISPLAY
         assert ref.observed_at == _OBSERVED_AT
 
-    def test_a_note_without_the_key_yields_blanks(self, tmp_path: Path) -> None:
-        raw = _raw(tmp_path / "raw" / "sessions", _prose_note(with_key=False))
+    def test_a_note_without_the_key_yields_blanks(self, tmp_path: Path, content_reader) -> None:
+        raw = _raw(
+            tmp_path / "raw" / "sessions",
+            _prose_note(with_key=False),
+            content_reader=content_reader,
+        )
         assert correspondent_from_raw(raw).address == ""
 
     def test_none_yields_blanks(self) -> None:
@@ -249,6 +253,7 @@ def _compile(
     classified: list[ClassifiedEntity],
     note: str | None = None,
     seed_contact: bool = True,
+    content_reader,
 ) -> tuple[Path, object, RawFile]:
     """One prose note through ``process_one``, Tier 2/3 stubbed, no network.
 
@@ -265,7 +270,11 @@ def _compile(
     if seed_contact:
         _write_record(knowledge, "dana-contact.md", uid=_DANA_UID, emails=[_ADDRESS])
 
-    raw = _raw(knowledge / "raw" / "voltaire", _prose_note() if note is None else note)
+    raw = _raw(
+        knowledge / "raw" / "voltaire",
+        _prose_note() if note is None else note,
+        content_reader=content_reader,
+    )
 
     monkeypatch.setattr(
         "athenaeum.librarian.tier2_classify", lambda *_a, **_k: list(classified)
@@ -307,7 +316,7 @@ def _compile(
 
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,
@@ -322,10 +331,13 @@ def _compile(
 
 class TestCorrectPage:
     def test_the_summary_lands_on_the_correspondents_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result, raw = _compile(
-            tmp_path, monkeypatch, classified=[_update_of(_DANA_UID, _DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            classified=[_update_of(_DANA_UID, _DISPLAY)],
+            content_reader=content_reader,
         )
         assert result.updated == [_DANA_UID]  # type: ignore[attr-defined]
         assert result.misrouted_updates_prevented == 0  # type: ignore[attr-defined]
@@ -338,14 +350,17 @@ class TestCorrectPage:
 
 class TestWrongPageMisroute:
     def test_a_write_to_another_person_is_refused_and_escalated(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1's defect case, exactly as observed on the live store."""
         knowledge = tmp_path / "knowledge"
         robin_path = knowledge / "wiki" / f"{_ROBIN_UID}.md"
 
         _, result, raw = _compile(
-            tmp_path, monkeypatch, classified=[_update_of(_ROBIN_UID, "Robin Vance")]
+            tmp_path,
+            monkeypatch,
+            classified=[_update_of(_ROBIN_UID, "Robin Vance")],
+            content_reader=content_reader,
         )
 
         assert result.misrouted_updates_prevented == 1  # type: ignore[attr-defined]
@@ -367,7 +382,7 @@ class TestWrongPageMisroute:
         ), result.escalated  # type: ignore[attr-defined]
 
     def test_an_unresolvable_correspondent_leaves_the_write_alone(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1's premise is a correspondent that resolves UNIQUELY.
 
@@ -380,6 +395,7 @@ class TestWrongPageMisroute:
             monkeypatch,
             classified=[_update_of(_ROBIN_UID, "Robin Vance")],
             seed_contact=False,
+            content_reader=content_reader,
         )
         assert result.misrouted_updates_prevented == 0  # type: ignore[attr-defined]
         assert result.updated == [_ROBIN_UID]  # type: ignore[attr-defined]
@@ -387,13 +403,14 @@ class TestWrongPageMisroute:
         assert raw.path.name in robin
 
     def test_a_note_naming_no_correspondent_leaves_the_write_alone(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result, _ = _compile(
             tmp_path,
             monkeypatch,
             classified=[_update_of(_ROBIN_UID, "Robin Vance")],
             note=_prose_note(with_key=False),
+            content_reader=content_reader,
         )
         assert result.misrouted_updates_prevented == 0  # type: ignore[attr-defined]
         assert result.updated == [_ROBIN_UID]  # type: ignore[attr-defined]
@@ -401,7 +418,7 @@ class TestWrongPageMisroute:
 
 class TestMultiPersonCompilationStillWorks:
     def test_a_second_person_is_logged_not_refused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, result, raw = _compile(
             tmp_path,
@@ -410,6 +427,7 @@ class TestMultiPersonCompilationStillWorks:
                 _update_of(_DANA_UID, _DISPLAY),
                 _update_of(_ROBIN_UID, "Robin Vance"),
             ],
+            content_reader=content_reader,
         )
         assert result.misrouted_updates_prevented == 0  # type: ignore[attr-defined]
         assert sorted(result.updated) == sorted([_DANA_UID, _ROBIN_UID])  # type: ignore[attr-defined]
@@ -427,20 +445,26 @@ class TestNoCompileRouteLedgerWritten:
     """
 
     def test_a_compile_creates_no_compile_route_ledger_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge, _, _ = _compile(
-            tmp_path, monkeypatch, classified=[_update_of(_DANA_UID, _DISPLAY)]
+            tmp_path,
+            monkeypatch,
+            classified=[_update_of(_DANA_UID, _DISPLAY)],
+            content_reader=content_reader,
         )
         assert not list(tmp_path.rglob("_compile_route_records.jsonl"))
         assert not list(knowledge.rglob("_compile_route_records.jsonl"))
 
     def test_a_misrouted_compile_also_creates_no_ledger_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Same assertion on the misroute path, which wrote the richest row."""
         _compile(
-            tmp_path, monkeypatch, classified=[_update_of(_ROBIN_UID, "Robin Vance")]
+            tmp_path,
+            monkeypatch,
+            classified=[_update_of(_ROBIN_UID, "Robin Vance")],
+            content_reader=content_reader,
         )
         assert not list(tmp_path.rglob("_compile_route_records.jsonl"))
 
@@ -458,19 +482,29 @@ class TestFailOpen:
     """
 
     def test_malformed_frontmatter_yields_blanks_rather_than_raising(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        raw = _raw(tmp_path / "raw" / "voltaire", "---\n: : :\nnot: [yaml\n---\n\nbody\n")
+        raw = _raw(
+            tmp_path / "raw" / "voltaire",
+            "---\n: : :\nnot: [yaml\n---\n\nbody\n",
+            content_reader=content_reader,
+        )
         ref = correspondent_from_raw(raw)
         assert ref.address == ""
 
     def test_a_note_with_no_frontmatter_at_all_yields_blanks(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        raw = _raw(tmp_path / "raw" / "voltaire", "Just prose, no frontmatter.\n")
+        raw = _raw(
+            tmp_path / "raw" / "voltaire",
+            "Just prose, no frontmatter.\n",
+            content_reader=content_reader,
+        )
         assert correspondent_from_raw(raw).address == ""
 
-    def test_observed_at_falls_back_to_the_raw_timestamp(self, tmp_path: Path) -> None:
+    def test_observed_at_falls_back_to_the_raw_timestamp(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         raw_dir = tmp_path / "raw" / "voltaire"
         raw_dir.mkdir(parents=True)
         path = raw_dir / "summary.md"
@@ -479,7 +513,11 @@ class TestFailOpen:
             encoding="utf-8",
         )
         raw = RawFile(
-            path=path, source="voltaire", timestamp="20260930T110400Z", uuid8="aabbccdd"
+            path=path,
+            source="voltaire",
+            timestamp="20260930T110400Z",
+            uuid8="aabbccdd",
+            reader=content_reader,
         )
         assert correspondent_from_raw(raw).observed_at == "20260930T110400Z"
 
@@ -492,7 +530,7 @@ class TestFailOpen:
         assert page_uid(path) == ""
 
     def test_an_unresolvable_address_disables_the_guard_rather_than_raising(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A resolution that EXPLODES must disable the guard, not fail the compile."""
 
@@ -502,11 +540,15 @@ class TestFailOpen:
         monkeypatch.setattr("athenaeum.corrections.resolve_target", _boom)
         wiki = tmp_path / "knowledge" / "wiki"
         _write_page(wiki, _DANA_UID, name=_DISPLAY)
-        raw = _raw(tmp_path / "knowledge" / "raw" / "voltaire", _prose_note())
+        raw = _raw(
+            tmp_path / "knowledge" / "raw" / "voltaire",
+            _prose_note(),
+            content_reader=content_reader,
+        )
         assert (
             resolved_correspondent_uid(
                 raw,
-                index=load_entity_index(wiki),
+                index=load_entity_index(wiki, reader=content_reader),
                 wiki_root=wiki,
                 config=dict(EXCLUDED_CONFIG),
             )

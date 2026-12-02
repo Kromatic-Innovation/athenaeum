@@ -67,6 +67,15 @@ def _write_raw(
     return path
 
 
+def _op(tmp_path: Path) -> Path:
+    """Where the operator-named clusters file lives: beside the knowledge root.
+
+    Reading raw members opens a store on the knowledge root, and an operator-named
+    file may not live inside a store location (athenaeum#3486).
+    """
+    return tmp_path.with_name(tmp_path.name + "-operator")
+
+
 def _write_clusters_file(path: Path, rows: list[dict[str, object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
@@ -89,8 +98,10 @@ def _fake_client(relation: str) -> MagicMock:
     return client
 
 
-def _raw_uid(path: Path) -> str:
-    am = AutoMemoryFile(path=path, origin_scope=path.parent.name, memory_type="feedback")
+def _raw_uid(path: Path, content_reader) -> str:
+    am = AutoMemoryFile(
+        path=path, origin_scope=path.parent.name, memory_type="feedback", reader=content_reader
+    )
     return page_id_for_path(path, root=auto_memory_root(am))
 
 
@@ -112,7 +123,7 @@ class TestRawMemberCoverageMeasurement:
             name="gamma",
             extra="subject: subject-000009\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [
@@ -132,7 +143,7 @@ class TestRawMemberCoverageMeasurement:
 
     def test_coverage_dedupes_members_recurring_across_clusters(self, tmp_path: Path) -> None:
         p = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [
@@ -154,7 +165,7 @@ class TestDiscoverAndBuildReport:
         self, tmp_path: Path
     ) -> None:
         p = _write_raw(tmp_path, "scope-a", "reference_thing.md", name="thing")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{p.name}"]}]
         )
@@ -169,7 +180,7 @@ class TestDiscoverAndBuildReport:
     def test_two_members_no_pool_first_mints_second_matches(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-2")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}", f"scope-a/{b.name}"]}],
@@ -210,7 +221,7 @@ class TestDiscoverAndBuildReport:
 class TestApplyRawMemberSubjectPopulation:
     def test_apply_stamps_frontmatter_and_registry_write_order(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -244,7 +255,7 @@ class TestApplyRawMemberSubjectPopulation:
             name="widget",
             extra="subject: subject-000005\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -269,7 +280,7 @@ class TestApplyRawMemberSubjectPopulation:
         frontmatter stamp must not cause a retried apply to mint a second
         id for the same uid."""
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -311,7 +322,7 @@ class TestApplyRawMemberSubjectPopulation:
 class TestRollbackRow:
     def test_rollback_row_carries_prior_state_absent(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -327,7 +338,7 @@ class TestRollbackRow:
             name="widget",
             extra="subject: undeterminable\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -347,7 +358,7 @@ class TestRollbackRow:
 class TestReportRowRoundTrip:
     def test_prior_subject_state_round_trips_through_jsonl_row(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -384,13 +395,17 @@ class TestHashRecomputeOnSubjectStamp:
     def test_subject_not_in_system_metadata_keys(self) -> None:
         assert "subject" not in SYSTEM_METADATA_KEYS
 
-    def test_stamping_subject_invalidates_memoization(self, tmp_path: Path) -> None:
+    def test_stamping_subject_invalidates_memoization(self, tmp_path: Path, content_reader) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha", body="claim a")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="beta", body="claim b")
         client = _fake_client(ContentRelation.COMPATIBLE)
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
@@ -436,8 +451,12 @@ class TestHashRecomputeOnSubjectStamp:
             mark_pairs_stale(tmp_path, reasons, lock=lock)
 
             # Fresh AutoMemoryFile objects -- .content is cached per-instance.
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             third = run_cluster_comparator(
                 [fresh_a, fresh_b], client,
                 config={"librarian": {"comparator_enabled": True}},
@@ -457,7 +476,9 @@ class TestHashRecomputeOnSubjectStamp:
 
 
 class TestReleaseAndHoldPaths:
-    def test_specialization_release_after_subject_stamped(self, tmp_path: Path) -> None:
+    def test_specialization_release_after_subject_stamped(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         a = _write_raw(
             tmp_path,
             "scope-a",
@@ -476,8 +497,12 @@ class TestReleaseAndHoldPaths:
         client = _fake_client(ContentRelation.CONFLICTING)
         config = {"librarian": {"comparator_enabled": True}}
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
@@ -502,8 +527,12 @@ class TestReleaseAndHoldPaths:
 
             _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
 
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )
@@ -521,7 +550,9 @@ class TestReleaseAndHoldPaths:
         assert eligible is True
         assert reason == ""
 
-    def test_contradiction_stays_hold_after_subject_stamped(self, tmp_path: Path) -> None:
+    def test_contradiction_stays_hold_after_subject_stamped(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """No dimension reads CONTAINS on either side -- after stamping
         subject EQUAL, the pair moves from underdetermined to
         contradiction, and stays HELD."""
@@ -534,8 +565,12 @@ class TestReleaseAndHoldPaths:
         client = _fake_client(ContentRelation.CONFLICTING)
         config = {"librarian": {"comparator_enabled": True}}
 
-        am_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-        am_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+        am_a = AutoMemoryFile(
+            path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
+        am_b = AutoMemoryFile(
+            path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+        )
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
@@ -552,8 +587,12 @@ class TestReleaseAndHoldPaths:
 
             _mark_pair_stale_for_changed_hash(tmp_path, a, b, lock=lock)
 
-            fresh_a = AutoMemoryFile(path=a, origin_scope="scope-a", memory_type="feedback")
-            fresh_b = AutoMemoryFile(path=b, origin_scope="scope-a", memory_type="feedback")
+            fresh_a = AutoMemoryFile(
+                path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
+            fresh_b = AutoMemoryFile(
+                path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
+            )
             after = run_cluster_comparator(
                 [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
             )
@@ -632,7 +671,7 @@ class TestDryRunByteIdentity:
     def test_dry_run_touches_nothing(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         before = a.read_text(encoding="utf-8")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -653,7 +692,7 @@ class TestInvariants1714:
     def test_degraded_confirmer_never_mints_a_guess(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-like")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}", f"scope-a/{b.name}"]}],

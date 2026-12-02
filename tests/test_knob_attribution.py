@@ -49,7 +49,7 @@ def _mock_client(response_text: str) -> MagicMock:
 
 
 class TestClassifyKnob:
-    def test_tier2_classify_tags_classify_knob(self) -> None:
+    def test_tier2_classify_tags_classify_knob(self, content_reader) -> None:
         from athenaeum.tiers import tier2_classify
 
         raw = RawFile(
@@ -58,6 +58,7 @@ class TestClassifyKnob:
             timestamp="20240407T120000Z",
             uuid8="aabb0011",
             _content="Some content.",
+            reader=content_reader,
         )
         client = _mock_client("[]")
         usage = TokenUsage()
@@ -98,22 +99,26 @@ class TestWriteKnob:
 # ---------------------------------------------------------------------------
 
 
-def _write_am(scope_dir: Path, filename: str, body: str) -> AutoMemoryFile:
+def _write_am(scope_dir: Path, filename: str, body: str, content_reader) -> AutoMemoryFile:
     scope_dir.mkdir(parents=True, exist_ok=True)
     path = scope_dir / filename
     path.write_text("---\nname: probe\ntype: feedback\n---\n" + body + "\n", encoding="utf-8")
     return AutoMemoryFile(
-        path=path, origin_scope="scope-x", memory_type="feedback", name="probe"
+        path=path,
+        origin_scope="scope-x",
+        memory_type="feedback",
+        name="probe",
+        reader=content_reader,
     )
 
 
 class TestContradictionsDetectorSharesClassifyKnob:
-    def test_detect_contradictions_tags_classify_knob(self, tmp_path: Path) -> None:
+    def test_detect_contradictions_tags_classify_knob(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.contradictions import detect_contradictions
 
         scope = tmp_path / "scope"
-        m1 = _write_am(scope, "a.md", "X is true.")
-        m2 = _write_am(scope, "b.md", "X is false.")
+        m1 = _write_am(scope, "a.md", "X is true.", content_reader=content_reader)
+        m2 = _write_am(scope, "b.md", "X is false.", content_reader=content_reader)
         client = _mock_client(
             '{"detected": false, "conflict_type": null, '
             '"members_involved": [], "conflicting_passages": [], "rationale": ""}'
@@ -139,13 +144,13 @@ class TestClaimKindSharesClassifyKnob:
 
 
 class TestResolveKnob:
-    def test_propose_resolution_tags_resolve_knob(self, tmp_path: Path) -> None:
+    def test_propose_resolution_tags_resolve_knob(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.contradictions import ContradictionResult
         from athenaeum.resolutions import propose_resolution
 
         scope = tmp_path / "scope"
-        a = _write_am(scope, "a.md", "Claim A.")
-        b = _write_am(scope, "b.md", "Claim B.")
+        a = _write_am(scope, "a.md", "Claim A.", content_reader=content_reader)
+        b = _write_am(scope, "b.md", "Claim B.", content_reader=content_reader)
         detected = ContradictionResult(
             detected=True,
             conflict_type="factual",

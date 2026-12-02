@@ -1000,7 +1000,7 @@ class TestResolveNameCollisionsAmbiguousQueue:
 
 class TestResolveNameCollisionsAliasSurvival:
     def test_absorbed_name_is_alias_and_still_resolves_via_entity_index(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Uses entity-template naming (``<uid>-<slug>.md``) as the default
         convention -- issue athenaeum#1170 code review."""
@@ -1031,7 +1031,7 @@ class TestResolveNameCollisionsAliasSurvival:
         aliases = meta.get("aliases") or []
         assert "u3-acme-duplicate" in [str(a).lower() for a in aliases]
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         hit = index.lookup("u3-acme-duplicate")
         assert hit is not None
         assert hit.path == canonical_path

@@ -182,7 +182,7 @@ class TestCallerScopedPinIsStillFairlyScheduled:
 # ---------------------------------------------------------------------------
 
 
-def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3) -> None:
+def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3, content_reader) -> None:
     """Mark *refs* stuck, keyed on their real content hash (athenaeum#663 shape)."""
     from athenaeum.librarian import _stuck_content_hash
     from athenaeum.models import RawFile
@@ -195,6 +195,7 @@ def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3) -> No
             source=ref.split("/")[0],
             timestamp="20240410T120000Z",
             uuid8="aabbccdd",
+            reader=content_reader,
         )
         entries[ref] = {
             "failures": failures,
@@ -212,7 +213,7 @@ def _write_stuck_ledger(root: Path, refs: list[str], *, failures: int = 3) -> No
 
 class TestStuckFilesDoNotConsumeWindowSlots:
     def test_a_stuck_head_does_not_freeze_a_sources_own_queue(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # THE production shape, scaled down: the OLDEST four files of a source
         # are permanently stuck, and the window is exactly four wide. Discovery
@@ -224,7 +225,7 @@ class TestStuckFilesDoNotConsumeWindowSlots:
         alpha_refs = sorted(
             f"alpha/{p.name}" for p in (root / "raw" / "alpha").glob("*.md")
         )
-        _write_stuck_ledger(root, alpha_refs[:4])
+        _write_stuck_ledger(root, alpha_refs[:4], content_reader=content_reader)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         seen: list[str] = []
         monkeypatch.setattr(
@@ -242,7 +243,7 @@ class TestStuckFilesDoNotConsumeWindowSlots:
         assert seen == alpha_refs[4:], "a stuck head froze the whole source"
 
     def test_a_stuck_file_is_never_handed_to_process_one(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         # athenaeum#663's guarantee is preserved by the earlier hold-out: the
         # file is still never processed, still on disk, still surfaced.
@@ -250,7 +251,7 @@ class TestStuckFilesDoNotConsumeWindowSlots:
         alpha_refs = sorted(
             f"alpha/{p.name}" for p in (root / "raw" / "alpha").glob("*.md")
         )
-        _write_stuck_ledger(root, alpha_refs)
+        _write_stuck_ledger(root, alpha_refs, content_reader=content_reader)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         seen: list[str] = []
         monkeypatch.setattr(
@@ -320,6 +321,7 @@ class TestWindowCompositionIsReported:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         # AC1's "why it stopped". `reason=completed` on a zero-yield pass is
         # what let a six-hour stall look healthy in the durable ledger.
@@ -327,7 +329,7 @@ class TestWindowCompositionIsReported:
         alpha_refs = sorted(
             f"alpha/{p.name}" for p in (root / "raw" / "alpha").glob("*.md")
         )
-        _write_stuck_ledger(root, alpha_refs)
+        _write_stuck_ledger(root, alpha_refs, content_reader=content_reader)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         seen: list[str] = []
         monkeypatch.setattr(

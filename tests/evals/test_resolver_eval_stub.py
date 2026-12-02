@@ -36,6 +36,7 @@ from tests.evals.test_resolver_eval import (
     _load_cases,
     _materialise_members,
 )
+from tests.reader_support import reader_over
 
 _CORRECT_KEEP_B = (
     '{"recommended_winner": "b", "action": "keep_b", "confidence": 0.9, '
@@ -76,7 +77,7 @@ def _fake_client(payload_text: str) -> MagicMock:
 
 def _run_case(case: dict[str, Any], tmp_path: Path, *, payload: str) -> bool:
     scope_dir = tmp_path / f"scope-{case['id']}"
-    members = _materialise_members(scope_dir, case)
+    members = _materialise_members(scope_dir, case, content_reader=reader_over(tmp_path))
     detector = _detector_result(case, members)
     client = _fake_client(payload)
 

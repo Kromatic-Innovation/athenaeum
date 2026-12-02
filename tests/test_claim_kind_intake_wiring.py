@@ -130,7 +130,7 @@ def _write_auto_memory_file(
 
 
 class TestAC1CallSiteFires:
-    def test_stamps_unclassified_auto_memory_file(self, tmp_path: Path) -> None:
+    def test_stamps_unclassified_auto_memory_file(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
         scope = auto / "-Users-alice-Code-project"
@@ -141,7 +141,7 @@ class TestAC1CallSiteFires:
             body="The onboarding flow feels clunky.",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert files[0].claim_kind == ""  # nothing stamped yet
 
         client = _client('{"claim_kind": "opinion"}')
@@ -154,14 +154,14 @@ class TestAC1CallSiteFires:
         assert meta.get("claim_kind") == "opinion"
         assert usage.api_calls == 1
 
-    def test_noop_when_client_is_none(self, tmp_path: Path) -> None:
+    def test_noop_when_client_is_none(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
         scope = auto / "-Users-alice-Code-project"
         _write_auto_memory_file(
             scope, "feedback_x.md", name="X", body="Some claim."
         )
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         _stamp_unclassified_claim_kinds(files, None, None, None)
         assert files[0].claim_kind == ""
 
@@ -178,7 +178,7 @@ class TestAC1CallSiteFires:
 
 class TestAC2NeverOverwritesAuthorSupplied:
     def test_author_supplied_kind_survives_a_disagreeing_classifier(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
@@ -191,7 +191,7 @@ class TestAC2NeverOverwritesAuthorSupplied:
             claim_kind="fact",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert files[0].claim_kind == "fact"
 
         # Even if the classifier would say something else, it must never be
@@ -211,7 +211,9 @@ class TestAC2NeverOverwritesAuthorSupplied:
 
 
 class TestAC3RoundTripIntegration:
-    def test_entity_schema_stamp_round_trips_through_tier0(self, tmp_path: Path) -> None:
+    def test_entity_schema_stamp_round_trips_through_tier0(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Entity-schema sibling path: raw file -> stamp -> tier0_passthrough
         -> compiled wiki page frontmatter -> parse_claim_kind reads it back.
 
@@ -248,8 +250,9 @@ class TestAC3RoundTripIntegration:
             source="sessions",
             timestamp="20260805T090000Z",
             uuid8="deadbeef",
+            reader=content_reader,
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         entity = tier0_passthrough(rf_after_stamp, index, wiki_root, ["reference"])
         assert entity is not None
 
@@ -259,7 +262,7 @@ class TestAC3RoundTripIntegration:
         assert parse_claim_kind(meta) == "opinion"
 
     def test_auto_memory_stamp_round_trips_through_discovery(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Auto-memory path: intake dir -> wired stamp call -> a FRESH
         discover_auto_memory_files() re-read sees the stamped claim_kind."""
@@ -273,14 +276,14 @@ class TestAC3RoundTripIntegration:
             body="Tabs are better than spaces.",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         client = _client('{"claim_kind": "opinion"}')
         _stamp_unclassified_claim_kinds(files, client, None, None)
 
         # Re-discover from scratch (a fresh process boundary in production —
         # the NEXT run's C1 discovery, or this same run's reresolve path)
         # rather than trusting the in-memory mutation.
-        refreshed = discover_auto_memory_files(knowledge_root)
+        refreshed = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert refreshed[0].claim_kind == "opinion"
 
 
@@ -291,7 +294,7 @@ class TestAC3RoundTripIntegration:
 
 class TestAC4AttributeBothOnAutoStampedPair:
     def test_stance_pair_stamped_through_intake_gets_attribute_both(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
@@ -305,7 +308,7 @@ class TestAC4AttributeBothOnAutoStampedPair:
 
         # C1 discover, then the wired C1.5 stamp — exactly the order
         # _run_auto_memory_phase drives them in.
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert {f.claim_kind for f in files} == {""}
 
         client = _responder_client({"Tabs win.": "opinion", "Spaces win.": "opinion"})
@@ -345,7 +348,7 @@ class TestAC4AttributeBothOnAutoStampedPair:
 
 class TestAC8StampedNonOpinionBlocksAttribution:
     def test_stance_routed_pair_with_stamped_fact_falls_through_to_llm(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Before athenaeum#742, an unclassified stance-routed pair always hit the
         attribute_both short-circuit (both sides carried claim_kind == "").
@@ -371,7 +374,7 @@ class TestAC8StampedNonOpinionBlocksAttribution:
             body="The develop tip is xyz789.",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         client = _responder_client(
             {"abc123": "fact", "xyz789": "fact"}
         )

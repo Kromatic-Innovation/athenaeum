@@ -1099,9 +1099,13 @@ def merge_duplicate_persons(
     attribution_context = None
     if apply and contact_index is not None and contacts_root is not None:
         from athenaeum import pii_attribution
-        from athenaeum.storage import load_entity_index
+        from athenaeum.storage import content_reader_for, load_entity_index
 
-        entity_index = load_entity_index(wiki_root) if wiki_root is not None else None
+        entity_index = (
+            load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+            if wiki_root is not None
+            else None
+        )
         attribution_context = pii_attribution.build_attribution_context(
             wiki_root.parent if wiki_root is not None else Path(contacts_root).parent,
             None,

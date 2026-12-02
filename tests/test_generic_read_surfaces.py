@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -699,7 +700,10 @@ class TestCliEntityCommand:
         def _boom(*_args: object, **_kwargs: object) -> str:
             raise TypeError("Object of type Sentinel is not JSON serializable")
 
-        monkeypatch.setattr(query_mod.json, "dumps", _boom)
+        # Patch ``_cmd_query``'s own ``json`` name, not the shared ``json`` module:
+        # the storage facade fingerprints its config with ``json.dumps`` on every read,
+        # so patching the module itself would break that read first (athenaeum#3486).
+        monkeypatch.setattr(query_mod, "json", types.SimpleNamespace(dumps=_boom))
 
         rc = cmd_entity(_entity_args(corpus, "alex"))
 

@@ -185,12 +185,14 @@ from athenaeum.clock import now_iso
 from athenaeum.footnote_markers import parse_footnote_definitions
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
+    ContentReader,
     EntityIndex,
     parse_frontmatter,
     render_frontmatter,
     slugify,
     valid_until_expired,
 )
+from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
@@ -5646,11 +5648,16 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     wanted = _normalize_frontmatter_uid(uid)
     if not wanted:
         return None
-    matches = [
-        path
-        for path in iter_contact_records(contacts_root)
-        if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
-    ]
+    # athenaeum#3486 disposition: an existence listing, run as the owner; the tool's
+    # per-vault gate decides which values a request principal receives.
+    with internal_listing():
+        records = iter_contact_records(contacts_root)
+    with internal_listing():
+        matches = [
+            path
+            for path in records
+            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
+        ]
     if not matches:
         return None
     if len(matches) > 1:
@@ -6088,7 +6095,16 @@ def _entity_read_from_indexes(
     frontmatter, body = parse_frontmatter(_read_page_text(page_path))
 
     record_path = contact_records.get(str(uid).strip()) if str(uid).strip() else None
-    record_meta = read_bounce_record(record_path) if record_path is not None else {}
+    if record_path is None:
+        record_meta: dict[str, Any] = {}
+    elif include_excluded:
+        record_meta = read_bounce_record(record_path)
+    else:
+        # athenaeum#3486 disposition: a withheld read still needs the record's field
+        # names for its redaction markers and its do-not-email state, and no value
+        # leaves (``include_excluded`` is False here); read it as the owner.
+        with internal_listing():
+            record_meta = read_bounce_record(record_path)
 
     fields, redactions, classifications = assemble_excluded_read(
         page_path,
@@ -6201,6 +6217,7 @@ def record_placement(
     config: dict[str, Any] | None,
     subject_uid: str | None,
     *,
+    reader: ContentReader,
     field: str | None = None,
     texts: Iterable[str] = (),
     sensitive: bool = False,
@@ -6259,7 +6276,9 @@ def record_placement(
     from athenaeum.entity_index_cache import entity_index_for_uid
 
     try:
-        index = entity_index_for_uid(knowledge_root / "wiki", subject)
+        index = entity_index_for_uid(
+            knowledge_root / "wiki", subject, reader=reader
+        )
         page_path = index.get_by_uid(subject)
         if page_path is None:
             # A page of a type routed whole to a vault is in no index
@@ -6279,6 +6298,7 @@ def record_placement(
             surface_class=surface,
             include_excluded=True,
             entity_index=index,
+            reader=reader,
         )
     except (ValueError, OSError):
         return unplaceable
@@ -6431,11 +6451,15 @@ def _rule_target_names(
     )
 
 
-def _entity_page_type(knowledge_root: Path, config: dict[str, Any] | None, uid: str) -> str | None:
+def _entity_page_type(
+    knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, reader: ContentReader
+) -> str | None:
     """The ``type:`` of *uid*'s page, or ``None`` when no page of that uid exists."""
     from athenaeum.entity_index_cache import entity_index_for_uid
 
-    page = entity_index_for_uid(knowledge_root / "wiki", uid).get_by_uid(uid)
+    page = entity_index_for_uid(
+        knowledge_root / "wiki", uid, reader=reader
+    ).get_by_uid(uid)
     if page is None:
         page = vault_page_path(knowledge_root, config, uid)
     if page is None:
@@ -6455,6 +6479,7 @@ def write_record_section(
     key: str,
     payload: Any,
     *,
+    reader: ContentReader,
     targets: Iterable[str],
 ) -> bool:
     """Store *payload* on *uid*'s record in each of *targets*, at ``sections.<section>.<key>``.
@@ -6483,7 +6508,7 @@ def write_record_section(
     subject = str(uid or "").strip()
     if not subject:
         raise RecordSectionError("a record section write needs the entity uid")
-    page_type = _entity_page_type(knowledge_root, config, subject)
+    page_type = _entity_page_type(knowledge_root, config, subject, reader=reader)
     if page_type is None:
         raise RecordSectionError(f"no entity {subject!r}; a section never creates one")
     named = _rule_target_names(config, page_type)
@@ -6618,6 +6643,7 @@ def entity_read_by_uid(
     config: dict[str, Any] | None,
     uid: str,
     *,
+    reader: ContentReader,
     include_excluded: bool,
     vault_read_allowed: Callable[[str], bool] | None = None,
 ) -> EntityRead | None:
@@ -6640,7 +6666,9 @@ def entity_read_by_uid(
     if not subject:
         return None
     try:
-        index = entity_index_for_uid(knowledge_root / "wiki", subject)
+        index = entity_index_for_uid(
+            knowledge_root / "wiki", subject, reader=reader
+        )
         page_path = index.get_by_uid(subject) or vault_page_path(knowledge_root, config, subject)
         if page_path is None:
             return None
@@ -6661,6 +6689,7 @@ def entity_read_by_uid(
             surface_class=surface,
             include_excluded=include_excluded,
             entity_index=index,
+            reader=reader,
         )
     except (ValueError, OSError):
         return None
@@ -6671,6 +6700,7 @@ def read_entity(
     config: dict[str, Any] | None,
     uid: str,
     *,
+    reader: ContentReader,
     surface_class: str,
     include_excluded: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -6798,7 +6828,10 @@ def read_entity(
         from athenaeum.entity_index_cache import entity_index_for_uid
 
         entity_index = entity_index_for_uid(
-            knowledge_root / "wiki", uid, cache_dir=cache_dir
+            knowledge_root / "wiki",
+            uid,
+            cache_dir=cache_dir,
+            reader=reader,
         )
     read = _entity_read_from_indexes(
         uid,
@@ -7033,9 +7066,10 @@ class _UidPageLocator:
     exactly like holding a single eagerly-built :class:`EntityIndex`.
     """
 
-    def __init__(self, wiki_root: Path, cache_dir: Path | None) -> None:
+    def __init__(self, wiki_root: Path, cache_dir: Path | None, reader: ContentReader) -> None:
         self._wiki_root = wiki_root
         self._cache_dir = cache_dir
+        self._reader = reader
         self._entity_index: EntityIndex | None = None
 
     def locate(self, uid: str) -> Path | None:
@@ -7045,12 +7079,14 @@ class _UidPageLocator:
         from athenaeum.entity_index_cache import page_by_uid_filename
 
         if self._cache_dir is not None:
-            fast = page_by_uid_filename(self._wiki_root, uid)
+            fast = page_by_uid_filename(self._wiki_root, uid, reader=self._reader)
             if fast is not None:
                 return fast
-            self._entity_index = load_cached_entity_index(self._wiki_root, self._cache_dir)
+            self._entity_index = load_cached_entity_index(
+                self._wiki_root, self._cache_dir, reader=self._reader
+            )
         else:
-            self._entity_index = load_entity_index(self._wiki_root)
+            self._entity_index = load_entity_index(self._wiki_root, reader=self._reader)
         return self._entity_index.get_by_uid(uid)
 
 
@@ -7059,6 +7095,7 @@ def read_identifier_facts(
     config: dict[str, Any] | None,
     identifiers: Iterable[str],
     *,
+    reader: ContentReader,
     surface_class: str = PII_ENTITY_CLASS,
     as_of: date | None = None,
     index: "ExcludedRecordIndex | None" = None,
@@ -7158,13 +7195,15 @@ def read_identifier_facts(
             # above, and the same index `read_entities` builds once per
             # batch — never rebuilt per identifier).
             if entity_index is None:
-                entity_index = load_entity_index(wiki_root)
+                entity_index = load_entity_index(
+                    wiki_root, reader=reader
+                )
             locate = entity_index.get_by_uid
         else:
             # Opted in: per-uid filename fast path first, falling back to at
             # most one shared cache-backed index for the rest of the batch.
             if locator is None:
-                locator = _UidPageLocator(wiki_root, cache_dir)
+                locator = _UidPageLocator(wiki_root, cache_dir, reader)
             locate = locator.locate
         yield (
             identifier,
@@ -7256,6 +7295,7 @@ def read_entities(
     config: dict[str, Any] | None,
     uids: Iterable[str],
     *,
+    reader: ContentReader,
     surface_class: str,
     include_excluded: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -7306,7 +7346,9 @@ def read_entities(
             # candidate list came back empty (a quiet week for the weekly
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
-            entity_index = load_entity_index(knowledge_root / "wiki")
+            entity_index = load_entity_index(
+                knowledge_root / "wiki", reader=reader
+            )
             contact_records = build_contact_record_uid_index(
                 excluded_surface_root(surface_class, knowledge_root, config)
             )

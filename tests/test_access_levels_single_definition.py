@@ -9,7 +9,8 @@ from __future__ import annotations
 from importlib import resources
 
 from athenaeum import librarian, models, pii, screening, sensitivity_lint
-from athenaeum.models import load_schema_list
+from athenaeum.storage import load_schema_list
+from tests.reader_support import reader_over
 
 
 def test_access_levels_order() -> None:
@@ -36,7 +37,7 @@ def test_screening_rank_bound_to_constant() -> None:
     assert list(screening._ACCESS_RANK) == list(models.ACCESS_LEVELS)
 
 
-def test_shipped_access_levels_scaffold_membership() -> None:
+def test_shipped_access_levels_scaffold_membership(content_reader) -> None:
     schema = resources.files("athenaeum") / "schema"
     text = (schema / "access-levels.md").read_text(encoding="utf-8")
     import tempfile
@@ -44,7 +45,7 @@ def test_shipped_access_levels_scaffold_membership() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "access-levels.md").write_text(text, encoding="utf-8")
-        levels = load_schema_list(Path(d), "access-levels.md")
+        levels = load_schema_list(reader_over(Path(d)), Path(d), "access-levels.md")
     assert set(levels) == set(models.ACCESS_LEVELS)
     assert levels == list(models.ACCESS_LEVELS)
 

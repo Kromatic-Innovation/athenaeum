@@ -43,6 +43,12 @@ def _write_page(wiki: Path, filename: str, frontmatter: str, body: str = "\nBody
     return path
 
 
+def _cache(tmp_path: Path) -> Path:
+    # Outside the knowledge root (``tmp_path``): reading the wiki opens a store there,
+    # and a machine-local kind may not live inside a store location (athenaeum#3486).
+    return tmp_path.with_name(tmp_path.name + "-cache")
+
+
 class TestBuildRenamePreview:
     def test_unknown_uid_is_an_error(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -254,7 +260,7 @@ class TestRenameIdempotence:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert first_exit == 0
@@ -271,7 +277,7 @@ class TestRenameIdempotence:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert second_exit == 0
@@ -303,7 +309,7 @@ class TestCliDryRunAndApply:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert exit_code == 2
@@ -328,7 +334,7 @@ class TestCliDryRunAndApply:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert exit_code == 1
@@ -364,14 +370,16 @@ class TestCompileDoesNotRevertRenamedName:
     page's new `aliases:` entry (added by the rename itself).
     """
 
-    def _make_raw(self, tmp_path: Path, content: str):
+    def _make_raw(self, tmp_path: Path, content: str, content_reader):
         from athenaeum.models import RawFile
 
         raw_dir = tmp_path / "raw" / "contact-wiki"
         raw_dir.mkdir(parents=True, exist_ok=True)
         path = raw_dir / "seed.md"
         path.write_text(content, encoding="utf-8")
-        return RawFile(path=path, source="contact-wiki", timestamp="", uuid8="")
+        return RawFile(
+            path=path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
+        )
 
     def _renamed_page(self, tmp_path: Path) -> Path:
         wiki = tmp_path / "wiki"
@@ -385,7 +393,7 @@ class TestCompileDoesNotRevertRenamedName:
         apply_rename(wiki, preview, by="tristan", reason="fix generic short name")
         return wiki
 
-    def test_uid_resolved_seed_does_not_revert_name(self, tmp_path: Path) -> None:
+    def test_uid_resolved_seed_does_not_revert_name(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import tier0_handle_upsert
         from athenaeum.storage import load_entity_index
 
@@ -400,8 +408,9 @@ class TestCompileDoesNotRevertRenamedName:
             tmp_path,
             "---\nuid: company-x\ntype: company\nname: acme\n"
             "domains:\n  - acme.example\n---\n\n# acme\n\nseed\n",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         out = tier0_handle_upsert(raw, index, wiki, ["company"])
         assert out is not None
         entity, changed = out
@@ -412,7 +421,7 @@ class TestCompileDoesNotRevertRenamedName:
         assert meta["aliases"] == ["acme"]
         assert meta["domains"] == ["acme.example"]
 
-    def test_alias_resolved_seed_does_not_revert_name(self, tmp_path: Path) -> None:
+    def test_alias_resolved_seed_does_not_revert_name(self, tmp_path: Path, content_reader) -> None:
         """Same as above, but the seed declares NO uid — resolved instead by
         `index.lookup("acme")`, which only succeeds because the rename
         itself recorded "acme" as an alias of the renamed page."""
@@ -424,10 +433,10 @@ class TestCompileDoesNotRevertRenamedName:
 
         raw = self._make_raw(
             tmp_path,
-            "---\ntype: company\nname: acme\n"
-            "domains:\n  - acme.example\n---\n\n# acme\n\nseed\n",
+            "---\ntype: company\nname: acme\ndomains:\n  - acme.example\n---\n\n# acme\n\nseed\n",
+            content_reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         assert index.lookup("acme") is not None  # sanity: resolves via the new alias
 
         out = tier0_handle_upsert(raw, index, wiki, ["company"])

@@ -53,7 +53,7 @@ from athenaeum.pii import (
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
-from athenaeum.storage import load_entity_index, loading
+from athenaeum.storage import content_reader_for, load_entity_index, loading
 
 EXCLUDED_CONFIG = {
     "storage": {
@@ -139,7 +139,7 @@ def _write_record(contacts_root: Path, filename: str, *, uid: str, fields: str =
     return path
 
 
-def _raw_bounce_note(tmp_path: Path) -> "RawFile":
+def _raw_bounce_note(tmp_path: Path, content_reader) -> "RawFile":
     """A conforming tier-0 hard-bounce note, in ``test_bounce_mark.py``'s idiom."""
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -150,7 +150,9 @@ def _raw_bounce_note(tmp_path: Path) -> "RawFile":
         "Diagnostic: 550 5.1.1 user unknown.\n",
         encoding="utf-8",
     )
-    return RawFile(path=path, source="voltaire-bounce-relay", timestamp="", uuid8="")
+    return RawFile(
+        path=path, source="voltaire-bounce-relay", timestamp="", uuid8="", reader=content_reader
+    )
 
 
 def _person_corpus(tmp_path: Path, *, with_record: bool = True) -> Path:
@@ -288,7 +290,7 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
                 EXCLUDED_CONFIG,
                 ["alex"],
                 surface_class="pii",
-                include_excluded=True,
+                include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
         )
 
@@ -301,7 +303,8 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
         knowledge = _person_corpus(tmp_path)
 
         [(_, read)] = list(
-            read_entities(knowledge, EXCLUDED_CONFIG, ["alex"], surface_class="pii")
+            read_entities(knowledge, EXCLUDED_CONFIG, ["alex"], surface_class="pii",
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
         )
 
         assert read is not None
@@ -361,7 +364,8 @@ class TestReadEntitiesBatch:
         original = pii.iter_contact_records
         pii.iter_contact_records = _explode  # type: ignore[assignment]
         try:
-            found = read_entities(knowledge, EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE)
+            found = read_entities(knowledge, EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
             assert list(found) == []
         finally:
             pii.iter_contact_records = original  # type: ignore[assignment]
@@ -389,7 +393,7 @@ class TestNonPersonSurfaceClass:
             TWO_SURFACE_CONFIG,
             "acme",
             surface_class=VENDOR_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG)
         )
 
         assert read is not None
@@ -405,7 +409,8 @@ class TestNonPersonSurfaceClass:
         """Honest by construction — no field is silently neither value nor marker."""
         knowledge = self._vendor_corpus(tmp_path)
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE)
+        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
         assert read.contact == {}
@@ -418,7 +423,8 @@ class TestNonPersonSurfaceClass:
         knowledge = tmp_path / "knowledge"
         _write_wiki_entity(knowledge / "wiki", "acme", entity_type="vendor")
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE)
+        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
         assert read.contact == {} and read.redactions == ()
@@ -633,7 +639,7 @@ class TestLibrarianThreadsOneIndex:
     """The index is built ONCE above ``process_one``, never per raw file."""
 
     def test_tier0_bounce_mark_passes_its_index_through_to_mark_bounced(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         from athenaeum import librarian
 
@@ -652,7 +658,7 @@ class TestLibrarianThreadsOneIndex:
 
         monkeypatch.setattr(librarian, "mark_bounced", _spy)
 
-        raw = _raw_bounce_note(tmp_path)
+        raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
         fact = librarian.tier0_bounce_mark(
             raw, wiki_root, config=EXCLUDED_CONFIG, excluded_index=index
         )
@@ -661,7 +667,7 @@ class TestLibrarianThreadsOneIndex:
         assert seen == [index]
 
     def test_tier0_bounce_mark_without_an_index_is_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Every existing caller keeps today's behaviour AND today's cost."""
         from athenaeum import librarian
@@ -678,7 +684,7 @@ class TestLibrarianThreadsOneIndex:
 
         monkeypatch.setattr(librarian, "mark_bounced", _spy)
 
-        raw = _raw_bounce_note(tmp_path)
+        raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
         librarian.tier0_bounce_mark(raw, wiki_root, config=EXCLUDED_CONFIG)
 
         assert seen == [None]
@@ -698,14 +704,16 @@ class TestReadEntityPreparedIndexes:
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert result is not None
         assert result.uid == "alex"
         assert result.contact["emails"] == ["alex@example.org"]
 
-    def test_prepared_indexes_return_the_same_read_as_unprepared(self, tmp_path: Path) -> None:
+    def test_prepared_indexes_return_the_same_read_as_unprepared(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge = _person_corpus(tmp_path)
         contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
 
@@ -714,7 +722,7 @@ class TestReadEntityPreparedIndexes:
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
         prepared = read_entity(
             knowledge,
@@ -723,7 +731,8 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=load_entity_index(knowledge / "wiki"),
+            entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert unprepared is not None
@@ -734,7 +743,7 @@ class TestReadEntityPreparedIndexes:
         assert prepared.do_not_email == unprepared.do_not_email
 
     def test_prepared_path_uses_excluded_index_by_uid_not_the_full_scan(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC: ``resolve_contact_record_for_uid``'s full scan is replaced by
         ``excluded_index.by_uid(uid)`` on the prepared path."""
@@ -756,14 +765,15 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=load_entity_index(knowledge / "wiki"),
+            entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert result is not None
         assert result.contact["emails"] == ["alex@example.org"]
 
     def test_n_uid_reads_build_entity_index_once_and_scan_contacts_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The counter-based regression guard (not a timing assertion):
         resolving N uids in one process must construct ``EntityIndex``
@@ -785,10 +795,10 @@ class TestReadEntityPreparedIndexes:
         entity_index_builds = 0
         original_read = loading._read_page_records
 
-        def _counting_read(locator: object) -> object:
+        def _counting_read(locator: object, reader: object) -> object:
             nonlocal entity_index_builds
             entity_index_builds += 1
-            return original_read(locator)
+            return original_read(locator, reader)
 
         monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
@@ -803,7 +813,7 @@ class TestReadEntityPreparedIndexes:
         monkeypatch.setattr(pii, "iter_contact_records", _counting_iter)
 
         excluded_index = ExcludedRecordIndex(contacts_root)
-        entity_index = load_entity_index(knowledge / "wiki")
+        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # lazy — no scan until first lookup
 
@@ -815,7 +825,7 @@ class TestReadEntityPreparedIndexes:
                 surface_class=PERSON_SURFACE,
                 include_excluded=True,
                 excluded_index=excluded_index,
-                entity_index=entity_index,
+                entity_index=entity_index, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
             assert result is not None
             assert result.uid == uid

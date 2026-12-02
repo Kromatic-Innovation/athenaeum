@@ -80,13 +80,14 @@ def _read_ledger(wiki_root: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _raw(content: str = "irrelevant") -> RawFile:
+def _raw(content: str = "irrelevant", *, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/raw/claude-session/20260807T090000Z-aabb0011.md"),
         source="claude-session",
         timestamp="20260807T090000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -424,11 +425,11 @@ class TestWritePathIntegrationEmptySchema:
     example if it were declared."""
 
     def test_create_with_would_be_violating_body_still_writes_normally(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = load_entity_index(wiki_root)
-        result = ProcessingResult(raw_file=_raw())
+        index = load_entity_index(wiki_root, reader=content_reader)
+        result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         entity = WikiEntity(
             uid="abc12345",
             type="company",
@@ -452,10 +453,10 @@ class TestWritePathIntegrationEmptySchema:
         assert (wiki_root / entity.filename).exists()
 
     def test_merge_with_would_be_violating_body_still_writes_normally(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",
@@ -463,7 +464,7 @@ class TestWritePathIntegrationEmptySchema:
             page_type="company",
             name="Acme Corp",
         )
-        result = ProcessingResult(raw_file=_raw())
+        result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         new_content = (
             "---\nuid: abc12345\ntype: company\nname: Acme Corp\n---\n\n"
             "Contact Bob at bob@example.com for details.\n"
@@ -492,15 +493,15 @@ class TestWritePathIntegrationPopulatedSchema:
     a prompt bias."""
 
     def test_create_writing_forbidden_address_into_body_is_refused(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = load_entity_index(wiki_root)
-        result = ProcessingResult(raw_file=_raw())
+        index = load_entity_index(wiki_root, reader=content_reader)
+        result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         entity = WikiEntity(
             uid="abc12345",
             type="company",
@@ -529,14 +530,14 @@ class TestWritePathIntegrationPopulatedSchema:
         assert records[0]["source"] == "tier3-create"
 
     def test_merge_writing_forbidden_address_into_body_is_refused_and_page_untouched(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         _write_field_constraints(
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = load_entity_index(wiki_root)
+        index = load_entity_index(wiki_root, reader=content_reader)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",
@@ -545,7 +546,7 @@ class TestWritePathIntegrationPopulatedSchema:
             name="Acme Corp",
         )
         original_content = existing.read_text(encoding="utf-8")
-        result = ProcessingResult(raw_file=_raw())
+        result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         new_content = (
             "---\nuid: abc12345\ntype: company\nname: Acme Corp\n---\n\n"
             "Contact Bob at bob@example.com for details.\n"

@@ -88,7 +88,9 @@ class TestAC1RootCauseIsRankingNotAFilter:
     def test_fts5_query_has_no_audience_predicate_for_owner(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -103,7 +105,9 @@ class TestAC3ReachableByNameForOwner:
     def test_buried_personal_page_is_rescued_for_owner(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
@@ -142,7 +146,9 @@ class TestAC3ReachableByNameForOwner:
         issue."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _confidential_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
@@ -163,7 +169,9 @@ class TestAC3ReachableByNameForOwner:
         `audience:` grant, same as before."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -192,7 +200,9 @@ class TestAC3ReachableByNameForOwner:
         rescue silently violate that filter."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
@@ -216,7 +226,9 @@ class TestFindPersonalPageByExactNameUnit:
     def test_exact_match_only(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -231,7 +243,9 @@ class TestFindPersonalPageByExactNameUnit:
     def test_case_insensitive(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -242,7 +256,9 @@ class TestFindPersonalPageByExactNameUnit:
     def test_non_personal_access_returns_none(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _confidential_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -265,7 +281,9 @@ class TestFindPersonalPageByExactNameUnit:
         """
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -300,7 +318,9 @@ class TestFindPersonalPageByExactNameUnit:
         rescued."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
         # Flip access on disk WITHOUT rebuilding the index.
@@ -317,7 +337,9 @@ class TestAC2AccessWithheldBreadcrumb:
     def test_zero_withheld_is_silent(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         (wiki / "open.md").write_text(
             f"---\nname: {_CONTROL_NAME}\ntype: note\naccess: open\n---\n\n"
             "An open page everyone may read.\n"
@@ -339,7 +361,9 @@ class TestAC2AccessWithheldBreadcrumb:
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -373,7 +397,9 @@ class TestAC2AccessWithheldBreadcrumb:
         """
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         (wiki / "target-1.md").write_text(
             f"---\nname: {_TARGET_NAME} One\ntype: person\naccess: open\n---\n\n"
             "An invented bio, initially open.\n"
@@ -416,7 +442,9 @@ class TestAC2AccessWithheldBreadcrumb:
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         (wiki / "target.md").write_text(
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: open\n---\n\n"
             "An invented bio, initially open.\n"
@@ -484,7 +512,9 @@ class TestCliRecallSurface:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
         wiki.mkdir(parents=True)
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         _noise_pages(wiki, around=_TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
@@ -513,7 +543,9 @@ class TestCliRecallSurface:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
         wiki.mkdir(parents=True)
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         _personal_page(wiki, "target.md", _TARGET_NAME)
         FTS5Backend().build_index(wiki, cache)
 
@@ -543,7 +575,9 @@ class TestCliRecallSurface:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
         wiki.mkdir(parents=True)
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         (wiki / "target.md").write_text(
             f"---\nname: {_TARGET_NAME}\ntype: person\naccess: open\n---\n\n"
             "An invented bio, initially open.\n"

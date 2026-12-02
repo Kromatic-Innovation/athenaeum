@@ -416,7 +416,7 @@ class TestAC4OutOfVocabularyLabel:
 
 class TestAC5LibrarianCallSite:
     def test_stamps_unbucketed_auto_memory_file_and_sets_am_bucket(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
@@ -428,7 +428,7 @@ class TestAC5LibrarianCallSite:
             body="The staging deploy is waiting on CI.",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert files[0].bucket == ""  # nothing written it yet — that is the bug
 
         client = _client('{"bucket": "daily"}')
@@ -442,9 +442,11 @@ class TestAC5LibrarianCallSite:
         assert usage.api_calls == 1
 
         # A fresh discovery pass (the NEXT run) reads the stamp back.
-        assert discover_auto_memory_files(knowledge_root)[0].bucket == "daily"
+        assert (
+            discover_auto_memory_files(knowledge_root, reader=content_reader)[0].bucket == "daily"
+        )
 
-    def test_noop_when_client_is_none(self, tmp_path: Path) -> None:
+    def test_noop_when_client_is_none(self, tmp_path: Path, content_reader) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
         scope = _scope_dir(auto, tmp_path)
@@ -453,7 +455,7 @@ class TestAC5LibrarianCallSite:
         )
         before = path.read_bytes()
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         _stamp_unbucketed_auto_memory(files, None, None, None)
 
         assert files[0].bucket == ""
@@ -464,7 +466,9 @@ class TestAC5LibrarianCallSite:
         _stamp_unbucketed_auto_memory([], client, None, None)
         client.messages.create.assert_not_called()
 
-    def test_author_supplied_bucket_is_never_overwritten(self, tmp_path: Path) -> None:
+    def test_author_supplied_bucket_is_never_overwritten(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
         scope = _scope_dir(auto, tmp_path)
@@ -476,7 +480,7 @@ class TestAC5LibrarianCallSite:
             bucket="durable",
         )
 
-        files = discover_auto_memory_files(knowledge_root)
+        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
         assert files[0].bucket == "durable"
 
         client = _client('{"bucket": "daily"}')

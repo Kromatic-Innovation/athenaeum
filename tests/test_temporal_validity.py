@@ -155,33 +155,40 @@ class TestIsInactiveMemoryDict:
 # ---------------------------------------------------------------------------
 
 
-def _am(**kw: object) -> AutoMemoryFile:
+def _am(content_reader, **kw: object) -> AutoMemoryFile:
     return AutoMemoryFile(
         path=Path("raw/auto-memory/_unscoped/project_x.md"),
         origin_scope="_unscoped",
         memory_type="project",
         name="x",
         **kw,
+        reader=content_reader,
     )
 
 
 class TestIsInactiveDataclass:
-    def test_past_valid_until_is_inactive(self) -> None:
-        assert _am(valid_until=PAST.isoformat()).is_inactive(as_of=ANCHOR)
-
-    def test_future_valid_until_is_active(self) -> None:
-        assert not _am(valid_until=FUTURE.isoformat()).is_inactive(as_of=ANCHOR)
-
-    def test_absent_is_active(self) -> None:
-        assert not _am().is_inactive(as_of=ANCHOR)
-
-    def test_malformed_is_active_fail_open(self) -> None:
-        assert not _am(valid_until="garbage").is_inactive(as_of=ANCHOR)
-
-    def test_superseded_marker_still_wins(self) -> None:
-        assert _am(superseded_by="winner", valid_until=FUTURE.isoformat()).is_inactive(
+    def test_past_valid_until_is_inactive(self, content_reader) -> None:
+        assert _am(valid_until=PAST.isoformat(), content_reader=content_reader).is_inactive(
             as_of=ANCHOR
         )
+
+    def test_future_valid_until_is_active(self, content_reader) -> None:
+        assert not _am(valid_until=FUTURE.isoformat(), content_reader=content_reader).is_inactive(
+            as_of=ANCHOR
+        )
+
+    def test_absent_is_active(self, content_reader) -> None:
+        assert not _am(content_reader=content_reader).is_inactive(as_of=ANCHOR)
+
+    def test_malformed_is_active_fail_open(self, content_reader) -> None:
+        assert not _am(valid_until="garbage", content_reader=content_reader).is_inactive(
+            as_of=ANCHOR
+        )
+
+    def test_superseded_marker_still_wins(self, content_reader) -> None:
+        assert _am(
+            superseded_by="winner", valid_until=FUTURE.isoformat(), content_reader=content_reader
+        ).is_inactive(as_of=ANCHOR)
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +221,7 @@ class TestLockstepParity:
             20990630,
         ],
     )
-    def test_dict_and_dataclass_agree(self, raw: object) -> None:
+    def test_dict_and_dataclass_agree(self, raw: object, content_reader) -> None:
         # Build meta the way production does, and derive the dataclass field
         # via the SAME validity_bound_str used at construction — this is the
         # real invariant: is_inactive_memory(meta) == the dataclass verdict for
@@ -222,23 +229,30 @@ class TestLockstepParity:
         meta = {"valid_until": raw} if raw != "" else {}
         dict_verdict = is_inactive_memory(meta, as_of=ANCHOR)
         stored = validity_bound_str(meta, "valid_until")
-        am_verdict = _am(valid_until=stored).is_inactive(as_of=ANCHOR)
+        am_verdict = _am(valid_until=stored, content_reader=content_reader).is_inactive(
+            as_of=ANCHOR
+        )
         assert dict_verdict == am_verdict
 
-    def test_datetime_agreement_is_not_accidental(self) -> None:
+    def test_datetime_agreement_is_not_accidental(self, content_reader) -> None:
         # Regression pin for the specific divergence Quine flagged: an expired
         # datetime must be inactive on BOTH paths (not fail-open on one).
         meta = {"valid_until": datetime(2020, 6, 30, 12, 0, 0)}
         assert is_inactive_memory(meta, as_of=ANCHOR) is True
         stored = validity_bound_str(meta, "valid_until")
-        assert _am(valid_until=stored).is_inactive(as_of=ANCHOR) is True
+        assert (
+            _am(valid_until=stored, content_reader=content_reader).is_inactive(as_of=ANCHOR) is True
+        )
 
-    def test_int_agreement_is_not_accidental(self) -> None:
+    def test_int_agreement_is_not_accidental(self, content_reader) -> None:
         # An int valid_until is unparseable => fail-open (active) on BOTH paths.
         meta = {"valid_until": 20200630}
         assert is_inactive_memory(meta, as_of=ANCHOR) is False
         stored = validity_bound_str(meta, "valid_until")
-        assert _am(valid_until=stored).is_inactive(as_of=ANCHOR) is False
+        assert (
+            _am(valid_until=stored, content_reader=content_reader).is_inactive(as_of=ANCHOR)
+            is False
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -319,10 +333,10 @@ def temporal_root(tmp_path: Path) -> Path:
 
 
 class TestDiscoverRoundTripAndFilter:
-    def test_fields_round_trip_into_dataclass(self, temporal_root: Path) -> None:
+    def test_fields_round_trip_into_dataclass(self, temporal_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(temporal_root)
+        files = discover_auto_memory_files(temporal_root, reader=content_reader)
         by_name = {f.path.name: f for f in files}
         valid = by_name["project_valid_target.md"]
         assert valid.valid_from == "2026-01-01"
@@ -333,7 +347,7 @@ class TestDiscoverRoundTripAndFilter:
         assert open_page.valid_from == ""
         assert open_page.valid_until == ""
 
-    def test_discovery_leaves_bytes_unchanged(self, temporal_root: Path) -> None:
+    def test_discovery_leaves_bytes_unchanged(self, temporal_root: Path, content_reader) -> None:
         # Tier0/C1 discovery is read-only: the raw member is byte-for-byte
         # preserved on disk (the round-trip contract).
         from athenaeum.librarian import discover_auto_memory_files
@@ -346,15 +360,15 @@ class TestDiscoverRoundTripAndFilter:
             / "project_valid_target.md"
         )
         before = member.read_bytes()
-        discover_auto_memory_files(temporal_root)
+        discover_auto_memory_files(temporal_root, reader=content_reader)
         assert member.read_bytes() == before
 
-    def test_compile_filter_excludes_expired(self, temporal_root: Path) -> None:
+    def test_compile_filter_excludes_expired(self, temporal_root: Path, content_reader) -> None:
         # Drive the REAL compile filter: the same list comprehension C3 uses
         # in merge.py (``[am for am in files if not am.is_inactive()]``).
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(temporal_root)
+        files = discover_auto_memory_files(temporal_root, reader=content_reader)
         active = [am for am in files if not am.is_inactive(as_of=ANCHOR)]
         active_names = {am.name for am in active}
         assert "expired-target" not in active_names
@@ -426,8 +440,10 @@ class TestLowerBoundUngated:
     def test_future_valid_from_still_active_dict(self) -> None:
         assert not is_inactive_memory({"valid_from": FUTURE.isoformat()}, as_of=ANCHOR)
 
-    def test_future_valid_from_still_active_dataclass(self) -> None:
-        assert not _am(valid_from=FUTURE.isoformat()).is_inactive(as_of=ANCHOR)
+    def test_future_valid_from_still_active_dataclass(self, content_reader) -> None:
+        assert not _am(valid_from=FUTURE.isoformat(), content_reader=content_reader).is_inactive(
+            as_of=ANCHOR
+        )
 
     def test_valid_from_never_flips_the_verdict(self) -> None:
         # Only the upper bound (here: open => active) decides; adding any
@@ -604,13 +620,14 @@ class TestKeywordAsOfQuery:
 
 
 class TestBoundRoundTrip:
-    def test_both_bounds_round_trip_and_verdict_parity(self) -> None:
+    def test_both_bounds_round_trip_and_verdict_parity(self, content_reader) -> None:
         # Bounds stored on the dataclass reparse to the SAME verdict the dict
         # path reaches for the same meta, at multiple as_of points.
         meta = {"valid_from": "2026-05-01", "valid_until": "2026-06-30"}
         am = _am(
             valid_from=validity_bound_str(meta, "valid_from"),
             valid_until=validity_bound_str(meta, "valid_until"),
+            content_reader=content_reader,
         )
         assert am.valid_from == "2026-05-01"
         assert am.valid_until == "2026-06-30"
@@ -664,30 +681,30 @@ class TestPerClaimCompiledValiditySlice4:
 
     # -- _stamp_member_validity: only-fill-never-override -------------------
 
-    def test_stamp_fills_absent_bounds_from_member(self) -> None:
+    def test_stamp_fills_absent_bounds_from_member(self, content_reader) -> None:
         from athenaeum.merge import _stamp_member_validity
 
         src: dict[str, object] = {"session": "s", "turn": 1}
-        am = _am(valid_from="2026-04-01", valid_until="2026-06-30")
+        am = _am(valid_from="2026-04-01", valid_until="2026-06-30", content_reader=content_reader)
         _stamp_member_validity(src, am)
         assert src["valid_from"] == "2026-04-01"
         assert src["valid_until"] == "2026-06-30"
 
-    def test_stamp_does_not_override_explicit_source_bound(self) -> None:
+    def test_stamp_does_not_override_explicit_source_bound(self, content_reader) -> None:
         from athenaeum.merge import _stamp_member_validity
 
         src: dict[str, object] = {"valid_from": "2025-01-01"}
-        am = _am(valid_from="2026-04-01", valid_until="2026-06-30")
+        am = _am(valid_from="2026-04-01", valid_until="2026-06-30", content_reader=content_reader)
         _stamp_member_validity(src, am)
         # Explicit source lower bound preserved; only the absent upper is filled.
         assert src["valid_from"] == "2025-01-01"
         assert src["valid_until"] == "2026-06-30"
 
-    def test_stamp_open_member_adds_no_key(self) -> None:
+    def test_stamp_open_member_adds_no_key(self, content_reader) -> None:
         from athenaeum.merge import _stamp_member_validity
 
         src: dict[str, object] = {"session": "s"}
-        _stamp_member_validity(src, _am())  # no bounds
+        _stamp_member_validity(src, _am(content_reader=content_reader))  # no bounds
         assert "valid_from" not in src
         assert "valid_until" not in src
 
@@ -820,7 +837,7 @@ class TestPerClaimCompiledValiditySlice4:
     # -- integration: merge_cluster_row stamps the member window -----------
 
     def test_merge_cluster_row_stamps_member_window_onto_sources(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.merge import merge_cluster_row, render_source_footnotes
 
@@ -840,7 +857,7 @@ class TestPerClaimCompiledValiditySlice4:
             "member_paths": ["proj/deploy_target.md"],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[root], am_by_path={})
+        entry = merge_cluster_row(row, extra_roots=[root], am_by_path={}, reader=content_reader)
         assert entry is not None
         assert len(entry.sources) == 1
         assert entry.sources[0]["valid_from"] == "2026-04-01"
@@ -848,7 +865,9 @@ class TestPerClaimCompiledValiditySlice4:
         footnotes = render_source_footnotes(entry.sources)
         assert "**Valid:** 2026-04-01 to 2099-12-31" in footnotes
 
-    def test_expired_member_still_dropped_no_regression(self, tmp_path: Path) -> None:
+    def test_expired_member_still_dropped_no_regression(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Slice-1/3 page-level filter is unchanged: an expired member is dropped whole."""
         from athenaeum.merge import merge_cluster_row
 
@@ -868,4 +887,6 @@ class TestPerClaimCompiledValiditySlice4:
             "centroid_score": 1.0,
         }
         # Only member is inactive → whole row skipped (no live claim to compile).
-        assert merge_cluster_row(row, extra_roots=[root], am_by_path={}) is None
+        assert (
+            merge_cluster_row(row, extra_roots=[root], am_by_path={}, reader=content_reader) is None
+        )

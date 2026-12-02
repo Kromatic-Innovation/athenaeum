@@ -802,13 +802,46 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     start whatever ran before, and nothing leaks out of it. Next to
     :func:`_reset_t1_census`, which guards the same class of leak.
     """
-    from athenaeum.storage import reset_discard_counts, reset_vault_page_counts
+    from athenaeum.storage import local, reset_discard_counts, reset_vault_page_counts
 
     reset_vault_page_counts()
     reset_discard_counts()
+    # The declared store locations are process-wide too, and every content read now
+    # opens a store (athenaeum#3486): one a test left declared would refuse a later
+    # test's machine-local kind (``zero_yield_state``, the kill switch) if the paths relate.
+    local._reset_store_locations()
+    _forget_described_stores()
     yield
     reset_vault_page_counts()
     reset_discard_counts()
+    local._reset_store_locations()
+    _forget_described_stores()
+
+
+def _forget_described_stores() -> None:
+    """Drop the facade layer's process-wide record of the stores opened so far.
+
+    Every content read opens a store (athenaeum#3486), so one worker opens hundreds.
+    Past ``_DESCRIBED_MAX`` the oldest openings become "forgotten", and a later test
+    whose temporary directory reuses a forgotten store's inode has every repository
+    call refused ("restart the process"). A test starts with no stores on record.
+
+    The live facades are dropped from the registry as well. A store an earlier test
+    opened, and that is not yet garbage-collected, would otherwise still claim every
+    path under its roots. Some tests pass a placeholder root such as ``/tmp/unused``,
+    which opens a store whose location then covers every later test's directory.
+    """
+    from athenaeum.storage import facade
+
+    with facade._RETAINED_LOCK:
+        facade._OPEN_FACADES.clear()
+        facade._RETAINED.clear()
+        facade._DESCRIBED.clear()
+        facade._DESCRIBED_PLACES.clear()
+        facade._FORGOTTEN.clear()
+        facade._FORGOTTEN_TOKENS.clear()
+        facade._FORGOTTEN_DESCRIPTIONS.clear()
+        facade._FORGOTTEN_PLACES.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -836,15 +869,20 @@ def _reset_model_rates() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _ambient_test_caller() -> Iterator[None]:
-    """Run every test as a named test caller (athenaeum#3237).
+    """Run every test as the install's owner (athenaeum#3237, athenaeum#3486).
 
     The storage facade takes its caller from ``acting_as``; a test that does not
-    care who it is gets this one. A test that checks the no-caller path clears it
-    with ``acting_as(None)``.
+    care who it is gets the caller the librarian and the CLI run as in production
+    (``RequestContext.system("cli")``). Every content read opens a store, and a
+    request principal with no vault grant is refused a vault read, so a test that
+    runs as one would fail on a read it has no interest in. A test that checks the
+    no-caller path clears it with ``acting_as(None)``; a test that checks a
+    refusal names a non-owner caller itself, with ``acting_as`` (pinned by
+    ``tests/test_ambient_caller_is_owner.py``).
     """
     from athenaeum.request_context import RequestContext, acting_as
 
-    with acting_as(RequestContext(principal="test", transport="test")):
+    with acting_as(RequestContext.system("cli")):
         yield
 
 
@@ -925,3 +963,14 @@ pytest_plugins = [
     "tests.fixtures.default_root_guard",
     "tests.fixtures.promptwitness_append_only_guard",
 ]
+
+
+@pytest.fixture
+def content_reader(tmp_path: Path) -> Any:
+    """The shared content reader (athenaeum#3486): a facade over ``tmp_path`` plus its reader.
+
+    Every path under ``tmp_path`` is readable through it. See ``tests/reader_support.py``.
+    """
+    from tests.reader_support import reader_over
+
+    return reader_over(tmp_path)

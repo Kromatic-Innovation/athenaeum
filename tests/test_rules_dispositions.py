@@ -396,17 +396,17 @@ class TestRetainDisposition:
         assert (tmp_path / COMPILED_EXEMPT_FILENAME).is_file()
 
     def test_compiled_exempt_file_is_skipped_by_discovery(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _retain_rule())
         _write_raw_jsonl(
             tmp_path / "raw", "journal", "20260806T140211Z-9f3ac1d2.jsonl", {"e": 1}
         )
         # Visible to discovery BEFORE the retain...
-        assert len(discover_raw_files(tmp_path / "raw")) == 1
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
         _run(tmp_path)
         # ...and invisible on every subsequent run (AC3).
-        assert discover_raw_files(tmp_path / "raw") == []
+        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
 
     def test_exemption_survives_across_runs(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _retain_rule())
@@ -423,7 +423,7 @@ class TestRetainDisposition:
         assert second["dispositions"] == {}
         assert raw_path.exists()
 
-    def test_observe_mode_retain_marks_nothing(self, tmp_path: Path) -> None:
+    def test_observe_mode_retain_marks_nothing(self, tmp_path: Path, content_reader) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _retain_rule(mode="observe"))
         _write_raw_jsonl(
             tmp_path / "raw", "journal", "20260806T140211Z-9f3ac1d2.jsonl", {"e": 1}
@@ -431,7 +431,7 @@ class TestRetainDisposition:
         summary = _run(tmp_path)
         assert summary["dispositions"] == {"observed-retain": 1}
         assert load_exempt(tmp_path) == set()
-        assert len(discover_raw_files(tmp_path / "raw")) == 1
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 1
 
 
 def _write_unclaimed_txt(raw_root: Path, source: str, name: str, content: str = "plain\n") -> Path:
@@ -446,7 +446,7 @@ class TestUnclaimedDrop:
     """issue athenaeum#1133 AC2: `drop` works on an audit-unclaimed file (a
     `.txt` export `discover_raw_files` would never claim)."""
 
-    def test_drop_retires_an_unclaimed_txt_file(self, tmp_path: Path) -> None:
+    def test_drop_retires_an_unclaimed_txt_file(self, tmp_path: Path, content_reader) -> None:
         _git_init(tmp_path)
         _write_rule(
             tmp_path / "rules",
@@ -460,7 +460,9 @@ class TestUnclaimedDrop:
             },
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -468,12 +470,14 @@ class TestUnclaimedDrop:
         assert not raw_path.exists()
 
     def test_ordinary_drop_rule_never_matches_an_unclaimed_candidate(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         _git_init(tmp_path)
         _write_rule(tmp_path / "rules", "r1.yaml", _drop_rule(match={"source": "daily-activity"}))
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -484,7 +488,9 @@ class TestUnclaimedDrop:
 class TestUnclaimedRetain:
     """issue athenaeum#1133 AC2: `retain` works on an audit-unclaimed file."""
 
-    def test_retain_marks_an_unclaimed_txt_file_exempt(self, tmp_path: Path) -> None:
+    def test_retain_marks_an_unclaimed_txt_file_exempt(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         _write_rule(
             tmp_path / "rules",
             "r1.yaml",
@@ -497,7 +503,9 @@ class TestUnclaimedRetain:
             },
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -505,7 +513,7 @@ class TestUnclaimedRetain:
         assert raw_path.exists()
         assert load_exempt(tmp_path) == {"daily-activity/dump.txt"}
 
-    def test_observe_mode_writes_nothing(self, tmp_path: Path) -> None:
+    def test_observe_mode_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         _write_rule(
             tmp_path / "rules",
             "r1.yaml",
@@ -518,7 +526,9 @@ class TestUnclaimedRetain:
             },
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
-        candidates = discover_unclaimed_shape_rule_candidates(tmp_path / "raw", tmp_path)
+        candidates = discover_unclaimed_shape_rule_candidates(
+            tmp_path / "raw", tmp_path, reader=content_reader
+        )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
 
@@ -639,7 +649,7 @@ class TestRollupDisposition:
         assert records[0]["target"] == {"uid": "person-1"}
         assert "rollup of 3 record(s)" in records[0]["note"]
 
-    def test_all_members_are_retired(self, tmp_path: Path) -> None:
+    def test_all_members_are_retired(self, tmp_path: Path, content_reader) -> None:
         # issue athenaeum#978 (S3): retirement now refuses against a store
         # that is not versioned rather than falling back to a silent
         # unlink, so this needs a real git repo to observe the rolled-up
@@ -650,7 +660,7 @@ class TestRollupDisposition:
         _run(tmp_path)
         # Every rolled-up raw file is compiled away; only the batch remains,
         # and a batch is claimed by the correction phase, not ordinary intake.
-        assert discover_raw_files(tmp_path / "raw") == []
+        assert discover_raw_files(tmp_path / "raw", reader=content_reader) == []
 
     def test_distinct_groups_produce_distinct_corrections(
         self, tmp_path: Path
@@ -700,7 +710,7 @@ class TestRollupDisposition:
         assert record["field"] == "last_event"
         assert record["value"] == "2026-08-03T00:00:00Z"  # the LAST event date
 
-    def test_observe_mode_rollup_writes_nothing(self, tmp_path: Path) -> None:
+    def test_observe_mode_rollup_writes_nothing(self, tmp_path: Path, content_reader) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _rollup_rule(mode="observe"))
         self._three_events(tmp_path)
         summary = _run(tmp_path)
@@ -708,10 +718,10 @@ class TestRollupDisposition:
         assert summary["dispositions"] == {"observed-rollup": 3}
         assert summary["rollups_written"] == 0
         assert find_correction_batches(tmp_path / "raw") == []
-        assert len(discover_raw_files(tmp_path / "raw")) == 3
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 3
 
     def test_unresolvable_group_by_degrades_to_transform_error(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         _write_rule(
             tmp_path / "rules",
@@ -724,7 +734,7 @@ class TestRollupDisposition:
         # the raw files are left for the reasoning tiers.
         assert summary["dispositions"] == {"transform-error": 3}
         assert find_correction_batches(tmp_path / "raw") == []
-        assert len(discover_raw_files(tmp_path / "raw")) == 3
+        assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 3
 
 
 # ---------------------------------------------------------------------------

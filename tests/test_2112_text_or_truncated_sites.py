@@ -65,13 +65,14 @@ def _text_response(text: str, stop_reason: str = "end_turn") -> MagicMock:
     return resp
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -147,11 +148,11 @@ class TestTextOrTruncated:
 
 
 class TestTier2ClassifyThinkingOnly:
-    def test_thinking_only_max_tokens_takes_the_truncation_retry(self) -> None:
+    def test_thinking_only_max_tokens_takes_the_truncation_retry(self, content_reader) -> None:
         # athenaeum#2112 AC1: the first response has no text block, so the
         # old code raised here. It must instead be recorded as a truncation
         # and take the athenaeum#476 larger-budget retry, which recovers.
-        raw = _make_raw("Acme Corp raised a Series C.")
+        raw = _make_raw("Acme Corp raised a Series C.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = [
             _thinking_only("max_tokens"),
@@ -175,11 +176,12 @@ class TestTier2ClassifyThinkingOnly:
 
     def test_thinking_only_max_tokens_twice_records_truncation_without_raising(
         self,
+        content_reader,
     ) -> None:
         # The retry can itself be thinking-only-truncated. The documented
         # outcome is "the truncation stays recorded and the file is
         # preserved for the next run" — never an exception.
-        raw = _make_raw("Acme Corp raised a Series C.")
+        raw = _make_raw("Acme Corp raised a Series C.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = [
             _thinking_only("max_tokens"),
@@ -195,10 +197,10 @@ class TestTier2ClassifyThinkingOnly:
         assert stats.truncated == 1
         assert client.messages.create.call_count == 2
 
-    def test_thinking_only_end_turn_still_raises(self) -> None:
+    def test_thinking_only_end_turn_still_raises(self, content_reader) -> None:
         # AC2: a thinking-only response claiming it finished is a real bug,
         # not an output-budget condition — it must not read as "no entities".
-        raw = _make_raw("Acme Corp raised a Series C.")
+        raw = _make_raw("Acme Corp raised a Series C.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = [_thinking_only("end_turn")]
         with pytest.raises(ValueError, match="no text block found"):
@@ -210,8 +212,8 @@ class TestTier2ReclassifyLargerBudgetThinkingOnly:
     """The athenaeum#476 retry itself — reached only once the first response
     truncates, which athenaeum#2112 is what makes reachable at all."""
 
-    def test_thinking_only_max_tokens_records_truncation(self) -> None:
-        raw = _make_raw("Acme Corp raised a Series C.")
+    def test_thinking_only_max_tokens_records_truncation(self, content_reader) -> None:
+        raw = _make_raw("Acme Corp raised a Series C.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.return_value = _thinking_only("max_tokens")
 
@@ -223,8 +225,8 @@ class TestTier2ReclassifyLargerBudgetThinkingOnly:
         assert stats.truncated == 1
         assert stats.degraded == 0
 
-    def test_thinking_only_end_turn_still_raises(self) -> None:
-        raw = _make_raw("Acme Corp raised a Series C.")
+    def test_thinking_only_end_turn_still_raises(self, content_reader) -> None:
+        raw = _make_raw("Acme Corp raised a Series C.", content_reader=content_reader)
         client = MagicMock()
         client.messages.create.return_value = _thinking_only("end_turn")
         with pytest.raises(ValueError, match="no text block found"):
@@ -283,10 +285,12 @@ class TestTier3DeriveActionsEscalatesATruncatedCreate:
     """
 
     def test_truncated_create_escalates_and_sibling_still_lands(
-        self, wiki_dir: Path
+        self, wiki_dir: Path, content_reader
     ) -> None:
-        raw = _make_raw("WidgetTruncated and WidgetGood both mentioned.")
-        index = load_entity_index(wiki_dir)
+        raw = _make_raw(
+            "WidgetTruncated and WidgetGood both mentioned.", content_reader=content_reader
+        )
+        index = load_entity_index(wiki_dir, reader=content_reader)
         client = MagicMock()
         client.messages.create.side_effect = [
             _thinking_only("max_tokens"),

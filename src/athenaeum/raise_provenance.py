@@ -39,6 +39,7 @@ from athenaeum.provenance import parse_source
 from athenaeum.raise_projection import is_raise_id
 from athenaeum.storage import (
     BackendError,
+    content_reader_for,
     load_config,
     load_entity_index,
     read_file,
@@ -288,7 +289,11 @@ def scan_raised_from(
     if config is None:
         config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    index = load_entity_index(wiki_root, resolve_locator_surfaces(knowledge_root, config))
+    index = load_entity_index(
+        wiki_root,
+        resolve_locator_surfaces(knowledge_root, config),
+        reader=content_reader_for(knowledge_root, config),
+    )
     scanned = 0
     found: list[RaisedFromFinding] = []
     for _key, path in index.locator.iter_pages():

@@ -45,7 +45,14 @@ from typing import Any
 from athenaeum.comparator import gate1_separator_relations
 from athenaeum.dimensions import DEFAULT_REGISTRY, UNDETERMINABLE_SUBJECT, Relation
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, load_entity_index, local, read_file
+from athenaeum.storage import (
+    BackendKeyError,
+    content_reader_for,
+    dir_view,
+    load_entity_index,
+    local,
+    read_file,
+)
 
 #: A page WITH frontmatter but no (or empty) ``type:`` key — distinct from
 #: ``no_frontmatter`` (a file with no frontmatter block at all).
@@ -236,7 +243,7 @@ def subject_relation_counts_from_report(wiki_root: Path, report_path: Path) -> d
     from athenaeum.subject_population import read_decision_report
 
     decisions = read_decision_report(report_path)
-    index = load_entity_index(wiki_root)
+    index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
     counts = _zero_relation_counts()
 
     for decision in decisions:

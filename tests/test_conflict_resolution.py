@@ -86,13 +86,14 @@ def _mock_client(response_text: str) -> MagicMock:
     return client
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -126,49 +127,61 @@ def _person_wiki(
 class TestTier0PassthroughSkipOnConflict:
     """tier0_passthrough never overwrites — it bails to None on every conflict."""
 
-    def _make_raw_md(self, frontmatter: str, body: str = "Body.") -> RawFile:
-        return _make_raw(f"---\n{frontmatter}---\n\n{body}\n")
+    def _make_raw_md(self, frontmatter: str, body: str = "Body.", *, content_reader) -> RawFile:
+        return _make_raw(f"---\n{frontmatter}---\n\n{body}\n", content_reader=content_reader)
 
-    def test_tier0_passthrough_uid_already_in_index_skips(self, tmp_path: Path) -> None:
+    def test_tier0_passthrough_uid_already_in_index_skips(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = _wiki_root(tmp_path)
         _person_wiki(wiki, uid="abc12345", name="Alice")
-        index = load_entity_index(wiki)
-        raw = self._make_raw_md("uid: abc12345\ntype: person\nname: Alice Different\n")
+        index = load_entity_index(wiki, reader=content_reader)
+        raw = self._make_raw_md(
+            "uid: abc12345\ntype: person\nname: Alice Different\n", content_reader=content_reader
+        )
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
 
     def test_tier0_passthrough_filename_collision_different_uid_skips(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         wiki = _wiki_root(tmp_path)
         # Pre-existing file at the target filename, but with a different uid
         # so the index lookup misses; the on-disk collision still bails.
         (wiki / "newuid01-alice.md").write_text("---\nuid: oldother\n---\n")
-        index = load_entity_index(wiki)
-        raw = self._make_raw_md("uid: newuid01\ntype: person\nname: Alice\n")
+        index = load_entity_index(wiki, reader=content_reader)
+        raw = self._make_raw_md(
+            "uid: newuid01\ntype: person\nname: Alice\n", content_reader=content_reader
+        )
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
 
-    def test_tier0_passthrough_invalid_type_skips(self, tmp_path: Path) -> None:
+    def test_tier0_passthrough_invalid_type_skips(self, tmp_path: Path, content_reader) -> None:
         wiki = _wiki_root(tmp_path)
-        index = load_entity_index(wiki)
-        raw = self._make_raw_md("uid: newuid01\ntype: not-a-type\nname: Alice\n")
+        index = load_entity_index(wiki, reader=content_reader)
+        raw = self._make_raw_md(
+            "uid: newuid01\ntype: not-a-type\nname: Alice\n", content_reader=content_reader
+        )
         result = tier0_passthrough(raw, index, wiki, ["person"])
         assert result is None
 
-    def test_tier0_passthrough_missing_required_skips(self, tmp_path: Path) -> None:
+    def test_tier0_passthrough_missing_required_skips(self, tmp_path: Path, content_reader) -> None:
         wiki = _wiki_root(tmp_path)
-        index = load_entity_index(wiki)
-        raw = self._make_raw_md("type: person\nname: Alice\n")  # no uid
+        index = load_entity_index(wiki, reader=content_reader)
+        raw = self._make_raw_md(
+            "type: person\nname: Alice\n", content_reader=content_reader
+        )  # no uid
         assert tier0_passthrough(raw, index, wiki, ["person"]) is None
 
     def test_tier0_passthrough_eligible_writes_verbatim_incoming_wins(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         wiki = _wiki_root(tmp_path)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         raw = self._make_raw_md(
             "uid: newuid01\n"
             "type: person\n"
@@ -177,6 +190,7 @@ class TestTier0PassthroughSkipOnConflict:
             "field_sources:\n"
             "  linkedin_url: api:apollo:2025-01-01\n",
             body="# Alice\n\nNotes.",
+            content_reader=content_reader,
         )
         entity = tier0_passthrough(raw, index, wiki, ["person"])
         assert entity is not None
@@ -290,6 +304,7 @@ class TestTier3WriteAtomicity:
     def test_tier3_derive_actions_all_or_nothing_per_raw_file_atomic(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         """All LLM calls run before any disk write. ``tier3_derive_actions``
         (issue athenaeum#898) makes every call and writes NOTHING itself; the
@@ -302,8 +317,8 @@ class TestTier3WriteAtomicity:
         wiki = _wiki_root(tmp_path)
         _person_wiki(wiki, uid="uid1aaaa", name="Alice", body="# Alice\n\nOriginal A.")
         _person_wiki(wiki, uid="uid2bbbb", name="Bob", body="# Bob\n\nOriginal B.")
-        index = load_entity_index(wiki)
-        raw = _make_raw("source content")
+        index = load_entity_index(wiki, reader=content_reader)
+        raw = _make_raw("source content", content_reader=content_reader)
 
         actions = [
             EntityAction(
@@ -438,6 +453,7 @@ class TestMergeClusterSourcesUnion:
     def test_merge_cluster_row_origin_scopes_union_first_seen_order(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         # Build two members in different scopes.
         scope_a = tmp_path / "scope_a"
@@ -455,12 +471,14 @@ class TestMergeClusterSourcesUnion:
             origin_scope="scope_a",
             memory_type="feedback",
             name="f1",
+            reader=content_reader,
         )
         am_b = AutoMemoryFile(
             path=scope_b / "feedback_two.md",
             origin_scope="scope_b",
             memory_type="feedback",
             name="f2",
+            reader=content_reader,
         )
         am_by_path = {
             str(am_a.path.resolve()): am_a,
@@ -475,9 +493,7 @@ class TestMergeClusterSourcesUnion:
             ],
         }
         entry = merge_cluster_row(
-            row,
-            extra_roots=[tmp_path],
-            am_by_path=am_by_path,
+            row, extra_roots=[tmp_path], am_by_path=am_by_path, reader=content_reader
         )
         assert entry is not None
         assert entry.origin_scopes == ["scope_a", "scope_b"]
@@ -495,12 +511,14 @@ class TestContradictionsDetectOnly:
     def test_detect_contradictions_singleton_returns_not_detected_no_call(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         am = AutoMemoryFile(
             path=tmp_path / "a.md",
             origin_scope="x",
             memory_type="feedback",
             name="solo",
+            reader=content_reader,
         )
         client = MagicMock()
         result = detect_contradictions([am], client)
@@ -511,6 +529,7 @@ class TestContradictionsDetectOnly:
     def test_detect_contradictions_no_client_returns_not_detected(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         ams = [
             AutoMemoryFile(
@@ -518,6 +537,7 @@ class TestContradictionsDetectOnly:
                 origin_scope="x",
                 memory_type="feedback",
                 name=f"m{i}",
+                reader=content_reader,
             )
             for i in range(2)
         ]
@@ -528,6 +548,7 @@ class TestContradictionsDetectOnly:
     def test_detect_contradictions_api_error_returns_not_detected(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         for i in range(2):
             (tmp_path / f"a{i}.md").write_text(
@@ -539,6 +560,7 @@ class TestContradictionsDetectOnly:
                 origin_scope="x",
                 memory_type="feedback",
                 name=f"m{i}",
+                reader=content_reader,
             )
             for i in range(2)
         ]
@@ -551,6 +573,7 @@ class TestContradictionsDetectOnly:
     def test_detect_contradictions_does_not_modify_input_members(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
         for i in range(2):
             (tmp_path / f"a{i}.md").write_text(
@@ -562,6 +585,7 @@ class TestContradictionsDetectOnly:
                 origin_scope="x",
                 memory_type="feedback",
                 name=f"m{i}",
+                reader=content_reader,
             )
             for i in range(2)
         ]
@@ -935,6 +959,7 @@ class TestDisjointValidityResolverSynthetic:
         *,
         valid_from: str = "",
         valid_until: str = "",
+        content_reader,
     ) -> AutoMemoryFile:
         path = tmp_path / filename
         path.write_text("---\nname: x\ntype: feedback\n---\nbody\n", encoding="utf-8")
@@ -945,14 +970,16 @@ class TestDisjointValidityResolverSynthetic:
             name=filename.replace(".md", ""),
             valid_from=valid_from,
             valid_until=valid_until,
+            reader=content_reader,
         )
 
     def test_disjoint_pair_resolves_not_a_conflict_without_llm(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
-        a = self._am(tmp_path, "a.md", valid_until="2026-03-31")
-        b = self._am(tmp_path, "b.md", valid_from="2026-04-01")
+        a = self._am(tmp_path, "a.md", valid_until="2026-03-31", content_reader=content_reader)
+        b = self._am(tmp_path, "b.md", valid_from="2026-04-01", content_reader=content_reader)
         detector = ContradictionResult(
             detected=True,
             conflict_type="factual",
@@ -971,9 +998,10 @@ class TestDisjointValidityResolverSynthetic:
     def test_overlapping_pair_falls_through_to_llm(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
-        a = self._am(tmp_path, "a.md", valid_until="2026-09-30")
-        b = self._am(tmp_path, "b.md", valid_from="2026-08-01")
+        a = self._am(tmp_path, "a.md", valid_until="2026-09-30", content_reader=content_reader)
+        b = self._am(tmp_path, "b.md", valid_from="2026-08-01", content_reader=content_reader)
         detector = ContradictionResult(
             detected=True,
             conflict_type="factual",
@@ -1011,6 +1039,7 @@ class TestScopeHeaderRendering:
         valid_until: str = "",
         source_type: str = "",
         updated: str = "",
+        content_reader,
     ) -> AutoMemoryFile:
         path = _write_validity_am(
             tmp_path,
@@ -1027,9 +1056,10 @@ class TestScopeHeaderRendering:
             origin_scope="scope-x",
             memory_type="feedback",
             name="probe",
+            reader=content_reader,
         )
 
-    def test_full_header_renders_all_segments(self, tmp_path: Path) -> None:
+    def test_full_header_renders_all_segments(self, tmp_path: Path, content_reader) -> None:
         am = self._am_on_disk(
             tmp_path,
             "m.md",
@@ -1037,27 +1067,31 @@ class TestScopeHeaderRendering:
             valid_until="2026-06-30",
             source_type="user-stated",
             updated="2026-06-30",
+            content_reader=content_reader,
         )
         header = _member_scope_header(am)
         assert header == (
             "valid: 2026-04-01 → 2026-06-30 · source: user-stated · updated: 2026-06-30"
         )
 
-    def test_open_upper_bound_uses_open_token(self, tmp_path: Path) -> None:
-        am = self._am_on_disk(tmp_path, "m.md", valid_from="2026-04-01")
+    def test_open_upper_bound_uses_open_token(self, tmp_path: Path, content_reader) -> None:
+        am = self._am_on_disk(
+            tmp_path, "m.md", valid_from="2026-04-01", content_reader=content_reader
+        )
         assert _member_scope_header(am) == "valid: 2026-04-01 → open"
 
-    def test_no_metadata_yields_empty_header(self, tmp_path: Path) -> None:
+    def test_no_metadata_yields_empty_header(self, tmp_path: Path, content_reader) -> None:
         # Default source_type (inferred) + no window + no updated → no line.
-        am = self._am_on_disk(tmp_path, "m.md")
+        am = self._am_on_disk(tmp_path, "m.md", content_reader=content_reader)
         assert _member_scope_header(am) == ""
 
-    def test_scope_line_is_outside_memory_block(self, tmp_path: Path) -> None:
+    def test_scope_line_is_outside_memory_block(self, tmp_path: Path, content_reader) -> None:
         am = self._am_on_disk(
             tmp_path,
             "m.md",
             valid_from="2026-04-01",
             valid_until="2026-06-30",
+            content_reader=content_reader,
         )
         msg = _build_user_message([am])
         lines = msg.splitlines()
@@ -1070,8 +1104,9 @@ class TestScopeHeaderRendering:
     def test_default_source_and_no_window_adds_no_scope_line(
         self,
         tmp_path: Path,
+        content_reader,
     ) -> None:
-        am = self._am_on_disk(tmp_path, "m.md")
+        am = self._am_on_disk(tmp_path, "m.md", content_reader=content_reader)
         msg = _build_user_message([am])
         assert "scope:" not in msg
 
@@ -1393,7 +1428,9 @@ class TestSourcePrecedenceTaxonomyChannelSplit:
 
         assert "witnessed" in SOURCE_TYPES
 
-    def test_model_prior_source_type_round_trips_tier0(self, tmp_path: Path) -> None:
+    def test_model_prior_source_type_round_trips_tier0(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # Acceptance criterion 1 (issue athenaeum#326): a claim written with
         # `source_type: model-prior` + `model:` round-trips tier0
         # byte-for-byte. tier0_passthrough is a schema-eligibility gate;
@@ -1416,9 +1453,13 @@ class TestSourcePrecedenceTaxonomyChannelSplit:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         rf = RawFile(
-            path=raw, source="session", timestamp="20260701T120000Z", uuid8="abcd1234"
+            path=raw,
+            source="session",
+            timestamp="20260701T120000Z",
+            uuid8="abcd1234",
+            reader=content_reader,
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         result = tier0_passthrough(rf, index, wiki, ["concept"])
         assert result is not None
         # Read the written wiki page and confirm the channel-split fields
@@ -1452,6 +1493,7 @@ class TestOpinionAttributionLock:
         *,
         asserter: dict | None = None,
         claim_kind: str = "opinion",
+        content_reader,
     ) -> AutoMemoryFile:
         scope = tmp_path / "scope-x"
         scope.mkdir(parents=True, exist_ok=True)
@@ -1472,6 +1514,7 @@ class TestOpinionAttributionLock:
             name=filename.replace(".md", ""),
             claim_kind=claim_kind,
             asserter=dict(asserter) if asserter else {},
+            reader=content_reader,
         )
 
     def _detector(self) -> ContradictionResult:
@@ -1483,9 +1526,15 @@ class TestOpinionAttributionLock:
             rationale="opposing evaluative preferences",
         )
 
-    def test_different_asserters_attribute_both_no_llm(self, tmp_path: Path) -> None:
-        a = self._am(tmp_path, "a.md", asserter={"iss": "g", "sub": "alice"})
-        b = self._am(tmp_path, "b.md", asserter={"iss": "g", "sub": "bob"})
+    def test_different_asserters_attribute_both_no_llm(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = self._am(
+            tmp_path, "a.md", asserter={"iss": "g", "sub": "alice"}, content_reader=content_reader
+        )
+        b = self._am(
+            tmp_path, "b.md", asserter={"iss": "g", "sub": "bob"}, content_reader=content_reader
+        )
         fake_client = MagicMock()
         proposal = propose_resolution(self._detector(), [a, b], fake_client)
         fake_client.messages.create.assert_not_called()
@@ -1493,17 +1542,25 @@ class TestOpinionAttributionLock:
         assert proposal.recommended_winner == "neither"
         assert proposal.confidence == 1.0
 
-    def test_unknown_asserter_keep_both_fallback_no_llm(self, tmp_path: Path) -> None:
-        a = self._am(tmp_path, "a.md")  # no asserter identity
-        b = self._am(tmp_path, "b.md")
+    def test_unknown_asserter_keep_both_fallback_no_llm(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = self._am(tmp_path, "a.md", content_reader=content_reader)  # no asserter identity
+        b = self._am(tmp_path, "b.md", content_reader=content_reader)
         fake_client = MagicMock()
         proposal = propose_resolution(self._detector(), [a, b], fake_client)
         fake_client.messages.create.assert_not_called()
         assert proposal.action == "attribute_both"
 
-    def test_attribute_both_enactment_keeps_both_active(self, tmp_path: Path) -> None:
-        a = self._am(tmp_path, "a.md", asserter={"iss": "g", "sub": "alice"})
-        b = self._am(tmp_path, "b.md", asserter={"iss": "g", "sub": "bob"})
+    def test_attribute_both_enactment_keeps_both_active(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        a = self._am(
+            tmp_path, "a.md", asserter={"iss": "g", "sub": "alice"}, content_reader=content_reader
+        )
+        b = self._am(
+            tmp_path, "b.md", asserter={"iss": "g", "sub": "bob"}, content_reader=content_reader
+        )
         proposal = ResolutionProposal(
             recommended_winner="neither",
             action="attribute_both",

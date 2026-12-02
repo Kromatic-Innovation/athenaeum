@@ -631,7 +631,9 @@ class TestVectorHygiene:
         src_a = wiki / "old-a.md"
         _write_wiki_page(src_a, name="Old A", body="old a content\n")
 
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
         backend.build_index(wiki, cache)
 
@@ -726,7 +728,9 @@ class TestVectorHygiene:
         pm_id = parse_pending_merges(merges_path)[0].id
         resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
 
-        cache = tmp_path / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
         backend.build_index(wiki, cache)
 

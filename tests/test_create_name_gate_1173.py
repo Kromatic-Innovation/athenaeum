@@ -91,11 +91,11 @@ def _classified(
     )
 
 
-def _raw(raw_dir: Path, content: str, filename: str = "note.md") -> RawFile:
+def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
-    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="")
+    return RawFile(path=path, source=raw_dir.name, timestamp="", uuid8="", reader=content_reader)
 
 
 def _write_page(
@@ -235,22 +235,22 @@ class TestValidateCreateNameUniqueness:
         supplied must still pass, since the check never runs."""
         validate_create_name("WidgetCo")  # must not raise — no index given
 
-    def test_no_collision_passes(self, tmp_path: Path) -> None:
+    def test_no_collision_passes(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("WidgetCo", index=index, entity_type="company")
 
-    def test_same_type_collision_raises(self, tmp_path: Path) -> None:
+    def test_same_type_collision_raises(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("Acme", index=index, entity_type="company")
         assert exc_info.value.existing_uid == "u1"
         assert exc_info.value.existing_type == "company"
 
-    def test_alias_collision_raises(self, tmp_path: Path) -> None:
+    def test_alias_collision_raises(self, tmp_path: Path, content_reader) -> None:
         """An alias hit is a genuine reachability collision, same as a
         primary-name hit."""
         wiki = tmp_path / "wiki"
@@ -258,21 +258,23 @@ class TestValidateCreateNameUniqueness:
             wiki, "acme.md", uid="u1", name="Acme Corp", type_="company",
             aliases=["Acme"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError):
             validate_create_name("Acme", index=index, entity_type="company")
 
     def test_unknown_existing_type_still_raises_with_none_type(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme")  # no type: at all
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("Acme", index=index, entity_type="company")
         assert exc_info.value.existing_type is None
 
-    def test_different_type_is_allowed_through_unchanged(self, tmp_path: Path) -> None:
+    def test_different_type_is_allowed_through_unchanged(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The operator's worked example: a `type: project` repo and a
         `type: person` sharing a name must NOT collide."""
         wiki = tmp_path / "wiki"
@@ -280,27 +282,27 @@ class TestValidateCreateNameUniqueness:
             wiki, "tristankromer-project.md", uid="u1",
             name="tristankromer", type_="project",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("tristankromer", index=index, entity_type="person")
 
     def test_type_comparison_is_case_insensitive_and_stripped(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="Company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError):
             validate_create_name("Acme", index=index, entity_type=" company ")
 
     def test_no_entity_type_declared_treats_as_same_type_collision(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """`entity_type` falsy (e.g. an update-only classification's default
         `""`) never triggers the different-type exemption — collision still
         raises."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError):
             validate_create_name("Acme", index=index, entity_type=None)
 
@@ -390,11 +392,11 @@ class TestGateCreateNameClassifications:
 
 class TestGateCreateNameClassificationsCollision:
     def test_same_type_collision_is_disambiguated_to_an_update(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("Acme", entity_type="company", observations="New fact.")
         outcome = gate_create_name_classifications(
             [c], "raw/ref.md", "New fact.", index=index
@@ -410,11 +412,11 @@ class TestGateCreateNameClassificationsCollision:
         assert kept.observations == "New fact."
 
     def test_unknown_type_collision_is_escalated_not_disambiguated(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme")  # no type:
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("Acme", entity_type="company", observations="New fact.")
         outcome = gate_create_name_classifications(
             [c], "raw/ref.md", "New fact.", index=index
@@ -429,14 +431,14 @@ class TestGateCreateNameClassificationsCollision:
         assert "New fact." in item.description
 
     def test_different_type_collision_is_allowed_through_unchanged(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki, "tristankromer-project.md", uid="u1",
             name="tristankromer", type_="project",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("tristankromer", entity_type="person")
         outcome = gate_create_name_classifications([c], "raw/ref.md", "", index=index)
         assert outcome.kept == [c]
@@ -444,10 +446,10 @@ class TestGateCreateNameClassificationsCollision:
         assert outcome.escalations == ()
         assert outcome.disambiguated == ()
 
-    def test_no_collision_kept_unchanged(self, tmp_path: Path) -> None:
+    def test_no_collision_kept_unchanged(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("WidgetCo", entity_type="company")
         outcome = gate_create_name_classifications([c], "raw/ref.md", "", index=index)
         assert outcome.kept == [c]
@@ -474,34 +476,34 @@ class TestValidateCreateNameShortNameAliasAware:
     athenaeum#1173 escalation fires."""
 
     def test_no_match_escalates_with_the_same_reason_as_before(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC2, "no behaviour change": with an index supplied but no page
         answering to the token, `reason` must be byte-identical to the
         pre-athenaeum#2527 string — not merely "still escalates"."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme Corp", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameEscalatedError) as exc_info:
             validate_create_name("develop", index=index)
         assert exc_info.value.reason == "short single lowercase token (<= 7 chars)"
 
     def test_single_name_match_raises_collision_not_escalation(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Exactly one page's `name:` normalizes to the token: a
         CreateNameCollisionError, never CreateNameEscalatedError, so the
         gate's existing fold machinery attaches instead of escalating."""
         wiki = tmp_path / "wiki"
         _write_page(wiki, "cwc.md", uid="u1", name="cwc", type_="concept")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("cwc", index=index, entity_type="concept")
         assert exc_info.value.existing_uid == "u1"
         assert exc_info.value.existing_type == "concept"
 
     def test_single_alias_match_raises_collision_not_escalation(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Same, but the token only matches via `aliases:`, not the page's
         own `name:` — the AC's headline scenario (a renamed page keeping
@@ -515,13 +517,13 @@ class TestValidateCreateNameShortNameAliasAware:
             type_="concept",
             aliases=["cwc"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("cwc", index=index, entity_type="concept")
         assert exc_info.value.existing_uid == "u1"
 
     def test_alias_from_the_real_athenaeum_2488_rename_command_matches(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC4: the alias must come from the REAL rename primitive
         (:mod:`athenaeum.entity_rename`, issue athenaeum#2488's rename
@@ -544,13 +546,13 @@ class TestValidateCreateNameShortNameAliasAware:
         )
         assert meta["aliases"] == ["develop"]
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("develop", index=index, entity_type="concept")
         assert exc_info.value.existing_uid == "u1"
 
     def test_two_matches_escalate_naming_both_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC3: 2+ matches still escalate (never silently pick one), and the
         candidate pages are named in `reason` (which the gate's
@@ -565,7 +567,7 @@ class TestValidateCreateNameShortNameAliasAware:
             type_="concept",
             aliases=["yml"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameEscalatedError) as exc_info:
             validate_create_name("yml", index=index, entity_type="concept")
         reason = exc_info.value.reason
@@ -575,7 +577,7 @@ class TestValidateCreateNameShortNameAliasAware:
         assert "YAML Config Format" in reason
 
     def test_different_type_candidate_is_not_counted_as_a_match(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Same type-scoping exemption the athenaeum#1170 uniqueness check
         already applies: a differently-typed page sharing the token is
@@ -584,12 +586,12 @@ class TestValidateCreateNameShortNameAliasAware:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "ford-person.md", uid="person-1", name="Ford", type_="person")
         _write_page(wiki, "ford-co.md", uid="co-1", name="ford", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("ford", index=index, entity_type="company")
         assert exc_info.value.existing_uid == "co-1"
 
-    def test_tombstone_only_match_still_escalates(self, tmp_path: Path) -> None:
+    def test_tombstone_only_match_still_escalates(self, tmp_path: Path, content_reader) -> None:
         """Review follow-up (issue athenaeum#2527): a page already folded
         away keeps its pre-fold `name:`/`aliases:` on disk but no longer
         answers to them — its fold target does. Before this issue a short
@@ -605,13 +607,13 @@ class TestValidateCreateNameShortNameAliasAware:
             folded_into="cwc-platform",
             type_="concept",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameEscalatedError) as exc_info:
             validate_create_name("cwc", index=index, entity_type="concept")
         assert exc_info.value.reason == "short single lowercase token (<= 7 chars)"
 
     def test_tombstone_plus_one_live_match_is_treated_as_the_single_match(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """A tombstone sharing the token alongside exactly one LIVE page
         must not inflate the count to 2+ — it is excluded entirely, so
@@ -633,7 +635,7 @@ class TestValidateCreateNameShortNameAliasAware:
             type_="concept",
             aliases=["cwc"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         with pytest.raises(CreateNameCollisionError) as exc_info:
             validate_create_name("cwc", index=index, entity_type="concept")
         assert exc_info.value.existing_uid == "live-1"
@@ -650,7 +652,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
     """AC1-AC3 at the `gate_create_name_classifications` layer: the
     three-way outcome actually reaches `CreateNameGateOutcome`."""
 
-    def test_single_match_attaches_no_escalation_item(self, tmp_path: Path) -> None:
+    def test_single_match_attaches_no_escalation_item(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -660,7 +662,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
             type_="concept",
             aliases=["cwc"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("cwc", entity_type="concept", observations="Mentioned cwc again.")
         outcome = gate_create_name_classifications(
             [c], "raw/ref.md", "Mentioned cwc again.", index=index
@@ -675,11 +677,11 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
         assert kept.observations == "Mentioned cwc again."
 
     def test_no_match_escalates_short_name_escalated_as_before(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "acme.md", uid="u1", name="Acme Corp", type_="company")
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("develop")
         outcome = gate_create_name_classifications(
             [c], "raw/ref.md", "Something about develop happened.", index=index
@@ -693,7 +695,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
         assert "Something about develop happened." in item.description
 
     def test_two_matches_escalate_short_name_escalated_naming_candidates(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "yml-one.md", uid="u1", name="yml", type_="concept")
@@ -705,7 +707,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
             type_="concept",
             aliases=["yml"],
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("yml", entity_type="concept")
         outcome = gate_create_name_classifications([c], "raw/ref.md", "", index=index)
         assert outcome.kept == []
@@ -725,7 +727,7 @@ class TestGateCreateNameClassificationsShortNameAliasAware:
 
 class TestSyncTransportWiring:
     def test_escalated_name_never_becomes_a_page_sibling_still_created(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -733,6 +735,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Also file this under develop. WidgetGood shipped today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -758,7 +761,7 @@ class TestSyncTransportWiring:
         usage = TokenUsage()
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -788,7 +791,7 @@ class TestSyncTransportWiring:
         assert write_client.messages.create.call_count == 1
 
     def test_rejected_bare_ref_name_never_becomes_a_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki = knowledge / "wiki"
@@ -796,6 +799,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Citing #453 with no other subject.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -814,7 +818,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -829,7 +833,7 @@ class TestSyncTransportWiring:
         assert list(wiki.glob("*.md")) == []
 
     def test_colliding_create_disambiguates_to_an_update_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1 end-to-end (issue athenaeum#1170): a create for a name that
         already indexes to a SAME-TYPE existing page must be rewritten to an
@@ -840,6 +844,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Acme announced a new product line today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -869,7 +874,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -887,7 +892,7 @@ class TestSyncTransportWiring:
         assert "New product line announced." in (wiki / "acme.md").read_text(encoding="utf-8")
 
     def test_unknown_type_collision_escalates_no_page_created(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC1 end-to-end: a create colliding with an existing page whose
         type cannot be confirmed is escalated, not silently folded in and
@@ -898,6 +903,7 @@ class TestSyncTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Acme announced a new product line today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -922,7 +928,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -955,7 +961,7 @@ class TestSyncTransportWiring:
 
 class TestBatchTransportWiring:
     def test_colliding_create_disambiguates_to_an_update_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         from athenaeum.batch import process_batch_run
 
@@ -969,6 +975,7 @@ class TestBatchTransportWiring:
         raw = _raw(
             knowledge / "raw" / "producer",
             "Acme announced a new product line today.\n",
+            content_reader=content_reader,
         )
 
         def _fake_tier2_classify(*_args: object, **_kwargs: object) -> list[ClassifiedEntity]:
@@ -998,7 +1005,7 @@ class TestBatchTransportWiring:
 
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki),
+            load_entity_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,
@@ -1216,9 +1223,9 @@ def _demoted_wiki(
 
 
 class TestValidateCreateNameRetiredGuard:
-    def test_demoted_name_is_refused(self, tmp_path: Path) -> None:
+    def test_demoted_name_is_refused(self, tmp_path: Path, content_reader) -> None:
         wiki = _demoted_wiki(tmp_path)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         with pytest.raises(CreateNameDemotedError) as exc_info:
             validate_create_name("dijkstra", index=index, entity_type="person")
@@ -1226,33 +1233,35 @@ class TestValidateCreateNameRetiredGuard:
         assert exc_info.value.existing_uid == "aaaa1111"
         assert "logs" in exc_info.value.demoted_to
 
-    def test_demoted_alias_is_also_refused(self, tmp_path: Path) -> None:
+    def test_demoted_alias_is_also_refused(self, tmp_path: Path, content_reader) -> None:
         wiki = _demoted_wiki(tmp_path, aliases=["Dijkstra the Developer"])
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
 
         with pytest.raises(CreateNameDemotedError):
             validate_create_name(
                 "Dijkstra the Developer", index=index, entity_type="person"
             )
 
-    def test_a_name_that_was_never_demoted_still_passes(self, tmp_path: Path) -> None:
+    def test_a_name_that_was_never_demoted_still_passes(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """Counter-example (issue athenaeum#1406 AC1): a guard that refuses
         every create passes a naive assertion and is wrong -- an unrelated
         name in the SAME wiki (with its own retired-name sidecar present)
         must still be approved."""
         wiki = _demoted_wiki(tmp_path)
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("Someone Else Entirely", index=index, entity_type="person")
 
-    def test_rolled_back_demotion_is_approved_again(self, tmp_path: Path) -> None:
+    def test_rolled_back_demotion_is_approved_again(self, tmp_path: Path, content_reader) -> None:
         """Counter-example (issue athenaeum#1406 AC1): a name whose
         demotion was rolled back (the sidecar record removed) must be
         approved again, not refused forever."""
         wiki = _demoted_wiki(tmp_path)
         (wiki / "_retired_names.yaml").unlink()
 
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("dijkstra", index=index, entity_type="person")
 
     def test_no_index_supplied_skips_the_retired_check(self, tmp_path: Path) -> None:
@@ -1265,14 +1274,16 @@ class TestValidateCreateNameRetiredGuard:
 
 
 class TestGateCreateNameClassificationsDemoted:
-    def test_demoted_name_is_escalated_not_disambiguated(self, tmp_path: Path) -> None:
+    def test_demoted_name_is_escalated_not_disambiguated(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """The load-bearing distinction from an ordinary collision: a
         demoted name must NEVER disambiguate into a merge dispatch (there
         is no page left in the wiki to safely fold into) -- it always
         escalates, unlike :class:`CreateNameCollisionError`'s
         known-existing-type branch."""
         wiki = _demoted_wiki(tmp_path)
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         c = _classified("dijkstra", entity_type="person", observations="A note about dijkstra.")
 
         outcome = gate_create_name_classifications(
@@ -1290,7 +1301,7 @@ class TestGateCreateNameClassificationsDemoted:
         assert "A note about dijkstra." in item.description
 
     def test_demoted_name_produces_zero_additional_index_entries(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """issue athenaeum#1406 AC3, asserted directly: a corpus fixture
         containing a demoted record plus a raw file mentioning that name
@@ -1302,9 +1313,9 @@ class TestGateCreateNameClassificationsDemoted:
         index staying empty here."""
         wiki = _demoted_wiki(tmp_path)
 
-        index_with_record = load_entity_index(wiki)
+        index_with_record = load_entity_index(wiki, reader=content_reader)
         assert list(index_with_record.items()) == []
 
         (wiki / "_retired_names.yaml").unlink()
-        index_without_record = load_entity_index(wiki)
+        index_without_record = load_entity_index(wiki, reader=content_reader)
         assert list(index_without_record.items()) == list(index_with_record.items())

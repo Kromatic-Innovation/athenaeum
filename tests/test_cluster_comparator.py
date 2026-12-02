@@ -43,6 +43,7 @@ def _write_am(
     body: str,
     *,
     origin_scope: str = "scope-x",
+    content_reader,
 ) -> AutoMemoryFile:
     """Build a real-on-disk :class:`AutoMemoryFile`, mirroring
     ``tests/test_contradictions.py``'s ``_write_am`` helper -- the adapter
@@ -60,6 +61,7 @@ def _write_am(
         origin_scope=origin_scope,
         memory_type="feedback",
         name=filename,
+        reader=content_reader,
     )
 
 
@@ -89,9 +91,9 @@ def _fake_client(relation: str) -> MagicMock:
 
 
 class TestPageFromAutoMemoryFile:
-    def test_adapts_id_text_meta_body(self, tmp_path: Path) -> None:
+    def test_adapts_id_text_meta_body(self, tmp_path: Path, content_reader) -> None:
         scope_dir = tmp_path / "raw" / "auto-memory" / "scope-x"
-        am = _write_am(scope_dir, "feedback_probe.md", "hello world")
+        am = _write_am(scope_dir, "feedback_probe.md", "hello world", content_reader=content_reader)
         page = page_from_auto_memory_file(am)
 
         assert page.id == page_id_for_path(am.path, root=auto_memory_root(am))
@@ -100,7 +102,7 @@ class TestPageFromAutoMemoryFile:
         assert page.meta.get("type") == "feedback"
         assert page.body.strip() == "hello world"
 
-    def test_id_matches_verdict_ledger_slug_space(self, tmp_path: Path) -> None:
+    def test_id_matches_verdict_ledger_slug_space(self, tmp_path: Path, content_reader) -> None:
         """The adapter must key on the SAME id space
         :func:`athenaeum.verdicts.page_id_for_path` already uses for wiki
         pages -- not a second, cluster-domain-only id space -- so a future
@@ -115,14 +117,16 @@ class TestPageFromAutoMemoryFile:
         ``test_distinct_origin_scopes_get_distinct_ids`` below).
         """
         root = tmp_path / "raw" / "auto-memory"
-        am = _write_am(root / "scope-x", "project_widget.md", "some claim")
+        am = _write_am(
+            root / "scope-x", "project_widget.md", "some claim", content_reader=content_reader
+        )
         page = page_from_auto_memory_file(am)
         assert page.id == "scope-x-project-widget"
         assert page.id == page_id_for_path(am.path, root=root)
         # Not the bare-stem id -- that's the shape this test used to pin.
         assert page.id != page_id_for_path(am.path)
 
-    def test_distinct_origin_scopes_get_distinct_ids(self, tmp_path: Path) -> None:
+    def test_distinct_origin_scopes_get_distinct_ids(self, tmp_path: Path, content_reader) -> None:
         """athenaeum#1677: two members with the SAME filename stem but
         DIFFERENT ``origin_scope`` under one corpus root must resolve to
         DIFFERENT page ids. Before the fix, both adapted to the bare stem
@@ -133,10 +137,18 @@ class TestPageFromAutoMemoryFile:
         """
         root = tmp_path / "raw" / "auto-memory"
         am_a = _write_am(
-            root / "scope-a", "project_widget.md", "claim a", origin_scope="scope-a"
+            root / "scope-a",
+            "project_widget.md",
+            "claim a",
+            origin_scope="scope-a",
+            content_reader=content_reader,
         )
         am_b = _write_am(
-            root / "scope-b", "project_widget.md", "claim b", origin_scope="scope-b"
+            root / "scope-b",
+            "project_widget.md",
+            "claim b",
+            origin_scope="scope-b",
+            content_reader=content_reader,
         )
 
         page_a = page_from_auto_memory_file(am_a)
@@ -147,7 +159,7 @@ class TestPageFromAutoMemoryFile:
         assert page_b.id == page_id_for_path(am_b.path, root=root)
 
     def test_same_long_scope_different_stems_get_different_ids(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """athenaeum#1677 follow-up: on the live corpus, ``origin_scope`` is
         frequently a full path-hash identifier 45-60+ characters long --
@@ -165,9 +177,14 @@ class TestPageFromAutoMemoryFile:
             "hestia_lock_drops_silently.md",
             "claim a",
             origin_scope=long_scope,
+            content_reader=content_reader,
         )
         am_b = _write_am(
-            root / long_scope, "MEMORY.md", "claim b", origin_scope=long_scope
+            root / long_scope,
+            "MEMORY.md",
+            "claim b",
+            origin_scope=long_scope,
+            content_reader=content_reader,
         )
 
         page_a = page_from_auto_memory_file(am_a)
@@ -175,11 +192,11 @@ class TestPageFromAutoMemoryFile:
 
         assert page_a.id != page_b.id
 
-    def test_reads_content_only_once(self, tmp_path: Path) -> None:
+    def test_reads_content_only_once(self, tmp_path: Path, content_reader) -> None:
         """``AutoMemoryFile.content`` caches after first read; adapting twice
         must not re-read the file (would raise if the file were deleted
         between reads)."""
-        am = _write_am(tmp_path, "feedback_once.md", "cached body")
+        am = _write_am(tmp_path, "feedback_once.md", "cached body", content_reader=content_reader)
         page_from_auto_memory_file(am)
         am.path.unlink()
         # Second adaptation must succeed off the cached _content, not a
@@ -193,16 +210,19 @@ class TestPageFromAutoMemoryFile:
 
 
 class TestCandidatePairsAndPlannedCount:
-    def test_empty_and_singleton_yield_no_pairs(self, tmp_path: Path) -> None:
+    def test_empty_and_singleton_yield_no_pairs(self, tmp_path: Path, content_reader) -> None:
         assert candidate_pairs([]) == []
         assert planned_pair_count([]) == 0
 
-        one = _write_am(tmp_path, "a.md", "x")
+        one = _write_am(tmp_path, "a.md", "x", content_reader=content_reader)
         assert candidate_pairs([one]) == []
         assert planned_pair_count([one]) == 0
 
-    def test_pair_count_matches_n_choose_2(self, tmp_path: Path) -> None:
-        members = [_write_am(tmp_path, f"m{i}.md", f"body {i}") for i in range(4)]
+    def test_pair_count_matches_n_choose_2(self, tmp_path: Path, content_reader) -> None:
+        members = [
+            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
+            for i in range(4)
+        ]
         pairs = candidate_pairs(members)
         # C(4, 2) == 6, every pair distinct and unordered.
         assert len(pairs) == 6
@@ -210,11 +230,14 @@ class TestCandidatePairsAndPlannedCount:
         seen = {frozenset((a.path.name, b.path.name)) for a, b in pairs}
         assert len(seen) == 6
 
-    def test_planned_pair_count_needs_no_client(self, tmp_path: Path) -> None:
+    def test_planned_pair_count_needs_no_client(self, tmp_path: Path, content_reader) -> None:
         """The whole point of AC4 (sizing without model spend): computing the
         count must not touch a client at all -- there is no ``client``
         parameter on this function."""
-        members = [_write_am(tmp_path, f"m{i}.md", f"body {i}") for i in range(5)]
+        members = [
+            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
+            for i in range(5)
+        ]
         assert planned_pair_count(members) == 10
 
 
@@ -225,9 +248,12 @@ class TestCandidatePairsAndPlannedCount:
 
 class TestRunClusterComparatorGateOff:
     def test_gate_off_by_default_records_pair_count_and_makes_no_call(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
-        members = [_write_am(tmp_path, f"m{i}.md", f"body {i}") for i in range(3)]
+        members = [
+            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
+            for i in range(3)
+        ]
         client = MagicMock()
 
         result = run_cluster_comparator(members, client, cluster_id="c1")
@@ -239,8 +265,11 @@ class TestRunClusterComparatorGateOff:
         assert result.outcomes == []
         client.messages.create.assert_not_called()
 
-    def test_gate_explicitly_off_makes_no_call(self, tmp_path: Path) -> None:
-        members = [_write_am(tmp_path, f"m{i}.md", f"body {i}") for i in range(2)]
+    def test_gate_explicitly_off_makes_no_call(self, tmp_path: Path, content_reader) -> None:
+        members = [
+            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
+            for i in range(2)
+        ]
         client = MagicMock()
 
         result = run_cluster_comparator(members, client, config=_AUTO_OFF)
@@ -250,7 +279,7 @@ class TestRunClusterComparatorGateOff:
         assert result.outcomes == []
         client.messages.create.assert_not_called()
 
-    def test_gate_off_never_touches_member_content(self, tmp_path: Path) -> None:
+    def test_gate_off_never_touches_member_content(self, tmp_path: Path, content_reader) -> None:
         """Proves the "no adapter call at all" half of AC4/AC3 -- not just
         "no LLM call". A member whose file is missing would raise on
         ``.content`` if the driver touched it; the gate-off path must never
@@ -260,8 +289,9 @@ class TestRunClusterComparatorGateOff:
             origin_scope="scope-x",
             memory_type="feedback",
             name="does-not-exist.md",
+            reader=content_reader,
         )
-        other = _write_am(tmp_path, "present.md", "hi")
+        other = _write_am(tmp_path, "present.md", "hi", content_reader=content_reader)
 
         result = run_cluster_comparator([missing, other], MagicMock())
 
@@ -269,8 +299,10 @@ class TestRunClusterComparatorGateOff:
         assert result.pair_count == 1
         assert result.outcomes == []
 
-    def test_fewer_than_two_members_with_gate_on_makes_no_call(self, tmp_path: Path) -> None:
-        one = _write_am(tmp_path, "solo.md", "just one")
+    def test_fewer_than_two_members_with_gate_on_makes_no_call(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        one = _write_am(tmp_path, "solo.md", "just one", content_reader=content_reader)
         client = MagicMock()
 
         result = run_cluster_comparator([one], client, config=_AUTO_ON)
@@ -282,8 +314,13 @@ class TestRunClusterComparatorGateOff:
 
 
 class TestRunClusterComparatorGateOn:
-    def test_gate_on_runs_compare_pages_over_every_pair(self, tmp_path: Path) -> None:
-        members = [_write_am(tmp_path, f"m{i}.md", f"distinct body {i}") for i in range(3)]
+    def test_gate_on_runs_compare_pages_over_every_pair(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        members = [
+            _write_am(tmp_path, f"m{i}.md", f"distinct body {i}", content_reader=content_reader)
+            for i in range(3)
+        ]
         client = _fake_client(ContentRelation.COMPATIBLE)
 
         with RunLock(tmp_path) as lock:
@@ -307,9 +344,9 @@ class TestRunClusterComparatorGateOn:
             assert outcome.verdict is not None
         assert seen_ids == expected_ids
 
-    def test_outcomes_carry_the_adapter_ids_not_paths(self, tmp_path: Path) -> None:
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+    def test_outcomes_carry_the_adapter_ids_not_paths(self, tmp_path: Path, content_reader) -> None:
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
 
         with RunLock(tmp_path) as lock:
@@ -321,9 +358,9 @@ class TestRunClusterComparatorGateOn:
         id_a, id_b, _outcome = result.outcomes[0]
         assert {id_a, id_b} == {page_id_for_path(a.path), page_id_for_path(b.path)}
 
-    def test_accepts_usage_accumulator_without_error(self, tmp_path: Path) -> None:
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+    def test_accepts_usage_accumulator_without_error(self, tmp_path: Path, content_reader) -> None:
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
         usage = TokenUsage()
 
@@ -334,14 +371,14 @@ class TestRunClusterComparatorGateOn:
         # No exception is the assertion; exact token counts are Gate 2's own
         # contract (tests/test_comparator.py), not this driver's.
 
-    def test_client_none_degrades_without_raising(self, tmp_path: Path) -> None:
+    def test_client_none_degrades_without_raising(self, tmp_path: Path, content_reader) -> None:
         """``compare_pages`` never raises for an unavailable client --
         ``record_comparison`` reports it as ``ok=False`` (Gate 2
         unavailable) rather than a fabricated verdict, and this driver
         surfaces that as an ``unresolved`` entry rather than raising or
         silently dropping the pair (issue athenaeum#1678)."""
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
@@ -379,9 +416,9 @@ class TestClusterComparatorResultToRow:
             "unresolved": [],
         }
 
-    def test_to_row_gate_on_shape(self, tmp_path: Path) -> None:
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+    def test_to_row_gate_on_shape(self, tmp_path: Path, content_reader) -> None:
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
 
         with RunLock(tmp_path) as lock:
@@ -406,7 +443,9 @@ class TestClusterComparatorResultToRow:
 
 
 class TestClusterComparatorMemoization:
-    def test_same_pair_compared_twice_in_one_run_is_memoized(self, tmp_path: Path) -> None:
+    def test_same_pair_compared_twice_in_one_run_is_memoized(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """AC4: a cluster-domain pair compared twice in the SAME run (same
         ids, same content) must hit the ``skipped="fresh"`` path the
         second time -- i.e. actually memoized via the verdict ledger, not
@@ -420,8 +459,8 @@ class TestClusterComparatorMemoization:
         SAME ``wiki_root`` -- the shared lock only proves the single-
         appender contract is satisfiable across repeated calls.
         """
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
 
         with RunLock(tmp_path) as lock:
@@ -450,14 +489,14 @@ class TestClusterComparatorMemoization:
         assert client.messages.create.call_count == first_calls  # no new dispatch
 
     def test_wiki_root_required_once_a_pair_reaches_record_comparison(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """Without wiki_root/lock, a pair that survives to the comparison
         step raises rather than silently falling back to an unrecorded
         ``compare_pages`` call (issue athenaeum#1678's single-appender
         contract -- see run_cluster_comparator's docstring)."""
-        a = _write_am(tmp_path, "alpha.md", "text a")
-        b = _write_am(tmp_path, "beta.md", "text b")
+        a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
+        b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
 
         with pytest.raises(ValueError, match="wiki_root"):

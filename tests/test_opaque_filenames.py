@@ -30,6 +30,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    content_reader_for,
     load_entity_index,
     resolve_indexed_surfaces,
     store_opaque_filenames,
@@ -53,14 +54,18 @@ def _cfg(opaque: Any = True) -> dict[str, Any]:
     }
 
 
-def _raw(tmp_path: Path) -> RawFile:
+def _raw(tmp_path: Path, content_reader) -> RawFile:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / "20260201T000000Z-aabbccdd.md"
     path.write_text("source\n", encoding="utf-8")
     return RawFile(
-        path=path, source="sessions", timestamp="20260201T000000Z",
-        uuid8="aabbccdd", _content="source\n",
+        path=path,
+        source="sessions",
+        timestamp="20260201T000000Z",
+        uuid8="aabbccdd",
+        _content="source\n",
+        reader=content_reader,
     )
 
 
@@ -72,14 +77,22 @@ def _entity(uid: str = UID, name: str = NAME, etype: str = "person") -> WikiEnti
     )
 
 
-def _compile(tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None) -> EntityIndex:
+def _compile(
+    tmp_path: Path, entities: list[WikiEntity], cfg: dict[str, Any] | None, content_reader
+) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki)
+    index = load_entity_index(wiki, reader=content_reader)
     _apply_tier3_results(
-        ProcessingResult(raw_file=_raw(tmp_path)),
-        new_entities=entities, pending_updates=[], updated_uids=[], escalations=[],
-        wiki_root=wiki, index=index, config=cfg, raw=_raw(tmp_path),
+        ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader)),
+        new_entities=entities,
+        pending_updates=[],
+        updated_uids=[],
+        escalations=[],
+        wiki_root=wiki,
+        index=index,
+        config=cfg,
+        raw=_raw(tmp_path, content_reader=content_reader),
     )
     return index
 
@@ -120,46 +133,60 @@ class TestFilenameProperty:
 
 
 class TestWrite:
-    def test_opted_in_store_writes_uid_only_name(self, tmp_path: Path) -> None:
-        index = _compile(tmp_path, [_entity()], _cfg(True))
+    def test_opted_in_store_writes_uid_only_name(self, tmp_path: Path, content_reader) -> None:
+        index = _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
         page = tmp_path / "hr" / f"{UID}.md"
         assert page.is_file()
         assert not list((tmp_path / "hr").glob("*jane*"))
         assert index.get_by_uid(UID) == page
 
-    def test_opted_out_store_unchanged(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity()], _cfg(None))
+    def test_opted_out_store_unchanged(self, tmp_path: Path, content_reader) -> None:
+        _compile(tmp_path, [_entity()], _cfg(None), content_reader=content_reader)
         assert (tmp_path / "hr" / f"{UID}-jane-example.md").is_file()
 
-    def test_unconfigured_deployment_unchanged(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity()], None)
+    def test_unconfigured_deployment_unchanged(self, tmp_path: Path, content_reader) -> None:
+        _compile(tmp_path, [_entity()], None, content_reader=content_reader)
         assert (tmp_path / "wiki" / f"{UID}-jane-example.md").is_file()
 
-    def test_unmapped_type_on_default_surface_keeps_slug(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity("b2c3d4e5", "Acme Corp", "company")], _cfg(True))
+    def test_unmapped_type_on_default_surface_keeps_slug(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        _compile(
+            tmp_path,
+            [_entity("b2c3d4e5", "Acme Corp", "company")],
+            _cfg(True),
+            content_reader=content_reader,
+        )
         assert (tmp_path / "wiki" / "b2c3d4e5-acme-corp.md").is_file()
 
-    def test_existing_page_keeps_its_name_and_is_found_by_uid(self, tmp_path: Path) -> None:
+    def test_existing_page_keeps_its_name_and_is_found_by_uid(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         # A pre-opt-in page on the surface keeps its slugged name; the index
         # resolves it by frontmatter uid, so an update targets the same path.
         hr = tmp_path / "hr"
         hr.mkdir()
         old = hr / f"{UID}-jane-example.md"
         old.write_text(_entity().render(), encoding="utf-8")
-        _compile(tmp_path, [_entity("c3d4e5f6", "John Sample")], _cfg(True))
+        _compile(
+            tmp_path,
+            [_entity("c3d4e5f6", "John Sample")],
+            _cfg(True),
+            content_reader=content_reader,
+        )
         assert old.is_file()
         assert (hr / "c3d4e5f6.md").is_file()
         cfg = _cfg(True)
         surfaces = resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])
-        index = load_entity_index(tmp_path / "wiki", surfaces)
+        index = load_entity_index(tmp_path / "wiki", surfaces, reader=content_reader)
         assert index.get_by_uid(UID) == old
         assert index.get_by_uid("c3d4e5f6") == hr / "c3d4e5f6.md"
 
 
 class TestRoundTrip:
-    def test_recall_finds_an_opaque_page(self, tmp_path: Path) -> None:
+    def test_recall_finds_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
         cfg = _cfg(True)
-        _compile(tmp_path, [_entity()], cfg)
+        _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         for i in range(5):
             (tmp_path / "wiki" / f"other{i}.md").write_text(
                 f"---\nname: other{i}\ntype: note\n---\n\nUnrelated wiki page {i}.\n",
@@ -176,14 +203,15 @@ class TestRoundTrip:
         assert f"hr/{UID}.md" in rendered
         assert "jane-example" not in rendered
 
-    def test_link_target_resolves_by_uid(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity()], _cfg(True))
+    def test_link_target_resolves_by_uid(self, tmp_path: Path, content_reader) -> None:
+        _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
         meta = resolve_page_meta_by_uid(tmp_path / "hr", UID)
         assert meta is not None and meta["name"] == NAME
 
-    def test_read_entity_resolves_an_opaque_page(self, tmp_path: Path) -> None:
-        index = _compile(tmp_path, [_entity()], _cfg(True))
-        got = read_entity(tmp_path, _cfg(True), UID, surface_class="person", entity_index=index)
+    def test_read_entity_resolves_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
+        index = _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
+        got = read_entity(tmp_path, _cfg(True), UID, surface_class="person", entity_index=index,
+        reader=content_reader_for(tmp_path, _cfg(True)))
         assert got is not None
         assert got.uid == UID
 
@@ -205,8 +233,13 @@ class TestUidCollisionLint:
         (c,) = report.collisions
         assert c.uid == UID and len(c.pages) == 2
 
-    def test_lint_is_clean_on_opaque_pages(self, tmp_path: Path) -> None:
-        _compile(tmp_path, [_entity(), _entity("c3d4e5f6", "John Sample")], _cfg(True))
+    def test_lint_is_clean_on_opaque_pages(self, tmp_path: Path, content_reader) -> None:
+        _compile(
+            tmp_path,
+            [_entity(), _entity("c3d4e5f6", "John Sample")],
+            _cfg(True),
+            content_reader=content_reader,
+        )
         assert scan_uid_collisions(tmp_path, config=_cfg(True)).collisions == ()
         text = (tmp_path / "hr" / f"{UID}.md").read_text(encoding="utf-8")
         assert parse_frontmatter(text)[0]["uid"] == UID

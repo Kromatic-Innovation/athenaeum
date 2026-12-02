@@ -136,6 +136,7 @@ from athenaeum.storage import (
     ConflictError,
     StorageConfigError,
     append_file,
+    content_reader_for,
     dir_view,
     load_entity_index,
     local,
@@ -665,7 +666,9 @@ def build_attribution_context(
     ent_idx = entity_index
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
-            ent_idx = load_entity_index(resolved_wiki_root)
+            ent_idx = load_entity_index(
+                resolved_wiki_root, reader=content_reader_for(knowledge_root, config)
+            )
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
     owner_addrs = frozenset(config_module.owner_addresses(resolved_owner))

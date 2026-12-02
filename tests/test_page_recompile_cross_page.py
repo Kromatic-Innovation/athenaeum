@@ -629,14 +629,16 @@ def _standalone_plan(wiki: Path, *, name: str, queue: bool = True) -> tuple[Reco
     )
 
 
-def _page_by_uid(wiki: Path, uid: str) -> Path:
-    path = load_entity_index(wiki).get_by_uid(uid)
+def _page_by_uid(wiki: Path, uid: str, content_reader) -> Path:
+    path = load_entity_index(wiki, reader=content_reader).get_by_uid(uid)
     assert path is not None, uid
     return path
 
 
 class TestAC5StandalonePageCreation:
-    def test_it_creates_a_page_with_a_new_uid_a_name_and_a_type(self, wiki: Path) -> None:
+    def test_it_creates_a_page_with_a_new_uid_a_name_and_a_type(
+        self, wiki: Path, content_reader
+    ) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
 
@@ -647,20 +649,22 @@ class TestAC5StandalonePageCreation:
         created_uid = outcome.created_uids[0]
         assert created_uid not in {"page0001", "target01", "other001"}
         meta, body = parse_frontmatter(
-            _page_by_uid(wiki, created_uid).read_text(encoding="utf-8")
+            _page_by_uid(wiki, created_uid, content_reader=content_reader).read_text(
+                encoding="utf-8"
+            )
         )
         assert meta["name"] == "Widget Logistics"
         assert meta["type"] == "reference"
         assert _NOTES in body
         assert source.exists()
 
-    def test_it_has_no_relation_to_the_source_page(self, wiki: Path) -> None:
+    def test_it_has_no_relation_to_the_source_page(self, wiki: Path, content_reader) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
         outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
         assert outcome.ok, (outcome.reason, outcome.issues)
 
-        created = _page_by_uid(wiki, outcome.created_uids[0])
+        created = _page_by_uid(wiki, outcome.created_uids[0], content_reader=content_reader)
         meta, body = parse_frontmatter(created.read_text(encoding="utf-8"))
         assert "parent" not in meta
         assert read_relations(meta).parent is None
@@ -734,7 +738,7 @@ class TestAC5NameResolutionConvertsToAMove:
     PLANNER, so the recorded plan -- and the decision item an operator
     answers -- already states the action that will be taken."""
 
-    def _resolved(self, wiki: Path, name: str) -> RecompilePlan:
+    def _resolved(self, wiki: Path, name: str, content_reader) -> RecompilePlan:
         segment = segment_page(_BODY)
         ids = [u.unit_id for u in segment.units]
         plan = validate_plan(
@@ -758,34 +762,38 @@ class TestAC5NameResolutionConvertsToAMove:
             content_hash=page_content_hash(_BODY),
             known_uids=["target01"],
         )
-        return resolve_standalone_groups(plan, load_entity_index(wiki))
+        return resolve_standalone_groups(plan, load_entity_index(wiki, reader=content_reader))
 
-    def test_a_name_hit_becomes_a_move(self, wiki: Path) -> None:
+    def test_a_name_hit_becomes_a_move(self, wiki: Path, content_reader) -> None:
         _seed(wiki)
-        resolved = self._resolved(wiki, "Beta Corp")
+        resolved = self._resolved(wiki, "Beta Corp", content_reader=content_reader)
         assert [d for _u, d in resolved.dispositions][1] == "move:target01"
         assert resolved.scope == SCOPE_CROSS_PAGE
         assert resolved.issues == ()
 
-    def test_an_alias_hit_becomes_a_move(self, wiki: Path) -> None:
+    def test_an_alias_hit_becomes_a_move(self, wiki: Path, content_reader) -> None:
         _seed(wiki)
-        resolved = self._resolved(wiki, "BC Ltd")
+        resolved = self._resolved(wiki, "BC Ltd", content_reader=content_reader)
         assert [d for _u, d in resolved.dispositions][1] == "move:target01"
 
-    def test_a_miss_stays_standalone(self, wiki: Path) -> None:
+    def test_a_miss_stays_standalone(self, wiki: Path, content_reader) -> None:
         _seed(wiki)
-        resolved = self._resolved(wiki, "Widget Logistics")
+        resolved = self._resolved(wiki, "Widget Logistics", content_reader=content_reader)
         assert [d for _u, d in resolved.dispositions][1] == "standalone:g1"
         assert resolved.issues == ()
 
-    def test_a_name_that_resolves_to_the_source_page_is_refused(self, wiki: Path) -> None:
+    def test_a_name_that_resolves_to_the_source_page_is_refused(
+        self, wiki: Path, content_reader
+    ) -> None:
         _seed(wiki)
-        resolved = self._resolved(wiki, "Acme")
+        resolved = self._resolved(wiki, "Acme", content_reader=content_reader)
         assert [d for _u, d in resolved.dispositions][1] == "standalone:g1"
         assert [i.code for i in resolved.issues] == [STANDALONE_NAME_IS_SOURCE_CODE]
         assert resolved.valid is False
 
-    def test_a_name_that_resolves_to_an_inactive_page_is_refused(self, wiki: Path) -> None:
+    def test_a_name_that_resolves_to_an_inactive_page_is_refused(
+        self, wiki: Path, content_reader
+    ) -> None:
         _seed(wiki)
         _write_page(
             wiki,
@@ -794,12 +802,12 @@ class TestAC5NameResolutionConvertsToAMove:
             body="Nothing here.\n",
             retired=True,
         )
-        resolved = self._resolved(wiki, "Retired Topic")
+        resolved = self._resolved(wiki, "Retired Topic", content_reader=content_reader)
         assert [i.code for i in resolved.issues] == [STANDALONE_NAME_INACTIVE_CODE]
         assert resolved.valid is False
 
     def test_a_name_that_resolves_to_a_page_with_no_uid_is_refused(
-        self, wiki: Path
+        self, wiki: Path, content_reader
     ) -> None:
         """Seer finding on PR athenaeum#2579, and a real one.
         ``IndexEntry.uid`` is ``uid or name``, so a page carrying a `name:`
@@ -818,21 +826,21 @@ class TestAC5NameResolutionConvertsToAMove:
             + "\nNo uid here.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki)
+        index = load_entity_index(wiki, reader=content_reader)
         entry = index.lookup("Orphan Topic")
         assert entry is not None
         # The exact trap: truthy, but not a uid.
         assert entry.uid == "Orphan Topic"
         assert index.get_by_uid(entry.uid) is None
 
-        resolved = self._resolved(wiki, "Orphan Topic")
+        resolved = self._resolved(wiki, "Orphan Topic", content_reader=content_reader)
 
         assert [d for _u, d in resolved.dispositions][1] == "standalone:g1"
         assert [i.code for i in resolved.issues] == [STANDALONE_NAME_NO_UID_CODE]
         assert resolved.valid is False
 
     def test_a_uid_less_hit_never_produces_a_plan_that_fails_at_apply(
-        self, wiki: Path
+        self, wiki: Path, content_reader
     ) -> None:
         """The same finding stated as the outcome that mattered: no plan
         reaches the queue claiming to be valid and then dies on
@@ -843,7 +851,7 @@ class TestAC5NameResolutionConvertsToAMove:
             + "\nNo uid here.\n",
             encoding="utf-8",
         )
-        resolved = self._resolved(wiki, "Orphan Topic")
+        resolved = self._resolved(wiki, "Orphan Topic", content_reader=content_reader)
         assert not any(d.startswith("move:") for _u, d in resolved.dispositions)
 
     def test_the_applier_refuses_rather_than_converting_a_second_time(
@@ -1318,7 +1326,7 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
             page_actions=["attach:other001"],
         )
 
-    def test_the_in_page_split_is_applied(self, wiki: Path) -> None:
+    def test_the_in_page_split_is_applied(self, wiki: Path, content_reader) -> None:
         _source, _target, _other = _seed(wiki)
         _plan, plan_id = self._mixed_plan(wiki)
 
@@ -1329,7 +1337,9 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         assert outcome.ok, (outcome.reason, outcome.issues)
         assert len(outcome.created_uids) == 1  # the `child:g1` sub-page only
         created_meta, _ = parse_frontmatter(
-            _page_by_uid(wiki, outcome.created_uids[0]).read_text(encoding="utf-8")
+            _page_by_uid(wiki, outcome.created_uids[0], content_reader=content_reader).read_text(
+                encoding="utf-8"
+            )
         )
         assert created_meta["name"] == "Acme (Pricing)"
 
@@ -1369,7 +1379,7 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         assert other.read_bytes() == before
 
     def test_a_merge_is_still_verified_under_approve_structure_only(
-        self, wiki: Path
+        self, wiki: Path, content_reader
     ) -> None:
         """``client`` and ``verdict`` are orthogonal arguments on the same
         applier call, and both are load-bearing: the client re-verifies a
@@ -1442,7 +1452,9 @@ class TestAC9ApproveStructureOnlyAppliesOnlyTheStructurePart:
         assert client.calls
         assert len(outcome.created_uids) == 1
         _meta, created_body = parse_frontmatter(
-            _page_by_uid(wiki, outcome.created_uids[0]).read_text(encoding="utf-8")
+            _page_by_uid(wiki, outcome.created_uids[0], content_reader=content_reader).read_text(
+                encoding="utf-8"
+            )
         )
         assert merged_text in created_body
         # ...and the move was still refused: the target is untouched and the
@@ -1826,7 +1838,7 @@ class TestAC12AliasesStayOnTheParent:
         assert source_meta["aliases"] == ["Acme Corp", "Beta Metrics"]
         assert target_meta["aliases"] == ["BC Ltd"]
 
-    def test_a_standalone_page_takes_no_alias(self, wiki: Path) -> None:
+    def test_a_standalone_page_takes_no_alias(self, wiki: Path, content_reader) -> None:
         source, _target, _other = _seed(wiki)
         _plan, plan_id = _standalone_plan(wiki, name="Widget Logistics")
         outcome = write_apply(wiki, plan_id=plan_id, config=_CONFIG, verdict=VERDICT_APPROVE)
@@ -1834,7 +1846,9 @@ class TestAC12AliasesStayOnTheParent:
 
         source_meta, _ = parse_frontmatter(source.read_text(encoding="utf-8"))
         created_meta, _ = parse_frontmatter(
-            _page_by_uid(wiki, outcome.created_uids[0]).read_text(encoding="utf-8")
+            _page_by_uid(wiki, outcome.created_uids[0], content_reader=content_reader).read_text(
+                encoding="utf-8"
+            )
         )
         assert source_meta["aliases"] == ["Acme Corp", "Beta Metrics"]
         assert "aliases" not in created_meta

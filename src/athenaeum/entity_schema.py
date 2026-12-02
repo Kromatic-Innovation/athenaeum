@@ -38,7 +38,6 @@ from pathlib import Path
 from athenaeum import storage
 from athenaeum.models import (
     is_page_authorized,
-    load_schema_list,
     parse_frontmatter,
     resolve_page_type,
 )
@@ -87,12 +86,14 @@ def declared_entity_classes(wiki_root: Path) -> frozenset[str]:
     fallback :mod:`athenaeum.librarian` now uses (issue athenaeum#964 AC 9's "one
     shared fallback", replacing the two independently-drifted copies) — when
     the file is absent OR present-but-empty, both of which
-    :func:`~athenaeum.models.load_schema_list` reports as ``[]``. This is the
+    :func:`~athenaeum.storage.load_schema_list` reports as ``[]``. This is the
     "does not hard-fail" degrade path: a deployment with no (or an empty)
     ``types.md`` still gets a non-empty declared set rather than an error.
     """
+    from athenaeum.storage import content_reader_for, load_schema_list
+
     schema_dir = wiki_root / "_schema"
-    declared = load_schema_list(schema_dir, "types.md")
+    declared = load_schema_list(content_reader_for(wiki_root.parent), schema_dir, "types.md")
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
 
 

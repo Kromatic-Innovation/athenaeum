@@ -300,6 +300,7 @@ def test_attachment_case(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     """Run one intake-routing case; record its outcome for the aggregate score.
 
@@ -322,6 +323,7 @@ def test_attachment_case(
         timestamp="20260701T120000Z",
         uuid8="a77ac401",
         _content=str(case["source"]),
+        reader=content_reader,
     )
 
     before = snapshot_wiki(wiki)
@@ -346,7 +348,7 @@ def test_attachment_case(
     usage = TokenUsage()
     result = process_one(
         raw,
-        load_entity_index(wiki),
+        load_entity_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=valid_types,

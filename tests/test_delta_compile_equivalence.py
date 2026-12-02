@@ -164,7 +164,7 @@ def _build_index(root: Path) -> Path:
     return cache
 
 
-def _compile(root: Path, *, changed: set[Path] | None, monkeypatch) -> None:
+def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_reader) -> None:
     """Drive the exact auto-memory compile run() uses, on the client=None path.
 
     ``changed=None`` → whole-corpus; a set → delta (run's own D5/F6 gates apply
@@ -172,7 +172,7 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch) -> None:
     """
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(root / ".cache"))
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config)
+    files = discover_auto_memory_files(root, config=config, reader=content_reader)
     _compile_auto_memory(
         files,
         root,
@@ -202,13 +202,13 @@ def _cluster_membership(root: Path) -> dict[str, list[str]]:
 
 
 @pytest.fixture
-def golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader) -> Path:
     """Build the base corpus + index and produce the whole-corpus GOLDEN-BASE."""
     pytest.importorskip("chromadb")
     root = tmp_path / "golden"
     _write_base(root)
     _build_index(root)
-    _compile(root, changed=None, monkeypatch=monkeypatch)
+    _compile(root, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
     return root
 
 
@@ -285,6 +285,7 @@ def test_delta_equals_full(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
+    content_reader,
 ) -> None:
     mutate = SCENARIOS[scenario]
     golden_wiki = _read_wiki(golden)
@@ -294,13 +295,13 @@ def test_delta_equals_full(
     branch_a = _make_branch(golden, tmp_path / f"{scenario}-A")
     mutate(branch_a)
     _reindex(branch_a)
-    _compile(branch_a, changed=None, monkeypatch=monkeypatch)
+    _compile(branch_a, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     # Branch B — delta compile with the same S.
     branch_b = _make_branch(golden, tmp_path / f"{scenario}-B")
     changed = mutate(branch_b)
     _reindex(branch_b)
-    _compile(branch_b, changed=changed, monkeypatch=monkeypatch)
+    _compile(branch_b, changed=changed, monkeypatch=monkeypatch, content_reader=content_reader)
 
     wiki_a = _read_wiki(branch_a)
     wiki_b = _read_wiki(branch_b)
@@ -340,13 +341,14 @@ def test_cascade_trips_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    content_reader,
 ) -> None:
     """A change whose closure exceeds the caps trips D2 → correct full fallback."""
     # Branch A — whole-corpus compile including the bridge (affects 2 clusters).
     branch_a = _make_branch(golden, tmp_path / "cascade-A")
     _s_bridge_two(branch_a)
     _reindex(branch_a)
-    _compile(branch_a, changed=None, monkeypatch=monkeypatch)
+    _compile(branch_a, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     # Branch B — delta requested but with a max_affected_clusters cap of 1: the
     # bridge pulls in alpha AND beta (2 clusters) → D2 blow-up → full fallback.
@@ -358,7 +360,7 @@ def test_cascade_trips_fallback(
     changed = _s_bridge_two(branch_b)
     _reindex(branch_b)
     with caplog.at_level(logging.WARNING, logger="athenaeum.delta"):
-        _compile(branch_b, changed=changed, monkeypatch=monkeypatch)
+        _compile(branch_b, changed=changed, monkeypatch=monkeypatch, content_reader=content_reader)
 
     # A D2 blow-up WARNING was logged, and the fallback output equals the full
     # whole-corpus output.
@@ -373,6 +375,7 @@ def test_no_changed_paths_is_byte_identical_to_full(
     golden: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    content_reader,
 ) -> None:
     """A recompile with ``changed_paths=None`` reproduces GOLDEN byte-for-byte.
 
@@ -382,7 +385,7 @@ def test_no_changed_paths_is_byte_identical_to_full(
     """
     golden_wiki = _read_wiki(golden)
     rerun = _make_branch(golden, tmp_path / "rerun")
-    _compile(rerun, changed=None, monkeypatch=monkeypatch)
+    _compile(rerun, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
     assert _read_wiki(rerun) == golden_wiki
 
 
@@ -500,7 +503,7 @@ def _assert_chain_cosines(root: Path) -> None:
 
 @pytest.mark.embedding
 def test_chain_transitive_repartition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     """A complete-linkage chain A–B–C repartitions correctly when the sole
     bridge B changes: B's prior clique {B,C} is pooled, A is pulled into the
@@ -513,15 +516,20 @@ def test_chain_transitive_repartition(
     golden = tmp_path / "chain-golden"
     _write_chain_base(golden, _CHAIN_B)
     _build_index(golden)
-    _compile(golden, changed=None, monkeypatch=monkeypatch)
+    # Read the vectors BEFORE the compile: it opens a store on ``golden`` (the content
+    # reader's facade, athenaeum#3486), and this fixture keeps its cache inside that
+    # root, which a store refuses to share with a machine-local kind. A real cache
+    # never lives inside the store.
+    _assert_chain_cosines(golden)
+    _compile(golden, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     # Sanity: under complete-linkage (athenaeum#681) the chain is NOT one cluster — the
     # strongest pair (B~C=0.66) forms a {B,C} clique and A is a singleton
     # (A~C=-0.06 forbids a clique spanning all three), plus the docker singleton.
     # Check the similarity shape the cliques below are derived from FIRST, so a
     # change in what gets embedded reports itself as a moved cosine rather than
-    # as an unexplained membership diff (athenaeum#1649).
-    _assert_chain_cosines(golden)
+    # as an unexplained membership diff (athenaeum#1649). Checked above, before the
+    # compile.
     gmem = _cluster_membership(golden)
     gmem_sorted = sorted(sorted(m) for m in gmem.values())
     assert gmem_sorted == [
@@ -539,7 +547,7 @@ def test_chain_transitive_repartition(
     _reindex(probe)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(probe / ".cache"))
     config = load_config(probe)
-    files = discover_auto_memory_files(probe, config=config)
+    files = discover_auto_memory_files(probe, config=config, reader=content_reader)
     prior_rows = read_cluster_rows(resolve_cluster_output_path(probe, config=config))
     scope = compute_affected_clusters(
         changed,
@@ -564,12 +572,12 @@ def test_chain_transitive_repartition(
     branch_a = _make_branch(golden, tmp_path / "chain-A")
     _break_bridge(branch_a)
     _reindex(branch_a)
-    _compile(branch_a, changed=None, monkeypatch=monkeypatch)
+    _compile(branch_a, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     branch_b = _make_branch(golden, tmp_path / "chain-B")
     changed_b = _break_bridge(branch_b)
     _reindex(branch_b)
-    _compile(branch_b, changed=changed_b, monkeypatch=monkeypatch)
+    _compile(branch_b, changed=changed_b, monkeypatch=monkeypatch, content_reader=content_reader)
 
     wiki_a = _read_wiki(branch_a)
     wiki_b = _read_wiki(branch_b)
@@ -602,6 +610,7 @@ def test_f6_slug_collision_falls_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    content_reader,
 ) -> None:
     """An affected entry's base slug colliding with another corpus entry trips
     the F6 guard → full whole-corpus fallback (WARNING logged; delta == full).
@@ -625,13 +634,13 @@ def test_f6_slug_collision_falls_back(
     branch_a = _make_branch(golden, tmp_path / "f6-A")
     mutate(branch_a)
     _reindex(branch_a)
-    _compile(branch_a, changed=None, monkeypatch=monkeypatch)
+    _compile(branch_a, changed=None, monkeypatch=monkeypatch, content_reader=content_reader)
 
     branch_b = _make_branch(golden, tmp_path / "f6-B")
     changed = mutate(branch_b)
     _reindex(branch_b)
     with caplog.at_level(logging.WARNING, logger="athenaeum"):
-        _compile(branch_b, changed=changed, monkeypatch=monkeypatch)
+        _compile(branch_b, changed=changed, monkeypatch=monkeypatch, content_reader=content_reader)
 
     assert any(
         "collides run-globally (F6)" in rec.getMessage() for rec in caplog.records

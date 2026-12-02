@@ -65,7 +65,7 @@ def test_write_raw_intake_lands_in_lane_a(tmp_path: Path) -> None:
     assert "Acme announced the Widget" in body
 
 
-def test_written_file_is_discovered_by_librarian(tmp_path: Path) -> None:
+def test_written_file_is_discovered_by_librarian(tmp_path: Path, content_reader) -> None:
     adapter = _load_adapter()
     adapter.write_raw_intake(
         tmp_path,
@@ -75,14 +75,14 @@ def test_written_file_is_discovered_by_librarian(tmp_path: Path) -> None:
         body="A synthetic fact.",
     )
 
-    found = discover_raw_files(tmp_path / "raw")
+    found = discover_raw_files(tmp_path / "raw", reader=content_reader)
     assert len(found) == 1
     raw = found[0]
     assert raw.source == "notes"
     assert raw.timestamp and raw.uuid8  # parsed from the canonical filename
 
 
-def test_repeated_writes_are_append_only(tmp_path: Path) -> None:
+def test_repeated_writes_are_append_only(tmp_path: Path, content_reader) -> None:
     """Two writes of the same fact produce two distinct files, never a clobber."""
     adapter = _load_adapter()
     first = adapter.write_raw_intake(
@@ -101,7 +101,7 @@ def test_repeated_writes_are_append_only(tmp_path: Path) -> None:
     )
     assert first != second
     assert first.exists() and second.exists()
-    assert len(discover_raw_files(tmp_path / "raw")) == 2
+    assert len(discover_raw_files(tmp_path / "raw", reader=content_reader)) == 2
 
 
 def test_empty_source_name_is_rejected(tmp_path: Path) -> None:

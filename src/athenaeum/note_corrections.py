@@ -141,6 +141,7 @@ from athenaeum.page_decompose import (
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
+    content_reader_for,
     dir_view,
     load_entity_index,
     local,
@@ -828,7 +829,11 @@ def dry_run_report(
     """
     from athenaeum.config import resolve_page_flag_bytes, resolve_page_size_threshold_chars
 
-    idx = index if index is not None else load_entity_index(wiki_root)
+    idx = (
+        index
+        if index is not None
+        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+    )
     source_path = idx.get_by_uid(envelope.source_uid)
     if source_path is None:
         raise NoteCorrectionError(f"{envelope.source_uid}: no wiki page carries this uid")
@@ -927,7 +932,11 @@ def apply_batch(
     re-planned (5 attempts), and :class:`~athenaeum.storage.ConflictError`
     is raised if the pages never settle.
     """
-    idx = index if index is not None else load_entity_index(wiki_root)
+    idx = (
+        index
+        if index is not None
+        else load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent))
+    )
     stamp = today if today is not None else date.today().isoformat()
 
     if previously_applied(wiki_root, envelope.batch_id):

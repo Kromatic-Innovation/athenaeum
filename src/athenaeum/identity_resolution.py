@@ -266,15 +266,19 @@ def _walk_email_handle(
     else:
         contacts_root = pii.contacts_surface_root(knowledge_root, config)
         index = pii.ExcludedRecordIndex(contacts_root)
-    records = index.all_by_identifier(value)
+    from athenaeum.request_context import internal_listing
+
+    # athenaeum#3486 disposition: resolving a handle to uids is an internal existence
+    # lookup, run as the owner; the tool's per-vault gate decides which values leave.
+    with internal_listing():
+        records = index.all_by_identifier(value)
+        uids: list[str] = []
+        for record in records:
+            uid = pii.uid_on_record(record)
+            if uid is not None and uid not in uids:
+                uids.append(uid)
     if not records:
         return _walk_email_fallback(knowledge_root, value)
-
-    uids: list[str] = []
-    for record in records:
-        uid = pii.uid_on_record(record)
-        if uid is not None and uid not in uids:
-            uids.append(uid)
 
     if not uids:
         return _Walk(kind="unresolvable", reason="record-without-uid")
@@ -456,8 +460,17 @@ def _assemble_contact_values(
         index = excluded_index
     else:
         index = pii.ExcludedRecordIndex(surface_root)
-    record_path = index.by_uid(uid)
-    record_meta = pii.read_bounce_record(record_path) if record_path is not None else None
+    if with_pii:
+        record_path = index.by_uid(uid)
+        record_meta = pii.read_bounce_record(record_path) if record_path is not None else None
+    else:
+        from athenaeum.request_context import internal_listing
+
+        # athenaeum#3486 disposition: a withheld read still needs the record's field
+        # names for its redaction markers; no value leaves (``with_pii`` is False).
+        with internal_listing():
+            record_path = index.by_uid(uid)
+            record_meta = pii.read_bounce_record(record_path) if record_path is not None else None
 
     fields, redactions, classifications = pii.assemble_excluded_read(
         page_path,
@@ -568,8 +581,15 @@ def _locate_page(
     and :mod:`athenaeum.mcp_server` share ONE implementation rather than three).
     """
     from athenaeum.entity_index_cache import locate_entity_page
+    from athenaeum.storage import content_reader_for
 
-    return locate_entity_page(wiki_root, uid, entity_index=entity_index, cache_dir=cache_dir)
+    return locate_entity_page(
+        wiki_root,
+        uid,
+        entity_index=entity_index,
+        cache_dir=cache_dir,
+        reader=content_reader_for(wiki_root.parent),
+    )
 
 
 def _finish(
@@ -799,6 +819,7 @@ def resolve_handle_query(
                 from athenaeum.config import StorageConfigError
                 from athenaeum.contact_index_cache import load_with_stats
                 from athenaeum.erasure import key_source_from_config
+                from athenaeum.request_context import internal_listing
 
                 contacts_root = pii.contacts_surface_root(knowledge_root, config)
                 try:
@@ -812,9 +833,12 @@ def resolve_handle_query(
                     log.warning("contact index cache: %s; answering uncached", exc)
                     excluded_index = pii.ExcludedRecordIndex(contacts_root)
                 else:
-                    excluded_index = load_with_stats(
-                        contacts_root, cache_dir, key_source=key_source
-                    )[0]
+                    # athenaeum#3486 disposition: an internal listing, run as the
+                    # owner; the tool's per-vault gate decides which values leave.
+                    with internal_listing():
+                        excluded_index = load_with_stats(
+                            contacts_root, cache_dir, key_source=key_source
+                        )[0]
             else:
                 excluded_index = pii.ExcludedRecordIndex(
                     pii.contacts_surface_root(knowledge_root, config)

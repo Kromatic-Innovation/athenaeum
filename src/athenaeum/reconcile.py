@@ -77,6 +77,7 @@ from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
     HistoryError,
+    content_reader_for,
     dir_view,
     load_config,
     load_entity_index,
@@ -211,7 +212,8 @@ def plan_reconcile(
     raw_root = knowledge_root / "raw"
     wiki_root = knowledge_root / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_root)
-    index = load_entity_index(wiki_root)
+    reader = content_reader_for(knowledge_root, resolved_config)
+    index = load_entity_index(wiki_root, reader=reader)
     # Checked ONCE, upfront — never inferred from a git command's exit code.
     # A knowledge_root that is not a repository's own top level could still sit
     # inside a PARENT git repo, which would make the byte-identity checks below
@@ -223,7 +225,9 @@ def plan_reconcile(
     files = dir_view(knowledge_root).files
 
     candidates = [
-        raw for raw in discover_raw_files(raw_root, resolved_config) if raw.source == source
+        raw
+        for raw in discover_raw_files(raw_root, resolved_config, reader=reader)
+        if raw.source == source
     ]
     for raw in sorted(candidates, key=lambda r: r.path):
         rel_raw = _rel_to(knowledge_root, raw.path)

@@ -120,7 +120,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     _import_pipeline()
     from athenaeum.corrections import run_correction_phase
     from athenaeum.request_context import acting_as
-    from athenaeum.storage import load_entity_index
+    from athenaeum.storage import content_reader_for, load_entity_index
 
     def go() -> None:
         with acting_as(_caller()):
@@ -128,7 +128,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 raw_root=root / RAW,
                 wiki_root=root / WIKI,
                 knowledge_root=root,
-                index=load_entity_index(root / WIKI),
+                index=load_entity_index(root / WIKI, reader=content_reader_for(root, config)),
                 config=config,
                 escalate_one=lambda *_: False,
             )

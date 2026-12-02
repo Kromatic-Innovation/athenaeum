@@ -504,11 +504,11 @@ class TestSuspectReCheck:
     its re-check is injected and refuses.
     """
 
-    def _verdict(self, knowledge_root: Path, uid: str) -> Any:
+    def _verdict(self, knowledge_root: Path, uid: str, content_reader) -> Any:
         context = pii_attribution.build_attribution_context(
             knowledge_root,
             _CONFIG,
-            entity_index=load_entity_index(knowledge_root / "wiki"),
+            entity_index=load_entity_index(knowledge_root / "wiki", reader=content_reader),
         )
         return pii_attribution.check_contact_attribution(
             _VALUE,
@@ -522,10 +522,10 @@ class TestSuspectReCheck:
 
     @pytest.mark.parametrize("uid", [_TARGET_UID, _OWNER_UID])
     def test_the_fixture_really_produces_a_suspect_recheck(
-        self, contested: Path, uid: str
+        self, contested: Path, uid: str, content_reader
     ) -> None:
         """The positive control: without this, every test below is vacuous."""
-        verdict = self._verdict(contested, uid)
+        verdict = self._verdict(contested, uid, content_reader=content_reader)
         assert verdict.disposition == pii_attribution.DISPOSITION_SUSPECT
         assert pii_attribution.CHECK_C1_INLINE_ELSEWHERE in [
             check.check_id for check in verdict.checks
@@ -533,10 +533,10 @@ class TestSuspectReCheck:
         assert _THIRD_UID in verdict.candidates
 
     @pytest.mark.parametrize("uid", [_TARGET_UID, _OWNER_UID])
-    def test_the_base_fixture_does_not(self, knowledge: Path, uid: str) -> None:
+    def test_the_base_fixture_does_not(self, knowledge: Path, uid: str, content_reader) -> None:
         """And the negative control for the control."""
         assert (
-            self._verdict(knowledge, uid).disposition
+            self._verdict(knowledge, uid, content_reader=content_reader).disposition
             == pii_attribution.DISPOSITION_PASS
         )
 

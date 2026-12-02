@@ -65,13 +65,14 @@ def _case() -> Case:
     return next(case for case in load_cases() if case.id == CASE_D)
 
 
-def _make_raw(case: Case) -> RawFile:
+def _make_raw(case: Case, content_reader) -> RawFile:
     return RawFile(
         path=Path(f"/tmp/eval-decomposition/sessions/{case.id}.md"),
         source="sessions",
         timestamp="20260301T120000Z",
         uuid8="dd110001",
         _content=case.intake_text,
+        reader=content_reader,
     )
 
 
@@ -109,6 +110,7 @@ def test_decomposed_hub_keeps_facet_intake_off_a_new_page(
     eval_record: bool,
     eval_session: Any,
     _live_ready: None,
+    content_reader,
 ) -> None:
     """Case D, against a real classify call. See the module docstring."""
     case = _case()
@@ -130,7 +132,7 @@ def test_decomposed_hub_keeps_facet_intake_off_a_new_page(
 
     usage = TokenUsage()
     entities = tier2_classify(
-        _make_raw(case),
+        _make_raw(case, content_reader=content_reader),
         matched,
         [case.page.type],
         list(case.page.tags),

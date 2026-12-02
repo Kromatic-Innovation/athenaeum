@@ -47,13 +47,17 @@ ROUTING_ON_UNSAFE_MAPPING = {
 }
 
 
-def _raw_file(raw_dir: Path, filename: str, content: str, *, source: str = "sessions") -> RawFile:
+def _raw_file(
+    raw_dir: Path, filename: str, content: str, *, source: str = "sessions", content_reader
+) -> RawFile:
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / filename
     path.write_text(content, encoding="utf-8")
     timestamp, _, uuid8_md = filename.partition("-")
     uuid8 = uuid8_md.removesuffix(".md")
-    return RawFile(path=path, source=source, timestamp=timestamp, uuid8=uuid8)
+    return RawFile(
+        path=path, source=source, timestamp=timestamp, uuid8=uuid8, reader=content_reader
+    )
 
 
 def _vault_files(knowledge_root: Path, sensitivity_class: str = "pii") -> list[Path]:
@@ -62,7 +66,7 @@ def _vault_files(knowledge_root: Path, sensitivity_class: str = "pii") -> list[P
 
 class TestTier0PassthroughRouting:
     def test_body_match_compiles_to_pointer_with_frontmatter_intact(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC (design note §4/AC6): a pre-structured raw file (Tier 0
         passthrough path) whose body matches a routed sensitivity class
@@ -84,6 +88,7 @@ class TestTier0PassthroughRouting:
                 "---\n\n"
                 f"Contact {SYNTHETIC_EMAIL} for follow-up.\n"
             ),
+            content_reader=content_reader,
         )
 
         client = MagicMock()
@@ -92,7 +97,7 @@ class TestTier0PassthroughRouting:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference"],
@@ -127,7 +132,9 @@ class TestTier0PassthroughRouting:
 
 
 class TestTier23UnstructuredRouting:
-    def test_value_never_reaches_the_llm_request_payload(self, tmp_path: Path) -> None:
+    def test_value_never_reaches_the_llm_request_payload(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """AC (design note §4/AC6): an unstructured raw file (Tier 2/3
         path) whose body matches a routed sensitivity class compiles
         without the value appearing anywhere in the mocked LLM call's OWN
@@ -139,6 +146,7 @@ class TestTier23UnstructuredRouting:
             tmp_path / "raw" / "sessions",
             "20260810T091500Z-bbbbbbbb.md",
             f"Reach {SYNTHETIC_EMAIL} about the invoice.\n",
+            content_reader=content_reader,
         )
 
         classify_response = MagicMock()
@@ -168,7 +176,7 @@ class TestTier23UnstructuredRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             mock_client,
             valid_types=["reference"],
@@ -198,7 +206,7 @@ class TestTier23UnstructuredRouting:
 
 class TestFailClosed:
     def test_routing_failure_propagates_uncaught_and_leaves_no_trace(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC (design note §6/AC10): a routing failure propagates out of
         ``process_one`` uncaught — exercised at THIS integration level, not
@@ -222,6 +230,7 @@ class TestFailClosed:
             tmp_path / "raw" / "sessions",
             "20260810T093000Z-cccccccc.md",
             original_content,
+            content_reader=content_reader,
         )
 
         client = MagicMock()
@@ -234,7 +243,7 @@ class TestFailClosed:
         with pytest.raises(SensitivityRoutingError) as excinfo:
             process_one(
                 raw,
-                load_entity_index(wiki_root),
+                load_entity_index(wiki_root, reader=content_reader),
                 wiki_root,
                 client,
                 valid_types=["reference"],
@@ -256,7 +265,9 @@ class TestFailClosed:
 
 
 class TestDisabledByDefault:
-    def test_routing_unset_is_unchanged_from_pre_949_behavior(self, tmp_path: Path) -> None:
+    def test_routing_unset_is_unchanged_from_pre_949_behavior(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         """AC (issue athenaeum#1025): with ``sensitivity.routing.enabled``
         unset (the default), a raw file's ``process_one`` output is
         unchanged from pre-athenaeum#949 behavior — the value compiles
@@ -275,6 +286,7 @@ class TestDisabledByDefault:
                 "---\n\n"
                 f"Contact {SYNTHETIC_EMAIL} for follow-up.\n"
             ),
+            content_reader=content_reader,
         )
 
         client = MagicMock()
@@ -284,7 +296,7 @@ class TestDisabledByDefault:
         # config=None is the default every legacy caller passes.
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference"],
@@ -304,7 +316,7 @@ class TestDisabledByDefault:
 
 class TestIdempotentReentrancy:
     def test_repeated_sweep_over_same_raw_does_not_duplicate_the_vault_record(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """AC (design note §7.1/AC11): the sweep runs nightly over
         append-only raw — re-screening an already-routed raw file (a fresh
@@ -334,10 +346,11 @@ class TestIdempotentReentrancy:
                 source="sessions",
                 timestamp="20260810T100000Z",
                 uuid8="eeeeeeee",
+                reader=content_reader,
             )
             process_one(
                 raw,
-                load_entity_index(wiki_root),
+                load_entity_index(wiki_root, reader=content_reader),
                 wiki_root,
                 mock_client,
                 valid_types=["reference"],

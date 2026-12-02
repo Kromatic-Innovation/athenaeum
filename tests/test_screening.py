@@ -207,7 +207,7 @@ class TestRememberWriteScreening:
 
 class TestScreenerAccessPropagation:
     def test_sticky_access_survives_llm_compile_and_recall_withholds(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """A screener-set `access: personal` on unstructured medical intake must
         survive the Tier-2/3 LLM compile onto the wiki page — even when the LLM
@@ -241,6 +241,7 @@ class TestScreenerAccessPropagation:
             source="claude-session",
             timestamp="20260709T120000Z",
             uuid8="deadbeef",
+            reader=content_reader,
         )
 
         # Mock LLM: Tier-2 classifies the entity with a DELIBERATELY WEAKER
@@ -272,7 +273,7 @@ class TestScreenerAccessPropagation:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root),
+            load_entity_index(wiki_root, reader=content_reader),
             wiki_root,
             mock_client,
             valid_types=["reference", "person"],

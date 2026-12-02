@@ -28,11 +28,8 @@ import pytest
 
 from athenaeum.answers import list_unanswered
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.models import (
-    all_sources_authorized,
-    is_page_authorized_at,
-)
 from athenaeum.pending_merges import list_pending_merges, render_block
+from athenaeum.storage import all_sources_authorized, is_page_authorized_at
 
 RESTRICTED = {"secondary"}
 
@@ -48,58 +45,63 @@ class TestIsPageAuthorizedAt:
         p.write_text(f"---\nname: {name}\n{frontmatter}---\nbody.\n", encoding="utf-8")
         return p
 
-    def test_owner_authorized_without_even_reading(self, tmp_path: Path) -> None:
+    def test_owner_authorized_without_even_reading(self, tmp_path: Path, content_reader) -> None:
         # A path that does not exist is still authorized for the owner — the
         # file is never read when caller_audience is None.
-        assert is_page_authorized_at(tmp_path / "nope.md", None) is True
+        assert is_page_authorized_at(content_reader, tmp_path / "nope.md", None) is True
 
-    def test_restricted_public_page_authorized(self, tmp_path: Path) -> None:
+    def test_restricted_public_page_authorized(self, tmp_path: Path, content_reader) -> None:
         page = self._page(tmp_path, "open.md", "access: open\n")
-        assert is_page_authorized_at(page, RESTRICTED) is True
+        assert is_page_authorized_at(content_reader, page, RESTRICTED) is True
 
-    def test_restricted_untagged_page_withheld(self, tmp_path: Path) -> None:
+    def test_restricted_untagged_page_withheld(self, tmp_path: Path, content_reader) -> None:
         page = self._page(tmp_path, "plain.md", "")
-        assert is_page_authorized_at(page, RESTRICTED) is False
+        assert is_page_authorized_at(content_reader, page, RESTRICTED) is False
 
-    def test_restricted_matching_role_authorized(self, tmp_path: Path) -> None:
+    def test_restricted_matching_role_authorized(self, tmp_path: Path, content_reader) -> None:
         page = self._page(tmp_path, "role.md", "audience:\n  - secondary\n")
-        assert is_page_authorized_at(page, RESTRICTED) is True
+        assert is_page_authorized_at(content_reader, page, RESTRICTED) is True
 
-    def test_restricted_nonmatching_role_withheld(self, tmp_path: Path) -> None:
+    def test_restricted_nonmatching_role_withheld(self, tmp_path: Path, content_reader) -> None:
         page = self._page(tmp_path, "role.md", "audience:\n  - other\n")
-        assert is_page_authorized_at(page, RESTRICTED) is False
+        assert is_page_authorized_at(content_reader, page, RESTRICTED) is False
 
-    def test_restricted_missing_file_fails_closed(self, tmp_path: Path) -> None:
+    def test_restricted_missing_file_fails_closed(self, tmp_path: Path, content_reader) -> None:
         # The core fail-closed guarantee: an unreadable path is NEVER authorized
         # for a restricted caller — no routing around scope via a bad path.
-        assert is_page_authorized_at(tmp_path / "ghost.md", RESTRICTED) is False
+        assert is_page_authorized_at(content_reader, tmp_path / "ghost.md", RESTRICTED) is False
 
-    def test_relative_source_resolved_against_base(self, tmp_path: Path) -> None:
+    def test_relative_source_resolved_against_base(self, tmp_path: Path, content_reader) -> None:
         self._page(tmp_path, "open.md", "access: open\n")
-        assert is_page_authorized_at("open.md", RESTRICTED, base=tmp_path) is True
-        assert is_page_authorized_at("open.md", RESTRICTED, base=tmp_path / "x") is False
+        assert is_page_authorized_at(content_reader, "open.md", RESTRICTED, base=tmp_path) is True
+        assert (
+            is_page_authorized_at(content_reader, "open.md", RESTRICTED, base=tmp_path / "x")
+            is False
+        )
 
 
 class TestAllSourcesAuthorized:
-    def test_owner_always(self, tmp_path: Path) -> None:
-        assert all_sources_authorized([], None) is True
-        assert all_sources_authorized([tmp_path / "ghost.md"], None) is True
+    def test_owner_always(self, tmp_path: Path, content_reader) -> None:
+        assert all_sources_authorized(content_reader, [], None) is True
+        assert all_sources_authorized(content_reader, [tmp_path / "ghost.md"], None) is True
 
-    def test_restricted_empty_fails_closed(self, tmp_path: Path) -> None:
+    def test_restricted_empty_fails_closed(self, tmp_path: Path, content_reader) -> None:
         # Nothing to authorize against => withheld, not a vacuous all([])==True.
-        assert all_sources_authorized([], RESTRICTED) is False
+        assert all_sources_authorized(content_reader, [], RESTRICTED) is False
 
-    def test_restricted_all_public_authorized(self, tmp_path: Path) -> None:
+    def test_restricted_all_public_authorized(self, tmp_path: Path, content_reader) -> None:
         for n in ("a.md", "b.md"):
             (tmp_path / n).write_text("---\naccess: open\n---\nx.\n", encoding="utf-8")
         srcs = [tmp_path / "a.md", tmp_path / "b.md"]
-        assert all_sources_authorized(srcs, RESTRICTED) is True
+        assert all_sources_authorized(content_reader, srcs, RESTRICTED) is True
 
-    def test_restricted_one_unauthorized_withholds_all(self, tmp_path: Path) -> None:
+    def test_restricted_one_unauthorized_withholds_all(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         (tmp_path / "a.md").write_text("---\naccess: open\n---\nx.\n", encoding="utf-8")
         (tmp_path / "b.md").write_text("---\nname: b\n---\nx.\n", encoding="utf-8")
         srcs = [tmp_path / "a.md", tmp_path / "b.md"]
-        assert all_sources_authorized(srcs, RESTRICTED) is False
+        assert all_sources_authorized(content_reader, srcs, RESTRICTED) is False
 
 
 # --------------------------------------------------------------------------

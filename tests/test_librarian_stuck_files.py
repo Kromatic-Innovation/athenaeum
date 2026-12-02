@@ -52,13 +52,14 @@ from athenaeum.tiers import tier3_derive_actions
 from tests.test_librarian_deadline import _seed_knowledge_root
 
 
-def _make_raw(content: str) -> RawFile:
+def _make_raw(content: str, content_reader) -> RawFile:
     return RawFile(
         path=Path("/tmp/fake/sessions/20240407T120000Z-aabb0011.md"),
         source="sessions",
         timestamp="20240407T120000Z",
         uuid8="aabb0011",
         _content=content,
+        reader=content_reader,
     )
 
 
@@ -115,7 +116,7 @@ def _write_page(path: Path, uid: str, name: str) -> None:
 
 
 def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_action(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     """The load-bearing invariant test (AC 2/3/4).
 
@@ -157,7 +158,7 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
         ),
     ]
 
-    raw = _make_raw("Notes about Alice and Bob.")
+    raw = _make_raw("Notes about Alice and Bob.", content_reader=content_reader)
     with pytest.raises(RuntimeError) as excinfo:
         tier3_derive_actions(raw, actions, index, wiki, MagicMock())
 
@@ -193,9 +194,9 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     assert _load_stuck_ledger(tmp_path) == {}
 
 
-def test_record_crosses_threshold_exactly_once(tmp_path: Path) -> None:
+def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
-    raw = _make_raw("payload")
+    raw = _make_raw("payload", content_reader=content_reader)
     assert _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2) is None
     crossed = _record_stuck_failure(ledger, raw, error="E", action="update:X", threshold=2)
     assert crossed is not None
@@ -207,15 +208,15 @@ def test_record_crosses_threshold_exactly_once(tmp_path: Path) -> None:
     assert ledger[raw.ref]["failures"] == 3
 
 
-def test_content_change_resets_consecutive_count(tmp_path: Path) -> None:
+def test_content_change_resets_consecutive_count(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
-    raw1 = _make_raw("original content")
+    raw1 = _make_raw("original content", content_reader=content_reader)
     _record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
     _record_stuck_failure(ledger, raw1, error="E", action="update:X", threshold=3)
     assert ledger[raw1.ref]["failures"] == 2
 
     # Same ref (same path) but the author edited the file — a fresh attempt.
-    raw2 = _make_raw("EDITED content, hopefully no longer times out")
+    raw2 = _make_raw("EDITED content, hopefully no longer times out", content_reader=content_reader)
     _record_stuck_failure(ledger, raw2, error="E", action="update:X", threshold=3)
     assert ledger[raw1.ref]["failures"] == 1
 

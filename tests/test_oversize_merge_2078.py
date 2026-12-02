@@ -32,6 +32,7 @@ from athenaeum.tiers import (
     tier3_merge_full,
     tier4_escalate,
 )
+from tests.reader_support import reader_over
 
 
 def _action(name: str = "Acme Corp") -> EntityAction:
@@ -78,7 +79,7 @@ class TestAC1GateFlagsInsteadOfRefusing:
         assert "needs_split" not in meta
 
     def test_real_dispatch_merges_into_oversized_page_and_persists_flag(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -92,12 +93,13 @@ class TestAC1GateFlagsInsteadOfRefusing:
             timestamp="20240407T120000Z",
             uuid8="aabb0011",
             _content="Acme opened a Lisbon office.",
+            reader=content_reader,
         )
         client = _client(
             json.dumps({"ops": [{"op": "append_section", "text": "Lisbon office opened."}]})
         )
         _new, pending, uids, escalations = tier3_derive_actions(
-            raw, [_action()], load_entity_index(wiki), wiki, client
+            raw, [_action()], load_entity_index(wiki, reader=content_reader), wiki, client
         )
         assert escalations == []
         assert uids == ["a1b2c3d4"]
@@ -441,7 +443,7 @@ class TestMalformedBlocksSurviveMootClosure:
 
 
 class TestSpilledWriteBatchKeepsNeedsSplit:
-    def test_work_document_round_trips_the_flag(self, tmp_path: Path) -> None:
+    def test_work_document_round_trips_the_flag(self, tmp_path: Path, content_reader) -> None:
         from athenaeum import batch_state
         from athenaeum.batch import (
             BatchCollectResult,
@@ -454,7 +456,7 @@ class TestSpilledWriteBatchKeepsNeedsSplit:
         raw_dir = tmp_path / "raw" / "sessions"
         raw_dir.mkdir(parents=True)
         (raw_dir / "20240410T120000Z-aabbccd0.md").write_text("Acme did a thing.")
-        (raw,) = discover_raw_files(tmp_path / "raw")
+        (raw,) = discover_raw_files(tmp_path / "raw", reader=content_reader)
         page = tmp_path / "wiki" / "a1b2c3d4-acme-corp.md"
         page.parent.mkdir()
         page.write_text("---\nuid: a1b2c3d4\nname: Acme Corp\n---\n\nbody\n")
@@ -478,7 +480,9 @@ class TestSpilledWriteBatchKeepsNeedsSplit:
                 },
                 work=doc,
             )
-            states, dropped = _states_for_write_handle(handle, out=BatchCollectResult())
+            states, dropped = _states_for_write_handle(
+                handle, out=BatchCollectResult(), reader=reader_over(tmp_path)
+            )
             assert dropped == []
             restored_meta = states[0].merge_ids[0][3]
             assert (restored_meta.get("needs_split") is True) is expected

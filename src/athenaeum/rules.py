@@ -137,6 +137,7 @@ from athenaeum.storage import (
     StoreKey,
     append_file,
     available_adapters,
+    content_reader_for,
     dir_view,
     has_repository,
     load_config,
@@ -2246,11 +2247,14 @@ def run_shape_rule_phase(
     # Issue athenaeum#1133: `unclaimed_candidates` is appended last, same
     # convention, and each is paired with `is_unclaimed=True` so the
     # per-candidate loop below can enforce `MatchSpec`'s hard partition.
+    # Raw files live in the default location, which classifies them without the
+    # storage config, so a config error in an unrelated adapter does not stop the phase.
+    reader = content_reader_for(knowledge_root, {})
     candidates: list[tuple[RawFile, bool]] = [
         (r, False)
         for r in (
-            discover_raw_files(raw_root, config)
-            + discover_shape_rule_extra_intake_files(raw_root, config)
+            discover_raw_files(raw_root, config, reader=reader)
+            + discover_shape_rule_extra_intake_files(raw_root, config, reader=reader)
         )
     ]
     if unclaimed_candidates:

@@ -155,20 +155,21 @@ _RESPONSES: dict[str, tuple[str, str]] = {
 }
 
 
-def _make_raw(case: dict[str, Any]) -> RawFile:
+def _make_raw(case: dict[str, Any], content_reader) -> RawFile:
     return RawFile(
         path=Path(f"/tmp/eval-classify-stub/sessions/{case['id']}.md"),
         source="sessions",
         timestamp="20260301T120000Z",
         uuid8="ee110002",
         _content=str(case["content"]),
+        reader=content_reader,
     )
 
 
-def _run_case(case: dict[str, Any], *, use_correct: bool) -> bool:
+def _run_case(case: dict[str, Any], *, use_correct: bool, content_reader) -> bool:
     correct_text, wrong_text = _RESPONSES[case["id"]]
     client = FakeLLMClient(text=correct_text if use_correct else wrong_text)
-    raw = _make_raw(case)
+    raw = _make_raw(case, content_reader=content_reader)
     from athenaeum.tiers import tier2_classify
 
     entities = tier2_classify(
@@ -184,17 +185,17 @@ def _run_case(case: dict[str, Any], *, use_correct: bool) -> bool:
     return passed
 
 
-def test_score_case_catches_a_wrong_extraction_on_a_reliable_case() -> None:
+def test_score_case_catches_a_wrong_extraction_on_a_reliable_case(content_reader) -> None:
     """Sanity: the scripted "correct"/"wrong" pair for a reliable case
     actually scores PASS/FAIL through the real tier2_classify parse path."""
     cases = {c["id"]: c for c in _load_cases()}
     case = cases["single_person_entity"]
 
-    assert _run_case(case, use_correct=True) is True
-    assert _run_case(case, use_correct=False) is False
+    assert _run_case(case, use_correct=True, content_reader=content_reader) is True
+    assert _run_case(case, use_correct=False, content_reader=content_reader) is False
 
 
-def test_one_case_regression_never_reds_the_slack_widened_floor() -> None:
+def test_one_case_regression_never_reds_the_slack_widened_floor(content_reader) -> None:
     """Exhaustive-enumeration claim from the floor-derivation comment: a
     single always-passing case regressing does NOT red CLASSIFY_FLOOR,
     independent of the weak case's outcome that run.
@@ -211,7 +212,7 @@ def test_one_case_regression_never_reds_the_slack_widened_floor() -> None:
     passed_count = 0
     for case_id, case in cases.items():
         use_correct = case_id not in (_PERMANENT_MISS_ID, _WEAK_ID, regressed_id)
-        if _run_case(case, use_correct=use_correct):
+        if _run_case(case, use_correct=use_correct, content_reader=content_reader):
             passed_count += 1
 
     assert passed_count == 4
@@ -221,7 +222,7 @@ def test_one_case_regression_never_reds_the_slack_widened_floor() -> None:
     )
 
 
-def test_two_case_regression_reds_the_slack_widened_floor() -> None:
+def test_two_case_regression_reds_the_slack_widened_floor(content_reader) -> None:
     """A regression spanning TWO always-passing cases, with the weak case
     also missing (its historical norm), must red CLASSIFY_FLOOR.
     """
@@ -231,7 +232,7 @@ def test_two_case_regression_reds_the_slack_widened_floor() -> None:
     passed_count = 0
     for case_id, case in cases.items():
         use_correct = case_id not in (_PERMANENT_MISS_ID, _WEAK_ID) and case_id not in regressed
-        if _run_case(case, use_correct=use_correct):
+        if _run_case(case, use_correct=use_correct, content_reader=content_reader):
             passed_count += 1
 
     assert passed_count == 3

@@ -171,7 +171,7 @@ class TestIntakeRootSurvivesRetire:
 
 
 class TestD3Message:
-    def _d3(self, tmp_path: Path) -> object:
+    def _d3(self, tmp_path: Path, content_reader) -> object:
         from athenaeum.delta import compute_affected_clusters
         from athenaeum.librarian import discover_auto_memory_files
 
@@ -183,7 +183,7 @@ class TestD3Message:
         (root / "athenaeum.yaml").write_text(
             "recall:\n  extra_intake_roots:\n    - raw/auto-memory\n"
         )
-        files = discover_auto_memory_files(root)
+        files = discover_auto_memory_files(root, reader=content_reader)
         prior = [
             {"cluster_id": "a", "member_paths": ["alpha/project_x.md"], "centroid_score": 1.0}
         ]
@@ -199,8 +199,11 @@ class TestD3Message:
         )
 
     def test_silent_without_vector_backend(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         real = importlib.util.find_spec
         monkeypatch.setattr(
@@ -209,12 +212,17 @@ class TestD3Message:
             lambda name, *a, **k: None if name == "chromadb" else real(name, *a, **k),
         )
         caplog.set_level(logging.WARNING)
-        assert self._d3(tmp_path) is None  # still falls back to a full compile
+        assert (
+            self._d3(tmp_path, content_reader=content_reader) is None
+        )  # still falls back to a full compile
         assert not any("(D3)" in m for m in _messages(caplog))
 
     def test_still_warns_with_vector_backend(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        content_reader,
     ) -> None:
         real = importlib.util.find_spec
         monkeypatch.setattr(
@@ -223,5 +231,5 @@ class TestD3Message:
             lambda name, *a, **k: object() if name == "chromadb" else real(name, *a, **k),
         )
         caplog.set_level(logging.WARNING)
-        assert self._d3(tmp_path) is None
+        assert self._d3(tmp_path, content_reader=content_reader) is None
         assert any("(D3)" in m for m in _messages(caplog))

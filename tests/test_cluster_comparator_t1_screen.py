@@ -67,6 +67,7 @@ def _write_am(
     body: str,
     *,
     memory_class: str | None = None,
+    content_reader,
 ) -> AutoMemoryFile:
     """A real-on-disk :class:`AutoMemoryFile`.
 
@@ -86,6 +87,7 @@ def _write_am(
         origin_scope="scope-x",
         memory_type="feedback",
         name=filename,
+        reader=content_reader,
     )
 
 
@@ -134,21 +136,23 @@ def _screen_ctx(tmp_path: Path, **overrides: object) -> ClusterScreenContext:
     return ClusterScreenContext(**kwargs)  # type: ignore[arg-type]
 
 
-def _cross_class_pair(tmp_path: Path) -> list[AutoMemoryFile]:
+def _cross_class_pair(tmp_path: Path, content_reader) -> list[AutoMemoryFile]:
     """Two members T1 rejects DETERMINISTICALLY (distinct ``memory_class``)."""
     scope = tmp_path / "raw" / "auto-memory" / "scope-x"
     return [
-        _write_am(scope, "alpha.md", "text a", memory_class="fact"),
-        _write_am(scope, "beta.md", "text b", memory_class="guideline"),
+        _write_am(scope, "alpha.md", "text a", memory_class="fact", content_reader=content_reader),
+        _write_am(
+            scope, "beta.md", "text b", memory_class="guideline", content_reader=content_reader
+        ),
     ]
 
 
-def _same_class_pair(tmp_path: Path) -> list[AutoMemoryFile]:
+def _same_class_pair(tmp_path: Path, content_reader) -> list[AutoMemoryFile]:
     """Two members T1's deterministic checks pass, so the model decides."""
     scope = tmp_path / "raw" / "auto-memory" / "scope-x"
     return [
-        _write_am(scope, "alpha.md", "text a", memory_class="fact"),
-        _write_am(scope, "beta.md", "text b", memory_class="fact"),
+        _write_am(scope, "alpha.md", "text a", memory_class="fact", content_reader=content_reader),
+        _write_am(scope, "beta.md", "text b", memory_class="fact", content_reader=content_reader),
     ]
 
 
@@ -226,7 +230,7 @@ class TestScreenSiting:
 
 class TestT1NotArmed:
     def test_no_screen_context_runs_no_screen(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """The default posture: ``screen=None`` never calls T1, so every pair
         is compared exactly as it was before athenaeum#1257."""
@@ -234,7 +238,7 @@ class TestT1NotArmed:
         monkeypatch.setattr(
             cc_mod, "t1_screen_rejects_merge_proposal", lambda **kw: calls.append(kw)
         )
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
@@ -251,7 +255,7 @@ class TestT1NotArmed:
         assert len(result.outcomes) == 1
 
     def test_screen_context_without_t1_knob_runs_no_screen(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Arming the COMPARATOR does not arm the SCREEN. T1 keeps its own
         default-OFF ``reasoning_tier_auditing_enabled`` knob (athenaeum#1200),
@@ -260,7 +264,7 @@ class TestT1NotArmed:
         monkeypatch.setattr(
             cc_mod, "t1_screen_rejects_merge_proposal", lambda **kw: calls.append(kw)
         )
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
@@ -278,7 +282,7 @@ class TestT1NotArmed:
         assert len(result.outcomes) == 1
 
     def test_comparator_gate_off_runs_no_screen_even_when_armed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """AC2's byte-identical clause. With ``resolve_comparator_enabled``
         off, the driver returns before the pair loop — so a fully armed screen
@@ -289,7 +293,7 @@ class TestT1NotArmed:
             cc_mod, "t1_screen_rejects_merge_proposal", lambda **kw: calls.append(kw)
         )
         client = _comparator_client()
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         result = run_cluster_comparator(
             members,
@@ -309,11 +313,11 @@ class TestT1NotArmed:
 
 class TestT1Armed:
     def test_confident_reject_drops_the_pair_before_any_comparison(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """The cluster-domain analogue of C4's "drop before the human queue":
         a confident T1 reject means the pair is never compared."""
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
         client = _comparator_client()
 
         result = run_cluster_comparator(
@@ -336,12 +340,12 @@ class TestT1Armed:
         # The comparator's own client was never asked to compare anything.
         client.messages.create.assert_not_called()
 
-    def test_reject_costs_no_member_content_read(self, tmp_path: Path) -> None:
+    def test_reject_costs_no_member_content_read(self, tmp_path: Path, content_reader) -> None:
         """T1 screens on PATHS, before ``page_from_auto_memory_file`` reads
         either member's body. A member whose file T1 itself never needs to
         parse in full would still be read by the adapter — proving the screen
         runs first is what this pins."""
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
         reads: list[Path] = []
         original = cc_mod.page_from_auto_memory_file
 
@@ -364,11 +368,11 @@ class TestT1Armed:
         assert result.screened_out != []
         assert reads == []
 
-    def test_pass_up_flows_through_to_the_comparison(self, tmp_path: Path) -> None:
+    def test_pass_up_flows_through_to_the_comparison(self, tmp_path: Path, content_reader) -> None:
         """A T1 pass-up is NOT a drop: the pair is compared exactly as it
         would be with no screen — the same degrade-to-unscreened contract T1
         has always had on the C4 lane."""
-        members = _same_class_pair(tmp_path)
+        members = _same_class_pair(tmp_path, content_reader=content_reader)
         t1_client = _t1_passup_client()
 
         with RunLock(tmp_path) as lock:
@@ -387,16 +391,16 @@ class TestT1Armed:
         t1_client.messages.create.assert_called_once()
 
     def test_spend_ceiling_degrades_to_an_unscreened_comparison(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """Fail-safe direction, inherited verbatim from the screen: a tripped
         ceiling never DROPS a pair, it just leaves it unscreened."""
         from athenaeum import reasoning_screens as screens_mod
 
-        monkeypatch.setattr(
-            screens_mod.spend, "ceiling_tripped", lambda *a, **k: "budget"
-        )
-        members = _cross_class_pair(tmp_path)  # would otherwise be rejected
+        monkeypatch.setattr(screens_mod.spend, "ceiling_tripped", lambda *a, **k: "budget")
+        members = _cross_class_pair(
+            tmp_path, content_reader=content_reader
+        )  # would otherwise be rejected
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
@@ -414,13 +418,13 @@ class TestT1Armed:
         assert len(result.outcomes) == 1
 
     def test_screen_client_falls_back_to_the_comparator_client(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         """``ClusterScreenContext.client`` is the ``reasoning_t1`` knob's own
         client (issue athenaeum#841). ``None`` falls back to the run-level
         client, mirroring ``merge.merge_clusters_to_wiki``'s own
         ``reasoning_t1_client if ... is not None else client``."""
-        members = _cross_class_pair(tmp_path)
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         result = run_cluster_comparator(
             members,
@@ -434,13 +438,19 @@ class TestT1Armed:
         # client — the screen was reached, not skipped for want of a client.
         assert result.screened_out != []
 
-    def test_only_the_rejected_pair_is_dropped(self, tmp_path: Path) -> None:
+    def test_only_the_rejected_pair_is_dropped(self, tmp_path: Path, content_reader) -> None:
         """A three-member cluster with one cross-class member: the two pairs
         containing it drop, the remaining same-class pair is compared."""
         scope = tmp_path / "raw" / "auto-memory" / "scope-x"
-        a = _write_am(scope, "alpha.md", "text a", memory_class="fact")
-        b = _write_am(scope, "beta.md", "text b", memory_class="fact")
-        c = _write_am(scope, "gamma.md", "text c", memory_class="guideline")
+        a = _write_am(
+            scope, "alpha.md", "text a", memory_class="fact", content_reader=content_reader
+        )
+        b = _write_am(
+            scope, "beta.md", "text b", memory_class="fact", content_reader=content_reader
+        )
+        c = _write_am(
+            scope, "gamma.md", "text c", memory_class="guideline", content_reader=content_reader
+        )
 
         # (a, b) are same-class, so T1's deterministic checks pass and the
         # model decides — canned to pass_up so only the CROSS-class pairs
@@ -475,8 +485,8 @@ class TestT1Armed:
 
 
 class TestScreenedOutRow:
-    def test_to_row_carries_screened_out(self, tmp_path: Path) -> None:
-        members = _cross_class_pair(tmp_path)
+    def test_to_row_carries_screened_out(self, tmp_path: Path, content_reader) -> None:
+        members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         row = run_cluster_comparator(
             members,

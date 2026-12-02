@@ -411,7 +411,9 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         facts; what consolidation restores is access to the facts.
         """
         probe_query = "what does the Keelbridge programme cover?"
-        cache = small_wiki.parent / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = small_wiki.parent.with_name(small_wiki.parent.name + "-cache")
         get_backend("fts5").build_index(small_wiki, cache)
 
         before = _retrieved(small_wiki, probe_query)
@@ -480,7 +482,9 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
     is the one place in this file where the ``embedding`` marker is earned.
     """
 
-    def test_the_pages_are_not_even_dedupe_candidates(self, core_wiki: Path) -> None:
+    def test_the_pages_are_not_even_dedupe_candidates(
+        self, core_wiki: Path, content_reader
+    ) -> None:
         """Reason one, and it is upstream of any cosine value.
 
         ``DEDUPE_CANDIDATE_TYPES`` is ``{concept, reference, principle}``.
@@ -490,7 +494,9 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
         """
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
-        names = {p.path.stem for p in discover_wiki_dedupe_candidates(core_wiki)}
+        names = {
+            p.path.stem for p in discover_wiki_dedupe_candidates(core_wiki, reader=content_reader)
+        }
         assert not (names & {BARE, QUALIFIED, TEAM})
 
     def test_real_minilm_clustering_proposes_no_keelbridge_pair(self, core_wiki: Path) -> None:

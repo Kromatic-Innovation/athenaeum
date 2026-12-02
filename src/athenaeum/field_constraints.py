@@ -4,7 +4,7 @@
 Athenaeum ships no opinion about which frontmatter fields may appear on
 which entity ``type``. This module is the missing member of the
 ``wiki/_schema/`` family that ``types.md`` / ``tags.md`` / ``access-levels.md``
-already establish (see :func:`athenaeum.models.load_schema_list` and
+already establish (see :func:`athenaeum.storage.load_schema_list` and
 :mod:`athenaeum.entity_schema`): the OPERATOR declares a per-type field
 constraint, by hand, in ``wiki/_schema/field-constraints.md``; this module
 is the only thing that reads that file, and the only thing that checks a
@@ -72,7 +72,7 @@ the operator.
 
 Layering: L2. Imports only :mod:`athenaeum.models` (frontmatter
 primitives — the same table-row scanning convention
-:func:`~athenaeum.models.load_schema_list` uses), :mod:`athenaeum.atomic_io`,
+:func:`~athenaeum.storage.load_schema_list` uses), :mod:`athenaeum.atomic_io`,
 and :mod:`athenaeum.store` (the shared durable-ledger primitives every
 other write-boundary guard in this layer already uses, e.g.
 :mod:`athenaeum.wiki_write_guard`). Imports nothing from L3+
@@ -178,7 +178,7 @@ def _iter_table_rows(text: str) -> list[list[str]]:
     """Return every markdown-table data row's cells, header/separator skipped.
 
     Same row-classification convention as
-    :func:`athenaeum.models.load_schema_list` (a separator row is one where
+    :func:`athenaeum.storage.load_schema_list` (a separator row is one where
     every non-pipe/space character is ``-``; the row immediately before a
     separator is a header). Unlike ``load_schema_list`` — which keeps only
     the first non-empty cell, enough for a flat vocabulary list — this
@@ -209,7 +209,7 @@ def load_field_constraints(wiki_root: Path) -> tuple[FieldConstraint, ...]:
     Returns ``()`` when the file is absent, unreadable, or carries no valid
     data rows — the SAME "absent file yields today's behaviour" contract
     every other ``_schema/`` loader in this codebase gives
-    (:func:`athenaeum.models.load_schema_list`,
+    (:func:`athenaeum.storage.load_schema_list`,
     :func:`athenaeum.entity_schema.declared_entity_classes`). This is what
     makes a fresh install with an empty ``_schema/`` a true no-op (AC2):
     every check/guard function below fast-returns on an empty tuple before
