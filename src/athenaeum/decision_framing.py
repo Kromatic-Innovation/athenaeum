@@ -199,7 +199,9 @@ _SCHEMA_COORDINATE: dict[str, Any] = {
                 "\"<pair_key, exactly as queued>\", \"dimensions\": "
                 "{\"<dimension-name>\": {\"<page-id>\": <value>, ...}}}]}. "
                 "Supply a value only for the page id(s)/dimension(s) you "
-                "are answering; the rest are left unset."
+                "are answering; the rest are left unset. Or the bare word "
+                "\"dismiss\" to close the item as out of scope without "
+                "writing any coordinate (put the reason in note)."
             ),
         },
         "note": _NOTE_PROPERTY,

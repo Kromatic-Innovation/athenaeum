@@ -951,11 +951,23 @@ def stamp_tombstone(meta: dict[str, object], folded_into: str) -> dict[str, obje
     return stamped
 
 
+#: ``status:`` value of a page an operator retired reversibly (athenaeum#3560).
+#: A tombstone KIND: every :func:`is_tombstone`-aware path skips it, and
+#: ``athenaeum retire --restore`` brings it back byte-for-byte.
+RETIRED_STATUS = "retired"
+
+
+def is_retired(meta: Mapping[str, object] | None) -> bool:
+    """Whether *meta* is a reversibly retired page (``status: retired``)."""
+    return bool(meta) and meta.get("status") == RETIRED_STATUS  # type: ignore[union-attr]
+
+
 def is_tombstone(meta: Mapping[str, object] | None) -> bool:
-    """Whether *meta* is a tombstone (``status: folded``) — issue athenaeum#716."""
+    """Whether *meta* is a tombstone (``status: folded`` or ``retired``) — issues
+    athenaeum#716, athenaeum#3560."""
     if not meta:
         return False
-    return meta.get("status") == TOMBSTONE_STATUS
+    return meta.get("status") in (TOMBSTONE_STATUS, RETIRED_STATUS)
 
 
 def tombstone_target(meta: Mapping[str, object] | None) -> str | None:

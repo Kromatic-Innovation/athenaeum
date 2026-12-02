@@ -190,6 +190,7 @@ resolutions,wb07-decisions-verdicts
 retire,wb09-retire-erasure
 retire_pages,wb09-retire-erasure
 retire_targets,wb09-retire-erasure
+retire_tombstone,wb09-retire-erasure
 retraction_cascade,wb07-decisions-verdicts
 rule_proposals,wb18-relevance-rules
 rules,wb18-relevance-rules
