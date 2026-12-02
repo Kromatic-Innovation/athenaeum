@@ -5016,18 +5016,20 @@ are legitimate name-recall targets and must stay indexed by default.
 - **YAML path:** `recall.extra_intake_roots`
 - **Environment variable:** —
 - **CLI flag:** —
-- **Default:** `[]` (yaml default is `["raw/auto-memory", "raw/claude-session", "raw/remote-session"]`; relative entries resolve against `knowledge_root` and entries that aren't real directories are dropped with a warning)
+- **Default:** `[]` (yaml default is `["raw/auto-memory", "raw/claude-session", "raw/remote-session"]`; relative entries resolve against `knowledge_root` and relative entries that aren't real directories are dropped with a warning; an absolute entry that isn't a directory fails the config load)
 - **Precedence:** `athenaeum.yaml` > code default
 
 Resolve configured extra intake roots to absolute `Path` values.
 
 Values under ``recall.extra_intake_roots`` that are relative are
 resolved against ``knowledge_root``; absolute paths are passed through.
-Missing directories are dropped (with a warning) — a half-initialized
+Missing relative directories are dropped (with a warning) — a half-initialized
 knowledge base (no ``raw/auto-memory`` yet) should not break index
-rebuild, but operators should see a diagnostic when a configured
-root is typo'd or unmounted. Returns an empty list when no extras
-are configured.
+rebuild. An absolute entry that is missing or is not a directory is an error
+when the configuration is loaded (`StorageConfigError` naming the path),
+because each one is declared as an intake root the store reads, read only
+(no step is needed for a configuration that already names one). Returns an
+empty list when no extras are configured.
 
 ### `resolve_recall_hybrid`
 
@@ -6455,7 +6457,10 @@ storage:
 ``target`` is an absolute path (``~`` is expanded). The store reads through a
 symlink at exactly that place, and only while it leads to exactly that
 directory, compared by device and inode; it never writes, moves or deletes
-through it. Every other symlinked directory is refused.
+through it, except that the retire pass may delete a file it has compiled, through
+the folder's own location at its real path. Every other symlinked directory is
+refused. Each absolute ``recall.extra_intake_roots`` entry is declared the same
+way by its entry, and is not listed here.
 
 Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
 means the installation has never recorded its linked folders: the first

@@ -46,6 +46,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from athenaeum.storage import paths
 from athenaeum.storage.backend import (
@@ -1405,7 +1406,7 @@ class GitBackend(FilesBackend):
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         branch: str | None = None,
         remote: str = "origin",
-        read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
+        read_only_roots: Sequence[tuple[Any, ...]] | None = None,
     ) -> None:
         root_text = os.fspath(root)
         if history not in _HISTORY_VALUES:

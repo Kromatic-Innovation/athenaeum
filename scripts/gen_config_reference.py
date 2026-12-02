@@ -355,8 +355,9 @@ _CURATED: dict[str, dict[str, str]] = {
         "cli_flag": "—",
         "default": "`[]` (yaml default is `[\"raw/auto-memory\", "
         "\"raw/claude-session\", \"raw/remote-session\"]`; "
-        "relative entries resolve against `knowledge_root` and entries that aren't real "
-        "directories are dropped with a warning)",
+        "relative entries resolve against `knowledge_root` and relative entries that aren't real "
+        "directories are dropped with a warning; an absolute entry that isn't a directory "
+        "fails the config load)",
         "precedence": "`athenaeum.yaml` > code default",
     },
     "resolve_authority_manifest_path": {

@@ -245,7 +245,7 @@ def _build_location(
     seed_message: str | None = None,
     created_dirs: list[_Created] | None = None,
     hooks_and_signing: bool | None = None,
-    read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
+    read_only_roots: Sequence[tuple[Any, ...]] | None = None,
 ) -> _Location:
     declared = adapter.history or history
     kind = _backend_kind(adapter, declared, root, create)
@@ -573,7 +573,11 @@ def open_store(
                 seed_message,
                 created_dirs,
                 hooks_and_signing,
-                [(r.link, r.identity) for r in intake if r.identity is not None]
+                [
+                    (r.link, r.identity, r.target) if r.extra else (r.link, r.identity)
+                    for r in intake
+                    if r.identity is not None
+                ]
                 if name == DEFAULT_ADAPTER_NAME
                 else None,
             )

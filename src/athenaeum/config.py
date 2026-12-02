@@ -6658,8 +6658,10 @@ search_backend: vector
 
 # Recall configuration.
 # extra_intake_roots: additional directories (resolved relative to the
-# knowledge root) that the index build will scan recursively alongside
-# wiki/. Intended for agent-written raw memory trees. Set to [] to
+# knowledge root, or absolute) that the index build will scan recursively alongside
+# wiki/. Intended for agent-written raw memory trees. An absolute entry must be an
+# existing directory, or loading this file fails; it is read through the store, read
+# only. Set to [] to
 # disable and restrict recall to the compiled wiki only.
 # recall:
 #   extra_intake_roots:
@@ -7057,11 +7059,13 @@ def resolve_extra_intake_roots(
 
     Values under ``recall.extra_intake_roots`` that are relative are
     resolved against ``knowledge_root``; absolute paths are passed through.
-    Missing directories are dropped (with a warning) — a half-initialized
+    Missing relative directories are dropped (with a warning) — a half-initialized
     knowledge base (no ``raw/auto-memory`` yet) should not break index
-    rebuild, but operators should see a diagnostic when a configured
-    root is typo'd or unmounted. Returns an empty list when no extras
-    are configured.
+    rebuild. An absolute entry that is missing or is not a directory is an error
+    when the configuration is loaded (:class:`StorageConfigError` naming the path),
+    because each one is declared as an intake root the store reads, read only
+    (no step is needed for a configuration that already names one). Returns an
+    empty list when no extras are configured.
     """
     if config is None:
         config = _load_config_from_disk(knowledge_root)
@@ -7085,6 +7089,29 @@ def resolve_extra_intake_roots(
         else:
             logger.warning("extra_intake_root not found: %s", candidate)
     return resolved
+
+
+def check_extra_intake_roots(config: dict[str, Any] | None) -> None:
+    """Refuse a configured absolute ``recall.extra_intake_roots`` entry that is no directory.
+
+    Each absolute entry (``~`` expanded) is declared as an intake root the store reads
+    (athenaeum#3544), and a root that is missing or is not a directory cannot be. Raises
+    :class:`StorageConfigError` naming the path, so a typo or an unmounted folder stops
+    at configuration load instead of reading as an empty intake. A relative entry is
+    unchanged: it stays under the knowledge directory, where a missing one only warns
+    (:func:`resolve_extra_intake_roots`).
+    """
+    recall_cfg = config.get("recall") if isinstance(config, dict) else None
+    entries = recall_cfg.get("extra_intake_roots") if isinstance(recall_cfg, dict) else None
+    for item in entries if isinstance(entries, list) else []:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        expanded = os.path.expanduser(item.strip())
+        if os.path.isabs(expanded) and not local.probe(expanded).is_dir:
+            raise StorageConfigError(
+                f"recall.extra_intake_roots: {expanded} cannot be declared as an intake "
+                "root: it does not exist or is not a directory"
+            )
 
 
 def _resolve_glob_list(config: dict[str, Any] | None, key: str) -> list[str] | None:
@@ -7266,7 +7293,10 @@ def resolve_storage_intake_roots(
     ``target`` is an absolute path (``~`` is expanded). The store reads through a
     symlink at exactly that place, and only while it leads to exactly that
     directory, compared by device and inode; it never writes, moves or deletes
-    through it. Every other symlinked directory is refused.
+    through it, except that the retire pass may delete a file it has compiled, through
+    the folder's own location at its real path. Every other symlinked directory is
+    refused. Each absolute ``recall.extra_intake_roots`` entry is declared the same
+    way by its entry, and is not listed here.
 
     Returns ``(link, target)`` pairs, or ``None`` when the key is absent. Absent
     means the installation has never recorded its linked folders: the first

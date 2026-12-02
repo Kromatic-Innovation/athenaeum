@@ -1390,7 +1390,14 @@ def check_intake_roots(
     paste = " ".join(
         "- " + json.dumps({"link": r.link, "target": r.target}) for r in found.undeclared
     )
-    if not found.recorded:
+    if not found.recorded and not found.unusable:
+        if not found.undeclared and any(r.extra for r in found.usable):
+            return CheckResult(
+                name,
+                "ok",
+                f"{len(found.usable)} declared extra intake folder(s), read only "
+                "(no linked intake folders recorded yet)",
+            )
         if not found.undeclared:
             return CheckResult(
                 name, "ok", "no linked intake folders (none recorded yet; nothing to read)"
@@ -1404,10 +1411,21 @@ def check_intake_roots(
             "roots in storage.intake_roots (athenaeum.yaml), one time. Check the list it "
             "writes: every folder on it will be read",
         )
-    problems = [f"{root.link} is listed but not used: {why}" for root, why in found.unusable]
+    problems = [
+        f"{root.target if root.extra else root.link} is "
+        f"{'a configured extra intake root' if root.extra else 'listed'} but not used: {why}"
+        for root, why in found.unusable
+    ]
     problems += [
         f"{root.link} is listed but no link there leads to its target; nothing is read"
         for root in found.unlinked
+        if not root.extra
+    ]
+    problems += [
+        f"{root.target} is a configured extra intake root that is no longer the directory "
+        "it was checked as; nothing is read"
+        for root in found.unlinked
+        if root.extra
     ]
     problems += [
         f"{place} is a link stored inside a listed folder; it is never followed"
