@@ -1377,3 +1377,16 @@ def test_frontmatter_edit_re_plans_when_the_page_changes_under_it(
     assert calls["n"] == 2
     assert meta["tag"] == "kept"
     assert meta["contradictions_detected"] is True
+
+
+def test_contested_flag_leaves_a_reversibly_retired_page_untouched(tmp_path: Path) -> None:
+    """athenaeum#3560: a retired page is not edited, so its restore stays exact."""
+    from athenaeum.retire_tombstone import restore_text, retire_text
+
+    page = tmp_path / "p.md"
+    original = "---\nname: P\ntype: concept\n---\n\nbody\n"
+    retired = retire_text(original, "r", "t")
+    page.write_text(retired, encoding="utf-8")
+    ve_mod.write_contested_flag(page)
+    assert page.read_text(encoding="utf-8") == retired
+    assert restore_text(page.read_text(encoding="utf-8")) == original

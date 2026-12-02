@@ -416,3 +416,160 @@ def gate_update_actions(
             )
         )
     return kept, drops
+
+
+# ---------------------------------------------------------------------------
+# Auto-memory intake (athenaeum#3560)
+# ---------------------------------------------------------------------------
+
+#: Cache of per-note class decisions (state kind ``relevance_class_cache``, in the
+#: cache directory). A note is asked about once per (content, class list): the
+#: answer is reused until the note or the declared classes change.
+CLASS_CACHE_NAME = "relevance_class_cache.json"
+_CLASS_CACHE_MAX = 20000
+
+
+def policy_class_categories(policy: RelevancePolicy | None) -> list[str]:
+    """The ``class:<name>`` categories a ``never`` rule names, in file order."""
+    if policy is None:
+        return []
+    named = {r.tag for r in policy.rules if r.verdict == "never" and r.tag}
+    return [c for c in policy_categories(policy) if c.startswith(CLASS_PREFIX) and c in named]
+
+
+def _class_cache_key(text: str, categories: list[str], descriptions: Mapping[str, str]) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    h.update(text.encode("utf-8", "replace"))
+    for c in categories:
+        h.update(b"\0" + c.encode() + b"\0" + descriptions.get(c, "").encode())
+    return h.hexdigest()
+
+
+def _class_cache_state(cache_dir: Any) -> Any:
+    return local.state("relevance_class_cache", cache_dir=local.probe(cache_dir).resolved)
+
+
+def _load_class_cache(cache_dir: Any) -> dict[str, Any]:
+    try:
+        found = _class_cache_state(cache_dir).get()
+    except (OSError, ValueError, KeyError, local.LocalRefusal):
+        return {}
+    value = None if found is None else found.value
+    return value if isinstance(value, dict) else {}
+
+
+def gate_auto_memory_classes(
+    files: list[Any],
+    policy: RelevancePolicy | None,
+    *,
+    client: Any,
+    usage: Any | None = None,
+    config: dict[str, Any] | None = None,
+    cache_dir: Any = None,
+) -> tuple[list[Any], list[tuple[Any, Any]]]:
+    """Partition auto-memory *files* into ``(kept, refused)`` on their content class.
+
+    Closes the gap the content-class capture rule (athenaeum#3556) left on this
+    intake path: an auto-memory note declares no class, and the post-classify
+    gate never runs on it, so a ``never`` rule on a class could not see it.
+    For each note that declares no ``class:`` of its own, the reasoning tier is
+    asked which declared class (if any) the note belongs to, through the same
+    :func:`escalate_category` call and prompt the entity path uses, and the
+    note is then judged by the same :func:`decide`. A note a ``never`` rule
+    covers is refused (never deleted: it belongs to the host tool). The refused
+    entries are shaped like :func:`athenaeum.relevance_policy.filter_relevance_never`'s,
+    so the caller ledgers them the same way.
+
+    A no-op returning every file (and making no call) unless a ``never`` rule
+    names a class, so a deployment without one behaves exactly as before. Also a
+    no-op without a *client*. A note carrying the explicit-remember marker, or
+    its own ``class:``, is skipped. An unsure answer keeps the note (this path
+    judges whole files that were already accepted; the entity path's
+    drop-on-unsure ruling is not extended to it). Answers are cached per
+    (content, class list) under *cache_dir*, unsure ones too, so a note costs one
+    call. A failing call propagates and the run is retried, never a drop.
+    """
+    categories = policy_class_categories(policy)
+    if policy is None or not categories or client is None or not files:
+        return list(files), []
+    from athenaeum.relevance_policy import RelevanceDrop, RelevanceGateResult
+
+    descriptions = policy_category_descriptions(policy)
+    cache = _load_class_cache(cache_dir) if cache_dir else {}
+    cache_dirty = False
+    kept: list[Any] = []
+    refused: list[tuple[Any, Any]] = []
+    for am in files:
+        try:
+            data = storage.read_file(am.path)
+            text = None if data is None else data.decode("utf-8")
+        except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+            raise
+        except (OSError, UnicodeDecodeError):
+            text = None
+        if text is None:
+            kept.append(am)
+            continue
+        meta = parse_frontmatter(text)[0]
+        if raw_is_explicit_remember(text) or (
+            isinstance(meta.get("class"), str) and str(meta["class"]).strip()
+        ):
+            kept.append(am)
+            continue
+        key = _class_cache_key(text, categories, descriptions)
+        entry = cache.get(key)
+        if not isinstance(entry, dict):
+            body = parse_frontmatter(text)[1]
+            entity = ClassifiedEntity(
+                name=str(meta.get("name") or getattr(am, "name", "") or am.path.stem),
+                entity_type=str(meta.get("type") or ""),
+                tags=[],
+                access="",
+                is_new=True,
+                observations=body.strip(),
+            )
+            category, sure = escalate_category(
+                entity,
+                categories,
+                client=client,
+                usage=usage,
+                config=config,
+                raw_ref=str(am.path.name),
+                descriptions=descriptions,
+            )
+            entry = {"category": category if sure else None, "sure": bool(sure)}
+            if len(cache) < _CLASS_CACHE_MAX:
+                cache[key] = entry
+                cache_dirty = True
+        category = entry.get("category") if entry.get("sure") else None
+        if not isinstance(category, str):
+            kept.append(am)
+            continue
+        # What the note declares itself (type, tags, uid), so a later `always`
+        # rule on a tag or uid still overrides the class rule.
+        declared_type, declared_tags, declared_subject = declared_facts(meta)
+        decision = decide(
+            Description(
+                type=declared_type,
+                tags=tuple(declared_tags),
+                subject=declared_subject,
+                category=category,
+                confidence=CONFIDENCE_HIGH,
+                explicit=False,
+                classified=True,
+            ),
+            policy,
+        )
+        if decision.capture == CAPTURE_DROP and decision.rule is not None:
+            drop = RelevanceDrop(decision.rule, 0, text.strip()[:_EXCERPT_CHARS])
+            refused.append((am, RelevanceGateResult((drop,), "", 1, ())))
+        else:
+            kept.append(am)
+    if cache_dirty and cache_dir:
+        try:
+            _class_cache_state(cache_dir).put(cache, expect=storage.ANY)
+        except (OSError, local.LocalRefusal) as exc:
+            log.warning("relevance class cache not written: %s", exc)
+    return kept, refused

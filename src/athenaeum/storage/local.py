@@ -556,6 +556,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("vector_manifest", "vector-manifest.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
     ("store_access_evidence", "store_access_evidence.json"),
+    # Per-note content-class answers for auto-memory intake (athenaeum#3560).
+    ("relevance_class_cache", "relevance_class_cache.json"),
 )
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.

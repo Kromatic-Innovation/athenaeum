@@ -281,3 +281,58 @@ class TestReleaseQuarantineParity:
         )
         assert release["kind"] == quarantine.RELEASE_KIND
         assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+
+
+# ---------------------------------------------------------------------------
+# discard_quarantine (athenaeum#3540) — delete the held object, close the record
+# ---------------------------------------------------------------------------
+
+
+class TestDiscardParity:
+    def _park(self, store: Store, tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
+        wiki_root, raw_root = tmp_path / "wiki", tmp_path / "raw"
+        raw = _seed_raw(store, wiki_root, raw_root, rel_key="sessions/x.md", content=b"c")
+        record = quarantine.quarantine_file(
+            raw,
+            wiki_root=wiki_root,
+            raw_root=raw_root,
+            bound="bytes",
+            detail="d",
+            violations=2,
+            store=store,
+        )
+        return wiki_root, raw_root, record
+
+    def test_discard_deletes_held_object_and_closes_record(
+        self, store: Store, tmp_path: Path
+    ) -> None:
+        wiki_root, raw_root, record = self._park(store, tmp_path)
+        closing = quarantine.discard_quarantine(
+            wiki_root, raw_root, quarantine_id=record["id"], store=store
+        )
+        assert closing["disposition"] == "discarded"
+        with pytest.raises((FileNotFoundError, KeyError)):
+            store.read(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
+        with pytest.raises((FileNotFoundError, KeyError)):
+            store.read(StoreKey(surface=_RAW_SURFACE, key="sessions/x.md"))
+        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+
+    def test_discard_of_already_missing_object_still_closes(
+        self, store: Store, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wiki_root, raw_root, record = self._park(store, tmp_path)
+        store.delete(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
+        with caplog.at_level("WARNING"):
+            quarantine.discard_quarantine(
+                wiki_root, raw_root, quarantine_id=record["id"], store=store
+            )
+        assert any("missing on disk" in r.message for r in caplog.records)
+        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+
+    def test_discard_twice_raises(self, store: Store, tmp_path: Path) -> None:
+        wiki_root, raw_root, record = self._park(store, tmp_path)
+        quarantine.discard_quarantine(wiki_root, raw_root, quarantine_id=record["id"], store=store)
+        with pytest.raises(ValueError, match="already released"):
+            quarantine.discard_quarantine(
+                wiki_root, raw_root, quarantine_id=record["id"], store=store
+            )

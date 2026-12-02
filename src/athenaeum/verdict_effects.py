@@ -162,7 +162,15 @@ from athenaeum.comparator import (
 )
 from athenaeum.config import resolve_reversible_verdict_auto_apply_enabled
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
-from athenaeum.models import EscalationItem, parse_frontmatter, render_frontmatter, slugify
+from athenaeum.models import (
+    TOMBSTONE_STATUS,
+    EscalationItem,
+    is_retired,
+    is_tombstone,
+    parse_frontmatter,
+    render_frontmatter,
+    slugify,
+)
 from athenaeum.tiers import tier4_escalate
 from athenaeum.verdicts import can_authorize_auto_operation, lookup_pair, make_pair_key
 
@@ -689,7 +697,15 @@ def _rewrite_frontmatter(path: Path, mutate: Callable[[dict[str, Any]], None]) -
         meta, body = parse_frontmatter(raw.decode("utf-8"))
         if not isinstance(meta, dict):
             meta = {}
+        if is_retired(meta):
+            # athenaeum#3560: a reversibly retired page is left byte for byte
+            # (a re-render would break the exact restore); no edit applies.
+            return
+        was_tombstone = is_tombstone(meta)
         mutate(meta)
+        if was_tombstone:
+            # athenaeum#3541: no frontmatter edit may change a tombstone's status.
+            meta["status"] = TOMBSTONE_STATUS
         try:
             pages.put(
                 path.name,

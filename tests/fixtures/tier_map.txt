@@ -279,6 +279,7 @@ retention_packs 0 foundation
 retire 6 routines
 retire_pages 6 routines
 retire_targets 6 routines
+retire_tombstone 6 routines
 retraction_cascade 6 routines
 rule_examples 0 foundation
 rule_proposals 6 routines
@@ -358,6 +359,7 @@ templates 0 foundation
 text_overlap 0 foundation
 tier_movement_proposals 6 routines
 tiers 6 routines
+tombstone_repair 6 routines
 transcript_receipts 4 records
 transcript_verify 0 foundation
 triage 7 orchestration
