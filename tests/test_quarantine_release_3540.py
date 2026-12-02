@@ -75,6 +75,40 @@ class TestReleaseCli:
         assert not (tmp_path / "raw" / "retros" / _NAME).exists()
 
 
+class TestFreshAttemptCount:
+    def test_released_file_reenters_with_no_attempt_history(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        """A release leaves no per-file attempt state: the stuck-bound counter is
+        dropped when a file is parked, so the next violation is attempt 1 and a
+        later quarantine of the same file carries no inherited history."""
+        from athenaeum.librarian import _record_bound_violation
+        from athenaeum.models import RawFile
+
+        rec = _scheduled(tmp_path, content_reader)
+        assert rec["attempts"]
+        assert main(
+            ["quarantine", "release", "--id", rec["id"], "--path", str(tmp_path), "--apply"]
+        ) == 0
+        path = tmp_path / "raw" / "retros" / _NAME
+        assert path.exists()
+        raw = RawFile(
+            path=path, source="retros", timestamp=_NAME[:16], uuid8=_NAME[17:25],
+            reader=content_reader,
+        )  # fmt: skip
+        ledger: dict = {}
+        out = _record_bound_violation(
+            ledger, raw, bound="llm_calls", detail="d", threshold=3, max_attempts=3,
+            retry_delays_days=[0, 1, 2], used=9.0, limit=5.0,
+        )  # fmt: skip
+        assert out is None
+        entry = ledger[raw.ref]
+        assert entry["violations"] == 1
+        assert [h["attempt"] for h in entry["history"]] == [1]
+        # Nothing pending carries the old attempts list.
+        assert list_pending_quarantine(tmp_path / "wiki") == []
+
+
 class TestRequeueSkipReason:
     def test_skipped_rows_say_why(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], content_reader
