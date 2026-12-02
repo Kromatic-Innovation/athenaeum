@@ -566,6 +566,39 @@ def test_a_note_under_an_extra_intake_root_gets_the_raw_treatment(tmp_path: Path
     del store
 
 
+def test_unbound_view_cannot_write_store_content(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """athenaeum#3225: a view no store owns has no configuration and no classifier, so it
+    never stores store content unscreened. Inside a knowledge root the write adopts that
+    root's store and goes through its gate and screen; a root whose store cannot be opened
+    refuses the write and stores nothing; outside every knowledge root there is no store
+    content and the bytes are written as given."""
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    view = storage.dir_view(root / "wiki")
+    assert view._access("put", "a.md").facade is None  # no store is open on the root yet
+    # The adopted write is a store write: with no caller it is refused like one.
+    with acting_as(None), pytest.raises(storage.NoCallerError):
+        view.pages.put("a.md", b"x")
+    assert not (root / "wiki" / "a.md").exists()
+    with acting_as(Caller.system("cli")):
+        view.pages.put("a.md", b"x")
+        assert view._access("put", "a.md").facade is not None  # now bound to the root's store
+    assert (root / "wiki" / "a.md").read_bytes() == b"x"
+
+    broken = tmp_path_factory.mktemp("broken") / "knowledge"
+    (broken / "wiki").mkdir(parents=True)
+    (broken / "athenaeum.yaml").write_text("storage: {history: no-such-mode}\n")
+    with acting_as(Caller.system("cli")), pytest.raises(ScreeningError, match="could not be opened"):
+        storage.dir_view(broken / "wiki").pages.put("a.md", b"x")
+    assert not (broken / "wiki" / "a.md").exists()
+
+    loose = tmp_path_factory.mktemp("loose")
+    storage.dir_view(loose).files.put("_pending_questions.md", b"anything\r\n")
+    assert (loose / "_pending_questions.md").read_bytes() == b"anything\r\n"
+
+
 def test_a_route_class_no_rule_places_refuses_the_view_write(tmp_path: Path) -> None:
     store = facade(tmp_path, screening_config(), classifier=SentinelClassifier(extra=("mystery",)))
     root = tmp_path / "knowledge"
