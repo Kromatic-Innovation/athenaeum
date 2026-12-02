@@ -825,10 +825,16 @@ def _forget_described_stores() -> None:
     Past ``_DESCRIBED_MAX`` the oldest openings become "forgotten", and a later test
     whose temporary directory reuses a forgotten store's inode has every repository
     call refused ("restart the process"). A test starts with no stores on record.
+
+    The live facades are dropped from the registry as well. A store an earlier test
+    opened, and that is not yet garbage-collected, would otherwise still claim every
+    path under its roots. Some tests pass a placeholder root such as ``/tmp/unused``,
+    which opens a store whose location then covers every later test's directory.
     """
     from athenaeum.storage import facade
 
     with facade._RETAINED_LOCK:
+        facade._OPEN_FACADES.clear()
         facade._RETAINED.clear()
         facade._DESCRIBED.clear()
         facade._DESCRIBED_PLACES.clear()
