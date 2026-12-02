@@ -824,7 +824,7 @@ class TestProvenanceRecording:
 
         def screened(path: Path, text: str, **kw: object) -> object:
             if path.name == "canonical.md":
-                text = text.replace("merged", "[[vault:body-1]]")
+                text = text.replace("old-a", "[[vault:alias-1]]")
             return real_write(path, text, **kw)
 
         monkeypatch.setattr(pm, "_write_text", screened)
@@ -842,7 +842,7 @@ class TestProvenanceRecording:
         assert resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)["ok"] is True
 
         stored = target.read_text(encoding="utf-8")
-        assert "[[vault:body-1]]" in stored
+        assert "[[vault:alias-1]]" in stored
         rec = read_merge_provenance(wiki)[0]
         assert rec["canonical_content_hash"] == content_hash(stored)
 
