@@ -27,7 +27,7 @@ PAGE = (
 
 
 def test_clean_page_is_returned_unchanged() -> None:
-    assert relocate_trailing_prose(PAGE) is PAGE or relocate_trailing_prose(PAGE) == PAGE
+    assert relocate_trailing_prose(PAGE) is PAGE
 
 
 def test_no_footnotes_is_unchanged() -> None:

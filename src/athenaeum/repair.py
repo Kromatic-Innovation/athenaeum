@@ -1036,23 +1036,45 @@ def find_board_retellings(
 
     for path in _iter_wiki_files(wiki_root):
         report.files_scanned += 1
+        listed: tuple[Path, str, int, int] | None = None
+        counted_already = False
+
+        def unlist() -> None:
+            # A compare-and-swap retry re-reads the page; if it no longer
+            # qualifies it must not stay listed (or counted as flagged).
+            nonlocal listed, counted_already
+            if listed is not None:
+                report.pages.remove(listed)
+                if counted_already:
+                    report.already_flagged -= 1
+                listed = None
+                counted_already = False
+
         for attempt in range(_MAX_RETRIES):
             try:
                 text, version = _read_versioned(path)
             except (*_READ_ERRORS, UnicodeDecodeError) as exc:
+                unlist()
                 report.errors.append((path, f"read_error: {exc}"))
                 break
             meta, body = parse_frontmatter(text)
             if not isinstance(meta, dict) or is_inactive_relation_target(meta):
+                unlist()
                 break
             n = count_marker_citations(body, marker)
             if n < min_sources:
+                unlist()
                 break
             already = meta.get("needs_split") is True
-            if attempt == 0:
-                report.pages.append((path, str(meta.get("uid") or ""), n, len(body)))
+            if listed is None:
+                listed = (path, str(meta.get("uid") or ""), n, len(body))
+                report.pages.append(listed)
                 if already:
                     report.already_flagged += 1
+                    counted_already = True
+            elif already and not counted_already:
+                report.already_flagged += 1
+                counted_already = True
             if not flag_for_recompile or already:
                 break
             parts = _split_frontmatter(text)

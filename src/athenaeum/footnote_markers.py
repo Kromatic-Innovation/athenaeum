@@ -76,6 +76,16 @@ _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 #: line reads as a one-line sentence, which is the safe direction to err.
 _HEADING_RE = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 
+#: A line that STARTS a new block (CommonMark) and therefore can never be the
+#: lazy continuation of a footnote definition above it: a list item
+#: (``-``/``*``/``+``/``1.``/``1)``), a blockquote, or a thematic break
+#: (``---``/``***``/``___``, which also covers ``- - -``). Issue athenaeum#3644.
+_BLOCK_START_RE = re.compile(
+    r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)"
+    r"|^ {0,3}>"
+    r"|^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$"
+)
+
 #: A thematic break or setext underline — ``---``, ``===``, ``***``, ``___``.
 _RULE_RE = re.compile(r"^ {0,3}([-=*_])\1{2,}\s*$")
 
@@ -463,14 +473,16 @@ def relocate_trailing_prose(body: str) -> str:
             continue
         indented = line[:1] == "\t" or line.startswith("    ") or (not blanks and line[:1] == " ")
         # A non-blank line right under a definition (no blank line between)
-        # is its lazy continuation, unless it opens a heading, a fence or
-        # another definition.
+        # is its lazy continuation, unless it opens a heading, a fence, a list
+        # item, a blockquote, a thematic break or another definition (those
+        # start a new block and end the definition; athenaeum#3644).
         lazy = (
             not blanks
             and not FOOTNOTE_DEF_RE.match(line)
             and not _LINK_REF_RE.match(line)
             and not _HEADING_RE.match(line)
             and not _FENCE_RE.match(line)
+            and not _BLOCK_START_RE.match(line)
         )
         if last_was_def and (indented or lazy):
             # A (possibly multi-paragraph) continuation of the definition above.

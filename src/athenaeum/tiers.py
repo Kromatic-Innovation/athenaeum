@@ -5885,6 +5885,29 @@ def _locate_anchor(existing_body: str, anchor: str, *, op_index: int) -> tuple[i
     return matches[0].start(), matches[0].end()
 
 
+def _separate_from_definition(body: str, anchor_end: int, text: str) -> str:
+    """Make inserted *text* start a new block when it follows a footnote definition.
+
+    Issue athenaeum#3644: a plain prose line directly under a ``[^n]:`` line is
+    a genuine CommonMark lazy continuation, so an ``insert_after`` anchored on a
+    definition with a single ``\\n`` prefix would silently glue the model's new
+    claim into that citation's source text. When the anchor ends a definition
+    line and *text* opens with a newline, force a blank line between them.
+    Text that does not open with a newline (a same-line extension) is left alone.
+    """
+    if not text.startswith("\n"):
+        return text
+    line_start = body.rfind("\n", 0, anchor_end) + 1
+    line_end = body.find("\n", anchor_end)
+    line_end = len(body) if line_end == -1 else line_end
+    if body[anchor_end:line_end].strip() or not _FOOTNOTE_DEF_LINE_RE.match(
+        body[line_start:line_end]
+    ):
+        return text
+    stripped = text.lstrip("\n")
+    return "\n\n" + stripped if stripped else text
+
+
 def apply_merge_ops(existing_body: str, ops: list[dict[str, Any]]) -> str:
     """Apply anchored edit operations to ``existing_body`` deterministically.
 
@@ -5977,7 +6000,8 @@ def apply_merge_ops(existing_body: str, ops: list[dict[str, Any]]) -> str:
             # written as a new sibling (issue athenaeum#1942).
             block = _list_item_block(existing_body, anchor_end)
             if block is None:
-                edits.append((anchor_end, anchor_end, text))
+                separated = _separate_from_definition(existing_body, anchor_end, text)
+                edits.append((anchor_end, anchor_end, separated))
                 continue
             block_end, indent, marker, separator = block
             sibling = _as_sibling_list_item(text, indent, marker, separator)
@@ -7132,7 +7156,10 @@ def parse_tier3_merge(
 
     if usage is not None:
         usage.full_merges += 1
-    return text, escalation
+    # Issue athenaeum#3644: the full-echo transport gets the same placement
+    # guarantee as the ops and append transports (athenaeum#3539) — prose the
+    # model put after the footnote block is moved above it, deterministically.
+    return relocate_trailing_prose(text), escalation
 
 
 def stamp_merge_provenance(

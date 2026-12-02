@@ -460,6 +460,7 @@ wb05-mcp-memory,tests/test_memory_discovery.py
 wx-shared,tests/test_memory_index.py
 wa2-models,tests/test_memory_taxonomy.py
 wb10-merge-dedupe,tests/test_merge_engine_type_integration.py
+wb10-merge-dedupe,tests/test_merge_eval_class_floor_3644.py
 wb10-merge-dedupe,tests/test_merge_fold_write_paths.py
 wb10-merge-dedupe,tests/test_merge_ops_list_hygiene.py
 wb10-merge-dedupe,tests/test_merge_proposal_gates.py
@@ -769,6 +770,7 @@ wb01-tiers,tests/test_tiers.py
 wb01-tiers,tests/test_tiers_auto_apply_threshold_gating.py
 wb11-fold-repair,tests/test_tombstone_status_pairs_3541.py
 wb11-fold-repair,tests/test_trailing_prose_3539.py
+wb11-fold-repair,tests/test_trailing_prose_3644.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py

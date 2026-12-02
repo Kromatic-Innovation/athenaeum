@@ -130,6 +130,20 @@ def _prose_above_footnotes(body: str) -> str:
     return body[: body.index("[^1]: src/a.md")].rstrip("\n")
 
 
+def _assert_page_survives(original: str, merged: str) -> None:
+    """Every original non-blank line is still in *merged*, footnote block included.
+
+    athenaeum#3644: ``_prose_above_footnotes`` covers only the prose, so on its
+    own it cannot see a footnote definition being lost or rewritten.
+    """
+    from collections import Counter
+
+    kept = Counter(line for line in merged.splitlines() if line.strip())
+    for line, n in Counter(ln for ln in original.splitlines() if ln.strip()).items():
+        assert kept[line] >= n, f"original line lost in merge: {line[:60]!r}"
+    assert "[^1]: src/a.md\n[^2]: src/b.md" in merged  # the definitions stay together
+
+
 class TestAC2AppendMode:
     def test_params_send_bounded_tail_not_whole_body(self) -> None:
         body = _big_body()
@@ -146,6 +160,7 @@ class TestAC2AppendMode:
         assert esc is None
         assert merged is not None
         assert merged.startswith(_prose_above_footnotes(body))  # existing content intact
+        _assert_page_survives(body, merged)
         assert "UNIQUE-HEAD-MARKER" in merged
         assert "Lisbon office" in merged
         # the model's [^1] collided with the page's [^1]; it was renumbered
@@ -158,6 +173,7 @@ class TestAC2AppendMode:
         client = _client("ADDS_NEW_CLAIM: true\nOnly a short rewrite.")
         merged, _ = tier3_merge_full(_action(), body, "s/x.md", client)
         assert merged is not None and merged.startswith(_prose_above_footnotes(body))
+        _assert_page_survives(body, merged)
         assert len(merged) > len(body)
 
     def test_no_new_claim_records_only_a_citation(self) -> None:
