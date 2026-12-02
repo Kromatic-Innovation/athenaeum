@@ -67,6 +67,15 @@ def _write_raw(
     return path
 
 
+def _op(tmp_path: Path) -> Path:
+    """Where the operator-named clusters file lives: beside the knowledge root.
+
+    Reading raw members opens a store on the knowledge root, and an operator-named
+    file may not live inside a store location (athenaeum#3486).
+    """
+    return tmp_path.with_name(tmp_path.name + "-operator")
+
+
 def _write_clusters_file(path: Path, rows: list[dict[str, object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
@@ -114,7 +123,7 @@ class TestRawMemberCoverageMeasurement:
             name="gamma",
             extra="subject: subject-000009\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [
@@ -134,7 +143,7 @@ class TestRawMemberCoverageMeasurement:
 
     def test_coverage_dedupes_members_recurring_across_clusters(self, tmp_path: Path) -> None:
         p = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="alpha")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [
@@ -156,7 +165,7 @@ class TestDiscoverAndBuildReport:
         self, tmp_path: Path
     ) -> None:
         p = _write_raw(tmp_path, "scope-a", "reference_thing.md", name="thing")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{p.name}"]}]
         )
@@ -171,7 +180,7 @@ class TestDiscoverAndBuildReport:
     def test_two_members_no_pool_first_mints_second_matches(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-2")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}", f"scope-a/{b.name}"]}],
@@ -212,7 +221,7 @@ class TestDiscoverAndBuildReport:
 class TestApplyRawMemberSubjectPopulation:
     def test_apply_stamps_frontmatter_and_registry_write_order(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -246,7 +255,7 @@ class TestApplyRawMemberSubjectPopulation:
             name="widget",
             extra="subject: subject-000005\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -271,7 +280,7 @@ class TestApplyRawMemberSubjectPopulation:
         frontmatter stamp must not cause a retried apply to mint a second
         id for the same uid."""
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -313,7 +322,7 @@ class TestApplyRawMemberSubjectPopulation:
 class TestRollbackRow:
     def test_rollback_row_carries_prior_state_absent(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -329,7 +338,7 @@ class TestRollbackRow:
             name="widget",
             extra="subject: undeterminable\n",
         )
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -349,7 +358,7 @@ class TestRollbackRow:
 class TestReportRowRoundTrip:
     def test_prior_subject_state_round_trips_through_jsonl_row(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -662,7 +671,7 @@ class TestDryRunByteIdentity:
     def test_dry_run_touches_nothing(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         before = a.read_text(encoding="utf-8")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path, [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}"]}]
         )
@@ -683,7 +692,7 @@ class TestInvariants1714:
     def test_degraded_confirmer_never_mints_a_guess(self, tmp_path: Path) -> None:
         a = _write_raw(tmp_path, "scope-a", "feedback_one.md", name="widget")
         b = _write_raw(tmp_path, "scope-a", "feedback_two.md", name="widget-like")
-        clusters_path = tmp_path / "raw" / "_librarian-clusters-fixture.jsonl"
+        clusters_path = _op(tmp_path) / "_librarian-clusters-fixture.jsonl"
         _write_clusters_file(
             clusters_path,
             [{"cluster_id": "c1", "member_paths": [f"scope-a/{a.name}", f"scope-a/{b.name}"]}],

@@ -342,7 +342,7 @@ class TestWikiEmbeddingCache:
         plain = wiki_dedupe.find_wiki_page_clusters(
             wiki, threshold=0.9, embedding_provider=provider
         )
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
         cold = wiki_dedupe.find_wiki_page_clusters(
             wiki, threshold=0.9, embedding_provider=provider, cache_dir=cache
         )
@@ -530,13 +530,13 @@ class CosineSpy:
 
 
 def test_five_changed_pages_on_a_5000_page_store_compare_only_pairs_with_a_changed_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     for i in range(PAIR_N_PAGES):
         _pair_write(wiki, i, _default_body(i))
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     provider = FamilyProvider()
     spy = CosineSpy()
     monkeypatch.setattr(clusters_mod, "cosine", spy)
@@ -544,7 +544,7 @@ def test_five_changed_pages_on_a_5000_page_store_compare_only_pairs_with_a_chang
     # Stand in for the run that came before: the page vectors cached, and the pair
     # results a full pass would have stored (a clique per family; computing them
     # for real is 12.5M cosine calls, which the small tests below cover instead).
-    files = discover_wiki_dedupe_candidates(wiki)
+    files = discover_wiki_dedupe_candidates(wiki, reader=content_reader)
     assert len(files) == PAIR_N_PAGES
     keys: dict[str, str] = {}
     wiki_dedupe._resolve_wiki_embeddings(
@@ -608,7 +608,7 @@ def test_incremental_clusters_equal_full_clusters_across_edits(tmp_path: Path) -
     n = 90
     for i in range(n):
         _pair_write(wiki, i, f"fam{i % 15} v{i} text")
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     provider = FamilyProvider(jitter=0.004)
 
     def both(threshold: float = 0.995) -> tuple[list[Any], list[Any]]:
@@ -647,7 +647,7 @@ def test_changed_threshold_discards_stored_pairs(
     wiki.mkdir()
     for i in range(20):
         _pair_write(wiki, i, f"fam{i % 4} v{i} text")
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     provider = FamilyProvider(jitter=0.004)
     find_wiki_page_clusters(wiki, threshold=0.995, embedding_provider=provider, cache_dir=cache)
     from athenaeum import clusters
@@ -664,7 +664,7 @@ def test_fallback_embeddings_are_never_reused(tmp_path: Path) -> None:
     wiki.mkdir()
     for i in range(6):
         _pair_write(wiki, i, f"fam{i % 2} v{i} text")
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     find_wiki_page_clusters(
         wiki, threshold=0.9, embedding_provider=lambda texts: None, cache_dir=cache
     )
@@ -686,7 +686,7 @@ def test_dry_run_style_call_without_cache_dir_writes_nothing(tmp_path: Path) -> 
     assert not (tmp_path / "cache").exists()
 
 
-def test_pair_reuse_with_all_pages_changed_equals_a_full_pass() -> None:
+def test_pair_reuse_with_all_pages_changed_equals_a_full_pass(content_reader) -> None:
     from athenaeum.models import AutoMemoryFile
 
     files = [
@@ -697,6 +697,7 @@ def test_pair_reuse_with_all_pages_changed_equals_a_full_pass() -> None:
             name=f"p{i}",
             description="",
             _content="x",
+            reader=content_reader,
         )
         for i in range(12)
     ]

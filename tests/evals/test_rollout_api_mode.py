@@ -218,7 +218,7 @@ def test_pull_api_recorded_fixture_shows_recall_tool_call_with_query_captured(
     corpus = build_corpus("core")
     probe = next(p for p in corpus.probes if p.id == "pto_allowance")
     wiki_root = corpus.materialize(tmp_path)
-    cache_dir = tmp_path / "cache"
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
 
     turns = [
         _RecordedTurn(
@@ -320,7 +320,7 @@ def test_pull_api_reaches_a_reference_tag_recall_alone_cannot_show(tmp_path: Pat
     assert tag == "Ashcaldera"  # read off the corpus, not assumed
 
     wiki_root = corpus.materialize(tmp_path)
-    cache_dir = tmp_path / "cache"
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     # Without this the fts5 backend has no index and returns "No wiki pages
     # matched" for every query -- the shape assertions below would still pass
     # and prove nothing.

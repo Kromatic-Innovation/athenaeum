@@ -255,19 +255,21 @@ class TestQuarantineAndRestore:
         assert dest.exists()
         assert dest.read_text(encoding="utf-8") == "cross-device content"
 
-    def test_quarantined_files_are_private(self, tmp_path: Path) -> None:
+    def test_quarantined_files_are_private(self, tmp_path: Path, content_reader) -> None:
         cache_dir = tmp_path / "cache"
-        raw = self._raw_file(tmp_path, "secret-ish")
+        raw = self._raw_file(tmp_path, "secret-ish", content_reader=content_reader)
         dest = quarantine_raw_file(cache_dir, raw)
         assert dest.stat().st_mode & 0o777 == 0o600
         assert dest.parent.stat().st_mode & 0o777 == 0o700
 
-    def test_restore_normalises_line_endings_and_follows_the_umask(self, tmp_path: Path) -> None:
+    def test_restore_normalises_line_endings_and_follows_the_umask(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         import os
 
         cache_dir = tmp_path / "cache"
         raw_root = tmp_path / "raw"
-        raw = self._raw_file(tmp_path, "x")
+        raw = self._raw_file(tmp_path, "x", content_reader=content_reader)
         raw.path.write_bytes(b"one\r\ntwo\rthree\n")
         record_drop(
             cache_dir,

@@ -1602,12 +1602,14 @@ class TestBatchAppliedLaterThanObservedAt:
         path.write_text("\n".join([json.dumps(env), *map(json.dumps, records)]) + "\n")
         return path, env
 
-    def _run(self, tmp_path: Path, wiki: Path, path: Path, env: dict, writer: str):
+    def _run(
+        self, tmp_path: Path, wiki: Path, path: Path, env: dict, writer: str, content_reader
+    ):
         return process_batch_file(
             path,
             env,
             writer,
-            index=load_entity_index(wiki),
+            index=load_entity_index(wiki, reader=content_reader),
             knowledge_root=tmp_path,
             config=self._config(),
         )
@@ -1630,20 +1632,20 @@ class TestBatchAppliedLaterThanObservedAt:
             },
         )
 
-    def test_same_writer_next_day_batch_applies_both(self, tmp_path: Path) -> None:
+    def test_same_writer_next_day_batch_applies_both(self, tmp_path: Path, content_reader) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki, self._day(-3), "vendor-a")
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0001"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         assert [r.disposition for r in outcome.results] == ["applied", "applied"]
         text = (wiki / "p.md").read_text()
         assert "current_title: VP Engineering" in text
         assert "status: active" in text
 
     def test_page_touched_by_another_after_observed_at_still_defers(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         # Both fields attributed to the same writer, but the page was last
@@ -1652,14 +1654,16 @@ class TestBatchAppliedLaterThanObservedAt:
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0002"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         assert [r.disposition for r in outcome.results] == [
             "deferred-lower-precedence",
             "deferred-lower-precedence",
         ]
         assert "current_title: CTO" in (wiki / "p.md").read_text()
 
-    def test_field_b_defers_when_field_a_applies_outright(self, tmp_path: Path) -> None:
+    def test_field_b_defers_when_field_a_applies_outright(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(
             wiki,
@@ -1676,7 +1680,7 @@ class TestBatchAppliedLaterThanObservedAt:
         path, env = self._batch(
             tmp_path, "b", "vendor-a", self._day(-1), "20260806T000000Z-aaaa0003"
         )
-        outcome = self._run(tmp_path, wiki, path, env, "vendor-a")
+        outcome = self._run(tmp_path, wiki, path, env, "vendor-a", content_reader)
         # `status` is absent so it fills outright and stamps the page; field B
         # still loses to the pre-batch stamp that is newer than observed_at.
         assert [r.disposition for r in outcome.results] == [
@@ -1686,7 +1690,7 @@ class TestBatchAppliedLaterThanObservedAt:
         assert "current_title: CTO" in (wiki / "p.md").read_text()
 
     def test_second_batch_in_run_defers_against_first_batchs_stamp(
-        self, tmp_path: Path
+        self, tmp_path: Path, content_reader
     ) -> None:
         wiki = tmp_path / "wiki"
         self._page(wiki, self._day(-3), "vendor-a")
@@ -1696,9 +1700,9 @@ class TestBatchAppliedLaterThanObservedAt:
         p2, e2 = self._batch(
             tmp_path, "b2", "vendor-b", self._day(-2), "20260806T000000Z-bbbb0005", " B"
         )
-        first = self._run(tmp_path, wiki, p1, e1, "vendor-a")
+        first = self._run(tmp_path, wiki, p1, e1, "vendor-a", content_reader)
         assert [r.disposition for r in first.results] == ["applied", "applied"]
-        second = self._run(tmp_path, wiki, p2, e2, "vendor-b")
+        second = self._run(tmp_path, wiki, p2, e2, "vendor-b", content_reader)
         assert [r.disposition for r in second.results] == [
             "deferred-lower-precedence",
             "deferred-lower-precedence",

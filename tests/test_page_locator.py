@@ -186,7 +186,9 @@ class TestReadPath:
         )
         _write(kb / "wiki" / "c.md", "concept-c", "Zephyrloaf Other", typ="concept")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        cache = kb / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = kb.with_name(kb.name + "-cache")
         get_backend("fts5").build_index(kb / "wiki", cache, extra_roots=surfaces)
         rendered = recall_search(
             kb / "wiki",

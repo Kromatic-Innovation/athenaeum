@@ -411,7 +411,9 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         facts; what consolidation restores is access to the facts.
         """
         probe_query = "what does the Keelbridge programme cover?"
-        cache = small_wiki.parent / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = small_wiki.parent.with_name(small_wiki.parent.name + "-cache")
         get_backend("fts5").build_index(small_wiki, cache)
 
         before = _retrieved(small_wiki, probe_query)

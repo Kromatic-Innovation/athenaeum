@@ -203,7 +203,9 @@ def _run(root: Path, **kwargs) -> int:
 
 
 def _cache_dir(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    cache = root / ".cache"
+    # Outside the knowledge root: a machine-local kind may not live inside a store
+    # location (athenaeum#3486).
+    cache = root.with_name(root.name + "-cache")
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     return cache
 

@@ -43,6 +43,12 @@ def _write_page(wiki: Path, filename: str, frontmatter: str, body: str = "\nBody
     return path
 
 
+def _cache(tmp_path: Path) -> Path:
+    # Outside the knowledge root (``tmp_path``): reading the wiki opens a store there,
+    # and a machine-local kind may not live inside a store location (athenaeum#3486).
+    return tmp_path.with_name(tmp_path.name + "-cache")
+
+
 class TestBuildRenamePreview:
     def test_unknown_uid_is_an_error(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
@@ -254,7 +260,7 @@ class TestRenameIdempotence:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert first_exit == 0
@@ -271,7 +277,7 @@ class TestRenameIdempotence:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert second_exit == 0
@@ -303,7 +309,7 @@ class TestCliDryRunAndApply:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert exit_code == 2
@@ -328,7 +334,7 @@ class TestCliDryRunAndApply:
                 "--path",
                 str(tmp_path),
                 "--cache-dir",
-                str(tmp_path / "_cache"),
+                str(_cache(tmp_path)),
             ]
         )
         assert exit_code == 1

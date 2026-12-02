@@ -500,7 +500,10 @@ class TestReresolveCorrectGateIntegration:
             pending,
         )
 
-        pr = tmp_path / "projects"
+        # Outside the knowledge root (``tmp_path``): the transcript is read through the
+        # local export surface, which refuses a path inside a store location
+        # (athenaeum#3486); inside it the gate would see the transcript as unavailable.
+        pr = tmp_path.with_name(tmp_path.name + "-projects")
         _write_transcript(pr, "scope-x", "sess1", [_user_record("Tristan is German.")])
         client = _fake_client(_payload("correct_a", winner="a", confidence=0.05))
         reresolve_open_questions(

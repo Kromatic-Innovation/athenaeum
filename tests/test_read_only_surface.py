@@ -310,7 +310,11 @@ class TestEveryWritePathRefuses:
         _git(kb, "commit", "-q", "-m", "seed")
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: MagicMock())
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(kb / "cache"))
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        monkeypatch.setenv(
+            "ATHENAEUM_CACHE_DIR", str(kb.with_name(kb.name + "-cache"))
+        )
         librarian.run(raw_root=kb / "raw", wiki_root=kb / "wiki", knowledge_root=kb)
         assert raw_path.exists(), "a read-only refusal must never consume the raw"
         assert page.read_bytes() == before
@@ -584,7 +588,9 @@ class TestReadOnlyMountIsServed:
         _fillers(kb / "recipes")  # inside the mount: it is still the only content
         surfaces = resolve_locator_surfaces(kb, cfg)
         assert [s.prefix for s in surfaces] == ["recipes"]
-        cache = kb / "cache"
+        # Outside the knowledge root: a machine-local kind may not live inside a store
+        # location (athenaeum#3486).
+        cache = kb.with_name(kb.name + "-cache")
         get_backend("fts5").build_index(kb / "wiki", cache, extra_roots=surfaces, config=cfg)
         rendered = recall_search(
             kb / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",

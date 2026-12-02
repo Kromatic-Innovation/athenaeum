@@ -237,6 +237,20 @@ class TestNoRefusalLedgerWritten:
         assert not list(tmp_path.rglob("_never_ingest_refusals.jsonl"))
 
 
+def _place_manifest(
+    root: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Put the authority manifest outside the knowledge root and point the env at it.
+
+    The run reads the knowledge root through a store, and an operator-named file may
+    not live inside a store location (athenaeum#3486).
+    """
+    op = root.with_name(root.name + "-operator")
+    op.mkdir(exist_ok=True)
+    (op / "authority-manifest.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("ATHENAEUM_AUTHORITY_MANIFEST", str(op / "authority-manifest.yaml"))
+
+
 def _write_all_refused_auto_memory_root(tmp_path: Path) -> Path:
     """Like :func:`_write_auto_memory_root` but with ONLY the refused file --
     so after the never-ingest filter runs, `_run_auto_memory_phase` hits its
@@ -270,14 +284,12 @@ class TestLibrarianWiring:
     (via the on-disk authority manifest) BEFORE clustering."""
 
     def test_refused_auto_memory_file_excluded_before_clustering(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.librarian import RunContext, TokenUsage, _run_auto_memory_phase
 
         knowledge_root = _write_all_refused_auto_memory_root(tmp_path)
-        (knowledge_root / "authority-manifest.yaml").write_text(
-            _MANIFEST_YAML, encoding="utf-8"
-        )
+        _place_manifest(knowledge_root, monkeypatch, _MANIFEST_YAML)
 
         ctx = RunContext(
             raw_root=knowledge_root / "raw",
@@ -706,7 +718,7 @@ _RUN_LEVEL_MATCHING_CONTENT = (
 )
 
 
-def _seed_run_level_root(tmp_path: Path) -> Path:
+def _seed_run_level_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Minimal knowledge root for a full ``run()``: wiki/_schema, a git
     repo, and an authority manifest declaring the never-ingest class the
     raw content written by each test below triggers. Mirrors
@@ -723,7 +735,7 @@ def _seed_run_level_root(tmp_path: Path) -> Path:
     (wiki / "_schema" / "access-levels.md").write_text(
         "# Access\n\n| Level |\n|-------|\n| internal |\n"
     )
-    (root / "authority-manifest.yaml").write_text(_ENTITY_MANIFEST_YAML, encoding="utf-8")
+    _place_manifest(root, monkeypatch, _ENTITY_MANIFEST_YAML)
     (root / "raw" / "sessions").mkdir(parents=True)
     for cmd in (
         ["git", "init", "-q", "-b", "test-branch"],
@@ -762,7 +774,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
         original = raw_path.read_text(encoding="utf-8")
 
@@ -793,7 +805,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
         original = raw_path.read_text(encoding="utf-8")
 
@@ -836,7 +848,7 @@ class TestRunLevelNeverIngestSurvival:
 
         from athenaeum.librarian import _load_stuck_ledger, run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         raw_path = _write_run_level_raw(root)
 
         client = MagicMock()
@@ -895,7 +907,7 @@ class TestNeverIngestWindowStarvation:
 
         from athenaeum.librarian import run
 
-        root = _seed_run_level_root(tmp_path)
+        root = _seed_run_level_root(tmp_path, monkeypatch)
         sessions = root / "raw" / "sessions"
 
         # Three never-ingest raws, timestamped so discovery (oldest-first)

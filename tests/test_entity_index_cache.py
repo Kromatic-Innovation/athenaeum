@@ -625,15 +625,15 @@ class TestRefusalStopsTheBuild:
     """A refused cache read stops the load; it never yields an index built without the cache."""
 
     def test_symlinked_cache_file_is_refused_not_rebuilt(
-        self, wiki: Path, cache_dir: Path, tmp_path: Path
+        self, wiki: Path, cache_dir: Path, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.storage import local
 
-        eic.load_with_stats(wiki, cache_dir)
+        eic.load_with_stats(wiki, cache_dir, reader=content_reader)
         cached = eic.cache_path(wiki, cache_dir)
         elsewhere = tmp_path / "elsewhere.json"
         elsewhere.write_bytes(cached.read_bytes())
         cached.unlink()
         cached.symlink_to(elsewhere)
         with pytest.raises(local.LocalRefusal):
-            eic.load_with_stats(wiki, cache_dir)
+            eic.load_with_stats(wiki, cache_dir, reader=content_reader)
