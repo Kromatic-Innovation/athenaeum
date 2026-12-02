@@ -211,3 +211,11 @@ def test_cli_dry_run_exit_codes_and_apply(wiki: Path, capsys: pytest.CaptureFixt
     assert _cmd_repair_tombstones(ns(tombstone_pairs=True, apply=True)) == 0
     assert not (wiki / "debris.md").exists()
     assert _cmd_repair_tombstones(ns(tombstone_pairs=True)) == 0
+
+
+def test_pair_targets_compare_across_prefixed_and_bare_shapes(wiki: Path) -> None:
+    _page(wiki / "1aa8eb6c-debris.md", "1aa8eb6c", "Debris")
+    _folded(wiki / "abcd1234-thing.md", "abcd1234", "Thing", into="1aa8eb6c-debris")
+    _folded(wiki / "thing.md", "abcd1234", "Thing", into="debris")
+    res = repair_tombstone_pairs(wiki)
+    assert res.removed == [("thing.md", "abcd1234-thing.md")]

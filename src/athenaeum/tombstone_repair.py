@@ -23,7 +23,6 @@ ledger rewrite it reuses.
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,9 +51,6 @@ from athenaeum.storage import (
 _READ_ERRORS = (OSError, local.LocalRefusal, UnicodeDecodeError, BackendKeyError)
 _REFUSALS = (AccessDenied, NoCallerError, local.LocalRefusal)
 _MAX_RETRIES = 5
-
-#: A leading 8- or 16-hex uid prefix on a filename stem / fold target.
-_UID_PREFIX = re.compile(r"^[0-9a-f]{8}(?:[0-9a-f]{8})?-")
 
 
 @dataclass
@@ -147,11 +143,14 @@ def repair_tombstone_status(wiki_root: Path, *, apply: bool = False) -> Tombston
     return report
 
 
-def _target_key(target: str | None) -> str | None:
-    """A fold target with any uid prefix dropped, so both filename shapes compare equal."""
+def _target_key(target: str | None, uids: set[str]) -> str | None:
+    """A fold target with any leading ``<uid>-`` of a page in this wiki dropped,
+    so a bare slug and its uid-prefixed filename stem compare equal."""
     if not target:
         return None
-    return _UID_PREFIX.sub("", target.strip().lower())
+    key = target.strip().lower()
+    head, sep, rest = key.partition("-")
+    return rest if sep and head in uids else key
 
 
 def repair_tombstone_pairs(wiki_root: Path, *, apply: bool = False) -> TombstoneRepairReport:
@@ -188,9 +187,14 @@ def repair_tombstone_pairs(wiki_root: Path, *, apply: bool = False) -> Tombstone
         elif not (is_tombstone(kept_meta) and is_tombstone(dup_meta)):
             report.live_pairs.append(files)
         else:
-            key = _target_key(tombstone_target(kept_meta))
-            self_keys = {_target_key(Path(kept).stem), _target_key(Path(dup).stem)}
-            if key is None or key != _target_key(tombstone_target(dup_meta)) or key in self_keys:
+            uids = set(by_uid)
+            key = _target_key(tombstone_target(kept_meta), uids)
+            self_keys = {_target_key(Path(kept).stem, uids), _target_key(Path(dup).stem, uids)}
+            if (
+                key is None
+                or key != _target_key(tombstone_target(dup_meta), uids)
+                or key in self_keys
+            ):
                 report.unresolved.append((uid, files))
             else:
                 removals.append((dup, kept))
