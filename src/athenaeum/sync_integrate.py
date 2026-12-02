@@ -64,7 +64,6 @@ from __future__ import annotations
 import logging
 import random
 import re
-import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -81,30 +80,23 @@ from athenaeum.erasure import erasure_commit_line, erasure_marks
 from athenaeum.models import generate_uid, parse_frontmatter
 from athenaeum.page_merge import merge_page
 from athenaeum.record_merge import KIND_PENDING_MERGES, merge_derived, merge_records
-from athenaeum.storage import available_adapters, open_store, surface_visibility
-from athenaeum.store import (
+from athenaeum.storage import (
+    LEASE_HELD,
+    LEASE_TAKEN,
+    BackendKeyError,
+    ConflictError,
+    HistoryError,
     PushFailureReason,
     PushResult,
+    Repository,
     WorkingTreeNotCleanError,
-    blob_id,
-    blob_id_at_revision,
-    blob_id_of,
-    changed_paths,
-    commit_paths,
-    commit_repo,
-    common_ancestor,
-    current_branch,
-    deletion_commit_messages,
-    fast_forward_branch,
-    fetch_remote_branch,
-    is_ancestor,
-    list_files_at_revision,
-    push_branch,
-    read_blob,
-    read_file_at_revision,
-    repo_head,
-    write_merge_commit,
+    available_adapters,
+    dir_view,
+    open_store,
+    repository,
+    surface_visibility,
 )
+from athenaeum.storage import local as storage_local
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
@@ -121,7 +113,6 @@ from athenaeum.store_decisions import (
     resolve_decision,
 )
 from athenaeum.store_links import extract_link_refs
-from athenaeum.sync_lease import LEASE_HELD, LEASE_TAKEN, acquire_repo_lease, release_repo_lease
 from athenaeum.sync_machine_local import check_repo as _check_machine_local
 
 log = logging.getLogger(__name__)
@@ -361,6 +352,43 @@ class SyncReport:
 
 
 # ---------------------------------------------------------------------------
+# The repository handle every git call goes through
+# ---------------------------------------------------------------------------
+
+
+def _handle(
+    repo: Path | Repository, branch: str | None, remote: str = "origin"
+) -> Repository | None:
+    """The :class:`~athenaeum.storage.Repository` of *repo* for *branch* and *remote*.
+
+    ``None`` when *repo* is in no git repository, which every caller reports as the
+    failed step the same condition always was.
+    """
+    if isinstance(repo, Repository):
+        return repo
+    return repository(repo, remote=remote, branch=branch)
+
+
+def _require(
+    repo: Path | Repository, branch: str | None = None, remote: str = "origin"
+) -> Repository:
+    handle = _handle(repo, branch, remote)
+    if handle is None:
+        raise HistoryError(f"{repo} is not a git repository")
+    return handle
+
+
+def _read_at(repo: Repository, rev: str, path: str) -> bytes | None:
+    """*path* at *rev* (what a checkout writes), ``None`` when absent; an unknown *rev* raises."""
+    return repo.read_path_at(path, rev, missing_ok=False)
+
+
+def _blob_at(repo: Repository, rev: str, path: str) -> str | None:
+    """The blob id of *path* at *rev*, ``None`` when absent there."""
+    return repo.content_id_at(path, rev)
+
+
+# ---------------------------------------------------------------------------
 # Section 4: the sequence
 # ---------------------------------------------------------------------------
 
@@ -374,32 +402,48 @@ def sync_before_compile(
     the run proceeds against the local tree, as it does today.
     """
     report = SyncReport()
-    if not _take_lease(repo, report):
+    cfg = settings or SyncSettings()
+    handle = _handle(repo, branch, cfg.remote)
+    if handle is None:
+        return _sync_outside_a_repository(repo, cfg, report)
+    if not _take_lease(handle, report):
         return report
     try:
-        return _sync_before_compile(repo, branch, settings, report)
+        return _sync_before_compile(handle, branch, cfg, report)
     except BaseException:
         # An exception here would otherwise leave the lease held until the process
         # ends; a normal return keeps it, because the compile and push follow.
-        release_repo_lease(repo)
+        handle.release_lease()
         raise
 
 
+def _sync_outside_a_repository(repo: Path, cfg: SyncSettings, report: SyncReport) -> SyncReport:
+    """The rows for a directory in no git repository: no lease, nothing to commit or fetch."""
+    report.add("lease", "skipped", "no-git-dir")
+    _report_machine_local(repo, report)
+    report.add("snapshot", "skipped", "nothing-to-commit")
+    record_fetch(repo, cfg.remote, False)
+    report.integrate = IntegrateResult("failed", reason=BLOCK_FETCH)
+    report.add("fetch", "failed", BLOCK_FETCH)
+    report.add("integrate", "skipped", BLOCK_FETCH)
+    return report
+
+
 def _sync_before_compile(
-    repo: Path, branch: str, settings: SyncSettings | None, report: SyncReport
+    repo: Repository, branch: str, cfg: SyncSettings, report: SyncReport
 ) -> SyncReport:
-    cfg = settings or SyncSettings()
     _report_machine_local(repo, report)
     try:
-        sha = commit_repo(repo, "athenaeum sync: snapshot before integrate")
-    except subprocess.CalledProcessError as exc:
+        sha = repo.snapshot("athenaeum sync: snapshot before integrate")
+    except HistoryError as exc:
         report.add("snapshot", "failed", "commit-failed")
-        log.warning("athenaeum sync: snapshot failed in %s: %s", repo, exc)
+        log.warning("athenaeum sync: snapshot failed in %s: %s", repo.root, exc)
         report.add("integrate", "skipped", BLOCK_DIRTY)
         return report
     report.add("snapshot", "ok" if sha else "skipped", "" if sha else "nothing-to-commit")
-    result = integrate_remote(repo, branch, cfg)
-    record_fetch(repo, cfg.remote, not (result.status == "failed" and result.reason == BLOCK_FETCH))
+    result = integrate_remote(repo.root, branch, cfg)
+    fetched = not (result.status == "failed" and result.reason == BLOCK_FETCH)
+    record_fetch(repo.root, cfg.remote, fetched)
     report.integrate = result
     if result.status == "failed" and result.reason == BLOCK_FETCH:
         report.add("fetch", "failed", result.reason)
@@ -412,14 +456,14 @@ def _sync_before_compile(
     return report
 
 
-def _take_lease(repo: Path, report: SyncReport) -> bool:
+def _take_lease(repo: Repository, report: SyncReport) -> bool:
     """Section 9: the repository lease inside the git directory; ``False`` to skip.
 
     Another process holds it: the repository is skipped and reported, never
     integrated concurrently. Where no lease can be taken (no ``flock``) the sync goes
     on unguarded, as the run lock does.
     """
-    status, reason = acquire_repo_lease(repo)
+    status, reason = repo.lease()
     if status == LEASE_HELD:
         report.add("lease", "skipped", reason)
         report.add("integrate", "skipped", reason)
@@ -428,19 +472,20 @@ def _take_lease(repo: Path, report: SyncReport) -> bool:
     return True
 
 
-def _report_machine_local(repo: Path, report: SyncReport) -> None:
+def _report_machine_local(repo: Repository | Path, report: SyncReport) -> None:
     """Section 5, S6b: a tracked machine-local file is a ``machine-local-files`` row.
 
     Read-only and run before the snapshot, so a file the snapshot is about to add
     is not counted. It only reports; the sync goes on. Paths go to the log, the
     summary row carries the count.
     """
-    paths, error = _check_machine_local(repo)
+    where = repo.root if isinstance(repo, Repository) else repo
+    paths, error = _check_machine_local(where)
     if error:
         report.add("machine-local-files", "skipped", error)
     elif paths:
         log.warning(
-            "athenaeum sync: machine-local file(s) tracked in %s: %s", repo, ", ".join(paths)
+            "athenaeum sync: machine-local file(s) tracked in %s: %s", where, ", ".join(paths)
         )
         report.add("machine-local-files", "failed", f"tracked={len(paths)}")
     else:
@@ -459,7 +504,18 @@ def push_after_compile(
     way out: the push ends the sequence. A lease held by another process means no
     push: ``reason=lease-held``.
     """
-    status, reason = acquire_repo_lease(repo)
+    cfg = settings or SyncSettings()
+    handle = _handle(repo, branch, cfg.remote)
+    if handle is None:
+        # In no repository: nothing is committed, no tip is fetched and the push fails.
+        detail = "not a git repository"
+        outcome = PushOutcome(False, 1, "other", detail)
+        record_push(repo, cfg.remote, False, detail)
+        if report is not None:
+            report.push = outcome
+            report.add("push", "failed", "other")
+        return outcome
+    status, reason = handle.lease()
     if status == LEASE_HELD:
         outcome = PushOutcome(False, 0, REASON_LEASE_HELD, reason)
         if report is not None:
@@ -467,15 +523,15 @@ def push_after_compile(
             report.add("push", "failed", REASON_LEASE_HELD)
         return outcome
     try:
-        return _push_after_compile(repo, branch, settings, report)
+        return _push_after_compile(handle, branch, cfg, report)
     finally:
-        release_repo_lease(repo)
+        handle.release_lease()
 
 
 def _push_after_compile(
-    repo: Path,
+    repo: Repository,
     branch: str,
-    settings: SyncSettings | None = None,
+    cfg: SyncSettings,
     report: SyncReport | None = None,
 ) -> PushOutcome:
     """Steps 6 and 7: push without force; on a rejection integrate and push again.
@@ -485,47 +541,46 @@ def _push_after_compile(
     is reported at once. After the last rejection the commits stay local and the outcome
     is ``reason=contended``. Records one ``push`` step on *report* when given.
     """
-    cfg = settings or SyncSettings()
     try:
-        commit_repo(repo, "athenaeum sync: snapshot before push")
-    except subprocess.CalledProcessError:
+        repo.snapshot("athenaeum sync: snapshot before push")
+    except HistoryError:
         outcome = PushOutcome(False, 0, "other", "snapshot-failed")
     else:
-        outcome = _push_loop(repo, branch, cfg, _remote_tip_or_none(repo, branch, cfg))
-        record_push(repo, cfg.remote, outcome.ok, outcome.detail or outcome.reason or "")
+        outcome = _push_loop(repo, branch, cfg, _remote_tip_or_none(repo))
+        record_push(repo.root, cfg.remote, outcome.ok, outcome.detail or outcome.reason or "")
     if report is not None:
         report.push = outcome
         report.add("push", "ok" if outcome.ok else "failed", outcome.reason or "")
     return outcome
 
 
-def _remote_tip_or_none(repo: Path, branch: str, cfg: SyncSettings) -> str | None:
+def _remote_tip_or_none(repo: Repository) -> str | None:
     """The remote tip right now, for the filing checks; ``None`` on any failure.
 
     The fetch adds objects only. A failure here never stops the push: without the
     tip the checks after it simply do not run.
     """
     try:
-        return fetch_remote_branch(repo, branch, cfg.remote)
-    except subprocess.CalledProcessError:
+        return repo.fetch()
+    except HistoryError:
         return None
 
 
 def _push_loop(
-    repo: Path, branch: str, cfg: SyncSettings, remote_before: str | None = None
+    repo: Repository, branch: str, cfg: SyncSettings, remote_before: str | None = None
 ) -> PushOutcome:
     attempts = 0
     detail = ""
     reminted = 0
     while attempts < max(1, cfg.max_attempts):
         attempts += 1
-        result: PushResult = push_branch(repo, branch, cfg.remote)
+        result: PushResult = repo.push()
         if result.ok:
             return PushOutcome(
                 True,
                 attempts,
                 remote_before=remote_before,
-                pushed=repo_head(repo),
+                pushed=repo.head(),
                 reminted=reminted,
             )
         detail = result.detail
@@ -535,12 +590,12 @@ def _push_loop(
             break
         cfg.sleep(cfg.rng.uniform(*cfg.wait_range))
         try:
-            commit_repo(repo, "athenaeum sync: snapshot before integrate")
-        except subprocess.CalledProcessError:
+            repo.snapshot("athenaeum sync: snapshot before integrate")
+        except HistoryError:
             return PushOutcome(
                 False, attempts, REASON_INTEGRATE_BLOCKED, BLOCK_DIRTY, reminted=reminted
             )
-        merged = integrate_remote(repo, branch, cfg)
+        merged = integrate_remote(repo.root, branch, cfg)
         if not merged.ok:
             return PushOutcome(
                 False, attempts, REASON_INTEGRATE_BLOCKED, merged.reason, reminted=reminted
@@ -560,30 +615,34 @@ def integrate_remote(
 ) -> IntegrateResult:
     """Fetch the remote branch and bring it into local *branch* (design note §4.1)."""
     cfg = settings or SyncSettings()
-    try:
-        tip = fetch_remote_branch(repo, branch, cfg.remote)
-    except subprocess.CalledProcessError as exc:
-        log.warning("athenaeum sync: fetch failed in %s: %s", repo, exc)
+    handle = _handle(repo, branch, cfg.remote)
+    if handle is None:
+        log.warning("athenaeum sync: fetch failed in %s: not a git repository", repo)
         return IntegrateResult("failed", reason=BLOCK_FETCH)
-    return replace(_integrate_at(repo, branch, tip, cfg), remote_tip=tip)
+    try:
+        tip = handle.fetch()
+    except HistoryError as exc:
+        log.warning("athenaeum sync: fetch failed in %s: %s", handle.root, exc)
+        return IntegrateResult("failed", reason=BLOCK_FETCH)
+    return replace(_integrate_at(handle, tip, cfg), remote_tip=tip)
 
 
-def _integrate_at(repo: Path, branch: str, tip: str, cfg: SyncSettings) -> IntegrateResult:
-    local = repo_head(repo)
-    if local is None:
+def _integrate_at(repo: Repository, tip: str, cfg: SyncSettings) -> IntegrateResult:
+    local_rev = repo.head()
+    if local_rev is None:
         return IntegrateResult("failed", reason="no-local-commit")
-    if is_ancestor(repo, tip, local):
+    if repo.is_ancestor(tip, local_rev):
         return IntegrateResult("up-to-date")
-    if is_ancestor(repo, local, tip):
+    if repo.is_ancestor(local_rev, tip):
         try:
-            fast_forward_branch(repo, branch, tip)
-        except subprocess.CalledProcessError:
+            repo.fast_forward(tip)
+        except HistoryError:
             return IntegrateResult("blocked", reason=BLOCK_DIRTY)
         return IntegrateResult("fast-forward", commit=tip)
-    ancestor = common_ancestor(repo, local, tip)
+    ancestor = repo.merge_base(local_rev, tip)
     if ancestor is None:
         return IntegrateResult("blocked", reason=BLOCK_UNRELATED)
-    return _merge(repo, branch, ancestor, local, tip, cfg)
+    return _merge(repo, ancestor, local_rev, tip, cfg)
 
 
 def _classify(path: str, roots: tuple[PageRoot, ...]) -> tuple[str, PageRoot | None]:
@@ -625,10 +684,10 @@ def _uid_of(*texts: str | None) -> str:
 
 
 def _merge(
-    repo: Path, branch: str, ancestor: str, local: str, tip: str, cfg: SyncSettings
+    repo: Repository, ancestor: str, local: str, tip: str, cfg: SyncSettings
 ) -> IntegrateResult:
-    local_changed = set(changed_paths(repo, ancestor, local))
-    remote_changed = set(changed_paths(repo, ancestor, tip))
+    local_changed = set(repo.changed_paths(ancestor, local))
+    remote_changed = set(repo.changed_paths(ancestor, tip))
     specs = resolve_structured_upsert(dict(cfg.config) if cfg.config is not None else None)
 
     final: dict[str, bytes | None] = {}  # merged content of every path either side changed
@@ -639,20 +698,20 @@ def _merge(
     roots = cfg.page_roots
 
     for path in sorted(local_changed | remote_changed):
-        mine = read_file_at_revision(repo, local, path)
-        theirs = read_file_at_revision(repo, tip, path)
+        mine = _read_at(repo, local, path)
+        theirs = _read_at(repo, tip, path)
         if path not in remote_changed:
             final[path] = mine
             continue
         if path not in local_changed:
             final[path] = theirs
             continue
-        base_bytes = read_file_at_revision(repo, ancestor, path)
+        base_bytes = _read_at(repo, ancestor, path)
         kind, root = _classify(path, roots)
         blobs = {
-            "base": blob_id_at_revision(repo, ancestor, path) or _NONE_BLOB,
-            "local": blob_id_at_revision(repo, local, path) or _NONE_BLOB,
-            "remote": blob_id_at_revision(repo, tip, path) or _NONE_BLOB,
+            "base": _blob_at(repo, ancestor, path) or _NONE_BLOB,
+            "local": _blob_at(repo, local, path) or _NONE_BLOB,
+            "remote": _blob_at(repo, tip, path) or _NONE_BLOB,
         }
         if mine == theirs:
             final[path] = theirs
@@ -736,15 +795,15 @@ def _merge(
     held = _file_held_pages(repo, tip, held, page_lines, cfg.file_held)
 
     changes = {
-        p: data for p, data in final.items() if data != read_file_at_revision(repo, local, p)
+        p: data for p, data in final.items() if data != _read_at(repo, local, p)
     }
     message = _message(tip, page_lines, held, reminted, erased)
     try:
-        commit = write_merge_commit(repo, branch, tip, changes, message)
+        commit = repo.integrate(ancestor, local, tip, changes, message=message)
     except WorkingTreeNotCleanError:
         return IntegrateResult("blocked", reason=BLOCK_DIRTY)
-    except subprocess.CalledProcessError as exc:
-        log.warning("athenaeum sync: merge commit failed in %s: %s", repo, exc)
+    except (HistoryError, ConflictError) as exc:
+        log.warning("athenaeum sync: merge commit failed in %s: %s", repo.root, exc)
         return IntegrateResult("failed", reason="merge-commit-failed")
     uids = tuple(uid for uid, _ in page_lines)
     return IntegrateResult(
@@ -758,7 +817,7 @@ def _merge(
 
 
 def _erased_uid(
-    repo: Path,
+    repo: Repository,
     revs: tuple[str, str, str],
     path: str,
     texts: tuple[str | None, str | None, str | None],
@@ -777,7 +836,7 @@ def _erased_uid(
     for side_rev, side_text in ((local, mine_t), (tip, theirs_t)):
         if side_text is not None:
             continue  # this side did not delete the page
-        for message in deletion_commit_messages(repo, ancestor, side_rev, path):
+        for message in repo.deletion_messages(path, ancestor, side_rev):
             if uid in erasure_marks(message):
                 return True
     return False
@@ -792,7 +851,7 @@ def _merge_one_page(
     theirs: bytes | None,
     specs: Mapping[str, StructuredUpsertSpec],
     blobs: dict[str, str],
-    repo: Path,
+    repo: Repository,
     final: dict[str, bytes | None],
     held: list[HeldItem],
     page_lines: list[tuple[str, str]],
@@ -813,7 +872,7 @@ def _merge_one_page(
     merged = merge_page(base_t, mine_t, theirs_t, specs.get(ptype))
     data = merged.text.encode("utf-8") if merged.text is not None else None
     final[path] = data
-    result_blob = blob_id_of(repo, data) if data is not None else _NONE_BLOB
+    result_blob = repo.content_id_of(data) if data is not None else _NONE_BLOB
     reasons = tuple(
         dict.fromkeys([HELD_CONTESTED] * bool(merged.contested) + [h.reason for h in merged.held])
     )
@@ -861,7 +920,7 @@ def _held_line(blobs: Mapping[str, str], reasons: tuple[str, ...], result: str) 
 
 
 def _file_held_pages(
-    repo: Path,
+    repo: Path | Repository,
     tip: str,
     held: list[HeldItem],
     page_lines: list[tuple[str, str]],
@@ -877,6 +936,7 @@ def _file_held_pages(
     """
     if file_held is None:
         return held
+    handle = _require(repo)
     by_path: dict[str, HeldItem] = {}
     for item in held:
         if item.kind != "page" or not item.path or not item.uid:
@@ -894,7 +954,7 @@ def _file_held_pages(
     for path, item in by_path.items():
         if REASON_DEFERRED in item.reasons:
             continue
-        text, _ok = _text(read_file_at_revision(repo, tip, path))
+        text, _ok = _text(_read_at(handle, tip, path))
         meta, body = parse_frontmatter(text) if text else ({}, "")
         meta = meta if isinstance(meta, dict) else {}
         title = str(meta.get("name") or "")
@@ -951,12 +1011,14 @@ def _identity(text: str | None) -> tuple[str, str]:
     return str(meta.get("type") or "").strip(), _normalised_name(meta)
 
 
-def _uid_in_ancestor(repo: Path, ancestor: str, roots: tuple[PageRoot, ...], uid: str) -> bool:
+def _uid_in_ancestor(
+    repo: Repository, ancestor: str, roots: tuple[PageRoot, ...], uid: str
+) -> bool:
     for root in roots:
-        for path in list_files_at_revision(repo, ancestor, root.rel):
+        for path in repo.list_paths_at(ancestor, root.rel):
             if _classify(path, roots)[0] != "page":
                 continue
-            if _uid_of(_text(read_file_at_revision(repo, ancestor, path))[0]) == uid:
+            if _uid_of(_text(_read_at(repo, ancestor, path))[0]) == uid:
                 return True
     return False
 
@@ -977,7 +1039,7 @@ def _rewrite(text: str, pairs: list[tuple[str, str]], keep: set[str]) -> str:
 
 
 def _remint(
-    repo: Path,
+    repo: Repository,
     revs: tuple[str, str, str],
     local_changed: set[str],
     old: str,
@@ -1013,7 +1075,7 @@ def _remint(
             continue
         published: set[str] = set()
         for rev in (ancestor, tip):
-            theirs, _ok = _text(read_file_at_revision(repo, rev, other))
+            theirs, _ok = _text(_read_at(repo, rev, other))
             published.update((theirs or "").splitlines())
         rewritten = _rewrite(text, pairs, published)
         if rewritten != text:
@@ -1024,7 +1086,7 @@ def _remint(
 
 
 def _resolve_uid_collisions(
-    repo: Path,
+    repo: Repository,
     revs: tuple[str, str, str],
     changed: tuple[set[str], set[str]],
     specs: Mapping[str, StructuredUpsertSpec],
@@ -1057,7 +1119,7 @@ def _resolve_uid_collisions(
     for uid, paths in by_uid.items():
         if len(paths) != 2:
             continue
-        added = [read_file_at_revision(repo, ancestor, p) is None for p in paths]
+        added = [_read_at(repo, ancestor, p) is None for p in paths]
         local_new = [
             p for p, new in zip(paths, added) if new and p in local_changed - remote_changed
         ]
@@ -1069,13 +1131,13 @@ def _resolve_uid_collisions(
         if _uid_in_ancestor(repo, ancestor, roots, uid):
             continue
         mine_path, theirs_path = local_new[0], remote_new[0]
-        mine_t, _ = _text(read_file_at_revision(repo, local, mine_path))
-        theirs_t, _ = _text(read_file_at_revision(repo, tip, theirs_path))
+        mine_t, _ = _text(_read_at(repo, local, mine_path))
+        theirs_t, _ = _text(_read_at(repo, tip, theirs_path))
         if _identity(mine_t) == _identity(theirs_t):
             blobs = {
                 "base": _NONE_BLOB,
-                "local": blob_id_at_revision(repo, local, mine_path) or _NONE_BLOB,
-                "remote": blob_id_at_revision(repo, tip, theirs_path) or _NONE_BLOB,
+                "local": _blob_at(repo, local, mine_path) or _NONE_BLOB,
+                "remote": _blob_at(repo, tip, theirs_path) or _NONE_BLOB,
             }
             _merge_one_page(
                 theirs_path,
@@ -1083,7 +1145,7 @@ def _resolve_uid_collisions(
                 mine_t,
                 theirs_t,
                 True,
-                read_file_at_revision(repo, tip, theirs_path),
+                _read_at(repo, tip, theirs_path),
                 specs,
                 blobs,
                 repo,
@@ -1249,7 +1311,8 @@ def answer_held_decision(
     if not rel or pure.is_absolute() or ".." in pure.parts:
         raise HeldDecisionRefused("unavailable", "the decision names no usable page path")
     remote, local = str(detail.get("remote", "")), str(detail.get("local", ""))
-    page = Path(repo) / rel
+    handle = _handle(repo, None)
+    pages = dir_view(repo).pages
     if answer == ANSWER_MERGED:
         if text is None:
             raise HeldDecisionRefused("invalid_text", "the merged answer needs a text")
@@ -1263,13 +1326,21 @@ def answer_held_decision(
         wanted = remote if answer == ANSWER_KEEP_REMOTE else local
         # Filtered (path=rel, athenaeum#3127): wanted is a committed page blob, and
         # `data` is compared with and written over the checkout file.
-        found = read_blob(repo, wanted, path=rel) if _BLOB_RE.match(wanted) else None
+        if handle is None:
+            raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
+        found = handle.read_blob(wanted, path=rel) if _BLOB_RE.match(wanted) else None
         if found is None:
             raise HeldDecisionRefused("unavailable", f"the {answer} version is not in history")
         data = found
-    current = blob_id(page) if page.is_file() else _NONE_BLOB
+    if handle is None:
+        raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
+    try:
+        before = pages.read(rel)
+    except (BackendKeyError, storage_local.LocalRefusal) as exc:
+        raise HeldDecisionRefused("unavailable", f"{rel} cannot be read as a page") from exc
+    current = handle.content_id(rel) if before is not None else _NONE_BLOB
     if current != remote:
-        if current == blob_id_of(repo, data):
+        if current == handle.content_id_of(data):
             # A retry after the commit landed but closing the decision failed: the page
             # already holds the answered text, so only the closing is left.
             resolve_decision(
@@ -1278,25 +1349,26 @@ def answer_held_decision(
                 decision_id=decision_id,
                 disposition=f"answered-{answer}",
             )
-            return repo_head(repo) or ""
+            return handle.head() or ""
         raise HeldDecisionRefused(
             "stale", f"{rel} is no longer at the published version this decision was filed against"
         )
-    before = page.read_bytes()
-    page.write_bytes(data)
+    if before is None:
+        raise HeldDecisionRefused("unavailable", f"{rel} is not in the working tree")
+    pages.put(rel, data)
     message = (
         f"athenaeum sync: settle held page {detail.get('uid')} ({answer})\n\n"
         f"Athenaeum-Decision: {decision_id} answer={answer} "
         f"base={detail.get('base', _NONE_BLOB)} local={local} remote={remote} "
-        f"result={blob_id_of(repo, data)}\n"
+        f"result={handle.content_id_of(data)}\n"
     )
     try:
-        commit = commit_paths(Path(repo), [Path(rel)], message, allow_empty=True)
-    except subprocess.CalledProcessError:
-        page.write_bytes(before)
+        commit = handle.commit_paths([rel], message, allow_empty=True)
+    except HistoryError:
+        pages.put(rel, before)
         raise
     if commit is None:
-        page.write_bytes(before)
+        pages.put(rel, before)
         raise HeldDecisionRefused("unavailable", "the pages are not in a git repository")
     resolve_decision(
         knowledge_root, store_id=store_id, decision_id=decision_id, disposition=f"answered-{answer}"
@@ -1328,7 +1400,7 @@ def validate_page_text(text: str) -> str | None:
 
 
 def _validate(
-    repo: Path,
+    repo: Repository,
     local: str,
     tip: str,
     final: dict[str, bytes | None],
@@ -1343,7 +1415,7 @@ def _validate(
     ranked = any(surface_visibility(r.surface, dict(config) if config else None) > 0 for r in roots)
     index = _link_index(repo, local, tip, final, roots) if ranked else {}
     for path, (uid, data, _mine, theirs_t) in both_pages.items():
-        if data is None or data == read_file_at_revision(repo, tip, path):
+        if data is None or data == _read_at(repo, tip, path):
             continue  # nothing is added to what the remote already holds
         text = data.decode("utf-8", errors="replace")
         why = validate_page_text(text)
@@ -1351,13 +1423,13 @@ def _validate(
             why = _boundary_violation(path, text, surfaces, index, config)
         if why is None:
             continue
-        remote_bytes = read_file_at_revision(repo, tip, path)
+        remote_bytes = _read_at(repo, tip, path)
         final[path] = remote_bytes
         reasons = (why,)
         blobs = {
             "base": _NONE_BLOB,
-            "local": blob_id_at_revision(repo, local, path) or _NONE_BLOB,
-            "remote": blob_id_at_revision(repo, tip, path) or _NONE_BLOB,
+            "local": _blob_at(repo, local, path) or _NONE_BLOB,
+            "remote": _blob_at(repo, tip, path) or _NONE_BLOB,
         }
         held.append(_held_page(reasons, uid, blobs, path))
         for i, (line_uid, _rest) in enumerate(page_lines):
@@ -1372,7 +1444,7 @@ def _page_dir(path: str) -> str:
 
 
 def _link_index(
-    repo: Path,
+    repo: Repository,
     local: str,
     tip: str,
     final: Mapping[str, bytes | None],
@@ -1382,12 +1454,12 @@ def _link_index(
     index: dict[str, str] = {}
     paths: set[str] = set()
     for root in roots:
-        paths.update(p for p in list_files_at_revision(repo, local, root.rel) if p.endswith(".md"))
+        paths.update(p for p in repo.list_paths_at(local, root.rel) if p.endswith(".md"))
     paths.update(p for p, data in final.items() if data is not None and p.endswith(".md"))
     for path in sorted(paths):
         if path in final and final[path] is None:
             continue
-        data = final[path] if path in final else read_file_at_revision(repo, local, path)
+        data = final[path] if path in final else _read_at(repo, local, path)
         text, _ok = _text(data)
         pure = PurePosixPath(path)
         for key in (pure.name, pure.stem, _uid_of(text)):
@@ -1433,6 +1505,15 @@ class RepoSyncPlan:
     settings: SyncSettings
 
 
+def _same_directory(a: Path, b: Path) -> bool:
+    return storage_local.probe(a).resolved == storage_local.probe(b).resolved
+
+
+def _current_branch(repo: Path) -> str | None:
+    handle = repository(repo)
+    return None if handle is None else handle.current_branch()
+
+
 def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list[RepoSyncPlan]:
     """One plan per git repository that holds a writable surface and has a remote.
 
@@ -1463,7 +1544,9 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
             adapter = adapters[name]
             root = adapter.resolve_root(knowledge_root)
             try:
-                rel = root.resolve().relative_to(repo.resolve()).as_posix()
+                rel = (
+                    storage_local.probe(root).resolved.relative_to(storage_local.probe(repo).resolved)
+                ).as_posix()
             except ValueError:
                 continue
             roots.append(PageRoot("" if rel == "." else rel, name))
@@ -1483,8 +1566,8 @@ def plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list
                 label=",".join(writable),
                 branch=(
                     knowledge_branch
-                    if knowledge_branch and repo.resolve() == knowledge_root.resolve()
-                    else current_branch(repo)
+                    if knowledge_branch and _same_directory(repo, knowledge_root)
+                    else _current_branch(repo)
                 ),
                 decision=decision,
                 settings=SyncSettings(page_roots=tuple(roots), config=config, remote=remote),

@@ -35,8 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from athenaeum.storage import available_adapters
-from athenaeum.store import remote_url
+from athenaeum.storage import HistoryError, available_adapters, local, repository
 from athenaeum.store_access import (
     RIGHTS,
     StoreDeclaration,
@@ -111,10 +110,17 @@ class AccessReport:
 
 
 def _git_toplevel(root: Path) -> Path:
-    for candidate in (root, *root.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return root
+    handle = repository(root)
+    return root if handle is None else handle.root
+
+
+def _remote_url(path: Path, remote: str) -> str | None:
+    """The URL of *remote* in the repository at *path*; ``None`` when there is none."""
+    try:
+        handle = repository(path, remote=remote)
+        return None if handle is None else handle.remote_url()
+    except (ValueError, HistoryError):
+        return None
 
 
 def _holders(
@@ -186,8 +192,8 @@ def _apply_evidence(row: LocationRow, evidence: Mapping[str, Mapping[str, Any]])
             (
                 e
                 for path, e in evidence.items()
-                if Path(path).is_dir()
-                and remote_url(Path(path), str(e.get("remote", ""))) == row.where
+                if local.probe(path).is_dir
+                and _remote_url(Path(path), str(e.get("remote", ""))) == row.where
             ),
             None,
         )
@@ -232,11 +238,11 @@ def check_access(
     """Build the report for every mounted store that has a declaration."""
     by_root: dict[Path, list[tuple[str, bool]]] = {}
     for name, adapter in sorted(available_adapters(config).items()):
-        root = adapter.resolve_root(knowledge_root).resolve()
+        root = local.probe(adapter.resolve_root(knowledge_root)).resolved
         by_root.setdefault(root, []).append((name, adapter.read_only))
     report = AccessReport()
     for root, members in by_root.items():
-        if not root.is_dir():
+        if not local.probe(root).is_dir:
             continue
         declaration = load_store_declaration(root)
         if declaration is None:

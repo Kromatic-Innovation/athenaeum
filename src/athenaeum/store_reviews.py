@@ -42,7 +42,7 @@ from pathlib import Path
 
 from athenaeum.clock import now_iso
 from athenaeum.models import asserter_identity_key
-from athenaeum.store import append_line_durable
+from athenaeum.storage import dir_view
 from athenaeum.store_access import (
     Review,
     StoreDeclaration,
@@ -135,6 +135,13 @@ def state_path(knowledge_root: Path, target_store_id: str) -> Path:
     return Path(knowledge_root) / REVIEW_STATE_DIRNAME / f"{target_store_id}.jsonl"
 
 
+def _state_name(target_store_id: str) -> str:
+    """The review-state file's name under the knowledge root."""
+    if not is_store_id(target_store_id):
+        raise ReviewRefused(f"not a store id: {target_store_id!r}")
+    return f"{REVIEW_STATE_DIRNAME}/{target_store_id}.jsonl"
+
+
 def _parse_time(text: str) -> datetime | None:
     try:
         when = datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
@@ -149,11 +156,11 @@ def load_review_runs(knowledge_root: Path, target_store_id: str) -> list[ReviewR
     A line that does not parse, or lacks a field, is skipped (a torn trailing
     line after a crash is tolerated).
     """
-    path = state_path(knowledge_root, target_store_id)
-    if not path.is_file():
+    data = dir_view(knowledge_root).files.read(_state_name(target_store_id))
+    if data is None:
         return []
     runs: list[ReviewRun] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in data.decode("utf-8").splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
@@ -313,8 +320,7 @@ def record_review_run(
         "revision": run.revision,
         "counts": dict(run.counts),
     }
-    append_line_durable(
-        state_path(knowledge_root, target_store_id),
-        (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8"),
+    dir_view(knowledge_root).files.append(
+        _state_name(target_store_id), (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
     )
     return run

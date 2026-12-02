@@ -60,12 +60,7 @@ from athenaeum.filing_checks import (
 )
 from athenaeum.filing_checks import file_findings as _file_findings
 from athenaeum.page_merge import page_units
-from athenaeum.store import (
-    changed_paths,
-    list_files_at_revision,
-    merge_commits_between,
-    read_file_at_revision,
-)
+from athenaeum.storage import HistoryError, Repository, repository
 from athenaeum.sync_integrate import PageRoot, PushOutcome, SyncReport, _classify
 
 log = logging.getLogger(__name__)
@@ -104,14 +99,14 @@ class _Store:
     Built lazily: nothing is read until a check needs the other pages.
     """
 
-    def __init__(self, repo: Path, rev: str, roots: tuple[PageRoot, ...]) -> None:
+    def __init__(self, repo: Repository, rev: str, roots: tuple[PageRoot, ...]) -> None:
         self._repo, self._rev, self._roots = repo, rev, roots
         self._records: list[PageRecord] | None = None
 
     def page_paths(self) -> list[str]:
         paths: list[str] = []
         for root in self._roots:
-            for path in list_files_at_revision(self._repo, self._rev, root.rel.strip("/")):
+            for path in self._repo.list_paths_at(self._rev, root.rel.strip("/")):
                 if _classify(path, self._roots)[0] == "page":
                     paths.append(path)
         return sorted(set(paths))
@@ -120,7 +115,7 @@ class _Store:
         if self._records is None:
             out: list[PageRecord] = []
             for path in self.page_paths():
-                text = _decode(read_file_at_revision(self._repo, self._rev, path))
+                text = _decode(self._repo.read_path_at(path, self._rev, missing_ok=False))
                 if text is None:
                     continue
                 out.append(page_record(path, text))
@@ -145,21 +140,24 @@ def run_filing_checks(
 ) -> FilingResult:
     """Run the filing checks on the units *pushed* published over *remote_before*.
 
-    Read-only. Raises ``subprocess.CalledProcessError`` for an unknown revision; the
-    caller (:func:`run_after_push`) turns that into a failed step.
+    Read-only. Raises :class:`athenaeum.storage.HistoryError` for an unknown revision;
+    the caller (:func:`run_after_push`) turns that into a failed step.
     """
     result = FilingResult()
-    if remote_before == pushed or not merge_commits_between(repo, remote_before, pushed):
+    handle = repository(repo)
+    if handle is None:
+        raise HistoryError(f"{repo} is not a git repository")
+    if remote_before == pushed or not handle.merges_between(remote_before, pushed):
         return result
     result.merge_published = True
-    store = _Store(repo, pushed, roots)
-    for path in changed_paths(repo, remote_before, pushed):
+    store = _Store(handle, pushed, roots)
+    for path in handle.changed_paths(remote_before, pushed):
         if _classify(path, roots)[0] != "page":
             continue
-        after = _decode(read_file_at_revision(repo, pushed, path))
+        after = _decode(handle.read_path_at(path, pushed, missing_ok=False))
         if after is None:
             continue
-        before = _decode(read_file_at_revision(repo, remote_before, path))
+        before = _decode(handle.read_path_at(path, remote_before, missing_ok=False))
         after_units, before_units = page_units(after), page_units(before)
         changed = [u for u, v in after_units.items() if before_units.get(u) != v]
         if not changed:
