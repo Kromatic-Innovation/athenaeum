@@ -166,6 +166,7 @@ fold_target_repair 6 routines
 follow_through 7 orchestration
 footnote_markers 0 foundation
 frontmatter_edit 0 foundation
+generic_headings 2 policy
 hook_status 4 records
 identity_provider 3 access
 identity_resolution 5 recall
@@ -209,6 +210,7 @@ page_description 6 routines
 page_merge 0 foundation
 page_recompile 6 routines
 page_recompile_apply 6 routines
+page_recompile_generic 6 routines
 page_recompile_nightly 7 orchestration
 page_recompile_plan 6 routines
 page_recompile_queue 6 routines
