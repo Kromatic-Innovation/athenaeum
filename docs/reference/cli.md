@@ -1732,6 +1732,8 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--projects-root` | — | — | Transcript root for --backfill-sources (default: ~/.claude/projects). |
 | `--retire-pageless` | off (flag absent) | — | --contact-records --apply only: retire every page-less uid (a live contact record whose uid has no live page and no merge record) through the same fold-or-retire helper a page removal uses, with no successor. Ignored without --contact-records --apply; dry-run still only reports them. |
 | `--tag-indent` | off (flag absent) | — | Normalize block-list indentation under top-level keys (tags:, emails:, aliases:,...). |
+| `--tombstone-pairs` | off (flag absent) | — | Remove the unprefixed `<slug>.md` duplicate of each same-uid `<uid>-<slug>.md` pair where BOTH files are tombstones of one page, repointing any `folded_into` that names it. Pairs with a live file and genuine collisions are reported, never touched. Not included in --all. |
+| `--tombstone-status` | off (flag absent) | — | Restore `status: folded` on every page that carries `folded_into:` but another status. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki) |

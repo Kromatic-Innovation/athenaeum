@@ -4669,6 +4669,98 @@ def revalidate_pending_merges(
     return result
 
 
+def close_proposal_as_already_merged(
+    merges_path: Path,
+    merge_id: str,
+    *,
+    note: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Close an unresolved proposal whose sources ALL already resolve to one
+    fold target (issue athenaeum#3541).
+
+    The operator-answer counterpart of :func:`revalidate_pending_merges`'s
+    automatic retirement: neither approving (it would fold a folded copy into
+    another folded copy) nor rejecting (it would record a false never-merge
+    ruling) is right for a proposal whose merge already happened. This makes no
+    fold, tombstones nothing and writes no ``refines:`` suppression; the block
+    moves to ``_pending_merges_archive.md`` with an ``**Archived**:`` trailer.
+
+    Refuses (``ok: False``) unless EVERY source is a tombstone and they all
+    resolve to the same page. Returns ``{"ok", "error_code", "message"}``.
+    """
+    wiki_root = merges_path.parent
+    knowledge_root = wiki_root.parent
+    for attempt in range(_CAS_ATTEMPTS):
+        text, merges_version = _read_text_versioned(merges_path)
+        if text is None:
+            return {"ok": False, "error_code": "id_not_found", "message": "no pending merges"}
+        blocks = _split_blocks(text)
+        found: tuple[int, PendingMerge] | None = None
+        for i, block_text in enumerate(blocks):
+            pm = _parse_block(block_text)
+            if pm is not None and pm.id == merge_id and not pm.resolved:
+                found = (i, pm)
+                break
+        if found is None:
+            return {
+                "ok": False,
+                "error_code": "id_not_found",
+                "message": f"no unresolved pending merge with id {merge_id!r}",
+            }
+        idx, pm = found
+        statuses = [_classify_source(src, base=knowledge_root) for src in pm.sources]
+        keys: set[str] = set()
+        for st in statuses:
+            if not st.folded or st.folded_into is None:
+                keys = set()
+                break
+            resolved = resolve_target_page(st.folded_into, wiki_root)
+            keys.add(resolved.stem if resolved is not None else st.folded_into)
+        if not statuses or len(keys) != 1:
+            return {
+                "ok": False,
+                "error_code": "not_already_merged",
+                "message": (
+                    "already-merged needs every source to be folded into one "
+                    "and the same page; use approve or reject instead"
+                ),
+            }
+        target = next(iter(keys))
+        trailer = _archive_trailer(
+            pm.sources,
+            wiki_root=wiki_root,
+            disposition="Archived",
+            ts=now_iso(now),
+            detail=(
+                f"already merged: all sources already folded into {target!r}"
+                + (f" ({note})" if note else "")
+            ),
+        )
+        archived_block = blocks[idx] + "\n\n" + trailer
+        remaining = [b for j, b in enumerate(blocks) if j != idx]
+        try:
+            _write_text(
+                merges_path,
+                "\n\n---\n\n".join(["# Pending Merges", *remaining]) + "\n",
+                expect=merges_version,
+            )
+        except ConflictError:
+            if attempt == _CAS_ATTEMPTS - 1:
+                raise
+            continue
+        break
+    _prepend_archived(wiki_root / "_pending_merges_archive.md", archived_block)
+    _withdraw_widen_questions_for_proposals(
+        wiki_root / "_pending_questions.md", [merge_id], "was closed as already merged"
+    )
+    return {
+        "ok": True,
+        "error_code": None,
+        "message": f"closed as already merged into {target!r}; no fold, no ruling recorded",
+    }
+
+
 @dataclass
 class WithdrawnMergeProposal:
     """One unresolved ``_pending_merges.md`` block withdrawn because it

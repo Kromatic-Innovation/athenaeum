@@ -1380,7 +1380,9 @@ class TestTombstoneRepresentation:
     def test_tombstone_target_none_when_not_a_tombstone(self) -> None:
         assert tombstone_target(None) is None
         assert tombstone_target({}) is None
-        assert tombstone_target({"folded_into": "winner-page"}) is None  # no status
+        # athenaeum#3541: a fold target IS the marker, whatever ``status`` says.
+        assert tombstone_target({"folded_into": "winner-page"}) == "winner-page"
+        assert tombstone_target({"status": "active"}) is None
 
     def test_tombstone_target_none_when_malformed(self) -> None:
         # A tombstone missing/blank ``folded_into`` fails open to ``None``

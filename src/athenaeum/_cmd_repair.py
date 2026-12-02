@@ -107,6 +107,21 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "touched. Not included in --all.",
     )
     repair_mode.add_argument(
+        "--tombstone-status",
+        action="store_true",
+        help="Restore `status: folded` on every page that carries `folded_into:` "
+        "but another status (issue athenaeum#3541). Not included in --all.",
+    )
+    repair_mode.add_argument(
+        "--tombstone-pairs",
+        action="store_true",
+        help="Remove the unprefixed `<slug>.md` duplicate of each same-uid "
+        "`<uid>-<slug>.md` pair where BOTH files are tombstones of one page, "
+        "repointing any `folded_into` that names it (issue athenaeum#3541). "
+        "Pairs with a live file and genuine collisions are reported, never "
+        "touched. Not included in --all.",
+    )
+    repair_mode.add_argument(
         "--all",
         action="store_true",
         help="Run all repair passes in sequence (tag-indent then value-quoting).",
@@ -202,6 +217,9 @@ def cmd_repair(args: argparse.Namespace) -> int:
     # pipeline below, same as the other non-RepairReport modes above.
     if getattr(args, "fold_targets", False):
         return _cmd_repair_fold_targets(args)
+
+    if getattr(args, "tombstone_status", False) or getattr(args, "tombstone_pairs", False):
+        return _cmd_repair_tombstones(args)
 
     wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
     if not local.probe(wiki_root).is_dir:
@@ -475,6 +493,62 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
         if report.errors:
             return 1
         if not args.apply and report.changes:
+            return 2
+        return 0
+    finally:
+        if lock is not None and not isinstance(lock, int):
+            lock.release()
+
+
+def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
+    """Run the athenaeum#3541 tombstone repairs (``--tombstone-status`` / ``--tombstone-pairs``).
+
+    Exit codes: 0 clean (or ``--apply`` succeeded), 1 errors, 2 dry-run found
+    work it WOULD do.
+    """
+    from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
+
+    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
+    if not local.probe(wiki_root).is_dir:
+        print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
+        return 1
+    lock: RunLock | int | None = None
+    if args.apply:
+        from athenaeum.storage import load_config
+
+        lock = _acquire_or_exit(wiki_root.parent, args, load_config(wiki_root.parent))
+        if isinstance(lock, int):
+            return lock
+    try:
+        mode = "APPLY" if args.apply else "DRY RUN"
+        if getattr(args, "tombstone_status", False):
+            report = repair_tombstone_status(wiki_root, apply=args.apply)
+            print(f"=== repair tombstone-status ({mode}) ===")
+            print(f"  pages_scanned: {report.pages_scanned}")
+            verb = "restored" if args.apply else "would_restore"
+            print(f"  {verb}: {len(report.status_changes)}")
+            for name, old in report.status_changes[:20]:
+                print(f"    {name}: status {old!r} -> 'folded'")
+        else:
+            report = repair_tombstone_pairs(wiki_root, apply=args.apply)
+            print(f"=== repair tombstone-pairs ({mode}) ===")
+            print(f"  pages_scanned: {report.pages_scanned}")
+            print(f"  {'removed' if args.apply else 'would_remove'}: {len(report.removed)}")
+            print(f"  repointed:     {len(report.repointed)}")
+            print(f"  live_pairs:    {len(report.live_pairs)} (reported, never removed)")
+            print(f"  unresolved:    {len(report.unresolved)} (reported, never removed)")
+            print(f"  ledger_slugs:  {report.ledger_records_updated}")
+            for dup, kept in report.removed[:20]:
+                print(f"    {dup} -> keep {kept}")
+            for files in report.live_pairs[:20]:
+                print(f"  LIVE PAIR: {', '.join(files)}", file=sys.stderr)
+            for uid, files in report.unresolved[:20]:
+                print(f"  UNRESOLVED {uid}: {', '.join(files)}", file=sys.stderr)
+        for name, err in report.errors[:20]:
+            print(f"  ERR {name}: {err}", file=sys.stderr)
+        if report.errors:
+            return 1
+        if not args.apply and report.actionable:
             return 2
         return 0
     finally:

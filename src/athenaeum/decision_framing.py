@@ -399,7 +399,7 @@ def _merge_verdict_schema(*, description: str) -> dict[str, Any]:
         "properties": {
             "verdict": {
                 "type": "string",
-                "enum": ["approve", "attach-as-subpage", "reject"],
+                "enum": ["approve", "attach-as-subpage", "already-merged", "reject"],
                 "description": description,
             },
             "note": _NOTE_PROPERTY,
@@ -512,7 +512,9 @@ _TYPE_FRAMING: dict[str, dict[str, Any]] = {
         "schema": _merge_verdict_schema(
             description="approve = fold these sources together; "
             "attach-as-subpage = attach the other source under the target as "
-            "a sub-page, folding nothing; reject = keep them separate.",
+            "a sub-page, folding nothing; already-merged = every source is "
+            "already folded into one page, so close this with no fold and no "
+            "ruling; reject = keep them separate.",
         ),
         "default_action": "reject (keep the pages separate)",
         "default_consequences": (
