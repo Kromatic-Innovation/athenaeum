@@ -106,7 +106,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum push-metrics sample-for-labelling`](#athenaeum-push-metrics-sample-for-labelling) (command) — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
 - [`athenaeum push-metrics score-used`](#athenaeum-push-metrics-score-used) (command) — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
 - [`athenaeum push-metrics tail`](#athenaeum-push-metrics-tail) (command) — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
-- [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule. Dry-run unless --apply.
+- [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
 - [`athenaeum query-topics`](#athenaeum-query-topics) (command) — Extract substantive search topics from a prompt (Haiku). Used by the UserPromptSubmit hook to rewrite queries before FTS5/vector search. Prints one topic per line to stdout; empty output means fall back to the caller's built-in extractor.
 - [`athenaeum quiesce`](#athenaeum-quiesce) (command) — Pause `ingest --if-triggered` without touching the run lock: --for/--reason sets a sentinel, --release clears it, --status reads it. A cooperative alternative to `launchctl bootout` for corpus write lanes.
 - [`athenaeum raised-from-lint`](#athenaeum-raised-from-lint) (command) — Read-only: list every page whose raised_from provenance block is malformed, or whose raise: source disagrees with it.
@@ -1409,16 +1409,17 @@ Stream NDJSON — one object per push record and per reference-determination rec
 
 ## `athenaeum quarantine`
 
-Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule. Dry-run unless --apply.
+Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
 
 **Positional arguments:**
 
-- `action` (choices: requeue)
+- `action` (choices: requeue, release)
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Write changes. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--id` | — | — | Quarantine record id (release only). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 

@@ -102,7 +102,7 @@ def test_actionable_is_pending_answerable_and_bounded(
             *[_item("merge", n) for n in range(6)],
             _item("question", 1, state="held", hold_reason="waiting on a rename"),
             _item("retraction", 1),
-            _item("quarantine", 1),
+            _item("tier-movement-proposal", 1),
         ],
     )
     d = queue_digest(wiki, now=NOW)
@@ -114,8 +114,8 @@ def test_actionable_is_pending_answerable_and_bounded(
     # unanswerable: counted everywhere, offered nowhere
     assert d["unanswerable_total"] == 2
     assert d["pending_total"] == 8
-    assert d["by_type"]["retraction"] == 1 and d["by_type"]["quarantine"] == 1
-    assert not offered & {"retraction-1", "quarantine-1"}
+    assert d["by_type"]["retraction"] == 1 and d["by_type"]["tier-movement-proposal"] == 1
+    assert not offered & {"retraction-1", "tier-movement-proposal-1"}
     # the held item is not counted as pending
     assert "question" not in d["by_type"]
 

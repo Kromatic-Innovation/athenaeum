@@ -105,7 +105,7 @@ class TestEveryTypeCarriesTheContract:
 
 def test_answerable_and_unanswerable_types_differ() -> None:
     assert frame_decision(_item("merge"), max_context_tokens=1500)["answerable"] is True
-    for t in ("retraction", "quarantine", "tier-movement-proposal", "policy-pack-edit"):
+    for t in ("retraction", "tier-movement-proposal", "policy-pack-edit"):
         assert frame_decision(_item(t), max_context_tokens=1500)["answerable"] is False
 
 

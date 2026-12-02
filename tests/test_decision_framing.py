@@ -204,17 +204,11 @@ class TestDefaultAcceptance:
             assert default_acceptance_verdict_for(decision_type) is None
             assert is_default_acceptance(decision_type, "anything") is False
 
-    def test_quarantine_is_deliberately_excluded_not_merely_unanswerable_today(
-        self,
-    ) -> None:
-        """Issue athenaeum#1996 (Seer finding on PR athenaeum#2005): a table entry for a
-        type with no reachable answer path is worse than no entry — it
-        reports a confident verdict about a population that can never be
-        observed. `quarantine` uses the same approve/reject schema as
-        `merge`/`proposed-rule` but has no applier (`answerable_as` returns
-        `None`), so it is dropped from `_DEFAULT_ACCEPTANCE_VERDICT`
-        entirely rather than kept looking live."""
-        assert answerable_as("quarantine") is None
+    def test_quarantine_is_deliberately_excluded_from_default_acceptance(self) -> None:
+        """Issue athenaeum#3540: `quarantine` is answerable now, but its
+        proposed default ("leave quarantined") is not a verdict an operator
+        answers with, so it stays out of `_DEFAULT_ACCEPTANCE_VERDICT`."""
+        assert answerable_as("quarantine") == "quarantine"
         assert default_acceptance_verdict_for("quarantine") is None
         assert is_default_acceptance("quarantine", "reject") is False
 
@@ -601,7 +595,6 @@ class TestAnswerableTypeTranslation:
         "decision_type",
         [
             "retraction",
-            "quarantine",
             "tier-movement-proposal",
             "policy-pack-edit",
             "nonsense",
@@ -637,7 +630,6 @@ class TestAnswerCommandRefusals:
         "decision_type",
         [
             "retraction",
-            "quarantine",
             "tier-movement-proposal",
             "policy-pack-edit",
             "nonsense",
