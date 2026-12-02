@@ -810,10 +810,32 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     # opens a store (athenaeum#3486): one a test left declared would refuse a later
     # test's machine-local kind (``zero_yield_state``, the kill switch) if the paths relate.
     local._reset_store_locations()
+    _forget_described_stores()
     yield
     reset_vault_page_counts()
     reset_discard_counts()
     local._reset_store_locations()
+    _forget_described_stores()
+
+
+def _forget_described_stores() -> None:
+    """Drop the facade layer's process-wide record of the stores opened so far.
+
+    Every content read opens a store (athenaeum#3486), so one worker opens hundreds.
+    Past ``_DESCRIBED_MAX`` the oldest openings become "forgotten", and a later test
+    whose temporary directory reuses a forgotten store's inode has every repository
+    call refused ("restart the process"). A test starts with no stores on record.
+    """
+    from athenaeum.storage import facade
+
+    with facade._RETAINED_LOCK:
+        facade._RETAINED.clear()
+        facade._DESCRIBED.clear()
+        facade._DESCRIBED_PLACES.clear()
+        facade._FORGOTTEN.clear()
+        facade._FORGOTTEN_TOKENS.clear()
+        facade._FORGOTTEN_DESCRIPTIONS.clear()
+        facade._FORGOTTEN_PLACES.clear()
 
 
 @pytest.fixture(autouse=True)
