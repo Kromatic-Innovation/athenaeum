@@ -110,6 +110,12 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
+from athenaeum.generic_headings import (
+    is_generic_heading_name,
+    is_plural_role_name,
+    normalize_heading_name,
+    resolve_generic_headings,
+)
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.json_utils import (
     extract_json_object,
@@ -743,6 +749,7 @@ def tier1_programmatic_match(
     matched: list[tuple[str, str, Path]] = []
     content_lower = raw.content.lower()
     junk_names = resolve_junk_match_names(config)
+    generic_headings = resolve_generic_headings(config)
     effective_allowed_types = (
         allowed_types if allowed_types is not None else resolve_type_gate_allowed_types(config)
     )
@@ -757,6 +764,11 @@ def tier1_programmatic_match(
         # Issue athenaeum#662: drop low-signal junk names before they cost a tier-3 call.
         if name_key.strip().lower() in junk_names:
             log.debug("  T1 junk match skipped (issue athenaeum#662): %s", name_key)
+            continue
+        # Issue athenaeum#3538: a page (or alias) named after a generic
+        # document heading must not keep accreting every record that carries it.
+        if normalize_heading_name(name_key) in generic_headings:
+            log.debug("  T1 generic-heading match skipped (issue athenaeum#3538): %s", name_key)
             continue
         # entry is an IndexEntry(uid, path, type) NamedTuple in every
         # production index, but read positionally (not by name-count
@@ -1984,6 +1996,14 @@ def validate_create_name(
     """
     if _BARE_ISSUE_REF_RE.match(name.strip()):
         raise CreateNameRejectedError(name, "bare issue-number-shaped name")
+    if is_generic_heading_name(name, config):
+        raise CreateNameRejectedError(
+            name, "generic document-structure heading (issue athenaeum#3538)"
+        )
+    if (entity_type or "").strip().lower() == "person" and is_plural_role_name(name, config):
+        raise CreateNameRejectedError(
+            name, "plural role or group, not an individual person (issue athenaeum#3538)"
+        )
     if _is_short_lowercase_token(name, config):
         max_chars = resolve_create_name_escalate_max_chars(config)
         if index is not None:
@@ -2359,6 +2379,16 @@ def gate_create_name_classifications(
     folded: list[str] = []
     for c in classified:
         if not c.is_new:
+            # Issue athenaeum#3538: matching an existing page by a generic
+            # heading name would keep a grab-bag page accreting; drop it.
+            if is_generic_heading_name(c.name, config):
+                log.warning(
+                    "tier3-generic-heading-match-rejected ref=%s name=%r (issue athenaeum#3538)",
+                    raw_ref,
+                    c.name,
+                )
+                rejected.append(c.name)
+                continue
             kept.append(c)
             continue
         try:
