@@ -128,9 +128,9 @@ except ImportError:  # pragma: no cover - non-POSIX (Windows)
     fcntl = None  # type: ignore[assignment]
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import paths
-from athenaeum.storage.backends import gitexec
 from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
+from athenaeum.storage.backends.gitexec import GitTimeoutError, run_git
+from athenaeum.storage.paths import PathRefused, is_within_path
 
 # ---------------------------------------------------------------------------
 # Atomic whole-file write
@@ -1039,8 +1039,8 @@ class FilesystemStore:
         # ``found`` is a strict ancestor of the knowledge root when the knowledge
         # root lies inside it (decided by identity, athenaeum#3505).
         try:
-            strict_ancestor = paths.is_within_path(knowledge, found)
-        except (paths.PathRefused, OSError):
+            strict_ancestor = is_within_path(knowledge, found)
+        except (PathRefused, OSError):
             strict_ancestor = False
         if strict_ancestor:
             return None
@@ -1382,7 +1382,7 @@ class FilesystemStore:
             return list(existing)
 
         try:
-            result = gitexec.run_git(
+            result = run_git(
                 knowledge_root,
                 "status",
                 "--porcelain",
@@ -1392,7 +1392,7 @@ class FilesystemStore:
                 check=False,
                 text=True,
             )
-        except (OSError, gitexec.GitTimeoutError):
+        except (OSError, GitTimeoutError):
             return list(existing)
         if result.returncode != 0:
             return list(existing)

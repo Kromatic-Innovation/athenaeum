@@ -40,6 +40,8 @@ _STORAGE_ROUTING = _STORAGE_DIR / "routing.py"
 # Modules athenaeum.storage.filestore may import from, beyond the standard library.
 # The git backend imports nothing from the file store.
 _ALLOWED_ATHENAEUM_IMPORTS = {
+    "athenaeum.storage.backends.gitexec",
+    "athenaeum.storage.paths",
     "athenaeum.models",
     "athenaeum.storage.backends.git",
 }
