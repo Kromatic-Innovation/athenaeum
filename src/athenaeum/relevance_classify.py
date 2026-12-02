@@ -547,12 +547,14 @@ def gate_auto_memory_classes(
         if not isinstance(category, str):
             kept.append(am)
             continue
-        declared_type = str(meta.get("type") or "").strip() or None
+        # What the note declares itself (type, tags, uid), so a later `always`
+        # rule on a tag or uid still overrides the class rule.
+        declared_type, declared_tags, declared_subject = declared_facts(meta)
         decision = decide(
             Description(
                 type=declared_type,
-                tags=(),
-                subject=None,
+                tags=tuple(declared_tags),
+                subject=declared_subject,
                 category=category,
                 confidence=CONFIDENCE_HIGH,
                 explicit=False,

@@ -156,3 +156,16 @@ def test_explicit_remember_and_declared_class_skip_the_call(tmp_path: Path) -> N
     client.messages.create.assert_not_called()
 
 
+
+
+def test_a_later_always_rule_on_a_declared_tag_still_keeps_the_note(tmp_path: Path) -> None:
+    policy_text = CLASS_POLICY + "| always | | personal | |\n"
+    root, note, _other = _seeded(tmp_path, policy_text)
+    policy = load_relevance_policy(root / "wiki")
+    client = _client({"commit leftover": {"category": "class:coding-workflow",
+                                          "confidence": "high"}})
+    kept, refused = gate_auto_memory_classes([MagicMock(path=note)], policy, client=client)
+    assert len(refused) == 1  # control: without the tag the note is refused
+    note.write_text(NOTE.replace("type: feedback", "type: feedback\ntags: [personal]"))
+    kept, refused = gate_auto_memory_classes([MagicMock(path=note)], policy, client=client)
+    assert len(kept) == 1 and refused == []
