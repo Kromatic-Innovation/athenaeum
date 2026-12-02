@@ -307,3 +307,27 @@ def test_bridge_round_trip_native_arm_naming(fake_claude_binary: Path) -> None:
         if block.get("type") == "tool_use"
     ]
     assert tool_use_names == ["grep"]
+
+
+def test_a_tool_call_acts_as_the_caller_that_opened_the_bridge(
+    short_socket_area: local.TempArea,
+) -> None:
+    """athenaeum#3225: a storage call with no ambient caller refuses, and the Host
+    serves each request on a plain thread, which starts with none. The request must
+    run as the caller that entered the bridge, or every store-reading tool fails."""
+    from athenaeum.request_context import RequestContext, acting_as, current_caller
+
+    seen: list[str | None] = []
+
+    def _executor(name: str, tool_input: dict) -> str:
+        caller = current_caller()
+        seen.append(None if caller is None else caller.label())
+        return "ok"
+
+    with acting_as(RequestContext.system("scheduled")):
+        with ToolBridgeHost(short_socket_area.listen_unix("bridge.sock"), _executor):
+            is_error, texts = _drive_bridge_child(
+                short_socket_area.path, _RECALL_SPEC, "recall", {"query": "q"}
+            )
+    assert (is_error, texts) == (False, ["ok"])
+    assert seen == ["system:scheduled"]
