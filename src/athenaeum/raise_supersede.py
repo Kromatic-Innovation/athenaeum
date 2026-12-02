@@ -55,8 +55,8 @@ Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.raise_projection`,
 :mod:`athenaeum.raise_provenance` (L2), :mod:`athenaeum.store_decisions`,
 :mod:`athenaeum.store_intake`, :mod:`athenaeum.store_access`,
-:mod:`athenaeum.raise_filing_checks` (L3), :mod:`athenaeum.atomic_io` (L0),
-:mod:`athenaeum.models` and :mod:`athenaeum.store` (L1).
+:mod:`athenaeum.raise_filing_checks` (L3), :mod:`athenaeum.storage.filestore` (L0),
+:mod:`athenaeum.models` and :mod:`athenaeum.storage.filestore` (L1).
 """
 
 from __future__ import annotations

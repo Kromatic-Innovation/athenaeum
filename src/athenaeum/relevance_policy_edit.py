@@ -35,7 +35,7 @@ policy file that is already invalid, writes nothing. Forward-only: nothing
 here touches existing pages.
 
 Layering: L4 domain/pipeline module. Imports :mod:`athenaeum.relevance_policy`
-(L2), :mod:`athenaeum.atomic_io` (L0) and :mod:`athenaeum.store` (L1).
+(L2), :mod:`athenaeum.storage.filestore` (L0) and :mod:`athenaeum.storage.filestore` (L1).
 """
 
 from __future__ import annotations

@@ -3,8 +3,8 @@
 
 Storage epic athenaeum#3221, issue athenaeum#3240. The lint, the local face and the
 migration (athenaeum#3227) decide mechanically what is store content from this one
-list. It supersedes the catalogue that used to live in :mod:`athenaeum.store`;
-``store.ARTIFACT_REGISTRY`` is this tuple, re-exported, and every field the old
+list. It supersedes the catalogue that used to live in :mod:`athenaeum.storage.filestore`;
+``athenaeum.storage.ARTIFACT_REGISTRY`` is this tuple, re-exported, and every field the old
 :class:`ArtifactDeclaration` carried (``name``, ``persistence_class``,
 ``operational_scope``, ``location``, ``source_ref``, ``file_names``) is unchanged.
 

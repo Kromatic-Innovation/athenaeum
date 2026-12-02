@@ -53,7 +53,7 @@ route_sensitive_values`` has already run (every ``process_one`` caller runs
 it first, unconditionally, before any tier reads the body) — so a routed/
 redacted sensitive value is also never captured here.
 
-Layering: L3 (service). Imports :mod:`athenaeum.store` (L1, ``now_iso`` /
+Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1, ``now_iso`` /
 ``append_line_durable``) and :mod:`athenaeum.pii` (L3, the excerpt-masking
 detectors) — both at or below this module's own tier. Imported by
 :mod:`athenaeum.librarian` (L4) and :mod:`athenaeum._cmd_drops` (L5), both
@@ -241,7 +241,7 @@ def record_drop(
     *content* is reduced to a capped, PII-masked excerpt via
     :func:`safe_excerpt` before it ever reaches the ledger line -- the
     ledger never holds the raw file's full, unmasked body. Durable append
-    (:func:`athenaeum.store.append_line_durable`): ``O_APPEND`` + ``fsync``,
+    (:func:`athenaeum.storage.filestore.append_line_durable`): ``O_APPEND`` + ``fsync``,
     the same primitive every other ledger in this codebase uses.
 
     Callers are responsible for checking :func:`athenaeum.config.

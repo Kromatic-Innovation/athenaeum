@@ -51,7 +51,7 @@ appends to ``wiki/_policy_pack_edit_proposals.jsonl``.
 
 Layering: L4 domain/pipeline module, a peer of
 :mod:`athenaeum.dimension_proposals` and :mod:`athenaeum.tier_movement_proposals`.
-Imports only :mod:`athenaeum.store` (L3) at module scope; deliberately does
+Imports only :mod:`athenaeum.storage.filestore` (L3) at module scope; deliberately does
 NOT import :mod:`athenaeum.erasure` (see "The artifact a proposal edits"
 above) so this module's existence creates no new edge toward that one.
 """

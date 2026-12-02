@@ -47,7 +47,7 @@ directory of dated partitions plus a history file — a reversible, purely
 on-disk naming choice (no consumer outside this module and its CLI depends
 on the literal filename), recorded here per the dispatch's ambiguity policy.
 
-**Single-appender (issue athenaeum#712 AC), reusing** :mod:`athenaeum.runlock`
+**Single-appender (issue athenaeum#712 AC), reusing** :mod:`athenaeum.storage.runlock`
 **rather than inventing a second lock:** every mutating function in this
 module (:func:`append_verdict`, :func:`compact`, :func:`mark_pairs_stale`,
 :func:`open_epoch`, :func:`close_wave`, :func:`note_run_night`) takes a
@@ -55,7 +55,7 @@ required ``lock: RunLock`` keyword argument and raises :class:`RuntimeError`
 unless ``lock.acquired`` is True — it does not acquire the lock itself. This
 is the SAME assumption :mod:`athenaeum.pending_merges` makes implicitly (its
 writers trust the CLI's ``_acquire_or_exit`` to already hold
-:class:`athenaeum.runlock.RunLock` around the whole mutating command); this
+:class:`athenaeum.storage.runlock.RunLock` around the whole mutating command); this
 module states it explicitly and enforces it at the API boundary because a
 second, independent ``RunLock(...).acquire()`` call from within an
 already-locked run would deadlock on the same-process ``flock`` (a second
@@ -67,8 +67,8 @@ recorded-time single-writer assumption** (:mod:`athenaeum.provenance` /
 assumption) so both fall together, visibly, whenever multi-writer support
 arrives.
 
-Layering: L2 (domain/pipeline). Imports :mod:`athenaeum.atomic_io` (L0),
-:mod:`athenaeum.runlock` (L0), :mod:`athenaeum.models` (L1, for
+Layering: L2 (domain/pipeline). Imports :mod:`athenaeum.storage.filestore` (L0),
+:mod:`athenaeum.storage.runlock` (L0), :mod:`athenaeum.models` (L1, for
 :func:`~athenaeum.models.parse_frontmatter` / :func:`~athenaeum.models.slugify`),
 and :mod:`athenaeum.pii` (L1, for the erasure-class refusal guard). Owns ONLY
 the ledger's storage format, hashing, invalidation, and epoch bookkeeping —
@@ -177,7 +177,7 @@ def _require_lock(lock: RunLock) -> None:
     if not getattr(lock, "acquired", False):
         raise LockNotHeld(
             "verdicts: mutating call made without an acquired RunLock — "
-            "every writer in this module reuses athenaeum.runlock.RunLock "
+            "every writer in this module reuses athenaeum.storage.runlock.RunLock "
             "rather than inventing a second lock (issue athenaeum#712); the "
             "caller must hold the SAME lock the CLI's mutating commands "
             "already take (see module docstring's 'Single-appender' note)."

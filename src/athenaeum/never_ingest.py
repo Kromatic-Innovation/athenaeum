@@ -93,7 +93,7 @@ own drop already works. This module contains no
 
 Layering: L2 primitive, alongside :mod:`athenaeum.ephemeral`. Imports
 :mod:`athenaeum.authority` (L1), :mod:`athenaeum.models` and
-:mod:`athenaeum.store` (leaf) only. Must
+:mod:`athenaeum.storage.filestore` (leaf) only. Must
 NEVER import :mod:`athenaeum.librarian`/:mod:`athenaeum.intake` back (the
 same cycle-avoidance rule :mod:`athenaeum.intake`'s own docstring states) —
 callers in ``librarian.py`` import THIS module, not the reverse.

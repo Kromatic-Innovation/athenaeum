@@ -545,7 +545,7 @@ def resolve_name_collisions(
     against auto-applying a since-gone-stale verdict; this scan computes
     its verdict FRESH, from scratch, every single run, with no memoization
     at all, so there is no staleness case for that machinery to guard
-    against, and reaching for it would add a :class:`~athenaeum.runlock.RunLock`
+    against, and reaching for it would add a :class:`~athenaeum.storage.runlock.RunLock`
     + verdict-ledger dependency this deterministic scan has never needed.
     See the PR description for this issue for the exact rationale
     recorded at implementation time.

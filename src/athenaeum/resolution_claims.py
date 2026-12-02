@@ -42,7 +42,7 @@ shape.
 Ledger: ``<wiki_root>/_resolution_claims.jsonl``, beside
 ``_dimension_proposals.jsonl`` / ``_decision_budget_events.jsonl``.
 
-Layering: L4 domain/pipeline module. Imports :mod:`athenaeum.store` (L3) for
+Layering: L4 domain/pipeline module. Imports :mod:`athenaeum.storage.filestore` (L3) for
 the durable-append primitive, and (function-local, to avoid import-time cost
 on the common ``ingest_resolution_claim`` path) :mod:`athenaeum.verdicts`
 (L2) from :func:`revoke_resolution_claim` only — never

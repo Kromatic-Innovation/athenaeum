@@ -18,7 +18,7 @@ all call into this module) — resist adding capability-specific branches;
 callers adapt to the three backends' shared ``SearchBackend`` Protocol.
 
 **Layering:** L3 service. Imports only L1 (:mod:`athenaeum.models`,
-:mod:`athenaeum.store` — issue athenaeum#977, the whole-store adapter seam,
+:mod:`athenaeum.storage.filestore` — issue athenaeum#977, the whole-store adapter seam,
 and ``KeywordBackend``'s S6 capability gate, issue athenaeum#981) and L2
 (:mod:`athenaeum.authority`, :mod:`athenaeum.pii`) at module scope; never
 imports L4 (the domain/pipeline modules — :mod:`athenaeum.tiers`,
@@ -813,8 +813,9 @@ def _scan_surface(
     ever calling ``stat``/``read`` on a page.
 
     Returns ``(current, contents)``: *current* is ``{relative_key:
-    athenaeum.store.ObjectMeta}`` for every KEPT object; *contents* is ``read_many``'s result
-    for the changed/added subset (``{}`` — no ``read_many`` call at all — when
+    athenaeum.storage.filestore.ObjectMeta}`` for every KEPT object; *contents* is
+    ``read_many``'s result for the changed/added subset (``{}`` — no ``read_many`` call at
+    all — when
     nothing changed, the common no-op-rebuild case).
     """
     current: dict[str, Any] = {}
@@ -846,7 +847,7 @@ def _scan_indexed_records(
     Issue athenaeum#977 (S2 of the whole-store adapter design, athenaeum#911): this scan
     is built on the ``Store`` bulk primitives (design note §6.2) via
     :func:`_scan_surface` instead of a per-page ``path.stat()`` +
-    ``path.read_bytes()`` walk. One :class:`~athenaeum.store.FilesystemStore`
+    ``path.read_bytes()`` walk. One :class:`~athenaeum.storage.filestore.FilesystemStore`
     is constructed per call, scoped to *wiki_root* (surface ``"wiki"``, flat —
     a listed key nested under an operational subdirectory such as
     ``_quarantine`` is excluded exactly like the old non-recursive
@@ -915,10 +916,8 @@ def _scan_indexed_records(
         extra_surfaces.append((surface, spec.prefix, bool(getattr(spec, "intake", False))))
     store = open_store(None, wiki_root, extra_roots=roots)
 
-    def _local_path_for(key: StoreKey) -> Path:
-        fn = store.capabilities.local_path_for
-        assert fn is not None  # FilesystemStore always declares this escape hatch
-        return fn(key)
+    def _path_in_surface(key: StoreKey) -> Path:
+        return roots[key.surface] / key.key
 
     def _decode(
         indexed_name: str,
@@ -939,7 +938,7 @@ def _scan_indexed_records(
                 return None
             return (
                 indexed_name,
-                _local_path_for(key),
+                _path_in_surface(key),
                 prior_rec[2],
                 "",
                 {},
@@ -958,7 +957,7 @@ def _scan_indexed_records(
         if _index_exclusion_reason(meta, as_of=as_of, config=config) is not None:
             return None
         vu = validity_bound_str(meta, "valid_until")
-        return indexed_name, _local_path_for(key), content_hash, text, meta, (meta_obj.version, vu)
+        return indexed_name, _path_in_surface(key), content_hash, text, meta, (meta_obj.version, vu)
 
     # -- wiki: flat surface, .md only, no underscore/skip-listed names ------
     def _wiki_keep(rel: str) -> bool:
@@ -3580,7 +3579,7 @@ class KeywordBackend:
         surface with ``cheap_local_scan``. Injectable so a test can supply a
         fake declaring ``capabilities.cheap_local_scan=False`` without a real
         non-filesystem adapter. Defaults to a
-        :class:`~athenaeum.store.FilesystemStore` over *wiki_root*, which
+        :class:`~athenaeum.storage.filestore.FilesystemStore` over *wiki_root*, which
         always declares ``cheap_local_scan=True`` — so the zero-setup
         filesystem fallback this backend exists for is unaffected.
         """

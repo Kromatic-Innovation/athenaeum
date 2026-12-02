@@ -24,7 +24,7 @@ page is not judged. With no extra surface configured, or a source page on a
 rank-0 surface, nothing can be forbidden and the work is skipped.
 
 Layering: L2. Imports :mod:`athenaeum.store_boundary`, :mod:`athenaeum.models`,
-:mod:`athenaeum.storage`, :mod:`athenaeum.store`; nothing at L3+.
+:mod:`athenaeum.storage`, :mod:`athenaeum.storage.filestore`; nothing at L3+.
 """
 
 from __future__ import annotations

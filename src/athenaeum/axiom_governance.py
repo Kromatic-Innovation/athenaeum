@@ -152,7 +152,7 @@ def build_axiom_record(
 
 def _append_jsonl_line(path: Path, line: str) -> None:
     """Append one line to *path* durably (``O_APPEND`` + fsync), via
-    :func:`athenaeum.store.append_line_durable` — the single shared
+    :func:`athenaeum.storage.filestore.append_line_durable` — the single shared
     implementation issue athenaeum#980 (S5) collapsed this module's copy onto
     (design note §2.4 / §6.2)."""
     storage.append_file(path, line.encode("utf-8"))

@@ -380,7 +380,7 @@ def recompare_pending_merges(
 
     *lock* is required when *apply* is true (every
     :mod:`athenaeum.verdicts` mutator demands an already-acquired
-    :class:`~athenaeum.runlock.RunLock`); passing ``apply=True`` without one
+    :class:`~athenaeum.storage.runlock.RunLock`); passing ``apply=True`` without one
     raises :class:`ValueError` rather than half-running.
     """
     if apply and lock is None:

@@ -74,7 +74,7 @@ CONFIGURED surface's own primitives, never a hardcoded parallel store" — by
 resolving its vault root through the existing ``storage.mapping``/adapter
 layer (athenaeum#429) and rendering records with
 :func:`athenaeum.models.render_frontmatter` /
-:func:`athenaeum.atomic_io.atomic_write_text`, the same primitives §7.1's
+:func:`athenaeum.storage.filestore.atomic_write_text`, the same primitives §7.1's
 settled path and ``storage_migrate._render_excluded_record`` are built
 from. It does NOT reuse §7.1's *uid-keyed* contact-record shape itself, for
 the AC3 reason above — §7.1's shape has no field to hold a value with no

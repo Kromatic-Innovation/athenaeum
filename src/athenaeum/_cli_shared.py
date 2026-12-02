@@ -12,7 +12,7 @@ cycle. ``_cmd_drain`` was the only ``_cmd_*`` module reaching back into ``cli``
 restores ``_cmd_drain`` to.
 
 Layering: L5 presentation-support leaf. Imports only stdlib plus
-:mod:`athenaeum.config` and :mod:`athenaeum.runlock` (both low, neither imports
+:mod:`athenaeum.config` and :mod:`athenaeum.storage.runlock` (both low, neither imports
 ``cli`` or any ``_cmd_*`` module back). ``cli.py`` re-exports these names, so its
 own internal call sites (``_add_lock_args(run_parser)`` etc.) keep working
 unchanged.
@@ -282,7 +282,7 @@ def _acquire_or_exit(
 ) -> "RunLock | int":
     """Acquire the run lock or return :data:`EXIT_LOCK_HELD` (issue athenaeum#309).
 
-    Returns an acquired :class:`~athenaeum.runlock.RunLock` on success (the
+    Returns an acquired :class:`~athenaeum.storage.runlock.RunLock` on success (the
     caller must ``release()`` it, ideally in a ``finally``), or the
     :data:`EXIT_LOCK_HELD` exit code after printing the holder to stderr.
     The ``--wait`` flag overrides the resolved default timeout. *default_wait*

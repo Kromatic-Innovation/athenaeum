@@ -89,7 +89,6 @@ access 3 access
 adapter_provenance 4 records
 answers 4 records
 asserter_authority 2 policy
-atomic_io 0 foundation
 audit 6 routines
 audit_log 3 access
 audit_on_touch 6 routines
@@ -282,7 +281,6 @@ rule_examples 0 foundation
 rule_proposals 6 routines
 rules 6 routines
 run_summary_log 4 records
-runlock 3 storage
 schedule 7 orchestration
 schema 0 foundation
 schema_amendment_proposals 6 routines
@@ -316,6 +314,7 @@ storage.backends.gitexec 3 storage
 storage.backends.memory 0 foundation
 storage.conformance 3 storage
 storage.facade 3 storage
+storage.filestore 3 storage
 storage.intake_roots 3 storage
 storage.lease 3 storage
 storage.ledger_text 3 storage
@@ -324,18 +323,18 @@ storage.local 0 foundation
 storage.paths 0 foundation
 storage.registry 3 storage
 storage.routing 3 storage
+storage.runlock 3 storage
 storage.screen 3 storage
+storage.sync_lease 3 storage
 storage.txn 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
 storage_status 7 orchestration
-store 3 storage
 store_access 3 access
 store_access_check 3 access
 store_access_evidence 3 access
 store_boundary 2 policy
-store_conformance 3 storage
 store_decisions 4 records
 store_intake 4 records
 store_intake_dispatch 6 routines
@@ -349,7 +348,6 @@ supersession 6 routines
 surface_divergence 7 orchestration
 sync_filing_checks 6 routines
 sync_integrate 6 routines
-sync_lease 3 storage
 sync_machine_local 6 routines
 t1_census 0 foundation
 templates 0 foundation

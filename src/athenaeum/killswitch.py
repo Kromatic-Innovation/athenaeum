@@ -71,7 +71,7 @@ precedence (env > file > enabled); it does not itself gate any specific
 capability — each call site (compile pass, recall hook, MCP tool) calls
 :func:`is_disabled` with its own ``aspect`` and decides what to skip.
 
-**Layering:** L3 service. Module scope imports only :mod:`athenaeum.atomic_io`
+**Layering:** L3 service. Module scope imports only :mod:`athenaeum.storage.filestore`
 and :mod:`athenaeum.config` (L2). Consumed by the L4 CLI/librarian entry
 points and by the recall hooks — never imports either.
 """

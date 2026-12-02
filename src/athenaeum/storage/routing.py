@@ -48,7 +48,7 @@ may change between minor releases until the extension point is promoted with a
 companion ``docs/extending/storage-adapter-contract.md``.
 
 Layering: L1 (data model — storage-surface resolution for wiki entity
-classes). Imports :mod:`athenaeum.atomic_io` (L0) for the actual write and
+classes). Imports :mod:`athenaeum.storage.filestore` (L0) for the actual write and
 :mod:`athenaeum.config` (L2) to resolve adapters/mapping — the one place in
 this module's assigned L0/L1 set that legitimately reaches up to L2, because
 "which surface a class maps to" is explicitly a config-owned decision (see
@@ -71,7 +71,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import athenaeum.storage.registry as _registry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     HISTORY_VALUES,
     StorageConfigError,
@@ -85,11 +84,16 @@ from athenaeum.config import (
 )
 from athenaeum.storage import load_config, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
-from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
+from athenaeum.storage.filestore import (
+    FilesystemStore,
+    ReadOnlySurfaceError,
+    Store,
+    atomic_write_text,
+)
 
-# One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
+# One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
-# this module importing athenaeum.store here carries no cycle —
+# this module importing athenaeum.storage.filestore here carries no cycle —
 # tests/test_import_graph_acyclic.py's zero-tolerance SCC guard (baseline
 # pinned to `[]` since issue athenaeum#640) would fail loudly if it did.
 
@@ -387,7 +391,7 @@ def register_store_backend(name: str, factory: StoreFactory) -> None:
     """Register a store implementation under the ``backing_store`` value *name*.
 
     *factory* receives a :class:`StoreBuildSpec` and returns a
-    :class:`~athenaeum.store.Store`. Adapters whose ``backing_store`` is *name*
+    :class:`~athenaeum.storage.filestore.Store`. Adapters whose ``backing_store`` is *name*
     then share the one instance :func:`open_store` builds through it. The
     built-in names (``markdown``, ``wiki-markdown``) cannot be shadowed, and a
     name already registered raises rather than being silently replaced.
@@ -1902,11 +1906,11 @@ def resolve_store_for_class(
     Same fail-closed resolution as :func:`surface_root_for_class` — an
     *entity_class* that ``storage.mapping`` routes to an unknown adapter
     raises :class:`StorageConfigError` here too — but returns a
-    :class:`athenaeum.store.Store` handle instead of a bare
+    :class:`athenaeum.storage.filestore.Store` handle instead of a bare
     :class:`~pathlib.Path`.
 
     Lives HERE, alongside :func:`surface_root_for_class` (the issue's
-    acceptance criterion), rather than in :mod:`athenaeum.store` the way
+    acceptance criterion), rather than in :mod:`athenaeum.storage.filestore` the way
     ``docs/extending/whole-store-adapter-design.md`` §6.4's layering paragraph
     describes. That module is deliberately built with no import of this one
     (see its docstring) so this module can import IT — a real, one-directional,
@@ -1916,7 +1920,7 @@ def resolve_store_for_class(
     the design note's stated module split; the resulting shape still honors
     D5 ("the existing seam is extended, never forked") — there is exactly one
     ``resolve_store_for_class`` implementation, defined here, and
-    :class:`~athenaeum.store.FilesystemStore` has no second entry point.
+    :class:`~athenaeum.storage.filestore.FilesystemStore` has no second entry point.
 
     Builds a ``{surface_name: root}`` mapping from every adapter this
     *config* makes available (:func:`available_adapters`) — not just the one
@@ -1935,7 +1939,7 @@ def open_store(
     *,
     extra_roots: Mapping[str, Path] | None = None,
 ) -> FilesystemStore:
-    """The one place production code builds a :class:`~athenaeum.store.FilesystemStore`
+    """The one place production code builds a :class:`~athenaeum.storage.filestore.FilesystemStore`
     (issue athenaeum#2614).
 
     Returns a store whose surface map carries every surface this *config*
@@ -2539,7 +2543,7 @@ def write_raw_intake(target_dir: Path, content: str) -> Path:
     memory-backed store is written in memory and never reaches the disk; the
     files backend writes the same bytes, name and ``0600`` mode, atomically.
     Otherwise (no store holds the directory) the directory is created and the file
-    written via :func:`athenaeum.atomic_io.atomic_write_text`, so an interrupted
+    written via :func:`athenaeum.storage.filestore.atomic_write_text`, so an interrupted
     ``remember()`` never leaves a truncated intake file for the next compile to parse.
     """
     through = _facade_raw_target(target_dir)

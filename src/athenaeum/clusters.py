@@ -32,7 +32,7 @@ The embedder MUST be the shared chromadb collection. This module does
 not import sentence_transformers, openai, cohere, or any other
 embedding provider.
 
-**Layering:** L3 service. Module scope imports :mod:`athenaeum.atomic_io`,
+**Layering:** L3 service. Module scope imports :mod:`athenaeum.storage.filestore`,
 :mod:`athenaeum.config`, and :mod:`athenaeum.models` (L1/L2) — never L4. The
 ``from athenaeum.search import VectorBackend`` import inside
 :func:`_resolve_embeddings` (below) is function-local for IMPORT COST, NOT a

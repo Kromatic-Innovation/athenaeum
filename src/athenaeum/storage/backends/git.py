@@ -5,8 +5,7 @@ A :class:`GitBackend` is the plain-files backend
 (:class:`~athenaeum.storage.backends.files.FilesBackend`) plus two optional
 capabilities, ``history`` and ``sync``, reached as :attr:`GitBackend.history`
 and :attr:`GitBackend.sync`. Every git operation the code base performs lives
-in this module. ``athenaeum.store`` re-exports the module-level functions below
-under their old names until athenaeum#3225, so importers are untouched.
+in this module; callers reach the module-level functions below through it.
 
 ``history`` (:class:`GitHistory`): ``snapshot``, ``commit``, ``head``,
 ``restore``, ``read_at``, ``list_at``, ``changed``, ``content_id``, ``pin``,
@@ -26,12 +25,12 @@ declaration with the repository on disk and refuses on a mismatch
 The ``journal`` namespace lives inside the git directory, so it is never
 staged and never appears in a commit.
 
-The module-level functions below moved here unchanged from
-``athenaeum.store``; behaviour is the same.
+The module-level functions below moved here unchanged from the file store
+module; behaviour is the same.
 
 Layering: the storage seam (tier 3). Standard library, :mod:`athenaeum.storage.backend`
 and :mod:`athenaeum.storage.backends.files` only; it must not import
-``athenaeum.store`` (the store imports this module).
+``athenaeum.storage.filestore`` (the store imports this module).
 """
 
 from __future__ import annotations

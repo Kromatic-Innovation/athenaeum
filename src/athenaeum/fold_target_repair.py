@@ -35,7 +35,7 @@ same reason this repair tool exists at all: fixing a value a fold wrote
 wrong before issue athenaeum#2545).
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.models` (L1),
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.provenance` (L1), and
+:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.provenance` (L1), and
 :mod:`athenaeum.pending_merges` (L4, for
 :func:`athenaeum.pending_merges.find_identity_pages` — the SAME identity
 resolver a fold's approve path uses to pick its target, so this repair can
@@ -181,7 +181,7 @@ def repair_dangling_fold_targets(
 
     ``apply=False`` (the default) computes and reports every change without
     writing anything. ``apply=True`` writes each non-ambiguous rewrite via
-    :func:`athenaeum.atomic_io.atomic_write_text`, preserving every other
+    :func:`athenaeum.storage.filestore.atomic_write_text`, preserving every other
     frontmatter key and the page body verbatim — the same "stamp copies,
     never replaces" discipline :func:`athenaeum.models.stamp_tombstone`
     itself follows. It also rewrites the merge-provenance ledger's matching

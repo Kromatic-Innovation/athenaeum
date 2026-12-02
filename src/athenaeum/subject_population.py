@@ -97,7 +97,7 @@ resume/checkpoint, git-repo/RunLock/uncommitted-changes guards on apply).
 
 Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.answers`,
 :mod:`athenaeum.entity_resolution`, :mod:`athenaeum.wiki_dedupe` (all L4),
-:mod:`athenaeum.models` (L1), :mod:`athenaeum.atomic_io` (L0),
+:mod:`athenaeum.models` (L1), :mod:`athenaeum.storage.filestore` (L0),
 :mod:`athenaeum.dimensions` (L2, for the shared ``UNDETERMINABLE`` sentinel
 — issue athenaeum#1944), and :mod:`athenaeum.search` (L3, for the default
 embedder) — all at or below this module's own layer.

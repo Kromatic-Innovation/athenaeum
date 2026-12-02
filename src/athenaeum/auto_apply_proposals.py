@@ -88,7 +88,7 @@ tier/action-id constants), :mod:`athenaeum.pii_attribution` (L3, for
 edge, not an inversion), :mod:`athenaeum.resolutions` (for
 :func:`~athenaeum.resolutions.resolve_auto_apply_threshold_for` /
 :data:`~athenaeum.resolutions.DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION`),
-:mod:`athenaeum.config` (L2), and :mod:`athenaeum.store` (L3).
+:mod:`athenaeum.config` (L2), and :mod:`athenaeum.storage.filestore` (L3).
 :mod:`athenaeum.decisions` imports this module for its mapper; this module
 never imports ``decisions`` back, so no cycle.
 """

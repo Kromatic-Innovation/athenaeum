@@ -130,7 +130,7 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
 
 _log = logging.getLogger(__name__)
 
@@ -811,13 +811,13 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
 
 
 def _take_repository_lease(root: Path) -> tuple[str, str]:
-    from athenaeum.sync_lease import acquire_repo_lease
+    from athenaeum.storage.sync_lease import acquire_repo_lease
 
     return acquire_repo_lease(root)
 
 
 def _release_repository_lease(root: Path) -> None:
-    from athenaeum.sync_lease import release_repo_lease
+    from athenaeum.storage.sync_lease import release_repo_lease
 
     release_repo_lease(root)
 
@@ -828,13 +828,13 @@ _git.set_repository_services(
 
 
 def run_lock(root: str | os.PathLike[str], **options: Any) -> RunLock:
-    """A :class:`~athenaeum.runlock.RunLock` on the knowledge root *root*, not yet acquired.
+    """A :class:`~athenaeum.storage.runlock.RunLock` on the knowledge root *root*, not yet acquired.
 
-    The spelled-out constructor for callers that may not import ``athenaeum.runlock``
+    The spelled-out constructor for callers that may not import ``athenaeum.storage.runlock``
     (athenaeum#3519); *options* are ``RunLock``'s own (``wait``, ``force``,
     ``break_stale_after``, ``warn_stale_after``, ``heartbeat_interval``).
     """
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
 
     return RunLock(Path(root), **options)
 
@@ -1684,7 +1684,7 @@ class StorageFacade:
         loc = self._locations[location]
         if loc.history == "none" or loc.adapter.purgeable or self._in_git_tree(loc):
             return
-        from athenaeum.store import StoreCapabilityError
+        from athenaeum.storage.filestore import StoreCapabilityError
 
         raise StoreCapabilityError(
             f"{op} refused on surface {location!r}: it is neither versioned "
@@ -2784,7 +2784,7 @@ class StorageFacade:
 
     def release_all_leases(self) -> None:
         """Drop every repository sync lease this process holds (the end of a run)."""
-        from athenaeum.sync_lease import release_all_leases
+        from athenaeum.storage.sync_lease import release_all_leases
 
         release_all_leases()
 

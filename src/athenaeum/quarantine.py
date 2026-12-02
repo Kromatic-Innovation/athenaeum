@@ -121,7 +121,7 @@ def _relative_key(path: Any, root: Any) -> str | None:
     Mirrors the standard library path-object's ``relative_to``'s
     ``ValueError`` on an unrelated path, without calling any method of that
     module (module docstring, issue athenaeum#982: every read/write routes
-    through :mod:`athenaeum.store` instead, and this module no longer
+    through :mod:`athenaeum.storage.filestore` instead, and this module no longer
     imports it).
     """
     rel = os.path.relpath(os.fspath(path), os.fspath(root))
@@ -136,7 +136,7 @@ def _ledger_key(wiki_root: Any, ledger_path: Any) -> str:
 
     Known limitation introduced by the store migration (issue athenaeum#982,
     not exercised by any test or caller in this repo): the store addresses
-    objects by a surface-relative :class:`~athenaeum.store.StoreKey`, so a
+    objects by a surface-relative :class:`~athenaeum.storage.filestore.StoreKey`, so a
     ``ledger_path`` override that is NOT under ``wiki_root`` is no longer
     representable and raises ``ValueError`` here — previously (pre-migration)
     an arbitrary absolute path worked unconditionally.
@@ -352,7 +352,7 @@ def quarantine_file(
     ``raw`` is an :class:`athenaeum.models.RawFile` (or anything duck-typing
     its ``path``/``source``/``ref``). The file is moved — not copied — from
     its ``raw_root``-relative location to the mirrored key under
-    ``<wiki_root>/_quarantine/`` via :meth:`~athenaeum.store.Store.move`
+    ``<wiki_root>/_quarantine/`` via :meth:`~athenaeum.storage.filestore.Store.move`
     (issue athenaeum#982), so a subsequent
     :func:`athenaeum.intake.discover_raw_files` call over ``raw_root`` no
     longer finds it (AC 4: "moves the file out of the discovery set"). A
@@ -388,7 +388,7 @@ def quarantine_file(
     a raised exception here does not crash the run — it logs and leaves the
     file's bound-violation ledger entry retry-eligible for the next run.
 
-    Note (issue athenaeum#982): :meth:`~athenaeum.store.Store.move` refuses
+    Note (issue athenaeum#982): :meth:`~athenaeum.storage.filestore.Store.move` refuses
     rather than clobbering when the destination key already exists — a
     slightly stricter failure mode than the pre-migration recursive move
     utility, which would have silently overwritten an existing file at the
@@ -536,7 +536,7 @@ def release_quarantine(
     Looks up the quarantine event by ``quarantine_id`` (the id
     :func:`quarantine_file` returned/recorded); moves the file from its
     quarantine holding key back to its original ``raw_root``-relative
-    location via :meth:`~athenaeum.store.Store.move` (issue athenaeum#982), so
+    location via :meth:`~athenaeum.storage.filestore.Store.move` (issue athenaeum#982), so
     the NEXT :func:`athenaeum.intake.discover_raw_files` call finds it again —
     the only path back into the discovery set (no automatic un-quarantine
     exists anywhere in this module, by design: AC 6 requires an operator
@@ -548,7 +548,7 @@ def release_quarantine(
 
     If the quarantined file is no longer present at release time (manually
     deleted, moved by an operator, etc. — surfaced as
-    :class:`FileNotFoundError` from :meth:`~athenaeum.store.Store.move`), the
+    :class:`FileNotFoundError` from :meth:`~athenaeum.storage.filestore.Store.move`), the
     release record is still written — a decision that can never be marked
     resolved because its file evaporated would be a worse failure mode than
     a release record that describes a file the operator must restore some

@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     # per its own "no I/O at all" docstring paragraph — see
     # :mod:`athenaeum.quiesce`'s module docstring for the split this mirrors
     # (the sibling ``_cli_shared.py`` does the identical
-    # ``if TYPE_CHECKING: from athenaeum.runlock import RunLock`` trick for
+    # ``if TYPE_CHECKING: from athenaeum.storage.runlock import RunLock`` trick for
     # the same reason).
     from athenaeum.quiesce import QuiesceState
 

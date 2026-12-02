@@ -6222,7 +6222,7 @@ class RunContext:
     #: filled on a targeted run; exported to ``out_run_stats["file_outcomes"]``.
     file_outcomes: list[dict[str, Any]] = field(default_factory=list)
     #: Issue athenaeum#712 — the caller's ALREADY-ACQUIRED
-    #: :class:`athenaeum.runlock.RunLock`, when the caller holds one (the CLI
+    #: :class:`athenaeum.storage.runlock.RunLock`, when the caller holds one (the CLI
     #: `athenaeum run` path always does for a non-dry-run; a `--dry-run` call,
     #: and every pre-athenaeum#712 test/caller, leaves this ``None``). Set after
     #: construction, same rationale as ``entity_changed_paths``
@@ -13602,7 +13602,7 @@ def run(
     a fixed value so no wall-clock leaks into cadence assertions.
 
     ``lock`` (issue athenaeum#712) is the caller's already-acquired
-    :class:`athenaeum.runlock.RunLock`, when the caller holds one — the CLI
+    :class:`athenaeum.storage.runlock.RunLock`, when the caller holds one — the CLI
     ``athenaeum run`` path passes it (see ``_cmd_run.py``); every other
     caller, and a ``--dry-run`` invocation, leaves it ``None``. Used ONLY by
     the finalize phase's verdict-ledger advisor (single-appender reuse of

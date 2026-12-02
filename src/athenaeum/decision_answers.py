@@ -67,7 +67,7 @@ that would halt the batch.
 Layering: L4 domain/pipeline module, mirroring :mod:`athenaeum.decisions` —
 it aggregates OTHER L4 modules (:mod:`athenaeum.answers`,
 :mod:`athenaeum.pending_merges`, :mod:`athenaeum.calibration`) and may
-import L3 services (:mod:`athenaeum.models`, :mod:`athenaeum.atomic_io`)
+import L3 services (:mod:`athenaeum.models`, :mod:`athenaeum.storage.filestore`)
 freely. The per-type imports are deferred (function-local) purely to keep
 this module cheap to import when only the render path is needed (e.g. from
 ``mcp_server.py``), not to break an import cycle.
@@ -4102,7 +4102,7 @@ def apply_decision_answers(
             hygiene on a fold-into-existing approve is opportunistic — see
             :func:`athenaeum.pending_merges.resolve_merge`).
         lock: Issue athenaeum#712 — the caller's ALREADY-ACQUIRED run lock
-            (:class:`athenaeum.runlock.RunLock`), forwarded to a merge
+            (:class:`athenaeum.storage.runlock.RunLock`), forwarded to a merge
             dispatch so it can record a verdict-ledger entry when
             ``librarian.verdict_ledger_enabled`` is on
             (:func:`athenaeum.verdicts.record_pair_decision`'s

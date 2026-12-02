@@ -807,7 +807,7 @@ def run_retire_pass(
         store: The Tier-A recoverability gate (design note §4.4 R1; issue
             athenaeum#978), injectable so a test can supply a fake declaring
             ``capabilities.versioned=False`` without a real git repo. Defaults
-            to a :class:`~athenaeum.store.FilesystemStore` over
+            to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
             *knowledge_root* — same effective check as the ad-hoc
             ``(knowledge_root / ".git").exists()`` this replaces.
         live_session_guard: Issue athenaeum#1728 opt-out for the live-session guard

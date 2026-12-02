@@ -578,7 +578,7 @@ def durable_push_records_path(wiki_root: Path, *, cache_dir: Path | None = None)
     Observed harm that forced the question (athenaeum#1591): on the live
     deployment a librarian run committed ``wiki/_push_records.jsonl`` into the
     knowledge corpus. Note that the commit itself is NOT what a relocation
-    fixes — :meth:`athenaeum.store.FilesystemStore.snapshot` is ``git add -A``
+    fixes — :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` is ``git add -A``
     over ``knowledge_root``, so telemetry anywhere inside the knowledge root
     gets committed either way. What the cache dir buys is that the ledger sits
     outside ``knowledge_root`` entirely, which is what athenaeum#749's AC

@@ -1663,7 +1663,7 @@ def _rewrite_block_resolved(
 
     ``answered_at`` (issue athenaeum#1990): the decision-time metric's
     resolution-side timestamp, written as a ``**Answered at**:`` line.
-    Defaults to the current instant (:func:`athenaeum.store.now_iso`).
+    Defaults to the current instant (:func:`athenaeum.clock.now_iso`).
     """
     stamp = answered_at or now_iso()
     lines = block_text.splitlines()

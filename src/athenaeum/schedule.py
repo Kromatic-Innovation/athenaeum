@@ -65,7 +65,7 @@ login shell to resolve it:
 
 **Single-flight protection is NOT reimplemented here (per the issue's own
 Plan).** The generated unit's only job is to invoke ``athenaeum run``, which
-already takes :class:`athenaeum.runlock.RunLock` itself
+already takes :class:`athenaeum.storage.runlock.RunLock` itself
 (:func:`athenaeum._cmd_run.cmd_run`) -- so a scheduled tick overlapping a
 manual run is already serialized by the lock `run` already holds. `install`/
 `remove` themselves never touch the knowledge root's git state (they only

@@ -75,7 +75,7 @@ never auto-invalidates; re-judging a value is an explicit human/agent act).
 
 Layering: L4 domain/pipeline module, same tier as :mod:`athenaeum.recompare`
 and :mod:`athenaeum.storage_migrate`. Imports L2 (:mod:`athenaeum.verdicts`,
-:mod:`athenaeum.runlock`) and L1/L2 (:mod:`athenaeum.off_corpus`) services.
+:mod:`athenaeum.storage.runlock`) and L1/L2 (:mod:`athenaeum.off_corpus`) services.
 Deliberately NOT imported by :mod:`athenaeum.pii` (L1) or
 :mod:`athenaeum.verdicts` (L2) — both sit below this module in the
 dependency order, so a caller that needs a sticky-verdict read must sit

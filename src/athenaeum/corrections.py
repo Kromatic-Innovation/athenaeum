@@ -17,7 +17,7 @@ never "drop it."
 Layering: L2 primitive, same tier as :mod:`athenaeum.intake`. Imports only
 leaf/service modules — :mod:`athenaeum.models`, :mod:`athenaeum.provenance`,
 :mod:`athenaeum.precedence`, :mod:`athenaeum.registry`,
-:mod:`athenaeum.schemas`, :mod:`athenaeum.atomic_io`, :mod:`athenaeum.config`,
+:mod:`athenaeum.schemas`, :mod:`athenaeum.storage.filestore`, :mod:`athenaeum.config`,
 :mod:`athenaeum.storage`, :mod:`athenaeum.compiled_exempt` (module-scope,
 issue athenaeum#1419 — see :func:`write_correction_handoff`; undeclared in
 ``tests/fixtures/layer_declarations.py`` same as every other importer of it),
@@ -4011,7 +4011,7 @@ def _retire_batch(
 
     *store* is the Tier-B recoverability gate, injectable so a test can
     supply a fake declaring ``capabilities.versioned=False`` without a real
-    git repo. Defaults to a :class:`~athenaeum.store.FilesystemStore` over
+    git repo. Defaults to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
     *knowledge_root*. Returns ``True`` on success.
     """
     if not _exists(batch_path):

@@ -4069,7 +4069,7 @@ READ_ENTITY_TOOL_INPUT_SCHEMA: dict[str, Any] = {
 # `scan_retraction_cascade` is NOT in the read-only group despite being named
 # alongside the other nine read tools in the issue: its body
 # (`athenaeum.retraction_cascade.scan_retraction_cascade`, via
-# `athenaeum.store.append_line_durable`) durably appends newly-flagged
+# `athenaeum.storage.filestore.append_line_durable`) durably appends newly-flagged
 # `(merge, retracted source)` pairs to `wiki/_pending_retractions.jsonl`,
 # which `list_pending_decisions` then surfaces as `type: "retraction"` items
 # — a real, user-visible modification of the decision queue, not a cache or

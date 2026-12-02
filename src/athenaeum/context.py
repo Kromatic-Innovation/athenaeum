@@ -111,7 +111,7 @@ log = logging.getLogger(__name__)
 # is just reading one more small file, not a second trip through the
 # package root. Contrast `_recall_disabled` below, whose avoided
 # `athenaeum.killswitch` import would have added REAL marginal cost —
-# killswitch.py's own chain (`athenaeum.atomic_io`, `athenaeum.config` ->
+# killswitch.py's own chain (`athenaeum.storage.filestore`, `athenaeum.config` ->
 # `yaml`) — on top of the already-paid package-root cost, on every single
 # call.
 ENVELOPE_VERSION = SCHEMA_VERSION
@@ -146,7 +146,7 @@ _DEFAULT_SEARCH_BACKEND = "vector"
 # have `athenaeum.search.STOPWORDS` available (the canonical list, issue
 # athenaeum#46) should pass it in via `stopwords=`; this module does not
 # import `athenaeum.search` itself to stay import-minimal — `search.py`
-# pulls in `athenaeum.store`/`athenaeum.pii`/`athenaeum.authority`, none of
+# pulls in `athenaeum.storage.filestore`/`athenaeum.pii`/`athenaeum.authority`, none of
 # which are needed for the read-only query this module runs.
 _FALLBACK_STOPWORDS = frozenset(
     "the and for are but not you all can had was one our out has from with "
@@ -183,7 +183,7 @@ def _resolve_stopwords(cache_dir: Path) -> frozenset[str]:
 
     Reading the cached FILE is what lets this module apply the canonical list
     without importing :mod:`athenaeum.search`, whose own chain
-    (``athenaeum.store`` / ``athenaeum.pii`` / ``athenaeum.authority``) this
+    (``athenaeum.storage.filestore`` / ``athenaeum.pii`` / ``athenaeum.authority``) this
     module's import-weight contract (see :data:`_FALLBACK_STOPWORDS`) forbids
     on the per-turn path. The cost is one ``read_text`` of a ~1 KB file
     already in the page cache, inside the same ``cache_dir`` this call is
@@ -232,7 +232,7 @@ _DESC_EXPR = (
 # convenience: `athenaeum.killswitch` is a submodule of the `athenaeum`
 # package, and Python must run `athenaeum/__init__.py` before any submodule
 # import can complete — even athenaeum#1360's lazy-librarian fix leaves that
-# `__init__.py` pulling in `athenaeum.models`/`athenaeum.store` (pydantic +
+# `__init__.py` pulling in `athenaeum.models`/`athenaeum.storage.filestore` (pydantic +
 # yaml), which alone costs most of this module's ≤127ms FTS5-path budget.
 # The kill-switch check runs on EVERY call (it is the very first thing
 # `build_context` does), so importing `athenaeum.killswitch` here would

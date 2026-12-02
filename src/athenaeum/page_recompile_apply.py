@@ -60,7 +60,7 @@ gains one new record :data:`APPLY_KIND` per successful apply: pre/post
 content hash and the git blob id of the pre-image for every touched page,
 the created uids, which units landed on which destination, and -- per
 merged group -- the original units' ids and hashes. :func:`write_apply`
-makes exactly ONE :meth:`athenaeum.store.FilesystemStore.snapshot` commit of
+makes exactly ONE :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` commit of
 its own, after the ledger append, so a merged section's originals (no
 longer live on any page) are reachable from that commit's parent.
 
@@ -135,9 +135,9 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 (same-layer imports are permitted by ``tests/test_layer_boundary.py``).
 Imports :mod:`athenaeum.page_relations` (L3) for the relation primitives
 this module reuses rather than duplicates, :mod:`athenaeum.config` (L2),
-:mod:`athenaeum.atomic_io`, :mod:`athenaeum.footnote_markers` and
-:mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.store` (L0/L1) for
-:class:`~athenaeum.store.FilesystemStore`. Issue athenaeum#2550 AC6 added a
+:mod:`athenaeum.storage.filestore`, :mod:`athenaeum.footnote_markers` and
+:mod:`athenaeum.models` (all L1/L0), and :mod:`athenaeum.storage.filestore` (L0/L1) for
+:class:`~athenaeum.storage.filestore.FilesystemStore`. Issue athenaeum#2550 AC6 added a
 function-local import of :mod:`athenaeum.answers` and :mod:`athenaeum.tiers`
 (both L4, same-layer) inside :func:`_archive_oversize_notices_for_applied_plan`
 -- the oversize-family notice archived there is matched/removed with the
@@ -2481,7 +2481,7 @@ def write_apply(
     existing move target, then the parent LAST under journal protection,
     sets any attach relation, re-verifies the written pages, appends the
     AC9 ledger record, and makes one snapshot commit
-    (:meth:`athenaeum.store.FilesystemStore.snapshot`).
+    (:meth:`athenaeum.storage.filestore.FilesystemStore.snapshot`).
 
     *verdict* is the operator's answer, supplied by
     :func:`athenaeum.decision_answers._apply_page_recompile_answer` (issue

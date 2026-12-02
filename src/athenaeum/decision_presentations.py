@@ -17,7 +17,7 @@ Writes are fail-soft and atomic, like the unified queue store this sits
 beside: a read-only store degrades persistence, never the read.
 
 Layering: L4 domain module, sibling of :mod:`athenaeum.decision_framing`;
-imports only :mod:`athenaeum.atomic_io` (L0) and stdlib.
+imports only :mod:`athenaeum.storage.filestore` (L0) and stdlib.
 """
 
 from __future__ import annotations

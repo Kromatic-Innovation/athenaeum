@@ -2,7 +2,7 @@
 """A decision queue per store, and the join that lists them (athenaeum#2934).
 
 Layering: L2 (imports :mod:`athenaeum.store_access`, :mod:`athenaeum.store_rights`,
-L2, and :mod:`athenaeum.storage`, :mod:`athenaeum.models`, :mod:`athenaeum.store`,
+L2, and :mod:`athenaeum.storage`, :mod:`athenaeum.models`, :mod:`athenaeum.storage.filestore`,
 L1 and below).
 
 Design: ``docs/design/federation-store-access.md`` §7 (the compile role and the

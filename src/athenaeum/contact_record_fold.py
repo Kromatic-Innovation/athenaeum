@@ -66,7 +66,7 @@ Layering: L3. Imports :mod:`athenaeum.pii` (L3; surface layout and
 retirement), :mod:`athenaeum.pii_attribution` (L3 sibling; the issue athenaeum#2210
 attribution seam — a same-layer edge exactly like the ``pii`` one above, and
 one :mod:`athenaeum.pii_attribution` never reciprocates), :mod:`athenaeum.models`
-(L1) and :mod:`athenaeum.atomic_io` (L0). The merge paths that call it
+(L1) and :mod:`athenaeum.storage.filestore` (L0). The merge paths that call it
 (:mod:`athenaeum.dedupe`, :mod:`athenaeum.pending_merges`) are L4; the
 repair, which needs :mod:`athenaeum.pending_merges`' target resolver, lives in
 :mod:`athenaeum.contact_record_repair` so this module never imports upward.

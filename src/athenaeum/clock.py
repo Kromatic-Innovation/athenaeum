@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The shared UTC-ISO timestamp renderer, :func:`now_iso`.
 
-Moved here verbatim from :mod:`athenaeum.store` (athenaeum#3231): 63 modules
+Moved here verbatim from the file store module (athenaeum#3231): 63 modules
 used it and most do no storage work, so importing it from the store module
-tied them to storage for a clock. ``athenaeum.store.now_iso`` stays as a
-re-export of this function until athenaeum#3225.
+tied them to storage for a clock.
 
 Layering: tier 0 foundation. Standard library only.
 """
