@@ -285,7 +285,9 @@ class TestTwoSourceMergeMarksPerClaim:
             "member_paths": [str(a), str(b)],
             "centroid_score": 0.9,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(
+            row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
+        )
         assert entry is not None
         return entry
 
@@ -353,7 +355,7 @@ class TestTwoSourceMergeMarksPerClaim:
         )
         entry = merge_cluster_row(
             {"cluster_id": "c-2", "member_paths": [str(path)], "centroid_score": 1.0},
-            extra_roots=[tmp_path],
+            indexed_roots=[tmp_path],
             am_by_path={},
             reader=content_reader,
         )
@@ -380,7 +382,7 @@ class TestTwoSourceMergeMarksPerClaim:
         )
         entry = merge_cluster_row(
             {"cluster_id": "c-3", "member_paths": [str(a), str(b)], "centroid_score": 1.0},
-            extra_roots=[tmp_path],
+            indexed_roots=[tmp_path],
             am_by_path={},
             reader=content_reader,
         )

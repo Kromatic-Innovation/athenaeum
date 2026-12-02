@@ -347,7 +347,7 @@ def read_cluster_rows(jsonl_path: Path) -> list[dict[str, Any]]:
 
 def resolve_member_path(
     member_ref: str,
-    extra_roots: list[Path],
+    indexed_roots: list[Path],
 ) -> Path | None:
     """Resolve a cluster row's ``member_paths`` entry to an absolute file.
 
@@ -360,7 +360,7 @@ def resolve_member_path(
     candidate = Path(member_ref)
     if candidate.is_absolute():
         return candidate if local.probe(candidate).is_file else None
-    for root in extra_roots:
+    for root in indexed_roots:
         found = local.probe(root / candidate)
         if found.is_file:
             return found.resolved
@@ -859,7 +859,7 @@ def _derive_page_valid_until(
 def merge_cluster_row(
     row: dict[str, Any],
     *,
-    extra_roots: list[Path],
+    indexed_roots: list[Path],
     am_by_path: dict[str, AutoMemoryFile],
     ephemeral_scopes: list[str] | None = None,
     operational_markers: list[str] | None = None,
@@ -912,7 +912,7 @@ def merge_cluster_row(
     members: list[tuple[str, AutoMemoryFile]] = []
     resolved_member_paths: list[str] = []
     for mp in member_paths_raw:
-        resolved = resolve_member_path(mp, extra_roots)
+        resolved = resolve_member_path(mp, indexed_roots)
         if resolved is None:
             log.warning(
                 "cluster %s: member %s did not resolve; skipping that member",
@@ -1521,7 +1521,7 @@ def merge_clusters_to_wiki(
             )
             return []
 
-    extra_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
+    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
     reader = content_reader_for(knowledge_root, resolved_config)
 
     if auto_memory_files is not None and projects_root is not None:
@@ -1565,7 +1565,7 @@ def merge_clusters_to_wiki(
             raise RunDeadlineExceeded("C3 cluster merge")
         entry = merge_cluster_row(
             row,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             am_by_path=am_by_path,
             ephemeral_scopes=ephemeral_scopes,
             operational_markers=operational_markers,

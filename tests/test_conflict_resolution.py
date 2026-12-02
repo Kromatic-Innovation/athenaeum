@@ -493,7 +493,7 @@ class TestMergeClusterSourcesUnion:
             ],
         }
         entry = merge_cluster_row(
-            row, extra_roots=[tmp_path], am_by_path=am_by_path, reader=content_reader
+            row, indexed_roots=[tmp_path], am_by_path=am_by_path, reader=content_reader
         )
         assert entry is not None
         assert entry.origin_scopes == ["scope_a", "scope_b"]

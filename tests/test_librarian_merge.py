@@ -785,7 +785,7 @@ class TestClusterShimSelfReferenceLint:
         }
         with caplog.at_level("WARNING"):
             entry = merge_cluster_row(
-                row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+                row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
             )
         assert entry is not None
         assert len(entry.resolved_members) == 1
@@ -818,7 +818,7 @@ class TestClusterShimSelfReferenceLint:
         }
         with caplog.at_level("WARNING"):
             entry = merge_cluster_row(
-                row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+                row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
             )
         assert entry is not None
         assert [s["name"] for s in entry.resolved_members[0].supersedes] == ["Other"]

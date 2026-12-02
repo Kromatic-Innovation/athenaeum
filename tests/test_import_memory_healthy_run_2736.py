@@ -191,7 +191,7 @@ class TestD3Message:
             {p},
             prior,
             files,
-            extra_roots=resolve_extra_intake_roots(root),
+            indexed_roots=resolve_extra_intake_roots(root),
             cache_dir=root / ".cache-none",
             threshold=0.55,
             max_affected_clusters=8,

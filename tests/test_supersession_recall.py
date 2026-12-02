@@ -97,7 +97,7 @@ class TestReorderHitsBySupersession:
         self._write(wiki, "former", superseded_by="'current'")
         self._write(wiki, "current", superseded_by=None)
         hits = [("former.md", "former", 9.0), ("current.md", "current", 1.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, extra_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
         assert [h[0] for h in reordered] == ["current.md", "former.md"]
 
     def test_no_supersession_anywhere_is_a_no_op(self, tmp_path: Path) -> None:
@@ -106,7 +106,7 @@ class TestReorderHitsBySupersession:
         self._write(wiki, "a", superseded_by=None)
         self._write(wiki, "b", superseded_by=None)
         hits = [("a.md", "a", 5.0), ("b.md", "b", 1.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, extra_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
         assert reordered == hits
 
     def test_never_drops_a_hit(self, tmp_path: Path) -> None:
@@ -115,7 +115,7 @@ class TestReorderHitsBySupersession:
         wiki.mkdir()
         self._write(wiki, "former", superseded_by="'current'")
         hits = [("former.md", "former", 9.0)]
-        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, extra_roots=[])
+        reordered = _reorder_hits_by_supersession(hits, wiki_root=wiki, indexed_roots=[])
         assert reordered == hits
 
 

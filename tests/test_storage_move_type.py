@@ -417,7 +417,7 @@ class TestAfterTheMove:
             top_k=3,
             search_backend="fts5",
             cache_dir=tmp_path / "cache",
-            extra_roots=resolve_indexed_surfaces(moved, cfg, extra_roots=[]),
+            indexed_roots=resolve_indexed_surfaces(moved, cfg, indexed_roots=[]),
             config=cfg,
         )
         assert "Pistachio Loaf" in rendered

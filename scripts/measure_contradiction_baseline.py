@@ -117,7 +117,7 @@ def main() -> int:
         return 1
 
     config = load_config(knowledge_root)
-    extra_roots = resolve_extra_intake_roots(knowledge_root, config=config)
+    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=config)
 
     # Re-cluster live rather than relying on a possibly-stale canonical JSONL
     # so the baseline reflects the detector behavior on the current corpus.
@@ -138,7 +138,7 @@ def main() -> int:
 
     clusters = cluster_auto_memory_files(
         auto_memory_files,
-        extra_roots=extra_roots,
+        indexed_roots=indexed_roots,
         cache_dir=cache_dir,
         threshold=threshold,
     )
@@ -167,7 +167,7 @@ def main() -> int:
     entries = []
     for row in rows:
         entry = merge_cluster_row(
-            row, extra_roots=extra_roots, am_by_path=am_by_path,
+            row, indexed_roots=indexed_roots, am_by_path=am_by_path,
         )
         if entry is not None:
             entries.append(entry)

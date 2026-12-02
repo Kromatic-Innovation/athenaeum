@@ -848,7 +848,7 @@ class TestPastValidUntilIsListed:
             extra_lines=["valid_until: '2018-12-31'"],
         )
         assert "company-ended-extra" in self._uids(
-            ended_wiki, tmp_path, extra_roots=[extra]
+            ended_wiki, tmp_path, indexed_roots=[extra]
         )
 
     def test_index_globs_scope_the_side_pass(
