@@ -5,7 +5,7 @@ whole-store adapter design lock, issue athenaeum#911).
 Modelled on ``tests/test_storage_enforcement.py::TestAdapterExtensionPointContract``
 — the same "one contract, exercised the same way regardless of which concrete
 implementation backs it" shape, parametrized here over BOTH implementations
-this slice ships: :class:`~athenaeum.store.FilesystemStore` and the in-memory
+this slice ships: :class:`~athenaeum.storage.filestore.FilesystemStore` and the in-memory
 :class:`tests.store_fakes.InMemoryStore`. Every test in ``TestStoreConformance``
 runs twice — once per implementation — via the ``store`` fixture below, so a
 test that only accidentally passes against one backend is caught immediately.
@@ -16,9 +16,9 @@ touched or migrated here.
 
 **S8 (issue athenaeum#983):** the portable share of this suite — every test that
 does not depend on which of athenaeum's two S1 fixtures is under test — now
-lives in the published harness, :mod:`athenaeum.store_conformance`.
+lives in the published harness, :mod:`tests.store_conformance_suite`.
 ``TestStoreConformance`` below is itself just a subclass of
-``athenaeum.store_conformance.StoreConformanceTests``, parametrized over both
+``tests.store_conformance_suite.StoreConformanceTests``, parametrized over both
 S1 implementations via the ``store`` fixture; it adds only the handful of
 assertions that are genuinely specific to THESE two fixtures (both non-git,
 only one filesystem-backed) rather than portable across any conformant
@@ -39,7 +39,7 @@ import pytest
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.storage import StorageConfigError
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     FilesystemStore,
     Lease,
     LeaseHeldError,
@@ -49,7 +49,7 @@ from athenaeum.store import (
     StoreKeyError,
     append_line_durable,
 )
-from athenaeum.store_conformance import StoreConformanceTests
+from tests.store_conformance_suite import StoreConformanceTests
 from tests.store_fakes import InMemoryStore
 
 # ---------------------------------------------------------------------------
@@ -58,8 +58,8 @@ from tests.store_fakes import InMemoryStore
 
 # A literal surface name for the standalone (no athenaeum.storage involved)
 # FilesystemStore fixture below — this module deliberately never imports
-# athenaeum.store.resolve_store_for_class because there is no such function
-# any more (see athenaeum.store's module docstring); TestResolveStoreForClass
+# athenaeum.storage.filestore.resolve_store_for_class because there is no such function
+# any more (see athenaeum.storage.filestore's module docstring); TestResolveStoreForClass
 # further down exercises athenaeum.storage.resolve_store_for_class instead,
 # which is the one place this suite touches storage-adapter names like
 # storage.DEFAULT_ADAPTER_NAME.
@@ -117,14 +117,14 @@ class TestStoreKeyValidation:
 
 
 class TestStoreConformance(StoreConformanceTests):
-    """Runs the full portable harness (``athenaeum.store_conformance.
+    """Runs the full portable harness (``tests.store_conformance_suite.
     StoreConformanceTests``) against BOTH ``FilesystemStore`` and
     ``InMemoryStore``, via the ``store`` fixture below — overriding it here
     (rather than leaving the base class's abstract one) is what parametrizes
     every inherited ``test_*`` method over both S1 implementations. The two
     methods below are ADDITIONAL, athenaeum-fixture-specific assertions the
     portable harness deliberately leaves generic — see
-    ``athenaeum.store_conformance``'s module docstring for the scope split.
+    ``tests.store_conformance_suite``'s module docstring for the scope split.
     """
 
     surface_name = _WIKI_SURFACE
@@ -147,17 +147,12 @@ class TestStoreConformance(StoreConformanceTests):
         adapter may legitimately declare ``True``."""
         assert store.capabilities.versioned is False
 
-    def test_local_path_for_set_only_on_filesystem_store(self, store: Store) -> None:
-        """The portable harness only checks that ``local_path_for``, when
-        set, resolves to a real ``Path``; this pins WHICH of the two S1
-        fixtures sets it at all."""
-        caps = store.capabilities
+    def test_path_of_is_lexical_on_filesystem_store(self, store: Store) -> None:
+        """``FilesystemStore.path_of`` names where a key lives without reading it."""
         if isinstance(store, FilesystemStore):
-            assert caps.local_path_for is not None
-            resolved = caps.local_path_for(self._key("alice.md"))
-            assert resolved.name == "alice.md"
-        else:
-            assert caps.local_path_for is None
+            resolved = store.path_of(self._key("never-written.md"))
+            assert resolved.name == "never-written.md"
+            assert not resolved.exists()
 
 
 class TestStoreDeclaringNoHistory:
@@ -266,8 +261,7 @@ class TestResolveStoreForClass:
         result = storage.resolve_store_for_class(None, None, knowledge_root)
         assert isinstance(result, FilesystemStore)
         expected_root = storage.surface_root_for_class(None, None, knowledge_root)
-        assert result.capabilities.local_path_for is not None
-        resolved_path = result.capabilities.local_path_for(
+        resolved_path = result.path_of(
             StoreKey(surface=storage.DEFAULT_ADAPTER_NAME, key="probe.md")
         )
         assert resolved_path == expected_root / "probe.md"

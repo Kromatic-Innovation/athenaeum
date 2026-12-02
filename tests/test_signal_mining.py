@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from athenaeum.resolution_claims import ingest_resolution_claim
-from athenaeum.runlock import RunLock
 from athenaeum.signal_mining import (
     ShapeKey,
     decision_shape_key,
@@ -16,6 +15,7 @@ from athenaeum.signal_mining import (
     shape_key_for_entry,
     triggered_shapes,
 )
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
 _NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)

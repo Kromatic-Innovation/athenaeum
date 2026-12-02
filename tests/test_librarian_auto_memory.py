@@ -1672,7 +1672,7 @@ def _seed_clean_verdict(knowledge_root: Path, member_a: Path, member_b: Path) ->
     acquired ``RunLock`` idiom that file (and ``tests/test_verdicts.py``)
     uses, rather than hand-writing ledger JSONL.
     """
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
     from athenaeum.verdicts import (
         Basis,
         append_verdict,

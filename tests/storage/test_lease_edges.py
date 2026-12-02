@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.runlock import LockHeld, RunLock
 from athenaeum.storage import lease as lease_mod
 from athenaeum.storage import txn
 from athenaeum.storage.backend import ANY, Key, LeaseHeldError, LeaseLostError
 from athenaeum.storage.backends.memory import MemoryBackend
+from athenaeum.storage.runlock import LockHeld, RunLock
 from tests.storage.facade_support import facade
 from tests.storage.txn_support import (  # noqa: F401
     HOME,
@@ -602,7 +602,7 @@ def slow(root):
     time.sleep(2.5)
     return original(root)
 L.backend_for_root = slow
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 lock = RunLock(Path(sys.argv[1]))
 lock.acquire()
 print("held", flush=True)

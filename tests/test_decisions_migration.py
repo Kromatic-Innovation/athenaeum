@@ -638,7 +638,7 @@ class TestQuestionDecisionKindDispatchIsComplete:
     def test_coordinate_item_round_trips_with_type_and_members_intact(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdict_effects import parse_coordinate_batch_members
         from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 

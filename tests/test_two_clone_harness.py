@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.store import PushFailureReason
+from athenaeum.storage.backends.git import PushFailureReason
 from tests.fixtures.two_clone_harness import TwoCloneHarness, git, make_two_clone_harness
 
 

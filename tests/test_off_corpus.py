@@ -37,7 +37,7 @@ import pytest
 
 from athenaeum import off_corpus
 from athenaeum.search import build_fts5_index
-from athenaeum.store import ARTIFACT_REGISTRY
+from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from tests.conftest import init_git_repo
 
 
@@ -141,7 +141,7 @@ class TestAdapterAndRootResolution:
 class TestArtifactRegistryDeclaresOffCorpus:
     def test_off_corpus_artifacts_are_declared_in_the_r3_catalogue(self) -> None:
         """AC4: the purgeable surface's derived/operational artifacts are
-        declared through athenaeum.store.ARTIFACT_REGISTRY — the SAME R3
+        declared through athenaeum.storage.filestore.ARTIFACT_REGISTRY — the SAME R3
         catalogue every other store artifact declares through, not a
         second abstraction."""
         names = {entry.name for entry in ARTIFACT_REGISTRY}

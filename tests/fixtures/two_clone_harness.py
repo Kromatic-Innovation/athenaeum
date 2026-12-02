@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from athenaeum.store import (
+from athenaeum.storage.backends.git import (
     PushResult,
     fetch_remote_branch,
     push_branch,

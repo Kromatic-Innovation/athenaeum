@@ -22,7 +22,7 @@ from athenaeum.storage import (
     refuse_read_only_write,
     require_writable_path,
 )
-from athenaeum.store import StoreKey
+from athenaeum.storage.filestore import StoreKey
 
 ISS = "https://git.example.net"
 ME = {"iss": ISS, "sub": "1"}

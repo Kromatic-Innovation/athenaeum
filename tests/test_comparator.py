@@ -43,7 +43,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.config import resolve_comparator_enabled
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
 
 # ---------------------------------------------------------------------------

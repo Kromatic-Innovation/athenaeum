@@ -224,7 +224,7 @@ class TestWikiDedupeHeartbeat:
     def test_propose_wiki_page_merges_emits_start_and_done(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         caplog.set_level(logging.INFO, logger="athenaeum")
         wiki_root = tmp_path / "wiki"

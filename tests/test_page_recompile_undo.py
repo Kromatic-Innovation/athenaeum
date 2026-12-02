@@ -1046,7 +1046,7 @@ class TestAC5LockAndOneSnapshotCommit:
 
     def test_cli_exits_75_when_the_lock_is_held(self, wiki: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         plan_id, _before, _snapshot = _applied(wiki)
         knowledge = wiki.parent
@@ -1062,7 +1062,7 @@ class TestAC5LockAndOneSnapshotCommit:
 
     def test_dry_run_exits_75_while_the_lock_is_held_too(self, wiki: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         plan_id, _before, _snapshot = _applied(wiki)
         knowledge = wiki.parent

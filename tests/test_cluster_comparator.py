@@ -26,7 +26,7 @@ from athenaeum.cluster_comparator import (
 )
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile, TokenUsage
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
 _AUTO_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}

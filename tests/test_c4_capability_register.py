@@ -82,7 +82,7 @@ from athenaeum.comparator import (
 from athenaeum.mcp_server import recall_search
 from athenaeum.merge import MergedWikiEntry
 from athenaeum.retire import _move_eligibility
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import apply_verdict_effect
 from athenaeum.verdicts import (
     Basis,

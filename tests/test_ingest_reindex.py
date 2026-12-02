@@ -594,7 +594,7 @@ class TestIngestCLI:
         mock_anthropic: MagicMock,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         _write_tier0_raw(root, "p-0001", "Alice", "20240410T120000Z", "aabbccdd")
@@ -688,7 +688,7 @@ class TestIngestIfTriggeredCLI:
         mock_anthropic: MagicMock,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         cache = tmp_path / "cache"
@@ -773,7 +773,7 @@ class TestIngestIfTriggeredCLI:
         # AC8 / D5: a trigger MUST go through the CLI's existing lock guard
         # — mirrors TestIngestCLI.test_single_flight_lock_held above, but
         # via --if-triggered with a trigger CONFIGURED TO FIRE.
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         (root / "athenaeum.yaml").write_text(
@@ -881,7 +881,7 @@ class TestIngestIfTriggeredQuiesceCLI:
         from datetime import timedelta
 
         from athenaeum.quiesce import write_quiesce
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_knowledge_root(tmp_path)
         # A trigger that WOULD fire if not quiesced.
@@ -1079,7 +1079,7 @@ class TestIngestEvaluateOnlyCLI:
         ``TestIngestIfTriggeredCLI.test_noop_never_takes_the_run_lock``, but
         for a firing trigger rather than a no-op one, since --evaluate-only
         must never contend for the lock regardless of the verdict)."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _seed_bare_knowledge_root(tmp_path)
         (root / "athenaeum.yaml").write_text(

@@ -27,7 +27,7 @@ from athenaeum.storage import (
     resolve_indexed_surfaces,
     route_for,
 )
-from athenaeum.store import StoreKey
+from athenaeum.storage.filestore import StoreKey
 
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "docs" / "guides" / "shared-page-type.md"

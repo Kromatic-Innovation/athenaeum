@@ -277,7 +277,7 @@ class TestCoordinateResearcherResolves:
         # Apply through the SAME tick every other decision answer uses —
         # the coordinate applier requires an active run lock (it stale-marks
         # and mechanically re-compares the pair).
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         with RunLock(knowledge_root) as lock:
             apply_report = apply_decision_answers(wiki_root, knowledge_root / "raw", lock=lock)
@@ -335,7 +335,7 @@ class TestCoordinateResearcherResolves:
         assert outcome.decided_by == "agent:coordinate-resupply"
 
         from athenaeum.models import parse_frontmatter
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         answer_meta, _ = parse_frontmatter(outcome.answer_path.read_text(encoding="utf-8"))
         submitted = json.loads(str(answer_meta["verdict"]))
@@ -602,7 +602,7 @@ class TestBudgetInstrumentationFeedsForFree:
         report = run_triage(knowledge_root)
         assert report.outcomes[0].action == ACTION_ABSORBED
 
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         with RunLock(knowledge_root) as lock:
             apply_decision_answers(wiki_root, knowledge_root / "raw", lock=lock)

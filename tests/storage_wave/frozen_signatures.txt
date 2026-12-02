@@ -18,7 +18,6 @@ answers.list_unanswered(pending_path: Path, *, caller_audience: set[str] | None=
 answers.parse_pending_questions(pending_path: Path) -> list[PendingQuestion]
 answers.raise_pending_question(pending_path: Path, question: str, context: str, *, entity: str='', source: str='', now: datetime | None=None, kind: str='question', raiser: str='', repo: str='', issue_ref: str='', narrowed_scope: str='', implemented_behavior: str='', alternative: str='') -> dict
 answers.resolve_by_id(pending_path: Path, question_id: str, answer: str, *, answered_at: str | None=None) -> dict
-atomic_io.atomic_write_text(path: Path, text: str, *, encoding: str='utf-8') -> None
 class audit.AuditVerdict(uid: str, path: Path, audited_at: str, audit_version: str, coordinate_fills: dict[str, str] = field(default_factory=dict), audit_findings: dict[str, str] = field(default_factory=dict), retirement_candidate: bool = False, retirement_reason: str = '', input_tokens: int = 0, output_tokens: int = 0, cost_usd: float = 0.0, error: str | None = None, scan_type: str | None = None, scan_name: str | None = None, scan_cluster_id: str | None = None, protected_by: str | None = None)
 audit.audit_page(client: Any, *, uid: str, path: Path, meta: dict[str, Any], body: str, model: str, max_tokens: int=_AUDIT_MAX_TOKENS, audit_version: str=AUDIT_VERSION, now: Callable[[], datetime] | None=None, date_fill: str='constrained') -> AuditVerdict
 audit.build_audit_report(wiki_root: Path, *, client: Any=None, model: str, audit_version: str=AUDIT_VERSION, limit: int | None=None, sample: int | None=None, seed: int=0, uids: list[str] | None=None, use_batch: bool=False, now: Callable[[], datetime] | None=None, max_tokens: int=_AUDIT_MAX_TOKENS, run_usage: TokenUsage | None=None, config: dict[str, Any] | None=None) -> AuditReport
@@ -511,8 +510,6 @@ run_summary_log.read_run_summary_ledger(ledger_path: Path, *, since: datetime | 
 run_summary_log.read_stall_streaks(stalled_now: 'Iterable[str]', *, cache_dir: Path | None=None, ledger_path: Path | None=None) -> dict[str, int]
 run_summary_log.read_starvation_streaks(starved_now: 'Iterable[str]', *, cache_dir: Path | None=None, ledger_path: Path | None=None) -> dict[str, int]
 run_summary_log.write_run_summary_record(profile: 'list[tuple[str, float, dict]]', *, cache_dir: Path | None=None, ledger_path: Path | None=None, ts: datetime | None=None, economics: dict[str, Any] | None=None, alerts: 'list[dict[str, Any]] | None'=None, refusal: dict[str, Any] | None=None, page_recompile: dict[str, Any] | None=None) -> bool
-class runlock.LockHeld(lockfile: Path, holder: dict[str, str] | None)
-class runlock.RunLock(knowledge_root: Path | str, *, wait: float=0, force: bool=False, break_stale_after: float | None=None, warn_stale_after: float | None=None, heartbeat_interval: float | None=None, sleep: Callable[[float], None]=time.sleep, monotonic: Callable[[], float]=time.monotonic)
 schedule.install(knowledge_root: Path, *, config: dict[str, Any] | None=None, cache_dir: Path | None=None, home: Path | None=None, hour: int=DEFAULT_HOUR, minute: int=DEFAULT_MINUTE, loader: LoaderFn | None=None, platform_override: Platform | None=None, athenaeum_bin: Path | None=None) -> InstallResult
 schedule.status(*, home: Path | None=None, loader: LoaderFn | None=None, platform_override: Platform | None=None) -> ScheduleStatus
 schema_amendment_proposals.list_pending_schema_amendment_proposals(wiki_root: Path, *, ledger_path: Path | None=None) -> list[dict[str, Any]]
@@ -557,11 +554,6 @@ status.status(knowledge_root: Path) -> StatusInfo
 class storage_migrate.NameEmailRenamePlan(page_path: Path, email: str, confident: bool, display_name: str = '', new_slug: str = '', new_filename: str = '', new_page_path: Path | None = None, excluded_page_path: Path | None = None, rewritten_page_text: str | None = None, excluded_page_text: str | None = None, deferred_reason: str = '')
 storage_migrate.apply_name_email_rename(plan: NameEmailRenamePlan, wiki_root: Path) -> int
 storage_migrate.iter_entity_pages(wiki_root: Path) -> Iterator[Path]
-class store.FilesystemStore(knowledge_root: Path, roots: Mapping[str, Path], *, non_purgeable_surfaces: Collection[str]=(), read_only_surfaces: Collection[str]=(), history: str='git', surface_history: Mapping[str, str] | None=None, write_gate: Callable[[str], str | None] | None=None)
-class store.StoreCapabilities(classes: frozenset[str], operational_scopes: frozenset[str], versioned: bool, purgeable: bool, compare_and_swap: bool, leases: bool, append: bool, bulk_list: bool, bulk_read: bool, cheap_local_scan: bool, local_path_for: Callable[[StoreKey], Path] | None = None, has_remote: bool = False, multi_writer: bool = False, history: str = 'git')
-store.append_line_durable(path: Path, line: bytes) -> None
-store.lease_holds_current_inode(fd: int, lockfile: Path) -> bool
-store.read_holder(lockfile: Path) -> dict[str, str] | None
 store_access.load_store_declaration(surface_root: Path) -> StoreDeclaration | StoreDeclarationInvalid | None
 store_access_check.check_access(knowledge_root: Path, config: dict[str, Any] | None, asserter: Mapping[str, object] | None, evidence: Mapping[str, Mapping[str, Any]]) -> AccessReport
 store_access_evidence.load_evidence(cache_dir: Path | None=None) -> dict[str, dict[str, Any]]
@@ -607,8 +599,6 @@ sync_integrate.make_held_filer(repo: Path, roots: tuple[PageRoot, ...], *, knowl
 sync_integrate.plan_repo_syncs(knowledge_root: Path, config: dict[str, Any] | None) -> list[RepoSyncPlan]
 sync_integrate.push_after_compile(repo: Path, branch: str, settings: SyncSettings | None=None, report: SyncReport | None=None) -> PushOutcome
 sync_integrate.sync_before_compile(repo: Path, branch: str, settings: SyncSettings | None=None) -> SyncReport
-sync_lease.acquire_repo_lease(repo: Path) -> tuple[str, str]
-sync_lease.release_repo_lease(repo: Path) -> None
 sync_machine_local.check_repo(repo: Path) -> tuple[tuple[str, ...], str]
 tier_movement_proposals.list_pending_tier_movement_proposals(wiki_root: Path, *, ledger_path: Path | None=None) -> list[dict[str, Any]]
 tier_movement_proposals.run_tier_movement_proposal_drafting(*, wiki_root: Path, cache_dir: Path | None=None, config: dict[str, Any] | None=None, usages: dict[str, ClaimUsage] | None=None, ledger_path: Path | None=None, dry_run: bool=False, now: datetime | None=None) -> TierMovementProposalRunSummary

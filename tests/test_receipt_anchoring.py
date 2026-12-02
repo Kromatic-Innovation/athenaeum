@@ -52,7 +52,7 @@ from athenaeum.receipt_sealers import (
     receipts_subject,
     select_anchorers,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     LockNotHeld,
     ReceiptEntry,

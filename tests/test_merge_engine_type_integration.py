@@ -265,7 +265,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
     def test_cross_class_pair_skipped_zero_comparator_calls(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         wiki_root = tmp_path / "wiki"
@@ -305,7 +305,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
     ) -> None:
         """Regression guard: a same-class cluster is unaffected by the
         cross-class precheck and reaches the comparator normally."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         wiki_root = tmp_path / "wiki"
@@ -335,7 +335,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         the comparator exactly as before athenaeum#433 — the conservative
         untyped policy: an untyped page never itself triggers the
         cross-class precheck."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         wiki_root = tmp_path / "wiki"
@@ -401,7 +401,7 @@ class TestRejectionLogging:
             body=_BODY_GUIDELINE,
         )
 
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         lock = RunLock(tmp_path)
         with caplog.at_level(logging.INFO, logger="athenaeum.wiki_dedupe"), lock:

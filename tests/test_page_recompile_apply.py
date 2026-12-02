@@ -272,7 +272,7 @@ def _simple_plan(wiki: Path, uid: str = "page0001", body: str = _BODY) -> tuple[
 class TestAC1ApplyLockAndStaleness:
     def test_cli_exits_75_when_lock_is_held(self, wiki: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY)
         _simple_plan(wiki)

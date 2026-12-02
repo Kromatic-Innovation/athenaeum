@@ -39,7 +39,7 @@ from athenaeum.rules import (
     run_shape_rule_phase,
 )
 from athenaeum.storage import StorageConfigError
-from athenaeum.store import FilesystemStore
+from athenaeum.storage.filestore import FilesystemStore
 
 PRESERVED = "logs"
 
@@ -748,7 +748,7 @@ class TestFactCarriesSourcePointer:
 
 class TestPreservedLogAdapterRouting:
     """athenaeum#1132: `librarian.preserved_log_adapter` routes `preserve` through
-    the whole-store adapter seam (`athenaeum.store.Store` /
+    the whole-store adapter seam (`athenaeum.storage.filestore.Store` /
     `athenaeum.storage.available_adapters`) instead of the local, in-repo
     `librarian.preserved_log_dir` area -- the seam that lets a preserved log
     land OUTSIDE the knowledge git repo."""
@@ -1144,7 +1144,7 @@ class TestPreservedLogAdapterRouting:
         exercises THIS function's own except branch, since `put` succeeding
         or failing is orthogonal to whether a later `read` succeeds."""
         from athenaeum.rules import _store_object_matches
-        from athenaeum.store import StoreKey
+        from athenaeum.storage.filestore import StoreKey
 
         outside = tmp_path_factory.mktemp("mural-outside")
         store = FilesystemStore(tmp_path, {self.ADAPTER_NAME: outside})

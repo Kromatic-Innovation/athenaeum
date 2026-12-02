@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import store
+from athenaeum.storage import filestore as store
 from athenaeum.storage import local, registry
 from athenaeum.storage.backends.files import (
     KNOWLEDGE_ROOT_LAYOUT,

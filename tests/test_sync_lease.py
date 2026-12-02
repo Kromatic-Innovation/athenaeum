@@ -18,9 +18,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum import librarian
-from athenaeum.store import git_dir
-from athenaeum.sync_integrate import SyncSettings, push_after_compile, sync_before_compile
-from athenaeum.sync_lease import (
+from athenaeum.storage.backends.git import git_dir
+from athenaeum.storage.sync_lease import (
     LEASE_FILE,
     LEASE_HELD,
     LEASE_TAKEN,
@@ -28,6 +27,7 @@ from athenaeum.sync_lease import (
     release_all_leases,
     release_repo_lease,
 )
+from athenaeum.sync_integrate import SyncSettings, push_after_compile, sync_before_compile
 from tests.fixtures.two_clone_harness import Install, git, make_two_clone_harness
 from tests.test_sync_integrate import _diverge, _run_second, _wired, declaration_text
 
@@ -35,7 +35,7 @@ _CHILD = textwrap.dedent(
     """
     import sys
     from pathlib import Path
-    from athenaeum.sync_lease import LEASE_TAKEN, acquire_repo_lease
+    from athenaeum.storage.sync_lease import LEASE_TAKEN, acquire_repo_lease
     status, _ = acquire_repo_lease(Path(sys.argv[1]))
     print(status, flush=True)
     sys.stdin.read()

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.store import (
+from athenaeum.storage.backends.git import (
     changed_paths,
     common_ancestor,
     fetch_remote_branch,

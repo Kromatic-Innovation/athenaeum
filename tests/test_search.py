@@ -25,7 +25,7 @@ from athenaeum.search import (
     get_backend,
     query_fts5_index,
 )
-from athenaeum.store import FilesystemStore
+from athenaeum.storage.filestore import FilesystemStore
 from tests.env_contract import require
 
 

@@ -1086,7 +1086,7 @@ def test_repository_lease_outcomes(
     def no_git_dir(_repo: Path) -> Path:
         raise GitCommandError(128, ["git", "rev-parse"], b"", b"", argv=["git"])
 
-    import athenaeum.sync_lease as sync_lease
+    import athenaeum.storage.sync_lease as sync_lease
 
     monkeypatch.setattr(sync_lease, "git_dir", no_git_dir)
     assert repo.lease()[0] == storage.LEASE_NOT_TAKEN

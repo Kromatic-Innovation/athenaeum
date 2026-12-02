@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.store import read_blob, read_file_at_revision
+from athenaeum.storage.backends.git import read_blob, read_file_at_revision
 from athenaeum.sync_integrate import PageRoot, SyncSettings, push_after_compile, sync_before_compile
 from tests.fixtures.two_clone_harness import TwoCloneHarness, git, make_two_clone_harness
 from tests.test_sync_integrate import BASE, declaration_text

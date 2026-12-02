@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.store import FilesystemStore
+from athenaeum.storage.filestore import FilesystemStore
 
 _SURFACE = "wiki"
 

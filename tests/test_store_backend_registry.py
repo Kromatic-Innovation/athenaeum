@@ -11,8 +11,8 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.storage import StorageConfigError, StoreBuildSpec
-from athenaeum.store import FilesystemStore, Store
-from athenaeum.store_conformance import StoreConformanceTests
+from athenaeum.storage.filestore import FilesystemStore, Store
+from tests.store_conformance_suite import StoreConformanceTests
 from tests.store_fakes import InMemoryStore
 
 _NAME = "fake-memory"

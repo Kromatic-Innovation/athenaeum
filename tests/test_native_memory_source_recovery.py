@@ -43,7 +43,6 @@ from athenaeum.merge import AUTO_WIKI_PREFIX, merge_clusters_to_wiki
 from athenaeum.models import DEFAULT_SOURCE_TYPE
 from athenaeum.recovery_yield import load_state as load_recovery_yield_state
 from athenaeum.recovery_yield import write_state as write_recovery_yield_state
-from athenaeum.runlock import RunLock
 from athenaeum.session_recovery import (
     BASIS_TIME_WINDOW,
     BASIS_WRITE_CITED,
@@ -51,6 +50,7 @@ from athenaeum.session_recovery import (
     default_projects_root,
     written_at_from_frontmatter,
 )
+from athenaeum.storage.runlock import RunLock
 
 SCOPE = "-Users-alice-Code-projectx"
 MEMORY_NAME = "athenaeum-egress-is-unfiltered.md"

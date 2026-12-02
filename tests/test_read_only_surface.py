@@ -42,8 +42,8 @@ from athenaeum.storage import (
     require_writable_path,
     resolve_locator_surfaces,
 )
+from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
-from athenaeum.store import StoreKey
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -181,7 +181,7 @@ class TestStoreRefuses:
         assert (kb / "recipes" / "new.md").read_bytes() == b"x"
 
     def test_error_is_named_and_a_capability_error(self, kb: Path, ro_page: Path) -> None:
-        from athenaeum.store import StoreCapabilityError
+        from athenaeum.storage.filestore import StoreCapabilityError
 
         assert issubclass(ReadOnlySurfaceError, StoreCapabilityError)
         with pytest.raises(ReadOnlySurfaceError, match="read_only"):

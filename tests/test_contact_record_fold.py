@@ -1691,7 +1691,7 @@ class TestRepairCli:
 
     def test_apply_respects_the_run_lock(self, tmp_path: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root, copy, _ = self._store(tmp_path)
         held = RunLock(tmp_path, wait=0)

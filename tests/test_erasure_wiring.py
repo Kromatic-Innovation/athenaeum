@@ -36,7 +36,7 @@ from athenaeum.answers import ingest_answers
 from athenaeum.decay_sweep import apply_sweep, build_sweep_report
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.off_corpus import off_corpus_store
-from athenaeum.store import StoreKey
+from athenaeum.storage.filestore import StoreKey
 
 # ---------------------------------------------------------------------------
 # Shared fixtures

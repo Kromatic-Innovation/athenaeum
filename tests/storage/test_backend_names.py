@@ -66,31 +66,31 @@ WAVE_NAMES = {
     "has_raw_hold": "athenaeum.storage.backends.git",
     "CapabilityError": "athenaeum.storage.facade",
     "run_lock": "athenaeum.storage.facade",
-    "RunLock": "athenaeum.runlock",
-    "LockHeld": "athenaeum.runlock",
-    "release_all_leases": "athenaeum.sync_lease",
-    "LEASE_TAKEN": "athenaeum.sync_lease",
-    "LEASE_HELD": "athenaeum.sync_lease",
-    "LEASE_NOT_TAKEN": "athenaeum.sync_lease",
-    "ReadOnlySurfaceError": "athenaeum.store",
-    "register_known_commands": "athenaeum.store",
-    "Store": "athenaeum.store",
-    "StoreKey": "athenaeum.store",
-    "StoreConflictError": "athenaeum.store",
-    "FilesystemStore": "athenaeum.store",
-    "note_no_restore_point": "athenaeum.store",
+    "RunLock": "athenaeum.storage.runlock",
+    "LockHeld": "athenaeum.storage.runlock",
+    "release_all_leases": "athenaeum.storage.sync_lease",
+    "LEASE_TAKEN": "athenaeum.storage.sync_lease",
+    "LEASE_HELD": "athenaeum.storage.sync_lease",
+    "LEASE_NOT_TAKEN": "athenaeum.storage.sync_lease",
+    "ReadOnlySurfaceError": "athenaeum.storage.filestore",
+    "register_known_commands": "athenaeum.storage.filestore",
+    "Store": "athenaeum.storage.filestore",
+    "StoreKey": "athenaeum.storage.filestore",
+    "StoreConflictError": "athenaeum.storage.filestore",
+    "FilesystemStore": "athenaeum.storage.filestore",
+    "note_no_restore_point": "athenaeum.storage.filestore",
     "DEFERRED_REPORT_SECONDS": "athenaeum.storage.txn",
 }
 
 
 def test_wave_names_are_exported(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    import athenaeum.runlock
+    import athenaeum.storage.runlock
     from athenaeum.storage.backends.gitexec import GitCommandError, GitTimeoutError
 
     for name, home in sorted(WAVE_NAMES.items()):
         assert name in storage.__all__, name
         assert getattr(storage, name) is getattr(importlib.import_module(home), name), name
-    assert storage.RunLock is athenaeum.runlock.RunLock
+    assert storage.RunLock is athenaeum.storage.runlock.RunLock
     assert issubclass(GitCommandError, storage.HistoryError)
     assert issubclass(GitTimeoutError, storage.HistoryError)
     assert issubclass(GitCommandError, subprocess.CalledProcessError)

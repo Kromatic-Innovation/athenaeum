@@ -8,7 +8,7 @@ leave a half-written file behind if the process is killed mid-write, corrupting
 whatever parser reads it next.
 
 Issue athenaeum#534 converted every raw store-path ``.write_text(`` call in these
-modules to :func:`athenaeum.atomic_io.atomic_write_text`, which writes to a
+modules to :func:`athenaeum.storage.filestore.atomic_write_text`, which writes to a
 same-directory temp file, ``fsync``s it, and ``os.replace``s it over the
 target — so readers only ever see the complete old file or the complete new
 one, never a torn write. This test scans each module's source and fails if a
@@ -54,11 +54,11 @@ def test_no_raw_write_text_in_store_path_module(module_name: str) -> None:
 
     A regression here means someone added a plain ``Path.write_text(...)`` call
     to a module that mutates the durable knowledge base. Replace it with
-    ``atomic_write_text(path, text)`` from :mod:`athenaeum.atomic_io`.
+    ``atomic_write_text(path, text)`` from :mod:`athenaeum.storage.filestore`.
     """
     source = (_SRC_ROOT / module_name).read_text(encoding="utf-8")
     assert ".write_text(" not in source, (
         f"{module_name} contains a raw .write_text( call — durable store-path "
-        "writes must use athenaeum.atomic_io.atomic_write_text instead "
+        "writes must use athenaeum.storage.filestore.atomic_write_text instead "
         "(issue athenaeum#534)"
     )

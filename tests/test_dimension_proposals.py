@@ -201,7 +201,7 @@ class TestStaleProposalsExcludedFromPendingListing:
 
     def test_revoke_then_stale_mark_removes_it_from_pending(self, tmp_path: Path) -> None:
         from athenaeum.resolution_claims import ingest_resolution_claim, revoke_resolution_claim
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -262,7 +262,7 @@ class TestStaleProposalsExcludedFromPendingListing:
             STALE_KIND,
             default_dimension_proposals_ledger_path,
         )
-        from athenaeum.store import append_line_durable
+        from athenaeum.storage.filestore import append_line_durable
 
 
         event = {
@@ -797,8 +797,8 @@ class TestThreeExamplePairCap:
         fixture helpers)."""
         from datetime import datetime, timezone
 
-        from athenaeum.runlock import RunLock
         from athenaeum.signal_mining import mine_underdetermined_shapes
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
         wiki_root = tmp_path / "wiki"

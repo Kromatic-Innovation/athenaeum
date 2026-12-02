@@ -32,7 +32,7 @@ from athenaeum.raise_messages import (
 from athenaeum.raise_projection import Projection, derived_uid, payload_hash, render
 from athenaeum.raise_provenance import parse_raised_from
 from athenaeum.raise_supersede import apply_supersede
-from athenaeum.store import read_blob
+from athenaeum.storage.backends.git import read_blob
 from athenaeum.store_decisions import load_queue
 
 ISS = "https://git.example.net"

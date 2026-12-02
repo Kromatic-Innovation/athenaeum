@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Mechanical guard: the ``git_snapshot`` whole-tree-commit primitive does not
-reappear duplicated outside :class:`athenaeum.store.FilesystemStore`, and the
+reappear duplicated outside :class:`athenaeum.storage.filestore.FilesystemStore`, and the
 KNOWN set of remaining knowledge-store git-argv call sites does not grow
 (issue athenaeum#978, slice S3, AC6; design note
 ``docs/extending/whole-store-adapter-design.md`` §4.2 / §4.4 / §9.2's S3 row).
@@ -59,7 +59,7 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 #: DIFFERENT git working tree from the knowledge store this design governs:
 #: "They never intersect in code ... this design touches only the left
 #: column." Exempt from the knowledge-store inventory below; migrating them
-#: onto athenaeum.store would be a category error, not a missed site.
+#: onto athenaeum.storage.filestore would be a category error, not a missed site.
 OWN_REPO_GIT_MODULES = frozenset(
     {
         "backlog_price_sheet",
@@ -77,7 +77,7 @@ OWN_REPO_GIT_MODULES = frozenset(
 #: not this one. ``store.py`` itself is exempt by construction — the whole
 #: point is that its git-argv literals (``git status --porcelain`` / ``git add
 #: -A`` / ``git commit`` / ``git rev-parse HEAD`` in
-#: :meth:`~athenaeum.store.FilesystemStore.snapshot`) are the ONE place this
+#: :meth:`~athenaeum.storage.filestore.FilesystemStore.snapshot`) are the ONE place this
 #: is now allowed to live.
 KNOWN_GIT_ARGV_MODULES: dict[str, int] = {
     "corrections": 1,
@@ -219,7 +219,7 @@ def test_git_argv_sites_outside_store_do_not_exceed_the_pinned_baseline() -> Non
     assert not violations, (
         "knowledge-store git-argv call sites outside FilesystemStore grew:\n  "
         + "\n  ".join(violations)
-        + "\nA NEW git-shelling site landed outside athenaeum.store.FilesystemStore "
+        + "\nA NEW git-shelling site landed outside athenaeum.storage.filestore.FilesystemStore "
         "(design note §4.4) without an accompanying store primitive to route it "
         "through. A count going DOWN needs no edit to KNOWN_GIT_ARGV_MODULES."
     )

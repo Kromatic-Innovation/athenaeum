@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import store as store_mod
 from athenaeum.corrections import retire_batch
 from athenaeum.rules import retire_compiled_raw_file
+from athenaeum.storage import filestore as store_mod
 
 _NO_RESTORE = "removing with no restore point"
 

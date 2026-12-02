@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Proof that ``athenaeum.store_conformance`` (issue athenaeum#983, S8) is usable
+"""Proof that ``tests.store_conformance_suite`` (issue athenaeum#983, S8) is usable
 exactly as an external adapter author would use it: import the public harness
-and the public ``athenaeum.store`` protocol types, write your own ``Store``
+and the public ``athenaeum.storage.filestore`` protocol types, write your own ``Store``
 implementation, subclass ``StoreConformanceTests``, override the ``store``
 fixture, and let pytest collect and run every shared test against it —
 without touching any athenaeum source or test file.
@@ -24,7 +24,7 @@ from contextlib import contextmanager
 import pytest
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     Lease,
     LeaseHeldError,
     ObjectMeta,
@@ -34,14 +34,14 @@ from athenaeum.store import (
     StoreConflictError,
     StoreKey,
 )
-from athenaeum.store_conformance import StoreConformanceTests
+from tests.store_conformance_suite import StoreConformanceTests
 
 
 class _MinimalDictStore:
     """The smallest ``Store`` that can pass the conformance suite: a plain
     in-process ``dict``, no persistence, no real concurrency primitive
     (Python-level locking stands in for a kernel/database lock). Written
-    from scratch against nothing but the public ``athenaeum.store`` protocol
+    from scratch against nothing but the public ``athenaeum.storage.filestore`` protocol
     types — no shared implementation with ``FilesystemStore`` or
     ``tests.store_fakes.InMemoryStore``."""
 
@@ -60,7 +60,6 @@ class _MinimalDictStore:
             bulk_list=True,
             bulk_read=True,
             cheap_local_scan=True,
-            local_path_for=None,
         )
 
     def _version(self, k: tuple[str, str]) -> str | None:
@@ -161,7 +160,7 @@ class _MinimalDictStore:
 
 class TestMinimalDictStoreConformance(StoreConformanceTests):
     """Drives the full portable conformance suite
-    (``athenaeum.store_conformance.StoreConformanceTests``) against
+    (``tests.store_conformance_suite.StoreConformanceTests``) against
     ``_MinimalDictStore`` — proof the harness runs against an implementation
     it has never seen, exactly as an external adapter author's own store
     class would be exercised via ``pytest their_test_file.py``."""

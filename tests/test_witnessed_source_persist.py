@@ -33,7 +33,7 @@ from athenaeum.intake import (
     discover_auto_memory_files,
     persist_witnessed_source,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
 from promptwitness import canon, ledger
 

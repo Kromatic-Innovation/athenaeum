@@ -1070,7 +1070,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
 
 class TestVerdictLedgerWiring:
     def test_flag_off_writes_no_verdict(self, wiki_root: Path, raw_root: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import ledger_exists
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -1098,7 +1098,7 @@ class TestVerdictLedgerWiring:
     def test_flag_on_with_lock_records_duplicate_verdict_on_approve(
         self, wiki_root: Path, raw_root: Path
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import list_by_verdict
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -1128,7 +1128,7 @@ class TestVerdictLedgerWiring:
     def test_flag_on_with_lock_records_distinct_verdict_on_reject(
         self, wiki_root: Path, raw_root: Path
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import list_by_verdict
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -1202,7 +1202,7 @@ class TestDecidedByDiscrimination:
         """AC1: an answer that carries a real actor (the shape issue
         athenaeum#2489 will eventually supply) flows through to
         `human:<actor>` verbatim."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import list_by_verdict
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -1241,7 +1241,7 @@ class TestDecidedByDiscrimination:
         written through this raw-intake path) must keep the pre-existing
         `pipeline:merge-<decision>` stamp — the human label requires a
         positive signal, never a default."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import list_by_verdict
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -1275,7 +1275,7 @@ class TestDecidedByDiscrimination:
         MCP and CLI human surfaces both stamp the placeholder actor
         "unattributed" (see mcp_server.py's `resolve_merge` tool and
         _cmd_decisions.py's `_cmd_answer`) — never `pipeline:`."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdicts import list_by_verdict
 
         merges_path = wiki_root / "_pending_merges.md"
@@ -2995,7 +2995,7 @@ class TestStorageConflicts:
     def test_coordinate_answer_replans_the_pair_against_the_changed_page(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from tests.test_coordinate_scope_sameness import (
             _same_subject_verdict,
             _seed_same_subject_scope_pending,

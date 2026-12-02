@@ -42,8 +42,8 @@ def test_scanner_detects_a_construction_in_a_fixture_module(tmp_path: Path) -> N
     fixture = tmp_path / "offender.py"
     fixture.write_text(
         '"""FilesystemStore(root, {}) in a docstring is not a call."""\n'
-        "from athenaeum.store import FilesystemStore\n"
-        "import athenaeum.store as store_mod\n"
+        "from athenaeum.storage.filestore import FilesystemStore\n"
+        "import athenaeum.storage.filestore as store_mod\n"
         "\n"
         "def build(root):\n"
         "    return FilesystemStore(root, {})\n"
@@ -57,7 +57,7 @@ def test_scanner_detects_a_construction_in_a_fixture_module(tmp_path: Path) -> N
 
 def test_scanner_ignores_references_that_are_not_constructions() -> None:
     assert filesystem_store_constructions(
-        "from athenaeum.store import FilesystemStore\n"
+        "from athenaeum.storage.filestore import FilesystemStore\n"
         "def f(store: FilesystemStore) -> FilesystemStore:\n"
         "    return isinstance(store, FilesystemStore) and store\n"
     ) == []

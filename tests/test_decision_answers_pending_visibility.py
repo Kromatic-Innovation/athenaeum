@@ -159,7 +159,7 @@ class TestScanUnappliedAnswersByDecisionId:
         )
 
         from athenaeum.decision_answers import apply_decision_answers
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         with RunLock(wiki_root) as lock:
             report = apply_decision_answers(wiki_root, raw_root, lock=lock)
@@ -305,7 +305,7 @@ class TestDecisionIsOpenArchivalPolarity:
         id is no longer in `_pending_questions.md` at all. Returns the id."""
         from athenaeum.answers import ingest_answers, parse_pending_questions
         from athenaeum.decision_answers import apply_decision_answers
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         wiki_root.mkdir(parents=True, exist_ok=True)
         raw_root.mkdir(parents=True, exist_ok=True)

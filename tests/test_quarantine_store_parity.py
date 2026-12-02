@@ -5,7 +5,7 @@ slice S7 of the whole-store adapter design lock, issue athenaeum#911).
 ``tests/test_quarantine.py`` is the pre-migration suite and is left byte-for-byte
 UNCHANGED (AC 3) — every one of its assertions still passes because it never
 passes ``store=``, so ``quarantine.py`` falls back to a private
-:class:`~athenaeum.store.FilesystemStore` scoped to the same ``wiki_root``/
+:class:`~athenaeum.storage.filestore.FilesystemStore` scoped to the same ``wiki_root``/
 ``raw_root`` it always took, and reads/writes real files at exactly the same
 paths as before the migration.
 
@@ -26,7 +26,7 @@ and verified by reading BACK THROUGH THE STORE rather than by peeking at the
 filesystem. A caller that gets identical outcomes from both backends, using
 only the ``Store`` protocol to check, is the property AC 4 asks for.
 
-Seeding a raw object for a test uses :meth:`~athenaeum.store.Store.put` — the
+Seeding a raw object for a test uses :meth:`~athenaeum.storage.filestore.Store.put` — the
 one store primitive quarantine.py itself has no write site for (its own
 write surface is exactly two primitives, ``append`` and ``move``; see the
 issue athenaeum#982 report for the full inventory) — which is how ``put``
@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 
 from athenaeum import quarantine
-from athenaeum.store import FilesystemStore, Store, StoreKey
+from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
 from tests.store_fakes import InMemoryStore
 
 _WIKI_SURFACE = quarantine._WIKI_SURFACE
@@ -270,7 +270,7 @@ class TestReleaseQuarantineParity:
         """An operator who removed the quarantined object out-of-band must
         still be able to clear the pending decision — mirrors
         ``tests/test_quarantine.py``'s identical scenario, but removes the
-        object via :meth:`~athenaeum.store.Store.delete` (works uniformly
+        object via :meth:`~athenaeum.storage.filestore.Store.delete` (works uniformly
         across backends) rather than ``Path.unlink()``."""
         wiki_root, raw_root = tmp_path / "wiki", tmp_path / "raw"
         record = self._quarantine_one(store, wiki_root, raw_root)

@@ -13,7 +13,7 @@ import pytest
 from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.storage.authz import AccessDenied, DefaultAuthorizer
 from athenaeum.storage.facade import open_store
-from athenaeum.store import StoreCapabilityError
+from athenaeum.storage.filestore import StoreCapabilityError
 from athenaeum.vault_read_gate import caller_vault_read_check
 from tests.storage.facade_support import (  # noqa: F401
     VAULT_CONFIG,
