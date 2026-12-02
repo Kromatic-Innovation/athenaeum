@@ -43,9 +43,14 @@ class GenericHeadingPage:
 
 
 def find_generic_heading_pages(
-    wiki_root: Path, config: dict[str, Any] | None = None
+    wiki_dir: str, config: dict[str, Any] | None = None
 ) -> list[GenericHeadingPage]:
-    """Active pages whose ``name:`` is a configured generic heading, sorted by filename."""
+    """Active pages whose ``name:`` is a configured generic heading, sorted by filename.
+
+    *wiki_dir* is a plain string path: a ``Path`` here would put the function in the frozen
+    cross-lane signature set.
+    """
+    wiki_root = Path(wiki_dir)
     found: list[GenericHeadingPage] = []
     view = dir_view(wiki_root)
     for fname in sorted(m.key.name for m in view.pages.list(hidden=True) if "/" not in m.key.name):

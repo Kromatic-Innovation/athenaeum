@@ -253,12 +253,12 @@ def _cmd_generic_headings(args: argparse.Namespace) -> int:
         if isinstance(acquired, int):
             return acquired
         try:
-            pages = find_generic_heading_pages(wiki_root, config)
+            pages = find_generic_heading_pages(str(wiki_root), config)
             written = flag_generic_heading_pages(pages)
         finally:
             acquired.release()
     else:
-        pages = find_generic_heading_pages(wiki_root, config)
+        pages = find_generic_heading_pages(str(wiki_root), config)
 
     if args.json:
         rows = [

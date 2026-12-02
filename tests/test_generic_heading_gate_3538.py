@@ -161,7 +161,7 @@ def test_repair_scan_is_dry_run_then_flags_for_recompile(tmp_path: Path) -> None
     wiki.mkdir()
     _page(wiki, "bdb94bb3-open-questions.md", "Open Questions", "bdb94bb3")
     _page(wiki, "11111111-workshop.md", "Workshop", "11111111")
-    found = find_generic_heading_pages(wiki)
+    found = find_generic_heading_pages(str(wiki))
     assert [p.uid for p in found] == ["bdb94bb3"]
     assert "needs_split" not in (wiki / "bdb94bb3-open-questions.md").read_text()
     assert find_recompile_candidates(wiki).candidates == ()
@@ -171,7 +171,7 @@ def test_repair_scan_is_dry_run_then_flags_for_recompile(tmp_path: Path) -> None
     assert [c.uid for c in find_recompile_candidates(wiki).candidates] == ["bdb94bb3"]
     assert "needs_split" not in (wiki / "11111111-workshop.md").read_text()
     # idempotent
-    assert flag_generic_heading_pages(find_generic_heading_pages(wiki)) == 0
+    assert flag_generic_heading_pages(find_generic_heading_pages(str(wiki))) == 0
 
 
 def test_cli_generic_headings_dry_run_and_apply(
