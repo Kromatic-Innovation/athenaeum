@@ -456,8 +456,17 @@ def _config_lines(knowledge_root: Path) -> list[str]:
     ]
 
 
-def _op_token_from_keychain() -> None:
-    """Load ``OP_SERVICE_ACCOUNT_TOKEN`` from the OS keychain before any ``op read``.
+_KEYCHAIN_READ_TIMEOUT_SEC = 5
+
+
+def _op_token_from_keychain(runner: Callable[..., Any] = local.run) -> None:
+    """Load ``OP_SERVICE_ACCOUNT_TOKEN`` from the macOS keychain before any ``op read``.
+
+    The read shells out to ``/usr/bin/security`` (a short timeout bounds it) rather
+    than going through a keyring library, so an unattended session never blocks on
+    a keychain prompt owned by another binary. Any failure -- a non-macOS host, a
+    missing binary, a non-zero exit, a timeout, an empty value -- yields no token and
+    leaves the environment untouched.
 
     Read only when ``ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE`` names the keychain item
     (account ``ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT``, default
@@ -474,8 +483,17 @@ def _op_token_from_keychain() -> None:
         )
         return
     account = os.environ.get("ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT") or "service-account-token"
+    if sys.platform != "darwin":
+        return
     try:
-        token = local.keychain(service, account).read()
+        done = runner(
+            ["/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=_KEYCHAIN_READ_TIMEOUT_SEC,
+            check=False,
+        )
+        token = (done.stdout or "").strip() if done.returncode == 0 else ""
     except Exception:  # noqa: BLE001 - no keychain is no token, never a failure
         return
     if token:

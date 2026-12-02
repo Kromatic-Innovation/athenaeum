@@ -420,29 +420,85 @@ def test_a_credential_already_in_the_environment_is_not_fetched(
     lc.write_config_env(kroot, cache)
 
 
-def test_keychain_token_is_loaded_only_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeKeychain:
-        def __init__(self, service: str, account: str) -> None:
-            self.args = (service, account)
+def _done(rc: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], rc, out, err)
 
-        def read(self) -> str:
-            return "token-" + "-".join(self.args)
 
-    monkeypatch.setattr(local, "keychain", FakeKeychain)
-    lc._op_token_from_keychain()
+def _keychain_runner(calls: list[Any], result: Any) -> Any:
+    def runner(argv: Any, **kw: Any) -> Any:
+        calls.append((list(argv), kw))
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    return runner
+
+
+def test_keychain_token_unset_service_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
     assert "OP_SERVICE_ACCOUNT_TOKEN" not in os.environ
+
+
+def test_keychain_token_read_wins_via_security_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
     monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
-    lc._op_token_from_keychain()
-    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "token-svc-service-account-token"
+    calls: list[Any] = []
+    lc._op_token_from_keychain(runner=_keychain_runner(calls, _done(0, "fresh\n")))
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "fresh"
+    argv, kw = calls[0]
+    assert argv == [
+        "/usr/bin/security", "find-generic-password",
+        "-s", "svc", "-a", "service-account-token", "-w",
+    ]  # fmt: skip
+    assert kw["timeout"] > 0
+
+
+def test_keychain_token_custom_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT", "acct")
+    calls: list[Any] = []
+    lc._op_token_from_keychain(runner=_keychain_runner(calls, _done(0, "t")))
+    assert calls[0][0][5] == "acct"
+
+
+def test_keychain_token_prefer_env_keeps_inherited(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
     monkeypatch.setenv("OP_TOKEN_PREFER_ENV", "1")
-    lc._op_token_from_keychain()
+    lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
     assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
 
 
-def _done(rc: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], rc, out, err)
+@pytest.mark.parametrize(
+    "result",
+    [
+        _done(0, ""),
+        _done(0, "  \n"),
+        _done(44, "tok", "not found"),
+        subprocess.TimeoutExpired(["security"], 5),
+        FileNotFoundError("security"),
+        PermissionError("nope"),
+    ],
+)
+def test_keychain_token_failures_never_overwrite_or_raise(
+    monkeypatch: pytest.MonkeyPatch, result: Any
+) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "inherited")
+    lc._op_token_from_keychain(runner=_keychain_runner([], result))
+    assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "inherited"
+
+
+def test_keychain_token_non_macos_is_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setenv("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "svc")
+    lc._op_token_from_keychain(runner=lambda *a, **k: pytest.fail("ran"))
+    assert "OP_SERVICE_ACCOUNT_TOKEN" not in os.environ
 
 
 def test_op_read_refuses_without_a_service_account_token() -> None:
