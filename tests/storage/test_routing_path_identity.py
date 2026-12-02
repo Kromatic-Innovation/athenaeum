@@ -242,12 +242,12 @@ def test_a_surface_reached_through_a_symlink_into_wiki_is_not_listed_twice(kb: P
     (kb / "wiki" / "recipes").mkdir()
     (kb / "recipes").symlink_to(kb / "wiki" / "recipes")
     config = _config(recipes=_surface("recipes"))
-    assert resolve_indexed_surfaces(kb, config, extra_roots=[]) == []
+    assert resolve_indexed_surfaces(kb, config, indexed_roots=[]) == []
     assert gathered_surface_mounts(kb, config) == {}
 
 
 def test_a_surface_outside_wiki_is_still_listed(kb: Path) -> None:
     (kb / "notes").mkdir()
     config = _config(notes=_surface("notes"))
-    assert [s.prefix for s in resolve_indexed_surfaces(kb, config, extra_roots=[])] == ["notes"]
+    assert [s.prefix for s in resolve_indexed_surfaces(kb, config, indexed_roots=[])] == ["notes"]
     assert list(gathered_surface_mounts(kb, config)) == ["notes"]

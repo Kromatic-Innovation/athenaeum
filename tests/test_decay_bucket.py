@@ -391,7 +391,9 @@ class TestMergeCompileBucket:
             "member_paths": [str(member)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(
+            row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
+        )
         assert entry is not None
         assert entry.bucket == "daily"
 
@@ -411,7 +413,9 @@ class TestMergeCompileBucket:
             "member_paths": [str(member)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(
+            row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
+        )
         assert entry is not None
         assert entry.bucket == ""
         assert "bucket:" not in render_merged_entry(entry)
@@ -440,13 +444,15 @@ class TestMergeCompileBucket:
             "member_paths": [str(m1), str(m2)],
             "centroid_score": 1.0,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(
+            row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
+        )
         assert entry is not None
         assert entry.bucket == "weekly"
 
         reversed_row = dict(row, member_paths=[str(m2), str(m1)])
         reversed_entry = merge_cluster_row(
-            reversed_row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            reversed_row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert reversed_entry is not None
         assert reversed_entry.bucket == "weekly"
@@ -505,7 +511,7 @@ class TestReorderHitsByCurrency:
         self._write(wiki, "stale", bucket="daily", valid_until="2020-01-01")
         self._write(wiki, "fresh", bucket=None, valid_until=None)
         hits = [("stale.md", "stale", 5.0), ("fresh.md", "fresh", 1.0)]
-        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, extra_roots=[])
+        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, indexed_roots=[])
         assert [h[0] for h in reordered] == ["fresh.md", "stale.md"]
 
     def test_no_bucket_anywhere_is_a_no_op(self, tmp_path: Path) -> None:
@@ -516,7 +522,7 @@ class TestReorderHitsByCurrency:
         self._write(wiki, "a", bucket=None, valid_until=None)
         self._write(wiki, "b", bucket=None, valid_until=None)
         hits = [("a.md", "a", 5.0), ("b.md", "b", 1.0)]
-        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, extra_roots=[])
+        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, indexed_roots=[])
         assert reordered == hits
 
 
@@ -656,7 +662,7 @@ class TestDecayAnchorPrecedence:
         monkeypatch.delenv("ATHENAEUM_DECAY_DAILY_HORIZON_DAYS", raising=False)
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-a", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-a", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
 
@@ -688,7 +694,7 @@ class TestDecayAnchorPrecedence:
             valid_from="2026-07-01",
         )
         entry = merge_cluster_row(
-            _row("c-1840-b", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-b", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-07-02"
@@ -698,7 +704,7 @@ class TestDecayAnchorPrecedence:
     ) -> None:
         member = _write_member(tmp_path, "project_current_focus.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-c", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-c", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == (date.today() + timedelta(days=1)).isoformat()
@@ -709,7 +715,7 @@ class TestDecayAnchorPrecedence:
         member = _write_member(tmp_path, "project_current_focus.md", bucket="daily")
         entry = merge_cluster_row(
             _row("c-1840-d", member),
-            extra_roots=[tmp_path],
+            indexed_roots=[tmp_path],
             am_by_path={},
             as_of=date(2026, 3, 1),
             reader=content_reader,
@@ -747,7 +753,7 @@ class TestDecayAnchorPrecedence:
         member = _write_member(tmp_path, "20261399T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
             _row("c-1840-e2", member),
-            extra_roots=[tmp_path],
+            indexed_roots=[tmp_path],
             am_by_path={},
             as_of=date(2026, 3, 1),
             reader=content_reader,
@@ -765,7 +771,7 @@ class TestDecayAnchorPrecedence:
             valid_from="not-a-date",
         )
         entry = merge_cluster_row(
-            _row("c-1840-e", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-e", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-05-11"
@@ -776,7 +782,7 @@ class TestDecayAnchorPrecedence:
         monkeypatch.setenv("ATHENAEUM_DECAY_WEEKLY_HORIZON_DAYS", "10")
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="weekly")
         entry = merge_cluster_row(
-            _row("c-1840-f", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-f", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-05-20"
@@ -788,7 +794,7 @@ class TestDecayAnchorPrecedence:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
             _row("c-1840-g", member),
-            extra_roots=[tmp_path],
+            indexed_roots=[tmp_path],
             am_by_path={},
             config={"decay": {"daily_horizon_days": 4}},
             reader=content_reader,
@@ -809,7 +815,7 @@ class TestDurableWritesNoValidUntil:
             tmp_path, "20260510T120000Z-deadbeef.md", bucket="durable"
         )
         entry = merge_cluster_row(
-            _row("c-1840-h", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-h", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == "durable"
@@ -847,7 +853,10 @@ class TestDurableWritesNoValidUntil:
             valid_until="2027-06-30",
         )
         entry = merge_cluster_row(
-            _row("c-1840-h2", durable), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-h2", durable),
+            indexed_roots=[tmp_path],
+            am_by_path={},
+            reader=content_reader,
         )
         assert entry is not None
         assert entry.bucket == "durable"
@@ -866,7 +875,7 @@ class TestDurableWritesNoValidUntil:
             valid_until="2027-06-30",
         )
         control = merge_cluster_row(
-            _row("c-1840-h3", daily), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-h3", daily), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert control is not None
         assert control.valid_until == "2027-06-30"
@@ -874,7 +883,7 @@ class TestDurableWritesNoValidUntil:
     def test_unbucketed_page_has_no_valid_until(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md")
         entry = merge_cluster_row(
-            _row("c-1840-i", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-i", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == ""
@@ -906,7 +915,7 @@ class TestDeclaredValidUntilIsNeverOverridden:
             valid_until="2026-12-31",
         )
         entry = merge_cluster_row(
-            _row("c-1840-j", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-j", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.valid_until == "2026-12-31"
@@ -932,10 +941,13 @@ class TestDeclaredValidUntilIsNeverOverridden:
         )
 
         with_bucket = merge_cluster_row(
-            _row("c-1840-k", bucketed), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-k", bucketed),
+            indexed_roots=[tmp_path],
+            am_by_path={},
+            reader=content_reader,
         )
         without_bucket = merge_cluster_row(
-            _row("c-1840-k", plain), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-k", plain), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert with_bucket is not None and without_bucket is not None
         assert with_bucket.sources == without_bucket.sources
@@ -952,7 +964,7 @@ class TestPageValidUntilRendering:
     def test_rendered_next_to_bucket(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-l", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-l", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         rendered = render_merged_entry(entry)
@@ -969,7 +981,7 @@ class TestPageValidUntilRendering:
         ``models.valid_until_expired`` has always read."""
         member = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-m", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-m", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         meta, _body = parse_frontmatter(render_merged_entry(entry))
@@ -979,7 +991,7 @@ class TestPageValidUntilRendering:
     def test_omitted_at_default(self, tmp_path: Path, content_reader) -> None:
         member = _write_member(tmp_path, "project_notes.md")
         entry = merge_cluster_row(
-            _row("c-1840-n", member), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-n", member), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         meta, _body = parse_frontmatter(render_merged_entry(entry))
@@ -1002,7 +1014,7 @@ class TestMostDurableWinsFold:
             for i, b in enumerate(buckets)
         ]
         entry = merge_cluster_row(
-            _row(cluster_id, *paths), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row(cluster_id, *paths), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         return entry.bucket, entry.valid_until
@@ -1053,7 +1065,7 @@ class TestMostDurableWinsFold:
         m1 = _write_member(tmp_path, "project_no_bucket.md")
         m2 = _write_member(tmp_path, "20260510T120000Z-deadbeef.md", bucket="daily")
         entry = merge_cluster_row(
-            _row("c-1840-s", m1, m2), extra_roots=[tmp_path], am_by_path={}, reader=content_reader
+            _row("c-1840-s", m1, m2), indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
         )
         assert entry is not None
         assert entry.bucket == "daily"
@@ -1080,7 +1092,7 @@ class TestDownstreamSwitchOn:
         member = _write_member(members_dir, filename, bucket=bucket)
         entry = merge_cluster_row(
             _row(f"c-{filename}", member),
-            extra_roots=[members_dir],
+            indexed_roots=[members_dir],
             am_by_path={},
             reader=content_reader,
         )

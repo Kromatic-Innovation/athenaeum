@@ -274,7 +274,9 @@ class TestMergeHonorsMarkers:
             "member_paths": ["scope-x/active.md", "scope-x/dep.md"],
             "centroid_score": 0.95,
         }
-        entry = merge_cluster_row(row, extra_roots=[tmp_path], am_by_path={}, reader=content_reader)
+        entry = merge_cluster_row(
+            row, indexed_roots=[tmp_path], am_by_path={}, reader=content_reader
+        )
         assert entry is not None
         assert "KEEPME" in entry.body
         assert "DROPME" not in entry.body

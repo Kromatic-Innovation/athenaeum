@@ -703,11 +703,11 @@ def test_pair_reuse_with_all_pages_changed_equals_a_full_pass(content_reader) ->
     ]
     emb = {str(f.path): [1.0, float(i % 3), 0.5] for i, f in enumerate(files)}
     plain = cluster_auto_memory_files(
-        files, extra_roots=[Path("/w")], embeddings=emb, threshold=0.9
+        files, indexed_roots=[Path("/w")], embeddings=emb, threshold=0.9
     )
     reuse = PairReuse()
     again = cluster_auto_memory_files(
-        files, extra_roots=[Path("/w")], embeddings=emb, threshold=0.9, pair_reuse=reuse
+        files, indexed_roots=[Path("/w")], embeddings=emb, threshold=0.9, pair_reuse=reuse
     )
     assert plain == again
     assert reuse.comparisons == 12 * 11 // 2

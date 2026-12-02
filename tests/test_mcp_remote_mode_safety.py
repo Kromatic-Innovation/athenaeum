@@ -155,13 +155,13 @@ def _only_write(corpus_root: Path, subdir: str) -> dict:
     return meta
 
 
-def _build_fts5_index(corpus_root: Path, *extra_roots: Path) -> None:
+def _build_fts5_index(corpus_root: Path, *indexed_roots: Path) -> None:
     from athenaeum.search import FTS5Backend
 
     FTS5Backend().build_index(
         corpus_root / "wiki",
         corpus_root.parent / "cache",
-        extra_roots=list(extra_roots),
+        indexed_roots=list(indexed_roots),
     )
 
 
@@ -687,7 +687,7 @@ class TestConcurrentRememberAndRecall:
             corpus,
             transport="http",
             search_backend="fts5",
-            extra_roots=[remote_root],
+            indexed_roots=[remote_root],
             config=_config("raw/remote-session"),
         )
         remember = _tool(server, "remember")

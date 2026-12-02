@@ -258,10 +258,10 @@ class TestNotInAnyIndex:
         (tmp_path / "wiki" / "ok.md").write_text(
             "---\nname: Ok\ntype: concept\n---\n\nplain public page\n", encoding="utf-8"
         )
-        roots = resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])
+        roots = resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])
         assert all("vault" not in str(getattr(r, "root", r)) for r in roots)
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(tmp_path / "wiki", cache, extra_roots=roots, config=cfg)
+        FTS5Backend().build_index(tmp_path / "wiki", cache, indexed_roots=roots, config=cfg)
         assert query_fts5_index(MARKER, cache) == []
         assert (
             load_entity_index(tmp_path / "wiki", reader=content_reader).get_by_uid("ref-0001")

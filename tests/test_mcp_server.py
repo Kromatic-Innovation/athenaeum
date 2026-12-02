@@ -1579,7 +1579,7 @@ class TestRecallSearchExtraRoots:
         )
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache, extra_roots=[auto_memory])
+        FTS5Backend().build_index(wiki, cache, indexed_roots=[auto_memory])
 
         result = recall_search(
             wiki,
@@ -1587,7 +1587,7 @@ class TestRecallSearchExtraRoots:
             top_k=3,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=[auto_memory],
+            indexed_roots=[auto_memory],
         )
         assert "develop-first flow" in result
         # The rendered path must match the indexed ``<root_name>/<relpath>``
@@ -1646,14 +1646,14 @@ class TestRecallUncompiledClaudeSessionNotes:
         _refresh_extra_root_index(
             search_backend, wiki_root=wiki, cache_dir=cache, config=None
         )
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
             wiki,
             "Zephyr launch code",
             top_k=5,
             search_backend=search_backend,
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "ZX-9942" in out
         assert "[uncompiled]" in out
@@ -1696,7 +1696,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=resolve_extra_intake_roots(knowledge),
+            indexed_roots=resolve_extra_intake_roots(knowledge),
         )
         assert "ZX-9942" in out
         assert "[uncompiled]" in out
@@ -1716,10 +1716,10 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert "raw/<session>" not in desc
         assert "Leave this out" in desc
 
-    def test_keyword_backend_cannot_see_extra_roots_preexisting_gap(
+    def test_keyword_backend_cannot_see_indexed_roots_preexisting_gap(
         self, tmp_path: Path
     ) -> None:
-        """AC2: the keyword backend's ``query()`` has no ``extra_roots``
+        """AC2: the keyword backend's ``query()`` has no ``indexed_roots``
         parameter and never scans them (``src/athenaeum/search.py``'s
         ``KeywordBackend``) -- a PRE-EXISTING gap (``raw/auto-memory`` has
         never been reachable via ``keyword`` either), not something this
@@ -1730,13 +1730,13 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, _cache = self._init_knowledge(tmp_path)
         remember_write(raw, "Zephyr status note.", sources="user-stated:test")
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
             wiki,
             "Zephyr status",
             top_k=5,
             search_backend="keyword",
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "No wiki pages matched" in out
 
@@ -1764,7 +1764,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             sources="user-stated:test",
         )
         _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
 
         # Confirm the raw note really does outscore the wiki page on pure
         # relevance, so the demotion asserted below is proven, not vacuous.
@@ -1779,7 +1779,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "[uncompiled]" in out
         assert out.index("Project Overview") < out.index("[uncompiled]")
@@ -1803,14 +1803,14 @@ class TestRecallUncompiledClaudeSessionNotes:
         raw_path = Path(result.split("Saved to ")[1])
 
         _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
         before = recall_search(
             wiki,
             "Zilch widget launch",
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "[uncompiled]" in before
 
@@ -1819,7 +1819,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         (wiki / "zilch-widget.md").write_text(
             "---\nname: Zilch Widget\n---\n\nZilch widget approved for launch.\n"
         )
-        FTS5Backend().build_index(wiki, cache, extra_roots=extra_roots, incremental=True)
+        FTS5Backend().build_index(wiki, cache, indexed_roots=indexed_roots, incremental=True)
 
         after = recall_search(
             wiki,
@@ -1827,7 +1827,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "[uncompiled]" not in after
         assert "Zilch Widget" in after
@@ -1843,14 +1843,14 @@ class TestRecallUncompiledClaudeSessionNotes:
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nzephyr content\n")
         remember_write(raw, "zephyr raw note", sources="user-stated:test")
 
-        FTS5Backend().build_index(wiki, cache, extra_roots=[])
+        FTS5Backend().build_index(wiki, cache, indexed_roots=[])
         out = recall_search(
             wiki,
             "zephyr",
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=[],
+            indexed_roots=[],
         )
         assert "Page" in out
         assert "[uncompiled]" not in out
@@ -1871,7 +1871,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         remember_write(raw, "The secret launch code is ZX-9942.", sources="user-stated:test")
         _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
-        extra_roots = resolve_extra_intake_roots(knowledge)
+        indexed_roots = resolve_extra_intake_roots(knowledge)
 
         owner_out = recall_search(
             wiki,
@@ -1879,7 +1879,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
         )
         assert "ZX-9942" in owner_out
 
@@ -1889,7 +1889,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             caller_audience={"secondary"},
         )
         # Not a naive content-absence check: the query text itself (echoed
@@ -1923,7 +1923,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nsome content\n")
-        FTS5Backend().build_index(wiki, cache, extra_roots=[raw / "claude-session"])
+        FTS5Backend().build_index(wiki, cache, indexed_roots=[raw / "claude-session"])
 
         manifest_path = cache / "fts5-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1970,7 +1970,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         `_cmd_serve.py` does, then drive the REAL registered `remember` and
         `recall` tool functions (not `recall_search` directly, since the
         bug lives in how the `recall` tool closure uses its
-        server-startup-resolved `extra_roots`).
+        server-startup-resolved `indexed_roots`).
         """
         from athenaeum.config import resolve_extra_intake_roots
 
@@ -1986,8 +1986,8 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         # Startup-time resolution, BEFORE raw/claude-session exists -- same
         # call `_cmd_serve.py` makes before `create_server`.
-        startup_extra_roots = resolve_extra_intake_roots(knowledge)
-        assert not any(r.name == "claude-session" for r in startup_extra_roots), (
+        startup_indexed_roots = resolve_extra_intake_roots(knowledge)
+        assert not any(r.name == "claude-session" for r in startup_indexed_roots), (
             "test setup bug: raw/claude-session must not exist yet"
         )
 
@@ -1996,7 +1996,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             wiki_root=wiki,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=startup_extra_roots,
+            indexed_roots=startup_indexed_roots,
             config=None,
         )
         remember_fn = self._get_fn(server, "remember")

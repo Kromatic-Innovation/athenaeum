@@ -152,10 +152,10 @@ class TestEntityCreation:
                 f"---\nname: other{i}\ntype: note\n---\n\nUnrelated wiki page {i}.\n",
                 encoding="utf-8",
             )
-        roots = resolve_indexed_surfaces(tmp_path, RECIPES_CFG, extra_roots=[])
+        roots = resolve_indexed_surfaces(tmp_path, RECIPES_CFG, indexed_roots=[])
         cache = tmp_path / "cache"
         get_backend("fts5").build_index(
-            tmp_path / "wiki", cache, extra_roots=roots, config=RECIPES_CFG
+            tmp_path / "wiki", cache, indexed_roots=roots, config=RECIPES_CFG
         )
         rendered = recall_search(
             tmp_path / "wiki",
@@ -163,7 +163,7 @@ class TestEntityCreation:
             top_k=3,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=roots,
+            indexed_roots=roots,
             config=RECIPES_CFG,
         )
         assert "zephyrmarker" in rendered
@@ -241,7 +241,7 @@ class TestStructuredUpsertStaysWhereLocated:
         )
         index = load_entity_index(
             tmp_path / "wiki",
-            [s for s in resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])],
+            [s for s in resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])],
             reader=content_reader,
         )
         outcome = tier0_structured_upsert(raw, index, tmp_path / "wiki", {"recipe"}, config=cfg)

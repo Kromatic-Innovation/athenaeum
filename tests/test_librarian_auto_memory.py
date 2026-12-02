@@ -1013,12 +1013,12 @@ class TestRetireNonContradictory:
         run_retire_pass(entries, retire_root)
 
         wiki_root = retire_root / "wiki"
-        extra_roots = [retire_root / "raw" / "auto-memory"]
+        indexed_roots = [retire_root / "raw" / "auto-memory"]
         # Outside the knowledge root: merging opened a store there, and a machine-local
         # kind may not live inside a store location (athenaeum#3486).
         cache_dir = retire_root.with_name(retire_root.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(wiki_root, cache_dir, extra_roots=extra_roots)
+        backend.build_index(wiki_root, cache_dir, indexed_roots=indexed_roots)
 
         hits = backend.query("berlin", cache_dir, n=5)
         filenames = {h[0] for h in hits}

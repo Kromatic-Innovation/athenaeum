@@ -75,7 +75,7 @@ def _stable_manifest_bytes(path: Path) -> bytes:
 
 
 class TestResolver:
-    def test_no_extra_surfaces_is_just_the_extra_roots(self, kb: Path) -> None:
+    def test_no_extra_surfaces_is_just_the_indexed_roots(self, kb: Path) -> None:
         extra = kb / "raw" / "auto-memory"
         extra.mkdir(parents=True)
         got = resolve_indexed_surfaces(kb, {"recall": {"extra_intake_roots": ["raw/auto-memory"]}})
@@ -85,14 +85,14 @@ class TestResolver:
         root = kb / "projects-notes"
         root.mkdir()
         cfg = _cfg({"projects": _surface("projects-notes", True)})
-        assert resolve_indexed_surfaces(kb, cfg, extra_roots=[]) == [
+        assert resolve_indexed_surfaces(kb, cfg, indexed_roots=[]) == [
             IndexedSurface(prefix="projects", root=root.resolve())
         ]
 
     def test_non_embedded_surface_is_not_indexed(self, kb: Path) -> None:
         (kb / "vault").mkdir()
         cfg = _cfg({"vault": _surface("vault", False)})
-        assert resolve_indexed_surfaces(kb, cfg, extra_roots=[]) == []
+        assert resolve_indexed_surfaces(kb, cfg, indexed_roots=[]) == []
 
     def test_surface_also_listed_as_extra_root_is_indexed_once(self, kb: Path) -> None:
         root = kb / "shared"
@@ -105,18 +105,18 @@ class TestResolver:
         # excluded per page class by the scan-time is_embedded filter. It must
         # not be refused as an overlap with the default wiki surface.
         cfg = _cfg({"notes-unembedded": _surface("wiki", False)})
-        assert resolve_indexed_surfaces(kb, cfg, extra_roots=[]) == []
+        assert resolve_indexed_surfaces(kb, cfg, indexed_roots=[]) == []
 
     def test_non_embedded_surface_inside_wiki_is_accepted(self, kb: Path) -> None:
         (kb / "wiki" / "private").mkdir()
         cfg = _cfg({"private": _surface("wiki/private", False)})
-        assert resolve_indexed_surfaces(kb, cfg, extra_roots=[]) == []
+        assert resolve_indexed_surfaces(kb, cfg, indexed_roots=[]) == []
 
     def test_embedded_surface_inside_wiki_is_not_listed_twice(self, kb: Path) -> None:
         # The wiki walk already scans wiki/recipes flat under bare names.
         (kb / "wiki" / "recipes").mkdir()
         cfg = _cfg({"recipes": _surface("wiki/recipes", True)})
-        assert resolve_indexed_surfaces(kb, cfg, extra_roots=[]) == []
+        assert resolve_indexed_surfaces(kb, cfg, indexed_roots=[]) == []
 
 
 class TestExclusionGuards:
@@ -176,10 +176,10 @@ class TestIndexContents:
         _page(kb / "wiki", "ok.md", "publicmarker")
         _page(kb / "excluded", "secret.md", "hushmarker")
         cfg = _cfg({})
-        roots = resolve_indexed_surfaces(kb, cfg, extra_roots=[])
+        roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
         for backend in ("fts5", "vector"):
             cache = kb / f"cache-{backend}"
-            get_backend(backend).build_index(kb / "wiki", cache, extra_roots=roots, config=cfg)
+            get_backend(backend).build_index(kb / "wiki", cache, indexed_roots=roots, config=cfg)
         assert query_fts5_index("hushmarker", kb / "cache-fts5") == []
         hits = query_vector_index("hushmarker", kb / "cache-vector", n=5)
         assert all("secret" not in name for name, *_ in hits)
@@ -189,8 +189,8 @@ class TestIndexContents:
     def test_pii_flag_second_layer_on_indexed_surface(self, kb: Path) -> None:
         _page(kb / "notes", "flagged.md", "flagmarker", extra_fm="pii: true\n")
         cfg = _cfg({"notes": _surface("notes", True)})
-        roots = resolve_indexed_surfaces(kb, cfg, extra_roots=[])
-        FTS5Backend().build_index(kb / "wiki", kb / "cache", extra_roots=roots, config=cfg)
+        roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
+        FTS5Backend().build_index(kb / "wiki", kb / "cache", indexed_roots=roots, config=cfg)
         assert query_fts5_index("flagmarker", kb / "cache") == []
 
     @pytest.mark.parametrize("backend", ["fts5", "vector"])
@@ -202,9 +202,9 @@ class TestIndexContents:
         _page(kb / "wiki", "ok.md", "publicmarker")
         _page(kb / "projects-notes" / "sub", "roadmap.md", "zephyrmarker")
         cfg = _cfg({"projects": _surface("projects-notes", True)})
-        roots = resolve_indexed_surfaces(kb, cfg, extra_roots=[])
+        roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
         cache = kb / "cache"
-        get_backend(backend).build_index(kb / "wiki", cache, extra_roots=roots, config=cfg)
+        get_backend(backend).build_index(kb / "wiki", cache, indexed_roots=roots, config=cfg)
         manifest = "fts5-manifest.json" if backend == "fts5" else "vector-manifest.json"
         assert "projects/sub/roadmap.md" in _names(cache, manifest)
         rendered = recall_search(
@@ -213,7 +213,7 @@ class TestIndexContents:
             top_k=3,
             search_backend=backend,
             cache_dir=cache,
-            extra_roots=roots,
+            indexed_roots=roots,
             config=cfg,
         )
         assert "zephyrmarker" in rendered
@@ -244,11 +244,11 @@ class TestByteIdenticalManifestWithoutSurfaces:
 
         legacy = kb / "cache-legacy"
         get_backend(backend).build_index(
-            kb / "wiki", legacy, extra_roots=[extra.resolve()], config=cfg
+            kb / "wiki", legacy, indexed_roots=[extra.resolve()], config=cfg
         )
         resolved = kb / "cache-resolved"
         roots = resolve_indexed_surfaces(kb, cfg)
-        get_backend(backend).build_index(kb / "wiki", resolved, extra_roots=roots, config=cfg)
+        get_backend(backend).build_index(kb / "wiki", resolved, indexed_roots=roots, config=cfg)
 
         assert _stable_manifest_bytes(legacy / manifest) == _stable_manifest_bytes(
             resolved / manifest
@@ -292,6 +292,6 @@ class TestReloadedClassIsStillASurface:
         build_fts5_index(
             kb / "wiki",
             cache,
-            extra_roots=[OtherIndexedSurface(prefix="notes", root=root)],  # type: ignore[list-item]
+            indexed_roots=[OtherIndexedSurface(prefix="notes", root=root)],  # type: ignore[list-item]
         )
         assert "notes/n1.md" in _names(cache)

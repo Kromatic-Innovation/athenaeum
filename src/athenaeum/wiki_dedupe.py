@@ -877,7 +877,7 @@ def find_wiki_page_clusters(
         reuse = _load_pair_reuse(cache_dir, scope, page_keys, threshold)
     clusters = cluster_auto_memory_files(
         files,
-        extra_roots=[wiki_root],
+        indexed_roots=[wiki_root],
         threshold=threshold,
         embeddings=embeddings,
         embedder_sources=embedder_sources,

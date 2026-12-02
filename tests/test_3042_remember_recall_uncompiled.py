@@ -123,7 +123,7 @@ class TestSessionEndIndexesRawIntakeWhenCompileFails:
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=resolve_extra_intake_roots(knowledge),
+            indexed_roots=resolve_extra_intake_roots(knowledge),
         )
         assert "ZX-9942" in out
         assert "[uncompiled]" in out

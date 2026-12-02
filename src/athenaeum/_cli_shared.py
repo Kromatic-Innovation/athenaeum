@@ -345,16 +345,16 @@ def rebuild_recall_index(
     cache_dir = local.probe(resolve_cache_dir(getattr(args, "cache_dir", None))).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
-    extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     local.ensure_cache_root(cache_dir)
     try:
         if backend == "vector":
             count = build_vector_index(
-                wiki_root, cache_dir, extra_roots=extra_roots, config=cfg
+                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         else:
             count = build_fts5_index(
-                wiki_root, cache_dir, extra_roots=extra_roots, config=cfg
+                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         print(f"  recall index rebuilt ({backend}): {count} page(s).")
     except Exception as exc:  # noqa: BLE001 - rebuild failure must not fail the caller

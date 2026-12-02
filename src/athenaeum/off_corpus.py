@@ -264,7 +264,7 @@ def query_off_corpus(
 
     Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.mcp_server`)
     needs the root to resolve hit filenames back to on-disk paths, the same
-    way it already does for ``extra_roots``. Degrades to an empty hit list
+    way it already does for ``indexed_roots``. Degrades to an empty hit list
     (never raises) on an unbuilt/degraded off-corpus index or an
     unrecognized backend name — a caller must be able to merge this result
     into the primary corpus recall unconditionally without a try/except of

@@ -696,7 +696,7 @@ class TestIndexRefresh:
                 top_k=5,
                 search_backend="fts5",
                 cache_dir=cache,
-                extra_roots=resolve_extra_intake_roots(root),
+                indexed_roots=resolve_extra_intake_roots(root),
             )
 
         assert "p-0001" not in recall()

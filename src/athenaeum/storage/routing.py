@@ -1933,7 +1933,7 @@ def open_store(
     config: dict[str, Any] | None,
     knowledge_root: Path,
     *,
-    extra_roots: Mapping[str, Path] | None = None,
+    extra_surfaces: Mapping[str, Path] | None = None,
 ) -> FilesystemStore:
     """The one place production code builds a :class:`~athenaeum.store.FilesystemStore`
     (issue athenaeum#2614).
@@ -1947,7 +1947,7 @@ def open_store(
     — those surfaces are only ever addressed by ``StoreKey.surface``, which
     such callers did not use.
 
-    *extra_roots* adds caller-private surfaces (``{name: root}``) on top of the
+    *extra_surfaces* adds caller-private surfaces (``{name: root}``) on top of the
     configured ones — for a module that addresses its own internal surface
     names (quarantine, the search index build) and has no config to derive
     them from. An extra root wins over a configured surface of the same name.
@@ -1964,8 +1964,8 @@ def open_store(
         name: adapter.resolve_root(knowledge_root)
         for name, adapter in available_adapters(config).items()
     }
-    if extra_roots:
-        roots.update(extra_roots)
+    if extra_surfaces:
+        roots.update(extra_surfaces)
     # athenaeum#3507: a store opened WITH a config records its hooks-and-signing setting
     # against its own roots; one opened without (``config=None``) records nothing, so it
     # cannot switch another store's setting off.
@@ -2398,7 +2398,7 @@ def resolve_indexed_surfaces(
     knowledge_root: Path,
     config: dict[str, Any] | None,
     *,
-    extra_roots: list[Path] | None = None,
+    indexed_roots: list[Path] | None = None,
 ) -> list[IndexedSurface]:
     """The ONE resolver for the non-wiki roots the search index scans (athenaeum#2616).
 
@@ -2422,7 +2422,7 @@ def resolve_indexed_surfaces(
     on disk is deleted. This is the one gather point for both the index build
     and recall, so the two cannot disagree.
 
-    *extra_roots* overrides the config's extra intake roots (callers that have
+    *indexed_roots* overrides the config's extra intake roots (callers that have
     already resolved them).
     """
     if config is None:
@@ -2449,12 +2449,12 @@ def resolve_indexed_surfaces(
                 indexed.append(IndexedSurface(prefix=name, root=root.resolve()))
         else:
             non_indexed[name] = root
-    if extra_roots is None:
-        extra_roots = resolve_extra_intake_roots(knowledge_root, config)
+    if indexed_roots is None:
+        indexed_roots = resolve_extra_intake_roots(knowledge_root, config)
     already = {s_.root for s_ in indexed}
     indexed.extend(
         IndexedSurface(prefix=r.name, root=r, intake=True)
-        for r in extra_roots
+        for r in indexed_roots
         if r.resolve() not in already  # a surface also listed as an extra root
         and r.resolve() not in unmounted  # ... or one this install does not mount
     )
@@ -2473,7 +2473,7 @@ def resolve_locator_surfaces(
     stores, so they are left out: a deployment with no extra storage surface
     gets ``[]`` and the historical wiki-only lookup.
     """
-    return resolve_indexed_surfaces(knowledge_root, config, extra_roots=[])
+    return resolve_indexed_surfaces(knowledge_root, config, indexed_roots=[])
 
 
 _RAW_INTAKE_FILENAME_RETRIES = 5

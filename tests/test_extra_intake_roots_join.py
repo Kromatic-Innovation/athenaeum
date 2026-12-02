@@ -2,8 +2,8 @@
 
 athenaeum#1457 reported recall coverage of ``raw/auto-memory`` at zero rows,
 with an unset config key as the suspected cause. It closed on
-**observation**, not on a test: 13 test files exercise ``extra_roots`` and
-every one of the 76 call sites passes ``extra_roots=[...]`` by injection;
+**observation**, not on a test: 13 test files exercise ``indexed_roots`` and
+every one of the 76 call sites passes ``indexed_roots=[...]`` by injection;
 ``resolve_extra_intake_roots`` is tested in isolation in ``test_config.py``.
 The two were never joined -- no test went config -> ``resolve_extra_intake_roots``
 -> index build -> assert the built index contains rows from that root.
@@ -49,7 +49,7 @@ def _seed_wiki(knowledge_root: Path) -> None:
 def _write_config(knowledge_root: Path, roots: list[str]) -> None:
     """Write an ``athenaeum.yaml`` DECLARING ``recall.extra_intake_roots`` --
     the config-file shape a real deployment edits, never an
-    ``extra_roots=`` call-site injection."""
+    ``indexed_roots=`` call-site injection."""
     if roots:
         lines = ["recall:", "  extra_intake_roots:"]
         lines += [f"    - {root}" for root in roots]
