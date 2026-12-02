@@ -61,6 +61,9 @@ the caller's audience clears the matched class's `read_policy`.
 - `librarian.junk_match_stopwords` / `junk_match_allowlist`, `librarian.type_gate_allowed_types`
   / `type_gate_excluded_keys`, and `librarian.create_name_escalate_max_chars` — the
   entity-routing tuning knobs.
+- `librarian.generic_heading_names` / `generic_heading_allowlist` and
+  `librarian.plural_role_words` / `plural_role_allowlist` — the generic-heading and
+  plural-role create gates.
 
 ## What it writes
 
