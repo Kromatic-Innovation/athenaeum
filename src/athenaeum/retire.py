@@ -99,9 +99,13 @@ from athenaeum.session_recovery import SessionRecoverer
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
+    IntakeRoot,
     Repository,
     Store,
     dir_view,
+    intake_root_containing,
+    intake_root_leads_to,
+    intake_roots_in_use,
     load_config,
     local,
     note_no_restore_point,
@@ -109,7 +113,6 @@ from athenaeum.storage import (
     repository,
     require_writable_paths,
 )
-from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
 from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path
 
@@ -783,7 +786,7 @@ def _repo_members(
 
 
 def _delete_in_intake_root(
-    knowledge_root: Path, root: "_intake_roots.IntakeRoot", name: str
+    knowledge_root: Path, root: IntakeRoot, name: str
 ) -> None:
     """Delete *name* from the declared intake root *root*, through the root's own directory.
 
@@ -793,7 +796,7 @@ def _delete_in_intake_root(
     that directory still is the one the root was pinned to. A link stored in the root is
     removed itself, never followed.
     """
-    if not _intake_roots.leads_to(knowledge_root, root):
+    if not intake_root_leads_to(knowledge_root, root):
         raise HistoryError(
             f"refusing to retire {name!r}: {root.target} is no longer the directory "
             f"declared for {root.link}"
@@ -866,12 +869,8 @@ def run_retire_pass(
     # Declared intake roots outside the knowledge directory (athenaeum#3544): a member there
     # may be retired, by deleting it in the root's own directory. It is not in this
     # repository, so no commit holds it and no index beside it is rewritten.
-    declared_roots = [
-        r
-        for r in _intake_roots.usable(resolved_config, kr)
-        if _intake_roots.leads_to(kr, r)
-    ]
-    outside: dict[Path, tuple[_intake_roots.IntakeRoot, str]] = {}
+    declared_roots = intake_roots_in_use(resolved_config, kr)
+    outside: dict[Path, tuple[IntakeRoot, str]] = {}
     pending_text = _unresolved_pending_text(wiki_root)
 
     # Issue athenaeum#1728: resolve the live-session guard (explicit arg > yaml
@@ -961,7 +960,7 @@ def run_retire_pass(
             try:
                 local.probe(m).resolved.relative_to(kr)
             except ValueError:
-                held_in = _intake_roots.containing(declared_roots, local.probe(m).resolved)
+                held_in = intake_root_containing(declared_roots, local.probe(m).resolved)
                 if held_in is None:
                     report.dispositions.append(
                         FileDisposition(

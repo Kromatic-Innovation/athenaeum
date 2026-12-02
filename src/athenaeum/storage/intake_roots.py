@@ -39,7 +39,7 @@ is missing or is not a directory is an error when the configuration is loaded
 directory is ordinary store content and is not declared.
 
 The retire pass is the one thing that may delete in a declared root, and it does so
-through the root's own directory at its real path (:func:`containing` names the root and
+through the root's own directory at its real path (:func:`intake_root_containing` names the root and
 the name below it), never through the symlink under ``raw/``.
 
 Layering: imports :mod:`athenaeum.storage.paths`, ``local`` and ``routing``;
@@ -64,9 +64,10 @@ __all__ = [
     "IntakeRoot",
     "IntakeStatus",
     "Recorded",
-    "containing",
+    "intake_root_containing",
+    "intake_root_leads_to",
+    "intake_roots_in_use",
     "intake_roots_status",
-    "leads_to",
     "linked_folders",
     "record_intake_roots",
     "usable",
@@ -274,7 +275,7 @@ def leads_to(knowledge_root: Path | str, root: IntakeRoot) -> bool:
     return root.identity == (st.st_dev, st.st_ino)
 
 
-def containing(
+def intake_root_containing(
     roots: Sequence[IntakeRoot], path: str | os.PathLike[str]
 ) -> tuple[IntakeRoot, str] | None:
     """``(root, name below it)`` for the file *path* inside one of *roots*, or ``None``.
@@ -307,6 +308,20 @@ def containing(
         return None
     finally:
         os.close(parent_fd)
+
+
+def intake_roots_in_use(
+    config: dict[str, Any] | None,
+    knowledge_root: Path | str,
+    cache_dir: Path | str | None = None,
+) -> list[IntakeRoot]:
+    """The :func:`usable` roots that are, right now, the directories they were pinned to."""
+    return [r for r in usable(config, knowledge_root, cache_dir) if leads_to(knowledge_root, r)]
+
+
+def intake_root_leads_to(knowledge_root: Path | str, root: IntakeRoot) -> bool:
+    """:func:`leads_to`, under the name the storage package exports."""
+    return leads_to(knowledge_root, root)
 
 
 def _intake_positions(config: dict[str, Any] | None) -> list[str]:
