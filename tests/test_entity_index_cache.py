@@ -34,7 +34,7 @@ import athenaeum
 from athenaeum import entity_index_cache as eic
 from athenaeum import identity_resolution, mcp_server, pii
 from athenaeum.models import EntityIndex
-from athenaeum.storage import load_entity_index, loading
+from athenaeum.storage import content_reader_for, load_entity_index, loading
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -548,10 +548,12 @@ class TestSingleUidReadersFastPath:
         self, single_uid_knowledge: Path, cache_dir: Path, uid: str, found: bool
     ) -> None:
         uncached = pii.read_entity(
-            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii"
+            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii",
+            reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         cached = pii.read_entity(
-            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii", cache_dir=cache_dir
+            single_uid_knowledge, EXCLUDED_CONFIG, uid, surface_class="pii", cache_dir=cache_dir,
+            reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         assert (uncached is None) == (cached is None) == (not found)
         if uncached is not None and cached is not None:
@@ -570,7 +572,7 @@ class TestSingleUidReadersFastPath:
             EXCLUDED_CONFIG,
             "aaaa1111",
             surface_class="pii",
-            cache_dir=cache_dir,
+            cache_dir=cache_dir, reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         assert result is not None and result.uid == "aaaa1111"
 
@@ -587,13 +589,15 @@ class TestSingleUidReadersFastPath:
         uncached = {
             k: v.to_dict()
             for k, v in pii.read_identifier_facts(
-                single_uid_knowledge, EXCLUDED_CONFIG, identifiers
+                single_uid_knowledge, EXCLUDED_CONFIG, identifiers,
+                reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
             )
         }
         cached = {
             k: v.to_dict()
             for k, v in pii.read_identifier_facts(
-                single_uid_knowledge, EXCLUDED_CONFIG, identifiers, cache_dir=cache_dir
+                single_uid_knowledge, EXCLUDED_CONFIG, identifiers, cache_dir=cache_dir,
+                reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
             )
         }
         assert cached == uncached
@@ -610,7 +614,8 @@ class TestSingleUidReadersFastPath:
         monkeypatch.setattr(loading, "_read_page_records", _explode)
         monkeypatch.setattr(eic, "load_with_stats", _explode)
         (identifier, facts), = pii.read_identifier_facts(
-            single_uid_knowledge, EXCLUDED_CONFIG, ["ada@example.org"], cache_dir=cache_dir
+            single_uid_knowledge, EXCLUDED_CONFIG, ["ada@example.org"], cache_dir=cache_dir,
+            reader=content_reader_for(single_uid_knowledge, EXCLUDED_CONFIG)
         )
         assert identifier == "ada@example.org"
         assert facts.uid == "aaaa1111"

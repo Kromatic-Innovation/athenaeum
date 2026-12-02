@@ -20,7 +20,7 @@ from athenaeum.pii import (
 )
 from athenaeum.retire_targets import RetirePlan, RetireTarget, apply_plan
 from athenaeum.status import format_status, status
-from athenaeum.storage import StorageTargetError
+from athenaeum.storage import StorageTargetError, content_reader_for
 
 UID = "person-alex"
 BOTH = ("vault_a", "vault_b")
@@ -75,6 +75,7 @@ def _meta(root: Path, vault: str, uid: str = UID) -> dict[str, Any]:
 
 def _write(root: Path, payload: Any = None, **kw: Any) -> bool:
     kw.setdefault("targets", ("vault_a", "vault_b"))
+    kw.setdefault("reader", content_reader_for(root))
     return write_record_section(
         root,
         kw.pop("config", _cfg()),
@@ -107,7 +108,8 @@ def test_a_page_is_never_changed_and_an_entity_never_created(root: Path) -> None
 
 def test_unknown_section_is_an_error_and_names_the_registry(root: Path) -> None:
     with pytest.raises(RecordSectionError, match="test_section"):
-        write_record_section(root, _cfg(), UID, "nope", "k", "x", targets=("vault_a",))
+        write_record_section(root, _cfg(), UID, "nope", "k", "x", targets=("vault_a",),
+        reader=content_reader_for(root, _cfg()))
     with pytest.raises(RecordSectionError):
         delete_record_section(root, _cfg(), UID, "nope", targets=("vault_a",))
     assert "test_section" in pii.record_section_names()
@@ -150,14 +152,16 @@ def test_a_failing_target_is_named_and_a_rerun_completes_it(
 def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
     _write(root)
     cfg = _cfg()
-    shown = read_entity(root, cfg, UID, surface_class="pii", include_excluded=True)
+    shown = read_entity(root, cfg, UID, surface_class="pii", include_excluded=True,
+    reader=content_reader_for(root, cfg))
     assert shown is not None
     assert shown.sections == {"test_section": {"k1": {"v": SENTINEL}}}
     assert shown.section_redactions == ()
     # The record's own fields are untouched by a section (no "sections" data field).
     assert "sections" not in shown.contact
 
-    hidden = read_entity(root, cfg, UID, surface_class="pii", include_excluded=False)
+    hidden = read_entity(root, cfg, UID, surface_class="pii", include_excluded=False,
+    reader=content_reader_for(root, cfg))
     assert hidden is not None
     assert hidden.sections == {}
     assert [(m.field, m.value_count) for m in hidden.section_redactions] == [
@@ -170,7 +174,8 @@ def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
 def test_delete_removes_one_entry_or_the_whole_section_from_every_target(root: Path) -> None:
     cfg = _cfg()
     for key in ("k1", "k2"):
-        write_record_section(root, cfg, UID, "test_section", key, key, targets=BOTH)
+        write_record_section(root, cfg, UID, "test_section", key, key, targets=BOTH,
+        reader=content_reader_for(root, cfg))
     assert delete_record_section(root, cfg, UID, "test_section", "k1", targets=BOTH)
     for vault in ("vault_a", "vault_b"):
         assert _meta(root, vault)["sections"] == {"test_section": {"k2": "k2"}}
@@ -189,8 +194,10 @@ def test_erasing_the_entity_removes_every_section_in_every_target(
     root: Path, tmp_path: Path
 ) -> None:
     cfg = _cfg()
-    write_record_section(root, cfg, UID, "test_section", "k1", "p", targets=BOTH)
-    write_record_section(root, cfg, UID, "test_section", "k2", "p", targets=BOTH)
+    write_record_section(root, cfg, UID, "test_section", "k1", "p", targets=BOTH,
+    reader=content_reader_for(root, cfg))
+    write_record_section(root, cfg, UID, "test_section", "k2", "p", targets=BOTH,
+    reader=content_reader_for(root, cfg))
     for args in (
         ("init", "-b", "develop"),
         ("config", "user.email", "t@example.com"),
@@ -220,7 +227,8 @@ def test_the_payload_never_reaches_a_log(root: Path, caplog: pytest.LogCaptureFi
     _write(root)
     delete_record_section(root, cfg, UID, "test_section", "k1", targets=("vault_a", "vault_b"))
     with pytest.raises(RecordSectionError) as err:
-        write_record_section(root, cfg, UID, "nope", "k", SENTINEL, targets=("vault_a",))
+        write_record_section(root, cfg, UID, "nope", "k", SENTINEL, targets=("vault_a",),
+        reader=content_reader_for(root, cfg))
     assert SENTINEL not in caplog.text and SENTINEL not in str(err.value)
     assert "section=test_section" in caplog.text and "key=k1" in caplog.text
 

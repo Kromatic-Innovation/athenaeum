@@ -36,6 +36,7 @@ import pytest
 
 from athenaeum import mcp_server, pii
 from athenaeum.mcp_server import recall_search
+from athenaeum.storage import content_reader_for
 
 #: `pii` routed off-corpus; every other class stays on the default wiki
 #: surface — the shape of the live `~/knowledge/athenaeum.yaml`.
@@ -593,7 +594,8 @@ class TestHandleShapedPathFieldParity:
             )
         )
         entity_read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True
+            knowledge, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert entity_read is not None
@@ -612,7 +614,8 @@ class TestHandleShapedPathFieldParity:
             )
         )
         entity_read = pii.read_entity(
-            corpus, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True
+            corpus, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
+            reader=content_reader_for(corpus, EXCLUDED_CONFIG)
         )
 
         assert entity_read is not None

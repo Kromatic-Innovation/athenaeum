@@ -41,7 +41,7 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import facade_for, has_raw_hold, load_entity_index
+from athenaeum.storage import content_reader_for, facade_for, has_raw_hold, load_entity_index
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import NO_ATTESTATION, AttestedClaim, TrustGraphConfigError, parse_edge
 from tests.reader_support import reader_over
@@ -2331,6 +2331,7 @@ class TestSensitivityRoutingUsageClass:
             surface_class=pii.surface_class_for_page_class("person", self._config()),
             include_excluded=True,
             usage_classes=[pii.USAGE_CLASS_OBSERVED],
+            reader=content_reader_for(tmp_path, self._config())
         )
         assert read is not None
         assert read.contact["alt_emails"] == ["alex@example.org"]
@@ -2367,7 +2368,7 @@ class TestSensitivityRoutingUsageClass:
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(tmp_path, self._config())
         )
         assert read is not None
         assert read.classifications["alt_emails"][0].usage_class == pii.USAGE_CLASS_UNCLASSIFIED

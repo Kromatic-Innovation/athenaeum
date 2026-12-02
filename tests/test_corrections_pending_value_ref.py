@@ -15,6 +15,7 @@ from athenaeum.answers import ingest_answers, parse_pending_questions
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import content_reader_for
 from tests.test_librarian_corrections import _batch, _make_ctx
 
 UID = "person-a"
@@ -293,7 +294,7 @@ def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) ->
         "pending_corrections",
         other,
         {"field": "emails", "op": "add", "value": "x", "schema_version": 1},
-        targets=("vault",),
+        targets=("vault",), reader=content_reader_for(tmp_path, cfg)
     )
     parsed = corrections.parse_escalated_correction(edited)
     assert not isinstance(parsed, str)

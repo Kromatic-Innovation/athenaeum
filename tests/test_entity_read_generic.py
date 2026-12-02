@@ -53,7 +53,7 @@ from athenaeum.pii import (
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
-from athenaeum.storage import load_entity_index, loading
+from athenaeum.storage import content_reader_for, load_entity_index, loading
 
 EXCLUDED_CONFIG = {
     "storage": {
@@ -290,7 +290,7 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
                 EXCLUDED_CONFIG,
                 ["alex"],
                 surface_class="pii",
-                include_excluded=True,
+                include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
         )
 
@@ -303,7 +303,8 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
         knowledge = _person_corpus(tmp_path)
 
         [(_, read)] = list(
-            read_entities(knowledge, EXCLUDED_CONFIG, ["alex"], surface_class="pii")
+            read_entities(knowledge, EXCLUDED_CONFIG, ["alex"], surface_class="pii",
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
         )
 
         assert read is not None
@@ -363,7 +364,8 @@ class TestReadEntitiesBatch:
         original = pii.iter_contact_records
         pii.iter_contact_records = _explode  # type: ignore[assignment]
         try:
-            found = read_entities(knowledge, EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE)
+            found = read_entities(knowledge, EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE,
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
             assert list(found) == []
         finally:
             pii.iter_contact_records = original  # type: ignore[assignment]
@@ -391,7 +393,7 @@ class TestNonPersonSurfaceClass:
             TWO_SURFACE_CONFIG,
             "acme",
             surface_class=VENDOR_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG)
         )
 
         assert read is not None
@@ -407,7 +409,8 @@ class TestNonPersonSurfaceClass:
         """Honest by construction — no field is silently neither value nor marker."""
         knowledge = self._vendor_corpus(tmp_path)
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE)
+        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
         assert read.contact == {}
@@ -420,7 +423,8 @@ class TestNonPersonSurfaceClass:
         knowledge = tmp_path / "knowledge"
         _write_wiki_entity(knowledge / "wiki", "acme", entity_type="vendor")
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE)
+        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
         assert read.contact == {} and read.redactions == ()
@@ -700,7 +704,7 @@ class TestReadEntityPreparedIndexes:
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert result is not None
@@ -718,7 +722,7 @@ class TestReadEntityPreparedIndexes:
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
-            include_excluded=True,
+            include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
         prepared = read_entity(
             knowledge,
@@ -728,6 +732,7 @@ class TestReadEntityPreparedIndexes:
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
             entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert unprepared is not None
@@ -761,6 +766,7 @@ class TestReadEntityPreparedIndexes:
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
             entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
         assert result is not None
@@ -819,7 +825,7 @@ class TestReadEntityPreparedIndexes:
                 surface_class=PERSON_SURFACE,
                 include_excluded=True,
                 excluded_index=excluded_index,
-                entity_index=entity_index,
+                entity_index=entity_index, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
             )
             assert result is not None
             assert result.uid == uid

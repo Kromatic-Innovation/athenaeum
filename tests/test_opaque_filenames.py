@@ -30,6 +30,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
+    content_reader_for,
     load_entity_index,
     resolve_indexed_surfaces,
     store_opaque_filenames,
@@ -209,7 +210,8 @@ class TestRoundTrip:
 
     def test_read_entity_resolves_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
         index = _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
-        got = read_entity(tmp_path, _cfg(True), UID, surface_class="person", entity_index=index)
+        got = read_entity(tmp_path, _cfg(True), UID, surface_class="person", entity_index=index,
+        reader=content_reader_for(tmp_path, _cfg(True)))
         assert got is not None
         assert got.uid == UID
 

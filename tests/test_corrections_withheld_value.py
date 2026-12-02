@@ -14,7 +14,7 @@ import pytest
 from athenaeum import corrections, pii
 from athenaeum.corrections import BatchOutcome, load_registry
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import content_reader_for, load_entity_index
 
 UID = "person-a"
 OTHER_UID = "person-b"
@@ -185,7 +185,8 @@ def test_the_field_route_is_the_home_when_a_rule_routes_the_field(
     config = _config(rules)
     outcome = _outcome(tmp_path, config, {"uid": UID}, content_reader=content_reader)
     assert pii.record_placement(
-        tmp_path, config, UID, field="favourite_colour", sensitive=True
+        tmp_path, config, UID, field="favourite_colour", sensitive=True,
+        reader=content_reader_for(tmp_path, config)
     ).targets == ("vault",)
     assert _store(tmp_path, config, outcome, content_reader=content_reader) == {
         outcome.results[0].correction_id: "vault"
@@ -200,11 +201,13 @@ def test_round_trip_through_the_entity_read(tmp_path: Path, content_reader) -> N
     _store(tmp_path, config, outcome, content_reader=content_reader)
     cid = outcome.results[0].correction_id
 
-    shown = pii.entity_read_by_uid(tmp_path, config, UID, include_excluded=True)
+    shown = pii.entity_read_by_uid(tmp_path, config, UID, include_excluded=True,
+    reader=content_reader_for(tmp_path, config))
     assert shown is not None
     assert shown.sections["withheld_corrections"][cid]["value"] == MARKER
 
-    hidden = pii.entity_read_by_uid(tmp_path, config, UID, include_excluded=False)
+    hidden = pii.entity_read_by_uid(tmp_path, config, UID, include_excluded=False,
+    reader=content_reader_for(tmp_path, config))
     assert hidden is not None
     assert "withheld_corrections" not in hidden.sections
     assert MARKER not in repr(hidden)

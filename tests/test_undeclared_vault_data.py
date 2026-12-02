@@ -28,6 +28,7 @@ from athenaeum.mcp_server import UNDECLARED_VAULT_NOTICE_KEY, _with_undeclared_v
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import (
     UndeclaredMapping,
+    content_reader_for,
     require_declared_for_sensitive_read,
     route_for,
     undeclared_vault_mappings,
@@ -126,7 +127,8 @@ def _pasted(config: dict[str, Any], text: str) -> dict[str, Any]:
 def _read(root: Path, config: dict[str, Any], include: bool) -> tuple[list, list]:
     surface = pii.surface_class_for_page_class("person", config)
     read = pii.read_entity(
-        root, config, "person-ann", surface_class=surface, include_excluded=include
+        root, config, "person-ann", surface_class=surface, include_excluded=include,
+        reader=content_reader_for(root, config)
     )
     assert read is not None
     return (
@@ -192,7 +194,8 @@ class TestSensitiveReadRaises:
         root = _fixture(tmp_path)
         with pytest.raises(_undeclared_error()) as info:
             pii.read_entity(
-                root, OLD_PII_CONFIG, "person-ann", surface_class="pii", include_excluded=True
+                root, OLD_PII_CONFIG, "person-ann", surface_class="pii", include_excluded=True,
+                reader=content_reader_for(root, OLD_PII_CONFIG)
             )
         assert [(m.surface_class, m.location) for m in info.value.mappings] == [
             ("pii", "excluded")
@@ -204,7 +207,9 @@ class TestSensitiveReadRaises:
         with pytest.raises(_undeclared_error()):
             list(
                 pii.read_entities(
-                    root, OLD_PII_CONFIG, ["person-ann"], surface_class="pii", include_excluded=True
+                    root, OLD_PII_CONFIG, ["person-ann"],
+                    surface_class="pii", include_excluded=True,
+                    reader=content_reader_for(root, OLD_PII_CONFIG)
                 )
             )
         with pytest.raises(_undeclared_error()):
@@ -219,7 +224,8 @@ class TestSensitiveReadRaises:
 
     def test_redacted_read_reports_no_field_it_cannot_account_for(self, tmp_path: Path) -> None:
         root = _fixture(tmp_path)
-        read = pii.read_entity(root, OLD_PII_CONFIG, "person-ann", surface_class="pii")
+        read = pii.read_entity(root, OLD_PII_CONFIG, "person-ann", surface_class="pii",
+        reader=content_reader_for(root, OLD_PII_CONFIG))
         assert read is not None
         assert read.redactions == ()
         assert read.contact == {}
