@@ -119,6 +119,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum recompile`](#athenaeum-recompile) (group) — Page-recompile maintenance pass: a read-only candidate scan, a shadow-only planner, a plan viewer, an applied-plan lister, and the applier and its undo, which DO write pages.
 - [`athenaeum recompile apply`](#athenaeum-recompile-apply) (command) — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - [`athenaeum recompile candidates`](#athenaeum-recompile-candidates) (command) — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
+- [`athenaeum recompile generic-headings`](#athenaeum-recompile-generic-headings) (command) — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
 - [`athenaeum recompile list`](#athenaeum-recompile-list) (command) — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - [`athenaeum recompile plan`](#athenaeum-recompile-plan) (command) — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - [`athenaeum recompile show`](#athenaeum-recompile-show) (command) — Print a recorded plan by its plan id.
@@ -1536,6 +1537,7 @@ Subcommands:
 
 - `athenaeum recompile apply` — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - `athenaeum recompile candidates` — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
+- `athenaeum recompile generic-headings` — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
 - `athenaeum recompile list` — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - `athenaeum recompile plan` — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - `athenaeum recompile show` — Print a recorded plan by its plan id.
@@ -1561,6 +1563,18 @@ Scan for active pages over librarian.page_size_threshold_chars or flagged needs_
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum recompile generic-headings`
+
+Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Write needs_split: true on each matching page (default: report only). |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Print the rows as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum recompile list`
 

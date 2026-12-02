@@ -174,6 +174,30 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_lock_args(undo_p)
     undo_p.set_defaults(func=_cmd_undo)
 
+    generic_p = sub.add_parser(
+        "generic-headings",
+        help="Find active pages whose name is a configured generic document "
+        "heading (Open Questions, Summary, ...; librarian.generic_heading_names "
+        "/ generic_heading_allowlist) and, with --apply, flag them needs_split "
+        "so the recompile pipeline re-homes their sections. Dry-run by "
+        "default; --apply runs under the run lock; exits 75 while another "
+        "process holds it. No LLM call.",
+    )
+    generic_p.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory (default: ~/knowledge)",
+    )
+    generic_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write needs_split: true on each matching page (default: report only).",
+    )
+    generic_p.add_argument("--json", action="store_true", help="Print the rows as JSON.")
+    _add_lock_args(generic_p)
+    generic_p.set_defaults(func=_cmd_generic_headings)
+
     list_p = sub.add_parser(
         "list",
         help="List recompile plans (issue athenaeum#2549 AC6). --applied lists "
@@ -198,10 +222,66 @@ def add_recompile_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 def _cmd_recompile_dispatch(args: argparse.Namespace) -> int:
     print(
-        "usage: athenaeum recompile {candidates,plan,show,apply,undo,list} [...]",
+        "usage: athenaeum recompile {candidates,plan,show,apply,undo,list,generic-headings} [...]",
         file=sys.stderr,
     )
     return 2
+
+
+def _cmd_generic_headings(args: argparse.Namespace) -> int:
+    """Dispatch ``athenaeum recompile generic-headings`` (issue athenaeum#3538).
+
+    Exit codes: 0 clean run; 1 wiki root missing; 75 run lock held (--apply).
+    """
+    import json
+
+    from athenaeum.page_recompile_generic import (
+        find_generic_heading_pages,
+        flag_generic_heading_pages,
+    )
+    from athenaeum.storage import load_config, local
+
+    wiki_root = _wiki_root_or_error(args)
+    if wiki_root is None:
+        return 1
+    knowledge_root = local.probe(args.path.expanduser()).resolved
+    config = load_config(knowledge_root)
+
+    written = 0
+    if args.apply:
+        acquired = _acquire_or_exit(knowledge_root, args, config)
+        if isinstance(acquired, int):
+            return acquired
+        try:
+            pages = find_generic_heading_pages(str(wiki_root), config)
+            written = flag_generic_heading_pages(pages)
+        finally:
+            acquired.release()
+    else:
+        pages = find_generic_heading_pages(str(wiki_root), config)
+
+    if args.json:
+        rows = [
+            {
+                "uid": p.uid,
+                "name": p.name,
+                "path": p.path.name,
+                "already_flagged": p.already_flagged,
+            }
+            for p in pages
+        ]
+        print(json.dumps({"applied": args.apply, "flagged": written, "pages": rows}, indent=2))
+        return 0
+    print("=== recompile generic-headings ===")
+    for p in pages:
+        state = "already flagged"
+        if not p.already_flagged:
+            state = "flagged" if args.apply else "would flag"
+        print(f"  {p.path.name}  name={p.name!r}  uid={p.uid or '-'}  {state}")
+    print(f"  pages: {len(pages)}  newly flagged: {written}")
+    if not args.apply and pages:
+        print("  dry run; re-run with --apply to flag them for page recompile.")
+    return 0
 
 
 def _cmd_candidates(args: argparse.Namespace) -> int:

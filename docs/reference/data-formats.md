@@ -242,6 +242,67 @@ before Tier-3 runs, so a covered fact is caught on an update as well as on a
 create. A raw carrying `explicit_remember: true` is exempt from all of this.
 The synchronous and Batch API transports share one decision for each step.
 
+**Content classes.** A rule can exclude a whole *kind* of content that has no
+type, tag or page of its own (for example agent and tooling governance notes
+that already live in a registry or skill file). Declare the class in a second
+table, with a short description of what belongs in it, then name it in a rule's
+`Tag` cell as `class:<name>`:
+
+```markdown
+| Class | Description |
+|-------|-------------|
+| agent-governance | Which repository belongs to which family, promotion or auto-merge grants, and how a named agent skill should behave. |
+
+| Verdict | Type | Tag | Subject |
+|---------|------|-----|---------|
+| never   |      | class:agent-governance | |
+```
+
+- A class name is lowercase letters, digits, `-` or `_`, declared once, with a
+  non-empty description. A rule naming an undeclared class fails validation. A
+  `route` rule cannot name a class. Class names and tag names are separate
+  namespaces, so a class never needs a `tags.md` entry.
+- **How a fact gets a class.** There is no new classifier and no new prompt
+  text. The Tier-2 classifier already returns one `category` per fact from the
+  list of tags the policy names; each declared class a rule names is added to
+  that same list as `class:<name> - <description>`, so the classifier can
+  choose it. The same confident-or-escalate rule applies: an unsure match goes
+  to the `reasoning_t2` tier, and an unresolved one is dropped with reason
+  `relevance-unsure`. A raw (or an item of one) that declares `class: <name>` in
+  its own frontmatter is matched deterministically, before any tier runs.
+- **Effect.** A `never` rule on a class drops matching facts at intake exactly
+  like any other `never` rule: last match wins, `explicit_remember: true`
+  exempts, the drop is written to the drop ledger (`athenaeum drops list`,
+  reason `relevance-policy: never tag=class:agent-governance (rule N, line L)`)
+  and can be restored from there. The policy applies forward only.
+- **Read-back.** `athenaeum relevance-policy` and the `relevance_policy` MCP
+  tool return each rule's `class` and a `classes` list (`name`, `description`,
+  `line`). `set_capture_rule` accepts `tag: "class:<name>"` for a class
+  already declared in the file; declaring a class is a hand edit of the file.
+- A top-level `class:` key in a raw's or wiki page's frontmatter is read as a
+  class tag. The page-removal protection (`always`) and `relevance-policy
+  report` read pages the same way, so a page declaring `class: <name>` is
+  matched by that class's rules there too.
+- A class table may sit before or after the rules table; the rules header row
+  ends an adjacent class table.
+- A policy that declares no class hashes, renders and classifies exactly as
+  before.
+
+**Dismissing a short-name notice.** A parked short-name-collision notice
+(`short_name_escalated`) is normally answered with the uid of a page to attach
+the observation to. When the observation is simply out of scope, answer it with
+the reserved verdict `dismiss`:
+
+```bash
+athenaeum decisions answer --type question --id <id> \
+  --answer '{"verdict": "dismiss", "note": "agent governance; lives in the registry"}'
+```
+
+The parked observation is archived with the item, nothing is attached to any
+page, and no uid is named. The answer is recorded like any other: the answerer
+and evidence ride on the answer file, and the `note` is kept as the resolution
+text.
+
 **`always` is a hint, not a guarantee.** When the policy has an `always` rule,
 the classify prompt carries a short "Relevance hints" block, placed beside the
 observation filter, that lists those rules and tells the classifier a fact fitting

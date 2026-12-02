@@ -111,6 +111,12 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.footnote_markers import relocate_trailing_prose
+from athenaeum.generic_headings import (
+    is_generic_heading_name,
+    is_plural_role_name,
+    normalize_heading_name,
+    resolve_generic_headings,
+)
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.json_utils import (
     extract_json_object,
@@ -161,9 +167,12 @@ from athenaeum.provider import (
     text_or_truncated,
 )
 from athenaeum.relevance_policy import (
+    CLASS_PREFIX,
     CONFIDENCES,
     RelevancePolicy,
+    normalize_category,
     policy_categories,
+    policy_category_descriptions,
 )
 from athenaeum.schema_text import _SCHEMA_FRAGMENT_MAX_CHARS, _load_schema_text  # noqa: F401
 from athenaeum.search import embed_texts
@@ -744,6 +753,7 @@ def tier1_programmatic_match(
     matched: list[tuple[str, str, Path]] = []
     content_lower = raw.content.lower()
     junk_names = resolve_junk_match_names(config)
+    generic_headings = resolve_generic_headings(config)
     effective_allowed_types = (
         allowed_types if allowed_types is not None else resolve_type_gate_allowed_types(config)
     )
@@ -758,6 +768,11 @@ def tier1_programmatic_match(
         # Issue athenaeum#662: drop low-signal junk names before they cost a tier-3 call.
         if name_key.strip().lower() in junk_names:
             log.debug("  T1 junk match skipped (issue athenaeum#662): %s", name_key)
+            continue
+        # Issue athenaeum#3538: a page (or alias) named after a generic
+        # document heading must not keep accreting every record that carries it.
+        if normalize_heading_name(name_key) in generic_headings:
+            log.debug("  T1 generic-heading match skipped (issue athenaeum#3538): %s", name_key)
             continue
         # entry is an IndexEntry(uid, path, type) NamedTuple in every
         # production index, but read positionally (not by name-count
@@ -1985,6 +2000,14 @@ def validate_create_name(
     """
     if _BARE_ISSUE_REF_RE.match(name.strip()):
         raise CreateNameRejectedError(name, "bare issue-number-shaped name")
+    if is_generic_heading_name(name, config):
+        raise CreateNameRejectedError(
+            name, "generic document-structure heading (issue athenaeum#3538)"
+        )
+    if (entity_type or "").strip().lower() == "person" and is_plural_role_name(name, config):
+        raise CreateNameRejectedError(
+            name, "plural role or group, not an individual person (issue athenaeum#3538)"
+        )
     if _is_short_lowercase_token(name, config):
         max_chars = resolve_create_name_escalate_max_chars(config)
         if index is not None:
@@ -2360,6 +2383,18 @@ def gate_create_name_classifications(
     folded: list[str] = []
     for c in classified:
         if not c.is_new:
+            # Issue athenaeum#3538: matching an existing page by a generic
+            # heading name would keep a grab-bag page accreting; drop it.
+            if is_generic_heading_name(c.name, config):
+                log.warning(
+                    "tier3-generic-heading-match-rejected ref=%s name=%r observation=%r "
+                    "(issue athenaeum#3538)",
+                    raw_ref,
+                    c.name,
+                    c.observations[:500],
+                )
+                rejected.append(c.name)
+                continue
             kept.append(c)
             continue
         try:
@@ -2878,7 +2913,14 @@ def render_relevance_category_section(policy: "RelevancePolicy | None") -> str:
         r.verdict == "never" and r.tag is not None for r in policy.rules
     ):
         return ""
-    categories = "\n".join(f"- {c}" for c in policy_categories(policy))
+    # A declared content class (athenaeum#3556) is listed as ``class:<name>``
+    # with its description; a tag stays a bare name, so a policy with no class
+    # renders the same bytes as before.
+    described = policy_category_descriptions(policy)
+    categories = "\n".join(
+        f"- {c} - {described[c]}" if c in described else f"- {c}"
+        for c in policy_categories(policy)
+    )
     return "\n" + RELEVANCE_CATEGORY_PROMPT.replace("<<categories>>", categories)
 
 
@@ -3294,11 +3336,14 @@ def _parse_relevance_category(
     reads as *unsure*.
     """
     raw_category = item.get("category")
-    category = (
-        raw_category.strip()
-        if isinstance(raw_category, str) and raw_category.strip() in valid_tags
-        else None
-    )
+    # A ``class:<name>`` shape survives parsing (athenaeum#3556); the parser does
+    # not know the policy, so ``gate_classified_entities`` resets a class no rule
+    # declares to ``None``, exactly as an unknown tag is here.
+    category = None
+    if isinstance(raw_category, str):
+        candidate = normalize_category(raw_category)
+        if candidate in valid_tags or candidate.startswith(CLASS_PREFIX):
+            category = candidate
     raw_conf = item.get("confidence")
     confidence = (
         raw_conf.strip().lower()
