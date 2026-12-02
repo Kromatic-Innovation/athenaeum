@@ -182,6 +182,7 @@ DecisionType = Literal[
     "dimension-proposal",
     "page-recompile",
     "relevance-policy-edit",
+    "quarantine",
 ]
 VALID_DECISION_TYPES: frozenset[str] = frozenset(
     (
@@ -200,6 +201,9 @@ VALID_DECISION_TYPES: frozenset[str] = frozenset(
         # answered `approve` / `reject`. See
         # :func:`_apply_relevance_policy_edit_answer`.
         "relevance-policy-edit",
+        # Issue athenaeum#3540: a quarantined raw file, answered `release` /
+        # `discard`. See :func:`_apply_quarantine_answer`.
+        "quarantine",
     )
 )
 
@@ -2441,6 +2445,63 @@ def _apply_relevance_policy_edit_answer(
     )
 
 
+#: Issue athenaeum#3540: ``approve`` / ``reject`` predate the ``release`` /
+#: ``discard`` vocabulary. ``approve`` is kept as an alias of ``release``;
+#: ``reject`` ("leave quarantined") is a no-op that leaves the item pending.
+_QUARANTINE_VERDICTS = ("release", "discard", "approve", "reject")
+
+
+def _apply_quarantine_answer(wiki_root: Path, answer: DecisionAnswer) -> DecisionAnswerOutcome:
+    """Apply one ``quarantine`` answer (issue athenaeum#3540).
+
+    ``release`` (alias ``approve``) moves the file back into ``raw/`` via
+    :func:`athenaeum.quarantine.release_quarantine`; the retry-schedule count
+    is keyed to the file in the stuck-file ledger and was removed when the
+    file was parked, so the next run starts with a fresh attempt count.
+    ``discard`` deletes the held file and writes the closing ledger record
+    (:func:`athenaeum.quarantine.discard_quarantine`). ``reject`` leaves the
+    item pending and quarantined. Either closing call tolerates a file that
+    was already deleted by hand (warning, closing record still written).
+    The budget event is recorded by the caller, not here.
+    """
+    from athenaeum.quarantine import discard_quarantine, release_quarantine
+
+    def _outcome(applied: bool, code: str | None, message: str) -> DecisionAnswerOutcome:
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=applied,
+            error_code=code,
+            message=message,
+        )
+
+    decision = answer.verdict.strip().lower()
+    if decision not in _QUARANTINE_VERDICTS:
+        return _outcome(
+            False,
+            "invalid_decision",
+            f"verdict must be one of {', '.join(_QUARANTINE_VERDICTS)}, got {answer.verdict!r}",
+        )
+    if decision == "reject":
+        return _outcome(True, None, "left quarantined (no change)")
+    closer = discard_quarantine if decision == "discard" else release_quarantine
+    try:
+        closer(
+            wiki_root,
+            wiki_root.parent / "raw",
+            quarantine_id=answer.decision_id,
+            note=answer.note,
+            record_budget=False,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        return _outcome(
+            False, "already_resolved" if "already released" in msg else "id_not_found", msg
+        )
+    return _outcome(True, None, "discarded" if decision == "discard" else "released to raw/")
+
+
 def _apply_dimension_proposal_answer(
     knowledge_root: Path,
     wiki_root: Path,
@@ -3467,6 +3528,13 @@ def _raised_at_for(
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
+        if decision_type == "quarantine":
+            from athenaeum.quarantine import QUARANTINE_KIND, read_quarantine_ledger
+
+            for rec in read_quarantine_ledger(wiki_root):
+                if rec.get("kind") == QUARANTINE_KIND and str(rec.get("id")) == decision_id:
+                    return str(rec.get("created_at") or "")
+            return ""
         if decision_type == "relevance-policy-edit":
             from athenaeum.relevance_policy_edit import (
                 PROPOSAL_KIND,
@@ -3654,6 +3722,9 @@ def _apply_loaded_answer(
         # Issue athenaeum#2649: approve appends the rule to the
         # relevance policy file (audited); reject discards the request.
         outcome = _apply_relevance_policy_edit_answer(wiki_root, answer)
+    elif answer.decision_type == "quarantine":
+        # Issue athenaeum#3540: release / discard of a quarantined raw file.
+        outcome = _apply_quarantine_answer(wiki_root, answer)
     elif answer.decision_type == "page-recompile":
         # Issue athenaeum#2547: its own applier -- an approve runs the
         # recompile applier under the caller's run lock and WRITES
