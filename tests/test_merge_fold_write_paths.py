@@ -804,6 +804,48 @@ class TestProvenanceRecording:
         )
         assert rec["coordinates_widened"] == {}
 
+    def test_canonical_hash_is_taken_from_the_page_as_stored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3225: a screened write stores other bytes than it was given; the
+        recorded hash is the stored page's, the basis ``unfold`` compares against."""
+        from athenaeum import pending_merges as pm
+        from athenaeum.verdicts import content_hash
+
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        target = wiki / "canonical.md"
+        _write_wiki_page(target, name="Canonical", body="old\n")
+        src_a = wiki / "old-a.md"
+        _write_wiki_page(src_a, name="Old A", body="a\n")
+        init_git_repo(wiki)
+
+        real_write = pm._write_text
+
+        def screened(path: Path, text: str, **kw: object) -> object:
+            if path.name == "canonical.md":
+                text = text.replace("merged", "[[vault:body-1]]")
+            return real_write(path, text, **kw)
+
+        monkeypatch.setattr(pm, "_write_text", screened)
+        merges_path = wiki / "_pending_merges.md"
+        write_pending_merge(
+            merges_path,
+            merge_target_name="Canonical",
+            sources=[str(src_a)],
+            rationale="r",
+            draft_merged_body="merged\n",
+            confidence=0.9,
+            write_kind="fold-into-existing",
+        )
+        pm_id = parse_pending_merges(merges_path)[0].id
+        assert resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)["ok"] is True
+
+        stored = target.read_text(encoding="utf-8")
+        assert "[[vault:body-1]]" in stored
+        rec = read_merge_provenance(wiki)[0]
+        assert rec["canonical_content_hash"] == content_hash(stored)
+
     def test_create_merged_records_provenance_too(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
