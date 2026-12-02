@@ -1694,7 +1694,7 @@ def _apply_merge_answer(
     from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 
     decision = answer.verdict.strip().lower()
-    if decision not in ("approve", "reject", "attach-as-subpage"):
+    if decision not in ("approve", "reject", "attach-as-subpage", "already-merged"):
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -1702,9 +1702,22 @@ def _apply_merge_answer(
             applied=False,
             error_code="invalid_decision",
             message=(
-                "verdict must be 'approve', 'reject' or 'attach-as-subpage', "
-                f"got {answer.verdict!r}"
+                "verdict must be 'approve', 'reject', 'attach-as-subpage' or "
+                f"'already-merged', got {answer.verdict!r}"
             ),
+        )
+    if decision == "already-merged":
+        # Issue athenaeum#3541: no fold, no reject ruling -- just archive.
+        from athenaeum.pending_merges import close_proposal_as_already_merged
+
+        closed = close_proposal_as_already_merged(merges_path, answer.decision_id, note=answer.note)
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=bool(closed.get("ok")),
+            error_code=closed.get("error_code"),
+            message=closed.get("message", ""),
         )
 
     cfg = config or {}
