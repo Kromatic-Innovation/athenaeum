@@ -190,3 +190,19 @@ def test_cli_trailing_prose_dry_run_exit_codes(
     assert cmd_repair(_args(trailing_prose=True, wiki_root=wiki)) == 2
     assert "trailing-prose" in capsys.readouterr().out
     assert cmd_repair(_args(board_retellings=True, wiki_root=wiki)) == 0
+
+
+def test_multi_paragraph_definition_stays_together() -> None:
+    body = "Text.[^1]\n\n[^1]: raw/a.md\n\n    second paragraph\n\nLate prose.\n"
+    out = relocate_trailing_prose(body)
+    assert out == "Text.[^1]\n\nLate prose.\n\n[^1]: raw/a.md\n\n    second paragraph\n"
+    assert relocate_trailing_prose(out) == out
+
+
+def test_indented_closing_fence_is_recognised() -> None:
+    body = "Intro.\n\n ```\n[^9]: sample\n ```\n\nMore.\n\n[^1]: raw/a.md\n"
+    assert relocate_trailing_prose(body) == body
+    late = body + "\nLate.\n"
+    assert relocate_trailing_prose(late).index("Late.") < relocate_trailing_prose(late).index(
+        "[^1]: raw/a.md"
+    )

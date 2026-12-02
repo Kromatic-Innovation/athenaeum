@@ -443,7 +443,8 @@ def relocate_trailing_prose(body: str) -> str:
     paragraphs: list[list[str]] = []
     current: list[str] = []
     fence: str | None = None
-    prev_was_def = False
+    last_was_def = False  # the last non-blank line belonged to a definition
+    blanks: list[str] = []  # blank lines seen since the last non-blank line
 
     def flush() -> None:
         nonlocal current
@@ -454,29 +455,33 @@ def relocate_trailing_prose(body: str) -> str:
     for line in lines[first:]:
         if fence is not None:
             current.append(line)
-            if _closes_fence(line, fence):
+            if _closes_fence(line.lstrip(), fence):
                 fence = None
-            prev_was_def = False
             continue
-        opener = _FENCE_RE.match(line)
-        if opener:
-            fence = opener.group(1)
-            current.append(line)
-            prev_was_def = False
+        if not line.strip():
+            blanks.append(line)
+            continue
+        indented = line[:1] == "\t" or line.startswith("    ") or (not blanks and line[:1] == " ")
+        if last_was_def and indented:
+            # A (possibly multi-paragraph) continuation of the definition above.
+            defs.extend(blanks)
+            defs.append(line)
+            blanks = []
             continue
         if FOOTNOTE_DEF_RE.match(line) or _LINK_REF_RE.match(line):
             flush()
             defs.append(line)
-            prev_was_def = True
-        elif prev_was_def and line[:1] in (" ", "\t") and line.strip():
-            defs.append(line)  # continuation of the preceding definition
-        elif not line.strip():
-            if current:
-                current.append(line)
-            prev_was_def = False
-        else:
-            current.append(line)
-            prev_was_def = False
+            last_was_def = True
+            blanks = []
+            continue
+        opener = _FENCE_RE.match(line)
+        if opener:
+            fence = opener.group(1)
+        if current:
+            current.extend(blanks)
+        current.append(line)
+        blanks = []
+        last_was_def = False
     flush()
 
     # Trim blank lines off each paragraph; a paragraph with no real line is gone.
@@ -496,7 +501,7 @@ def _first_definition_index(lines: Sequence[str]) -> int | None:
     fence: str | None = None
     for i, line in enumerate(lines):
         if fence is not None:
-            if _closes_fence(line, fence):
+            if _closes_fence(line.lstrip(), fence):
                 fence = None
             continue
         opener = _FENCE_RE.match(line)
