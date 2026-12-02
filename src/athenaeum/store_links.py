@@ -14,7 +14,7 @@ page's links, resolves each target's surface through the multi-surface
   ``<wiki_root>/_store_link_rejected.jsonl``; the log line names both page uids
   and both surfaces.
 * :func:`scan_store_links` -- the read-only lint behind
-  ``athenaeum store-link-lint``: every EXISTING link that breaks the rule.
+  the ``store-link-lint`` subcommand: every EXISTING link that breaks the rule.
 
 A "link" is any of the four shapes the corpus uses (the ones
 ``page_recompile_undo.find_inbound_links`` already scans): a
