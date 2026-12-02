@@ -101,11 +101,7 @@ Privacy (athenaeum#3221)
     facade's own screen, the code a facade write runs (vault record first, then the
     pointer; a refusal for a class no rule places), ``verify`` refuses a private value
     and never changes the bytes, ``opaque`` is untouched. A view no facade owns has no
-    configuration and no classifier, so it cannot write store content: a write that
-    lands inside a knowledge root (the nearest ancestor holding ``wiki/`` or ``raw/``)
-    opens that root's store and is bound to it (:func:`_adopt_store`), and one whose
-    store cannot be opened is refused; outside every knowledge root there is no store
-    and so no store content, and the bytes are written as given. Just before
+    configuration and no classifier, so it refuses to write store content. Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
@@ -116,8 +112,7 @@ The module is ``wiki_dir`` and not ``wiki_view`` so that ``storage.wiki_view`` s
 the function once the module has been imported.
 
 Layering: tier 3 storage. It reaches :mod:`athenaeum.storage.facade` only when that
-module is already loaded (no facade can be live otherwise), except to adopt a
-knowledge root's store for a write (:func:`_adopt_store`), which imports it lazily.
+module is already loaded (no facade can be live otherwise).
 """
 
 from __future__ import annotations
@@ -125,12 +120,10 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import fnmatch
-import importlib
 import logging
 import os
 import stat as stat_mod
 import sys
-import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -141,7 +134,6 @@ from typing import Any, Protocol
 import athenaeum.storage.registry as _registry
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import local, paths
-from athenaeum.storage.screen import ScreeningError as _ScreeningError
 from athenaeum.storage.backend import (
     ANY,
     BackendKeyError,
@@ -338,9 +330,8 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     untouched (athenaeum#3225). *name* is relative to the owning location.
 
     A view no facade owns has no configuration and no classifier, so it could not
-    screen: :func:`_view_write` binds a write inside a knowledge root to that root's
-    store first (:func:`_adopt_store`), so an unbound access here is a write outside
-    every knowledge root, which is no store's content and is stored as given.
+    screen: it refuses to write store content (an object some namespace owns, unless
+    its treatment is ``opaque``) rather than store it unscreened.
     """
     store = access.facade
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))
@@ -438,48 +429,6 @@ def render_privacy_audit_report(groups: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join([*lines, total]) + "\n"
 
 
-#: Set while :func:`_adopt_store` opens a store, so a write the opening itself makes is
-#: never asked to adopt that same store again (and never re-enters its lock).
-_ADOPTING = threading.local()
-
-
-def _knowledge_root_of(target: Path) -> Path | None:
-    """The knowledge root that holds *target*: its nearest ancestor with ``wiki/`` or ``raw/``.
-
-    Never the home directory or the filesystem root. ``None`` when there is none: the
-    target is then in no store, so it is not store content.
-    """
-    stop = {os.path.realpath(os.path.expanduser("~")), os.path.realpath(os.sep)}
-    for candidate in Path(os.path.abspath(target)).parents:
-        if os.path.realpath(candidate) in stop:
-            return None
-        if any(os.path.isdir(os.path.join(candidate, part)) for part in ("wiki", "raw")):
-            return candidate
-    return None
-
-
-def _adopt_store(root: Path, name: str) -> Any:
-    """Open, and keep, the store of the knowledge root *root* for a write (athenaeum#3225).
-
-    A write through a view no live store owns, landing inside a knowledge root, is
-    screened by that root's store: it is opened with its own configuration
-    (:func:`athenaeum.storage.facade.facade_for`) and the write is bound to it, gated,
-    audited and screened like any bound write. A store that cannot be opened refuses the
-    write: store content is never stored unscreened.
-    """
-    facade = importlib.import_module("athenaeum.storage.facade")
-    _ADOPTING.active = True
-    try:
-        return facade.facade_for(root)
-    except Exception as exc:
-        raise _ScreeningError(
-            f"{name!r} is in the knowledge root {root.name!r}, whose store could not be "
-            f"opened ({type(exc).__name__}), so the write cannot be screened"
-        ) from exc
-    finally:
-        _ADOPTING.active = False
-
-
 def _view_write(
     view: DirView,
     op: str,
@@ -498,17 +447,6 @@ def _view_write(
     source's). Nothing else in this module calls a backend write.
     """
     access = view._access("put", name)
-    held = None
-    if access.facade is None and not getattr(_ADOPTING, "active", False):
-        root = _knowledge_root_of(view.root / name)
-        if root is not None:
-            held = _adopt_store(root, name)
-            access = view._access("put", name)
-            if access.facade is None:
-                raise _ScreeningError(
-                    f"{name!r} is in the knowledge root {root.name!r}, whose store does not "
-                    "own it, so the write cannot be screened"
-                )
     engine = access.engine
     if op == "move":
         assert src is not None
@@ -525,7 +463,6 @@ def _view_write(
     )
     _privacy_audit(access, treatment, subject, data)
     stored = _privacy_step(access, treatment, subject, data)
-    del held  # the adopted store stays retained by facade_for; this only kept it alive
     if op == "put":
         return engine.put(name, stored, expect, mode, modified)
     if op == "append":

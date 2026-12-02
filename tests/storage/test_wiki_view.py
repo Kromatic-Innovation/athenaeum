@@ -120,12 +120,7 @@ def test_invalid_names_refused(wiki: Path) -> None:
         view.pages.put("_index.md", b"x")  # not a page name
 
 
-def test_no_store_registration(
-    wiki: Path, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
-) -> None:
-    """A view registers no store of its own. Reads never open one, nor does a write
-    outside every knowledge root; a write inside one adopts that root's store
-    (athenaeum#3225), which is the only registration a view causes."""
+def test_no_store_registration(wiki: Path, tmp_path: Path) -> None:
     before = local.store_locations()
     for root in (wiki, tmp_path / "absent", tmp_path):
         view = storage.wiki_view(root)
@@ -133,14 +128,10 @@ def test_no_store_registration(
         view.pages.list()
         view.pages.read("x.md")
         view.schema.read("types.md")
-    loose = tmp_path_factory.mktemp("loose")
-    storage.wiki_view(loose).pages.put("fresh.md", b"x")
-    assert (loose / "fresh.md").read_bytes() == b"x"
+        view.pages.put("fresh.md", b"x")
     assert local.store_locations() == before
     # and a machine-local kind may still resolve inside the viewed directory
     local._refuse_in_store("probe", wiki / "cache")
-    storage.wiki_view(wiki).pages.put("fresh.md", b"x")
-    assert [p for p in local.store_locations() if p not in before]  # the adopted root
 
 
 def test_lazy_names() -> None:
