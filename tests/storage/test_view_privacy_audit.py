@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What screening a directory-view write would do, recorded and never applied (athenaeum#3522).
+"""What screening a directory-view write does, recorded (athenaeum#3522, athenaeum#3225).
 
-TRANSITIONAL: athenaeum#3225 turns screening on inside the view's privacy step. Until
-then a view bound to a facade that has a classifier runs the treatment the object's
-declaration names (athenaeum#3521) *without applying it* and appends one row to the
-machine-local ``view_privacy_audit`` ledger. The bytes written are the bytes given.
+TRANSITIONAL: a view bound to a facade that has a classifier runs the treatment the
+object's declaration names (athenaeum#3521) *without applying it*, just before the
+privacy step applies the same treatment, and appends one row to the machine-local
+``view_privacy_audit`` ledger. The recorded outcome and the applied one agree.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import pytest
 from athenaeum import storage
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local, wiki_dir
-from athenaeum.storage.screen import Span
+from athenaeum.storage.screen import ScreeningError, Span
 from tests.storage.facade_support import facade
 from tests.storage.test_screening import config as screening_config
 
@@ -53,13 +53,14 @@ def bound(tmp_path: Path, classifier: Any = None) -> Any:
     return store
 
 
-def test_would_rewrite_is_recorded_and_bytes_are_unchanged(tmp_path: Path) -> None:
+def test_would_rewrite_is_recorded_and_the_rewrite_is_applied(tmp_path: Path) -> None:
     store = bound(tmp_path)
     wiki = tmp_path / "knowledge" / "wiki"
     with acting_as(Caller.system("cli")):
         storage.dir_view(wiki).pages.put("met.md", NOTE)
         storage.dir_view(wiki).pages.put("plain.md", b"nothing private here\n")
-    assert (wiki / "met.md").read_bytes() == NOTE
+    stored = (wiki / "met.md").read_bytes()
+    assert stored != NOTE and PLANTED.encode() not in stored  # the outcome recorded is applied
     assert (wiki / "plain.md").read_bytes() == b"nothing private here\n"
     found = {row["artifact"]: row for row in rows(tmp_path)}
     met = found["met.md"]
@@ -74,7 +75,7 @@ def test_would_rewrite_is_recorded_and_bytes_are_unchanged(tmp_path: Path) -> No
     del store
 
 
-def test_would_refuse_is_recorded_for_a_verify_artifact_and_the_write_succeeds(
+def test_would_refuse_is_recorded_for_a_verify_artifact_and_the_write_is_refused(
     tmp_path: Path,
 ) -> None:
     store = bound(tmp_path)
@@ -82,10 +83,12 @@ def test_would_refuse_is_recorded_for_a_verify_artifact_and_the_write_succeeds(
     row = json.dumps({"id": "r1", "accepted_by": PLANTED}) + "\n"
     with acting_as(Caller.system("cli")):
         view = storage.dir_view(wiki)
-        view.files.put("_index.md", NOTE)  # state: a machine record, verify
-        view.files.append("_raise_acceptance.jsonl", row.encode())  # a verify ledger
-    assert (wiki / "_index.md").read_bytes() == NOTE
-    assert (wiki / "_raise_acceptance.jsonl").read_bytes() == row.encode()
+        with pytest.raises(ScreeningError):
+            view.files.put("_index.md", NOTE)  # state: a machine record, verify
+        with pytest.raises(ScreeningError):
+            view.files.append("_raise_acceptance.jsonl", row.encode())  # a verify ledger
+    assert not (wiki / "_index.md").exists()
+    assert not (wiki / "_raise_acceptance.jsonl").exists()
     found = {r["artifact"]: r for r in rows(tmp_path)}
     for name, namespace in (("_index.md", "state"), ("_raise_acceptance.jsonl", "ledgers")):
         assert found[name]["treatment"] == "verify", name
@@ -101,17 +104,17 @@ def test_audit_row_never_contains_a_value(tmp_path: Path) -> None:
     with acting_as(Caller.system("cli")):
         view = storage.dir_view(wiki)
         view.pages.put("met.md", NOTE)
-        view.files.put("_index.md", NOTE)
+        with pytest.raises(ScreeningError):
+            view.files.put("_index.md", NOTE)
         view.files.append("_drops.jsonl", (json.dumps({"excerpt": PLANTED}) + "\n").encode())
-        view.files.append("_raise_acceptance.jsonl", (json.dumps({PLANTED: 1}) + "\n").encode())
+        with pytest.raises(ScreeningError):
+            view.files.append("_raise_acceptance.jsonl", (json.dumps({PLANTED: 1}) + "\n").encode())
     written = rows(tmp_path)
     assert len(written) == 4
     assert {r["outcome"] for r in written} == {"would_rewrite", "would_refuse"}
     text = (tmp_path / "cache" / local.kind(wiki_dir.PRIVACY_AUDIT_KIND).relpath).read_text()
     pieces = {
-        PLANTED[i:j].casefold()
-        for i in range(len(PLANTED))
-        for j in range(i + 4, len(PLANTED) + 1)
+        PLANTED[i:j].casefold() for i in range(len(PLANTED)) for j in range(i + 4, len(PLANTED) + 1)
     }
     leaked = sorted(piece for piece in pieces if piece in text.casefold())
     assert not leaked, leaked
@@ -123,7 +126,11 @@ def test_audit_failure_does_not_fail_the_write(
 ) -> None:
     store = bound(tmp_path)
 
-    def refuse(*_a: Any, **_k: Any) -> Any:
+    real = wiki_dir.local.ledger
+
+    def refuse(name: str, **kw: Any) -> Any:
+        if name != wiki_dir.PRIVACY_AUDIT_KIND:
+            return real(name, **kw)  # the facade's own access audit still works
         raise OSError(f"disk full writing {PLANTED}")
 
     monkeypatch.setattr(wiki_dir.local, "ledger", refuse)
@@ -132,14 +139,14 @@ def test_audit_failure_does_not_fail_the_write(
         version = storage.dir_view(wiki).pages.put("met.md", NOTE)
         storage.dir_view(wiki).files.append("_drops.jsonl", b'{"excerpt": "x"}\n')
     assert version
-    assert (wiki / "met.md").read_bytes() == NOTE
-    assert (wiki / "_drops.jsonl").read_bytes() == b'{"excerpt": "x"}\n'
+    assert PLANTED.encode() not in (wiki / "met.md").read_bytes()  # screened all the same
+    assert b'"excerpt"' in (wiki / "_drops.jsonl").read_bytes()
     assert "privacy audit" in caplog.text
     assert PLANTED not in caplog.text  # the log names the failure, never its text
     del store
 
 
-def test_a_classifier_that_raises_is_recorded_as_a_refusal_and_the_write_succeeds(
+def test_a_classifier_that_raises_is_recorded_as_a_refusal_and_the_write_is_refused(
     tmp_path: Path,
 ) -> None:
     """The facade's own write raises out of the same classifier, so the switch would refuse."""
@@ -150,9 +157,9 @@ def test_a_classifier_that_raises_is_recorded_as_a_refusal_and_the_write_succeed
 
     store = bound(tmp_path, Broken())
     wiki = tmp_path / "knowledge" / "wiki"
-    with acting_as(Caller.system("cli")):
-        assert storage.dir_view(wiki).pages.put("met.md", NOTE)
-    assert (wiki / "met.md").read_bytes() == NOTE
+    with acting_as(Caller.system("cli")), pytest.raises(RuntimeError):
+        storage.dir_view(wiki).pages.put("met.md", NOTE)
+    assert not (wiki / "met.md").exists()
     (row,) = rows(tmp_path)
     assert (row["outcome"], row["classes"]) == ("would_refuse", [])
     assert PLANTED not in json.dumps(row)
@@ -171,17 +178,17 @@ def test_unbound_view_and_no_classifier_record_nothing(
         return real(name, **kw)
 
     monkeypatch.setattr(wiki_dir.local, "ledger", spy)
-    # A view no facade owns.
+    # A view no facade owns (an opaque object: it cannot write store content).
     loose = tmp_path / "loose"
-    storage.dir_view(loose).pages.put("met.md", NOTE)
-    assert (loose / "met.md").read_bytes() == NOTE
+    storage.dir_view(loose).files.put("_witness_anchors/a.ots", NOTE)
+    assert (loose / "_witness_anchors" / "a.ots").read_bytes() == NOTE
     # A view bound to a facade with no classifier.
     store = facade(tmp_path, screening_config())
     assert store._classifier is None
     wiki = tmp_path / "knowledge" / "wiki"
     with acting_as(Caller.system("cli")):
         storage.dir_view(wiki).pages.put("met.md", NOTE)
-    assert (wiki / "met.md").read_bytes() == NOTE
+    assert (wiki / "met.md").read_bytes() == NOTE  # no classifier: nothing to screen with
     assert opened == []
     assert rows(tmp_path) == []
     del store
@@ -198,7 +205,8 @@ def test_report_groups_rows_by_artifact_and_outcome(tmp_path: Path) -> None:
         view.pages.put("met.md", NOTE)
         view.pages.put("met.md", NOTE)
         view.pages.put("met.md", b"clean\n")
-        view.files.put("_index.md", NOTE)
+        with pytest.raises(ScreeningError):
+            view.files.put("_index.md", NOTE)
     groups = wiki_dir.privacy_audit_report(rows(tmp_path))
     by_key = {(g["namespace"], g["artifact"], g["outcome"]): g for g in groups}
     assert by_key[("pages", "met.md", "would_rewrite")]["count"] == 2
@@ -218,7 +226,7 @@ def test_the_command_prints_the_grouped_ledger(
     from athenaeum.cli import main
 
     store = bound(tmp_path)
-    with acting_as(Caller.system("cli")):
+    with acting_as(Caller.system("cli")), pytest.raises(ScreeningError):
         storage.dir_view(tmp_path / "knowledge" / "wiki").files.put("_index.md", NOTE)
     cache = str(tmp_path / "cache")
     assert main(["storage", "privacy-audit", "--cache-dir", cache, "--json"]) == 0

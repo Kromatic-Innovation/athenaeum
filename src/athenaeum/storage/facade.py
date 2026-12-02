@@ -1807,10 +1807,7 @@ class StorageFacade:
             return {}
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
         self._gate(caller, op, [loc for loc, _ in targets])
-        if job is not None:
-            self._gate(caller, "put", list(job.vault_locations))
-            data = job.apply(self._store_vault_record).encode("utf-8")
-        data = self._screen_ledger(caller, ref.namespace, ref.name, data)
+        data = self._screen_apply(caller, ref, data, job)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
         written = {
@@ -1820,6 +1817,57 @@ class StorageFacade:
         if ref.namespace == "raw" and op == "put":
             self._mark_adopted(ref, [loc for loc, _ in targets], data)
         return written
+
+    def _screen_apply(
+        self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
+    ) -> bytes:
+        """Apply the screen to *data*: the one path of :meth:`_write` and of a directory view.
+
+        Authorizes the vault locations the *job* routes to, writes the vault records,
+        returns the screened bytes (a ledger's rows are screened too). A private value no
+        rule places refuses the write (:class:`ScreeningError`) before any record.
+        """
+        if job is not None:
+            self._gate(caller, "put", list(job.vault_locations))
+            data = job.apply(self._store_vault_record).encode("utf-8")
+        return self._screen_ledger(caller, ref.namespace, ref.name, data)
+
+    def _screen_for_view(
+        self,
+        treatment: str,
+        namespace: str,
+        name: str,
+        data: bytes,
+        location: str | None,
+        caller: RequestContext,
+    ) -> bytes:
+        """The bytes a directory view stores for *data* (athenaeum#3225), or a refusal.
+
+        *treatment* is what the artifact registry declares for the object. ``route``
+        screens as :meth:`_write` does (vault record first, then the pointer);
+        ``verify`` refuses a private value and never changes the bytes (a ledger's rows
+        are checked field by field, as for a facade write); ``opaque`` is untouched.
+        """
+        if treatment == _registry.OPAQUE:
+            return data
+        ref = Ref(namespace, name)
+        in_place = [location] if location is not None else []
+        if treatment == _registry.ROUTE or namespace == "ledgers":
+            job = self._screen_job(ref, data, in_place)
+            return self._screen_apply(caller, ref, data, job)
+        if self._classifier is None:
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ScreeningError(
+                f"{namespace}:{name} is not UTF-8 text, so it cannot be screened"
+            ) from exc
+        if self._classifier.classify(text, page_type=None, source=None):
+            raise ScreeningError(
+                f"{namespace}:{name} is a machine record and holds a private value"
+            )
+        return data
 
     def _screen_job(
         self, ref: Ref, data: bytes, locations: Sequence[str]
