@@ -110,6 +110,7 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
+from athenaeum.footnote_markers import relocate_trailing_prose
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -3787,6 +3788,29 @@ as: [^1]: {source_ref}
 # guaranteed-no-worse-than-status-quo fallback (:func:`tier3_merge_full`),
 # used whenever a patch response is unparseable, truncated, or any op fails
 # to apply.
+# Issue athenaeum#3539: a long source record (a board summary, a workshop or
+# session record, a transcript) used to be merged near-verbatim into every
+# page it merely names. One shared rule block, rendered into all three merge
+# contracts, keeps the three transports from drifting apart.
+_MERGE_PROPORTION_RULES = """
+- Proportion: first decide what the new observation is primarily ABOUT.
+  - When it is a long record (a workshop or session record, a transcript, a
+    long note) and this page is NOT what the record is primarily about —
+    the page's entity is only one of several things the record names — add
+    only the claim the record makes about THIS page: one or two sentences
+    with a citation. Do not retell, list or paraphrase the record's items,
+    sections or contents; the cited record keeps that detail. If the record
+    says nothing specific about this page, report that it adds no new claim.
+  - A record whose subject is a workshop, session or engagement belongs on
+    the page for that workshop, session, client or engagement. A page for a
+    concept, person or company that the record merely mentions gets at most
+    the one-claim summary above.
+  - When this page IS about the record's subject (a page for that workshop,
+    session or engagement), keep the record's detail, summarised rather
+    than copied item by item.
+- Put new prose inside a section above the footnote definitions, never
+  after them."""
+
 MERGE_SYSTEM = (
     """You are a knowledge librarian. You merge a new observation
 into an existing entity wiki page by emitting a small list of ANCHORED EDIT
@@ -3844,6 +3868,7 @@ Content rules (the page's editorial policy — unchanged):
     + _human_confirmed_clause(
         "A new observation", "merged", _hc_consequence_merge("below")
     )
+    + _MERGE_PROPORTION_RULES
     + """
 - Never modify YAML frontmatter — emit edits to the body only.
 
@@ -3914,6 +3939,7 @@ Rules:
     + _human_confirmed_clause(
         "A new observation", "merged", _hc_consequence_merge("see above")
     )
+    + _MERGE_PROPORTION_RULES
     + """
 - Do NOT modify YAML frontmatter — return body content only"""
 )
@@ -4122,6 +4148,7 @@ Rules:
     + _human_confirmed_clause(
         "A new observation", "appended", _hc_consequence_merge("the tail shown above")
     )
+    + _MERGE_PROPORTION_RULES
     + """
 - Do NOT modify YAML frontmatter -- return only the new body delta."""
 )
@@ -5565,7 +5592,8 @@ def parse_tier3_merge_append(
     if usage is not None:
         usage.full_merges += 1
     merged = existing_body.rstrip("\n") + "\n\n" + delta.strip() + "\n"
-    return merged, None
+    # Issue athenaeum#3539: the delta's prose goes above the footnote block.
+    return relocate_trailing_prose(merged), None
 
 
 #: A markdown list-item line: indent, marker, and the whitespace separating
@@ -5980,7 +6008,10 @@ def apply_merge_ops(existing_body: str, ops: list[dict[str, Any]]) -> str:
     for text in appends:
         body = (body.rstrip("\n") + "\n\n" + text) if body else text
 
-    return body
+    # Issue athenaeum#3539: prose never lands after the footnote block. An
+    # append, or an insert anchored on a definition line, is moved up above
+    # the definitions into the section above them.
+    return relocate_trailing_prose(body)
 
 
 #: Matches a footnote DEFINITION line (``[^1]: ...``), not a reference

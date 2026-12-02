@@ -122,6 +122,25 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "touched. Not included in --all.",
     )
     repair_mode.add_argument(
+        "--trailing-prose",
+        action="store_true",
+        help="Move prose that sits after a page's footnote definitions up "
+        "above them, in order and unchanged (issue athenaeum#3539). Lossless "
+        "and idempotent. Not included in --all.",
+    )
+    repair_mode.add_argument(
+        "--board-retellings",
+        action="store_true",
+        help="List live pages citing at least --min-board-sources "
+        "board-summary records (issue athenaeum#3539): the pages most likely "
+        "to retell boards instead of summarising them. Read-only by default; "
+        "with --flag-recompile --apply, marks each `needs_split: true` so "
+        "`athenaeum recompile` (the LLM condensing path) picks it up. A page "
+        "genuinely about a workshop or engagement that cites many board "
+        "summaries is listed too; raise --min-board-sources, or skip such "
+        "pages, before --flag-recompile --apply. Not included in --all.",
+    )
+    repair_mode.add_argument(
         "--all",
         action="store_true",
         help="Run all repair passes in sequence (tag-indent then value-quoting).",
@@ -139,6 +158,24 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "record) through the same fold-or-retire helper a page removal "
         "uses, with no successor (issue athenaeum#2217). Ignored without "
         "--contact-records --apply; dry-run still only reports them.",
+    )
+    repair_parser.add_argument(
+        "--min-board-sources",
+        type=int,
+        default=10,
+        help="--board-retellings: minimum board-summary citations (default 10).",
+    )
+    repair_parser.add_argument(
+        "--board-marker",
+        default="mural-board-summary/",
+        help="--board-retellings: a footnote source containing this text counts "
+        "as one board citation (default: mural-board-summary/).",
+    )
+    repair_parser.add_argument(
+        "--flag-recompile",
+        action="store_true",
+        help="--board-retellings --apply: mark each listed page `needs_split: "
+        "true` so it becomes a page-recompile candidate. Dry-run only counts.",
     )
     repair_parser.add_argument(
         "--wiki-root",
@@ -193,6 +230,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
         RepairReport,
         migrate_legacy_source_slugs,
         repair_tag_indent,
+        repair_trailing_prose,
         repair_value_quoting,
     )
 
@@ -250,6 +288,10 @@ def cmd_repair(args: argparse.Namespace) -> int:
                 ("tag-indent", repair_tag_indent),
                 ("value-quoting", repair_value_quoting),
             ]
+        elif getattr(args, "board_retellings", False):
+            return _cmd_repair_board_retellings(wiki_root, args)
+        elif getattr(args, "trailing_prose", False):
+            passes = [("trailing-prose", repair_trailing_prose)]
         elif args.tag_indent:
             passes = [("tag-indent", repair_tag_indent)]
         else:  # args.value_quoting (mutex group guarantees one of the four)
@@ -288,6 +330,41 @@ def cmd_repair(args: argparse.Namespace) -> int:
     finally:
         if lock is not None and not isinstance(lock, int):
             lock.release()
+
+
+def _cmd_repair_board_retellings(wiki_root: Path, args: argparse.Namespace) -> int:
+    """Run the athenaeum#3539 board-retelling detector.
+
+    Exit codes: 0 clean (or ``--flag-recompile --apply`` succeeded); 1 errors;
+    2 a dry run found suspect pages (CI gate signal).
+    """
+    from athenaeum.repair import find_board_retellings
+
+    report = find_board_retellings(
+        wiki_root,
+        min_sources=args.min_board_sources,
+        marker=args.board_marker,
+        flag_for_recompile=args.flag_recompile,
+        apply=args.apply,
+    )
+    mode = "APPLY" if args.apply else "DRY RUN"
+    print(f"=== repair board-retellings ({mode}) ===")
+    print(f"  files_scanned:   {report.files_scanned}")
+    print(f"  pages_listed:    {len(report.pages)}")
+    print(f"  already_flagged: {report.already_flagged}")
+    if args.flag_recompile:
+        print(f"  flagged:         {report.flagged}")
+    for path, uid, n, chars in report.pages[:20]:
+        print(f"    {path.name}: {n} board sources, {chars} chars")
+    if len(report.pages) > 20:
+        print(f"    ... and {len(report.pages) - 20} more")
+    for path, err in report.errors[:20]:
+        print(f"  ERR {path.name}: {err}", file=sys.stderr)
+    if report.errors:
+        return 1
+    if not args.apply and report.pages:
+        return 2
+    return 0
 
 
 def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
