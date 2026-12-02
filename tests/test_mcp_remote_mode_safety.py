@@ -44,6 +44,7 @@ Unmarked: no network, no LLM call, and no corpus beyond a one-page temp wiki.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import re
@@ -731,8 +732,13 @@ class TestConcurrentRememberAndRecall:
 
         workers: list[threading.Thread] = []
         for index in range(CONCURRENT_WRITES):
-            workers.append(threading.Thread(target=_do_remember, args=(index,)))
-            workers.append(threading.Thread(target=_do_recall, args=(index,)))
+            # athenaeum#3225: a plain thread starts with no caller; carry the test's.
+            for work in (_do_remember, _do_recall):
+                workers.append(
+                    threading.Thread(
+                        target=contextvars.copy_context().run, args=(work, index)
+                    )
+                )
         for worker in workers:
             worker.start()
         for worker in workers:

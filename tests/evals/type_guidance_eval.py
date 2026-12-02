@@ -35,6 +35,7 @@ for the operator-run measurement; the pytest hooks live in ``test_merge_eval.py`
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import math
 import tempfile
@@ -343,8 +344,15 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _run_jobs(jobs: list[Any], workers: int) -> list[dict[str, Any]]:
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda j: j(), jobs))
+    # athenaeum#3225: a store call with no caller refuses. The harness is an entry point,
+    # so its jobs run as the install's command-line caller unless one is already set, and
+    # each pool worker (which starts with no caller) carries it.
+    from athenaeum.request_context import RequestContext, acting_as, current_caller
+
+    with acting_as(current_caller() or RequestContext.system("cli")):
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            contexts = [contextvars.copy_context() for _ in jobs]  # copied here, not in a worker
+            return list(pool.map(lambda job, ctx: ctx.run(job), jobs, contexts))
 
 
 def run_batch(

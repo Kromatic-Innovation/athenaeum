@@ -37,18 +37,10 @@ _DRIVER = textwrap.dedent(
     from athenaeum.config import resolve_cache_dir, resolve_search_backend
     from athenaeum.storage import load_config
     from athenaeum.mcp_server import create_server
+    from athenaeum.request_context import RequestContext, acting_as
 
-    knowledge = Path(sys.argv[2])
-    cfg = load_config(knowledge)
-    server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
-        search_backend=resolve_search_backend(cfg),
-        cache_dir=resolve_cache_dir(None),
-        config=cfg,
-    )
 
-    async def main():
+    async def main(server):
         if sys.argv[1] == "remember":
             tool = await server.get_tool("remember")
             print(tool.fn(content=sys.argv[3], sources="user-stated:test"))
@@ -56,7 +48,20 @@ _DRIVER = textwrap.dedent(
             tool = await server.get_tool("recall")
             print(tool.fn(query=sys.argv[3]))
 
-    asyncio.run(main())
+
+    # athenaeum#3225: a store call with no caller refuses; the driver runs under an
+    # entry-point caller, as the ``athenaeum`` command does.
+    with acting_as(RequestContext.system("cli")):
+        knowledge = Path(sys.argv[2])
+        cfg = load_config(knowledge)
+        server = create_server(
+            raw_root=knowledge / "raw",
+            wiki_root=knowledge / "wiki",
+            search_backend=resolve_search_backend(cfg),
+            cache_dir=resolve_cache_dir(None),
+            config=cfg,
+        )
+        asyncio.run(main(server))
     """
 )
 

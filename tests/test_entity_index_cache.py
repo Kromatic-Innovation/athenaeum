@@ -273,10 +273,13 @@ class TestCacheRobustness:
             "import json, sys\n"
             "from pathlib import Path\n"
             "from athenaeum import entity_index_cache as eic\n"
+            "from athenaeum.request_context import RequestContext, acting_as\n"
             "from athenaeum.storage import content_reader_for\n"
             "wiki = Path(sys.argv[1])\n"
-            "reader = content_reader_for(wiki.parent)\n"
-            "ix = eic.load_entity_index(wiki, Path(sys.argv[2]), reader=reader)\n"
+            # athenaeum#3225: a store read with no caller refuses; run as an entry point would.
+            "with acting_as(RequestContext.system('cli')):\n"
+            "    reader = content_reader_for(wiki.parent)\n"
+            "    ix = eic.load_entity_index(wiki, Path(sys.argv[2]), reader=reader)\n"
             "print(json.dumps(sorted((k, str(v)) for k, v in ix._by_uid.items())))\n"
         )
         env = dict(os.environ, PYTHONPATH=src)

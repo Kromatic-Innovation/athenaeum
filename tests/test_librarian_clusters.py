@@ -768,9 +768,12 @@ class TestFallbackEmbedder:
             "from pathlib import Path\n"
             "from athenaeum.clusters import _fallback_embeddings\n"
             "from athenaeum.librarian import discover_auto_memory_files\n"
+            "from athenaeum.request_context import RequestContext, acting_as\n"
             "from athenaeum.storage import content_reader_for\n"
             f"root = Path({str(singleton_pair_root)!r})\n"
-            "files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
+            # athenaeum#3225: a store read with no caller refuses; run as an entry point would.
+            "with acting_as(RequestContext.system('cli')):\n"
+            "    files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
             "vecs = _fallback_embeddings(files)\n"
             "payload = json.dumps(vecs, sort_keys=True).encode()\n"
             "sys.stdout.write(hashlib.sha256(payload).hexdigest())\n"

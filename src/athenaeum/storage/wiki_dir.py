@@ -101,7 +101,9 @@ Privacy (athenaeum#3221)
     facade's own screen, the code a facade write runs (vault record first, then the
     pointer; a refusal for a class no rule places), ``verify`` refuses a private value
     and never changes the bytes, ``opaque`` is untouched. A view no facade owns has no
-    configuration and no classifier, so it refuses to write store content. Just before
+    configuration and no classifier, so it cannot screen, and stores the bytes it is
+    given; making such a write refuse store content is not decided yet (see
+    :func:`_privacy_step`). Just before
     the step, :func:`_privacy_audit` (athenaeum#3522) asks a bound view's facade, when
     it has a classifier, what the treatment would do and appends one row to the
     machine-local ``view_privacy_audit`` ledger; it never changes the bytes and never
@@ -314,9 +316,9 @@ def _intake_of(access: _Access) -> tuple[str, ...]:
     for entry in entries if isinstance(entries, list) else ():
         if not isinstance(entry, str) or not entry.strip() or os.path.isabs(entry):
             continue
-        name = os.path.normpath(entry.strip()).replace(os.sep, "/")
-        if name not in (".", "") and not name.startswith("../") and name != "..":
-            out.append(name.rstrip("/"))
+        parts = [p for p in entry.strip().replace(os.sep, "/").split("/") if p not in ("", ".")]
+        if parts and ".." not in parts:
+            out.append("/".join(parts))
     return tuple(out)
 
 
@@ -329,9 +331,9 @@ def _privacy_step(access: _Access, treatment: str, name: str, data: bytes) -> by
     ``verify`` refuses a private value and never changes the bytes; ``opaque`` is
     untouched (athenaeum#3225). *name* is relative to the owning location.
 
-    A view no facade owns has no configuration and no classifier, so it could not
-    screen: it refuses to write store content (an object some namespace owns, unless
-    its treatment is ``opaque``) rather than store it unscreened.
+    A view no facade owns has no configuration and no classifier, so it cannot screen:
+    its bytes are stored as given. Refusing store content there (athenaeum#3225's last
+    criterion) needs every writer bound to an open store first, and is left open.
     """
     store = access.facade
     namespace, inner = _privacy_object(name, access.layout, _intake_of(access))

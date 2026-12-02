@@ -1478,7 +1478,8 @@ def test_only_an_identical_reopening_reconnects_a_forgotten_root(
     for config, options in (
         (SENSITIVE_FILES, {"authorizer": twin}),  # equal, not identical
         (SENSITIVE_FILES, {}),  # the default authorizer
-        (SENSITIVE_FILES, {"authorizer": first, "namespace_modes": {"pages": 0o640}}),  # one more option
+        # one more option
+        (SENSITIVE_FILES, {"authorizer": first, "namespace_modes": {"pages": 0o640}}),
         (plain, {"authorizer": first}),  # another configuration
     ):
         held = storage.open_facade(config, root, cache_dir=cache, **options)

@@ -2726,7 +2726,7 @@ def write_apply(
             [sp.path for sp in computed.sub_pages]
             + [sp.path for sp in computed.standalone_pages]
             + [t.path for t in computed.targets]
-            + [computed.parent_path]
+            + ([computed.parent_path] if computed.parent_path is not None else [])
         )
     }
 
