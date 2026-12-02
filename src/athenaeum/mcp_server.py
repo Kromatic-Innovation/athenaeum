@@ -1267,6 +1267,7 @@ def entity_read(
         knowledge_root,
         config,
         uid,
+        reader=content_reader_for(knowledge_root, config),
         surface_class=surface_class,
         include_excluded=include_excluded,
         usage_classes=usage_classes,

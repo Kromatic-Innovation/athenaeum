@@ -349,7 +349,7 @@ pii.default_bounce_record_path(contacts_root: Path, identifier: str) -> Path
 pii.default_record_retirement_log_path(contacts_root: Path) -> Path
 pii.default_uid_record_path(contacts_root: Path, uid: str) -> Path
 pii.delete_record_section(knowledge_root: Path, config: dict[str, Any] | None, uid: str, section: str, key: str | None=None, *, targets: Iterable[str]) -> bool
-pii.entity_read_by_uid(knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, include_excluded: bool, vault_read_allowed: Callable[[str], bool] | None=None) -> EntityRead | None
+pii.entity_read_by_uid(knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, reader: ContentReader, include_excluded: bool, vault_read_allowed: Callable[[str], bool] | None=None) -> EntityRead | None
 pii.excluded_surface_root(entity_class: str, knowledge_root: Path, config: dict[str, Any] | None) -> Path
 pii.find_orphaned_bounce_marks(contacts_root: Path) -> list[OrphanedBounceMark]
 pii.fold_orphaned_bounce_marks(contacts_root: Path, *, dry_run: bool=False) -> BounceFoldReport
@@ -359,14 +359,14 @@ pii.load_pii_allowlist(path: Path) -> tuple[list[PiiAllowlistEntry], list[str]]
 pii.mark_bounced(contacts_root: Path, identifier: str, *, diagnostic: str, observed_at: str, source: str | dict[str, Any], record_path: Path | None=None, index: 'ExcludedRecordIndex | None'=None) -> tuple[Path, bool]
 pii.place_contact_value(contacts_root: Path, value: str, *, verdict: str, target_uid: str, target_name: str | None=None, owner_uid: str | None=None, owner_name: str | None=None, alias_relation: str | None=None, original_source: str | dict[str, Any] | None=None, writer: str='re-attribution', model: str | None=None, prompt_sha256: str | None=None, calibrated_p: float | None=None, decided_by: str='model', observed_at: str, apply: bool=False, recheck: 'Callable[..., Any] | None'=None, propose_merge: 'Callable[..., Any] | None'=None, index: 'ExcludedRecordIndex | None'=None) -> ContactPlacement
 pii.read_bounce_record(record_path: Path) -> dict[str, Any]
-pii.read_entities(knowledge_root: Path, config: dict[str, Any] | None, uids: Iterable[str], *, surface_class: str, include_excluded: bool=False, usage_classes: Collection[str] | None=None) -> Iterator[tuple[str, EntityRead | None]]
-pii.read_entity(knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, surface_class: str, include_excluded: bool=False, usage_classes: Collection[str] | None=None, excluded_index: 'ExcludedRecordIndex | None'=None, entity_index: EntityIndex | None=None, cache_dir: Path | None=None) -> EntityRead | None
-pii.read_identifier_facts(knowledge_root: Path, config: dict[str, Any] | None, identifiers: Iterable[str], *, surface_class: str=PII_ENTITY_CLASS, as_of: date | None=None, index: 'ExcludedRecordIndex | None'=None, cache_dir: Path | None=None) -> Iterator[tuple[str, IdentifierFacts]]
+pii.read_entities(knowledge_root: Path, config: dict[str, Any] | None, uids: Iterable[str], *, reader: ContentReader, surface_class: str, include_excluded: bool=False, usage_classes: Collection[str] | None=None) -> Iterator[tuple[str, EntityRead | None]]
+pii.read_entity(knowledge_root: Path, config: dict[str, Any] | None, uid: str, *, reader: ContentReader, surface_class: str, include_excluded: bool=False, usage_classes: Collection[str] | None=None, excluded_index: 'ExcludedRecordIndex | None'=None, entity_index: EntityIndex | None=None, cache_dir: Path | None=None) -> EntityRead | None
+pii.read_identifier_facts(knowledge_root: Path, config: dict[str, Any] | None, identifiers: Iterable[str], *, reader: ContentReader, surface_class: str=PII_ENTITY_CLASS, as_of: date | None=None, index: 'ExcludedRecordIndex | None'=None, cache_dir: Path | None=None) -> Iterator[tuple[str, IdentifierFacts]]
 pii.read_supersessions(contacts_root: Path, *, log_path: Path | None=None) -> list[Supersession]
 pii.read_surface_record(surface_root: Path, uid: str) -> tuple[Path, dict[str, Any], str]
 pii.record_contact_value(contacts_root: Path, identifier: str, *, uid: str, name: str | None=None, usage_class: str, field: str='emails', source: str | dict[str, Any], observed_at: str, index: 'ExcludedRecordIndex | None'=None) -> ObservedContactWrite
 pii.record_observed_contact_value(contacts_root: Path, identifier: str, *, uid: str, name: str | None=None, source: str | dict[str, Any], observed_at: str, index: 'ExcludedRecordIndex | None'=None) -> ObservedContactWrite
-pii.record_placement(knowledge_root: Path, config: dict[str, Any] | None, subject_uid: str | None, *, field: str | None=None, texts: Iterable[str]=(), sensitive: bool=False, retention_action: str | None=None) -> RecordPlacement
+pii.record_placement(knowledge_root: Path, config: dict[str, Any] | None, subject_uid: str | None, *, reader: ContentReader, field: str | None=None, texts: Iterable[str]=(), sensitive: bool=False, retention_action: str | None=None) -> RecordPlacement
 pii.resolve_contact_record(contacts_root: Path, identifier: str, *, index: 'ExcludedRecordIndex | None'=None) -> Path | None
 pii.resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
 pii.resolve_contact_records(contacts_root: Path, identifier: str, *, index: 'ExcludedRecordIndex | None'=None) -> list[Path]
@@ -375,7 +375,7 @@ pii.scan_corpus_pii(wiki_root: Path, *, exclude: Iterable[Path]=(), exclude_name
 pii.scan_excluded_by_name(root: Path, exclude_names: Collection[str]) -> list[Path]
 pii.uid_on_record(record_path: Path) -> str | None
 pii.vault_page_path(knowledge_root: Path, config: dict[str, Any] | None, uid: str) -> Path | None
-pii.write_record_section(knowledge_root: Path, config: dict[str, Any] | None, uid: str, section: str, key: str, payload: Any, *, targets: Iterable[str]) -> bool
+pii.write_record_section(knowledge_root: Path, config: dict[str, Any] | None, uid: str, section: str, key: str, payload: Any, *, reader: ContentReader, targets: Iterable[str]) -> bool
 pii.write_surface_record(path: Path, record: dict[str, Any], *, body: str='') -> None
 class pii_attribution.AttributionContext(contacts_root: Path, excluded_index: 'pii.ExcludedRecordIndex', entity_index: EntityIndex | None, owner_uid: str, owner_name_aliases: frozenset[str], owner_addresses: frozenset[str], relay_local_prefixes: frozenset[str], operator_mailer_domains: frozenset[str], relay_domains: frozenset[str], value_key_secret: bytes = field(repr=False), context_labels: frozenset[str] = frozenset(), context_window_chars: int = 200, inline_elsewhere_index: dict[str, tuple[str, ...]] = field(default_factory=dict), person_name_index: dict[str, frozenset[str]] = field(default_factory=dict), wiki_root: Path | None = None, enforced_classes: frozenset[str] = frozenset(), config: dict[str, Any] | None = field(default=None, repr=False))
 pii_attribution.acknowledge_attribution_observe_report(contacts_root: Path, report_id: str) -> ObserveReportAck

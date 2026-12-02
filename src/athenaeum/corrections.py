@@ -3471,7 +3471,12 @@ def store_withheld_corrections(
         if uid is not None:
             try:
                 placement = pii.record_placement(
-                    knowledge_root, config, uid, field=r.field, sensitive=True
+                    knowledge_root,
+                    config,
+                    uid,
+                    field=r.field,
+                    sensitive=True,
+                    reader=content_reader_for(knowledge_root, config),
                 )
             except UndeclaredVaultDataError:
                 # A sensitive read refuses while vault data is undeclared, so
@@ -3494,6 +3499,7 @@ def store_withheld_corrections(
                             "ref": correction_ref(outcome.batch_id, r.ordinal),
                         },
                         targets=placement.targets,
+                        reader=content_reader_for(knowledge_root, config),
                     )
                     kind = WITHHELD_VAULT
                 except Exception as exc:  # noqa: BLE001 — a refused write stores nothing
@@ -4293,7 +4299,13 @@ def pending_vault_targets(
     vaulted = (by_field.targets and by_field.sensitive) or (whole.targets and whole.sensitive)
     if not vaulted and not whole.discarded:
         return None
-    placement = pii.record_placement(knowledge_root, config, uid, field=field_name)
+    placement = pii.record_placement(
+        knowledge_root,
+        config,
+        uid,
+        field=field_name,
+        reader=content_reader_for(knowledge_root, config),
+    )
     if placement.kind == "vault":
         return placement.targets
     raise ValueError(f"no home for a pending value ({placement.kind}: {placement.reason})")
@@ -4317,6 +4329,7 @@ def _pending_entries(
         knowledge_root,
         config,
         uid,
+        reader=content_reader_for(knowledge_root, config),
         include_excluded=True,
         vault_read_allowed=vault_read_allowed,
     )
@@ -4389,6 +4402,7 @@ def store_pending_value(
             "schema_version": schema_version,
         },
         targets=targets,
+        reader=content_reader_for(knowledge_root, config),
     )
 
 
@@ -4456,7 +4470,13 @@ def drop_pending_value(
     if ref is None:
         return
     uid = str(parsed.target.get("uid", "") or "").strip()
-    placement = pii.record_placement(knowledge_root, config, uid, field=parsed.field)
+    placement = pii.record_placement(
+        knowledge_root,
+        config,
+        uid,
+        field=parsed.field,
+        reader=content_reader_for(knowledge_root, config),
+    )
     if placement.kind == "vault":
         names = list(placement.targets)
     else:
