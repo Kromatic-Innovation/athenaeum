@@ -106,7 +106,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum push-metrics sample-for-labelling`](#athenaeum-push-metrics-sample-for-labelling) (command) — Stratified sample of pushed pages, by session-length bucket and population, written as a labelling-ready JSONL worksheet. Tooling only — never fills in the relevant/changed_work judgments itself.
 - [`athenaeum push-metrics score-used`](#athenaeum-push-metrics-score-used) (command) — Score the `used` heuristic (push_metrics.determine_references) against a human-labelled file: precision, recall, and the relevant/irrelevant breakdown of unused pushes, with Wilson confidence intervals.
 - [`athenaeum push-metrics tail`](#athenaeum-push-metrics-tail) (command) — Stream NDJSON — one object per push record and per reference-determination record, newest-last. Read-only; never mutates the ledgers. See docs/reference/configuration.md ('push-metrics tail — the public NDJSON contract') for the documented --json record shape, schema version, and compatibility note.
-- [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule. Dry-run unless --apply.
+- [`athenaeum quarantine`](#athenaeum-quarantine) (command) — Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
 - [`athenaeum query-topics`](#athenaeum-query-topics) (command) — Extract substantive search topics from a prompt (Haiku). Used by the UserPromptSubmit hook to rewrite queries before FTS5/vector search. Prints one topic per line to stdout; empty output means fall back to the caller's built-in extractor.
 - [`athenaeum quiesce`](#athenaeum-quiesce) (command) — Pause `ingest --if-triggered` without touching the run lock: --for/--reason sets a sentinel, --release clears it, --status reads it. A cooperative alternative to `launchctl bootout` for corpus write lanes.
 - [`athenaeum raised-from-lint`](#athenaeum-raised-from-lint) (command) — Read-only: list every page whose raised_from provenance block is malformed, or whose raise: source disagrees with it.
@@ -119,6 +119,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum recompile`](#athenaeum-recompile) (group) — Page-recompile maintenance pass: a read-only candidate scan, a shadow-only planner, a plan viewer, an applied-plan lister, and the applier and its undo, which DO write pages.
 - [`athenaeum recompile apply`](#athenaeum-recompile-apply) (command) — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - [`athenaeum recompile candidates`](#athenaeum-recompile-candidates) (command) — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
+- [`athenaeum recompile generic-headings`](#athenaeum-recompile-generic-headings) (command) — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
 - [`athenaeum recompile list`](#athenaeum-recompile-list) (command) — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - [`athenaeum recompile plan`](#athenaeum-recompile-plan) (command) — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - [`athenaeum recompile show`](#athenaeum-recompile-show) (command) — Print a recorded plan by its plan id.
@@ -133,7 +134,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum relevance-policy report`](#athenaeum-relevance-policy-report) (command) — List existing wiki pages that match each `never` rule (read-only; a new `never` rule applies forward only) and how many live pages each `always` rule protects from retirement.
 - [`athenaeum repair`](#athenaeum-repair) (command) — Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --apply to write fixes.
 - [`athenaeum reresolve-questions`](#athenaeum-reresolve-questions) (command) — Re-resolve open proposal-less pending questions (self-heal transient cap/offline escalations)
-- [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered.
+- [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 - [`athenaeum retire-pages`](#athenaeum-retire-pages) (command) — Deprecated alias of [`athenaeum retire`](#athenaeum-retire), will be removed in a future minor release. Takes the same flags; see [`athenaeum retire`](#athenaeum-retire) for what it does.
 - [`athenaeum run`](#athenaeum-run) (command) — Run the librarian pipeline
 - [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
@@ -1408,16 +1409,17 @@ Stream NDJSON — one object per push record and per reference-determination rec
 
 ## `athenaeum quarantine`
 
-Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule. Dry-run unless --apply.
+Quarantine maintenance. 'requeue' releases legacy one-shot quarantine entries (LLM-call / wall-clock bound, no attempt history) back into raw/ so they run under the retry schedule; 'release --id <id>' releases any one pending record (legacy or scheduled). Dry-run unless --apply.
 
 **Positional arguments:**
 
-- `action` (choices: requeue)
+- `action` (choices: requeue, release)
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--apply` | off (flag absent) | — | Write changes. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--id` | — | — | Quarantine record id (release only). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
@@ -1536,6 +1538,7 @@ Subcommands:
 
 - `athenaeum recompile apply` — Apply ONE structure-only recompile plan: writes the recompiled parent and its new sub-pages atomically, checks that no content or citation was lost, and records the undo-relevant ledger fields. Refuses a stale plan (the page changed since it was made) and any plan that is not structure-only. Runs under the run lock; exits 75 while another process holds it.
 - `athenaeum recompile candidates` — Scan for active pages over librarian.page_size_threshold_chars or flagged needs_split: true, and report counts only -- no page name, uid, or filename is ever printed. Read-only: no run lock, no writes, no LLM call.
+- `athenaeum recompile generic-headings` — Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
 - `athenaeum recompile list` — List recompile plans (AC6). --applied lists every applied plan -- manual or unattended alike -- with its plan id, uid, timestamp, and the counts of sub-pages created and sections merged. Read-only: no run lock, no writes, no LLM call.
 - `athenaeum recompile plan` — Plan the recompilation of ONE page (--uid) and append the plan to wiki/_page_recompiles.jsonl as a shadow record. Writes no page.
 - `athenaeum recompile show` — Print a recorded plan by its plan id.
@@ -1561,6 +1564,18 @@ Scan for active pages over librarian.page_size_threshold_chars or flagged needs_
 | Flag | Default | Choices | Help |
 |---|---|---|---|
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+
+## `athenaeum recompile generic-headings`
+
+Find active pages whose name is a configured generic document heading (Open Questions, Summary,...; librarian.generic_heading_names / generic_heading_allowlist) and, with --apply, flag them needs_split so the recompile pipeline re-homes their sections. Dry-run by default; --apply runs under the run lock; exits 75 while another process holds it. No LLM call.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Write needs_split: true on each matching page (default: report only). |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--json` | off (flag absent) | — | Print the rows as JSON. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum recompile list`
 
@@ -1732,6 +1747,8 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--projects-root` | — | — | Transcript root for --backfill-sources (default: ~/.claude/projects). |
 | `--retire-pageless` | off (flag absent) | — | --contact-records --apply only: retire every page-less uid (a live contact record whose uid has no live page and no merge record) through the same fold-or-retire helper a page removal uses, with no successor. Ignored without --contact-records --apply; dry-run still only reports them. |
 | `--tag-indent` | off (flag absent) | — | Normalize block-list indentation under top-level keys (tags:, emails:, aliases:,...). |
+| `--tombstone-pairs` | off (flag absent) | — | Remove the unprefixed `<slug>.md` duplicate of each same-uid `<uid>-<slug>.md` pair where BOTH files are tombstones of one page, repointing any `folded_into` that names it. Pairs with a live file and genuine collisions are reported, never touched. Not included in --all. |
+| `--tombstone-status` | off (flag absent) | — | Restore `status: folded` on every page that carries `folded_into:` but another status. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 | `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki) |
@@ -1748,7 +1765,7 @@ Re-resolve open proposal-less pending questions (self-heal transient cap/offline
 
 ## `athenaeum retire`
 
-Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered.
+Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1757,9 +1774,11 @@ Retire information by uid, in whichever store holds it: a wiki page, a contact r
 | `--cache-dir` | — | — | Cache directory for the recall index rebuild, the persisted contact-record index and the off-corpus index shards (default: ~/.cache/athenaeum). --apply only. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--force-retire` | off (flag absent) | — | Override a retirement guard: retire pages a relevance-policy `always` rule protects, or the contact records of a uid whose page is live (they would otherwise be its only contact records). The override is recorded in the archive commit message, and a policy override also in wiki/_relevance_policy_audit.jsonl. |
+| `--mode` | `archive` | archive, tombstone | archive (default): git rm, recovery is git-only. tombstone: reversible retirement of wiki pages, for a page family that is out of scope. Keeps each file (`status: retired`, `retired_reason`, `retired_at`, and the prior status/embedded lines for an exact restore), carries every page folded into a named page, drops them from recall and from the comparator, and withdraws pending merges and coordinate/question items that name them. Each --uids entry may be a uid or a filename stem (`my-page` or `my-page.md`). Undo with --restore. |
 | `--pageless` | off (flag absent) | — | Select every contact record `athenaeum contact-surface-lint` reports as page-less (no live page and no merge record). Prints, per uid, the record count, each value masked, whether the value also lives on a live record, and the commit that added the record; --apply retires the selection. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--reason` | — | — | Why this information is being retired. Recorded verbatim in the archive commit messages, every withdrawn pending-merge proposal's archive note, and the off-corpus retirement ledger (--apply only). |
+| `--reason` | — | — | Why this information is being retired (required unless --restore). Recorded verbatim in the archive commit messages, every withdrawn pending-merge proposal's archive note, and the off-corpus retirement ledger (--apply only). In --mode tombstone it is also stamped on each page as `retired_reason`. |
+| `--restore` | off (flag absent) | — | Bring pages retired with --mode tombstone back byte for byte (named by uid or filename stem; a named fold canonical restores the pages carried with it). Dry-run unless --apply. Withdrawn pending merges and items are not re-raised; the next compile raises them afresh if they still apply. |
 | `--uids` | — | — | Either a single path to a file listing one uid per line (blank lines and lines starting with '#' are ignored), or one or more literal uids. A bare uid resolves to whichever store holds it; a uid naming a wiki page retires that page and its contact records. Prefix a uid to pin the store: page:<uid>, contact:<uid>, off-corpus:<uid> (contact:<uid> is how to name the contact records of a uid whose page is live). An unknown, ambiguous or refused uid aborts the whole run before any write. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
@@ -1774,9 +1793,11 @@ Deprecated alias of [`athenaeum retire`](#athenaeum-retire), will be removed in 
 | `--cache-dir` | — | — | Cache directory for the recall index rebuild, the persisted contact-record index and the off-corpus index shards (default: ~/.cache/athenaeum). --apply only. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--force-retire` | off (flag absent) | — | Override a retirement guard: retire pages a relevance-policy `always` rule protects, or the contact records of a uid whose page is live (they would otherwise be its only contact records). The override is recorded in the archive commit message, and a policy override also in wiki/_relevance_policy_audit.jsonl. |
+| `--mode` | `archive` | archive, tombstone | archive (default): git rm, recovery is git-only. tombstone: reversible retirement of wiki pages, for a page family that is out of scope. Keeps each file (`status: retired`, `retired_reason`, `retired_at`, and the prior status/embedded lines for an exact restore), carries every page folded into a named page, drops them from recall and from the comparator, and withdraws pending merges and coordinate/question items that name them. Each --uids entry may be a uid or a filename stem (`my-page` or `my-page.md`). Undo with --restore. |
 | `--pageless` | off (flag absent) | — | Select every contact record `athenaeum contact-surface-lint` reports as page-less (no live page and no merge record). Prints, per uid, the record count, each value masked, whether the value also lives on a live record, and the commit that added the record; --apply retires the selection. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
-| `--reason` | — | — | Why this information is being retired. Recorded verbatim in the archive commit messages, every withdrawn pending-merge proposal's archive note, and the off-corpus retirement ledger (--apply only). |
+| `--reason` | — | — | Why this information is being retired (required unless --restore). Recorded verbatim in the archive commit messages, every withdrawn pending-merge proposal's archive note, and the off-corpus retirement ledger (--apply only). In --mode tombstone it is also stamped on each page as `retired_reason`. |
+| `--restore` | off (flag absent) | — | Bring pages retired with --mode tombstone back byte for byte (named by uid or filename stem; a named fold canonical restores the pages carried with it). Dry-run unless --apply. Withdrawn pending merges and items are not re-raised; the next compile raises them afresh if they still apply. |
 | `--uids` | — | — | Either a single path to a file listing one uid per line (blank lines and lines starting with '#' are ignored), or one or more literal uids. A bare uid resolves to whichever store holds it; a uid naming a wiki page retires that page and its contact records. Prefix a uid to pin the store: page:<uid>, contact:<uid>, off-corpus:<uid> (contact:<uid> is how to name the contact records of a uid whose page is live). An unknown, ambiguous or refused uid aborts the whole run before any write. |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 

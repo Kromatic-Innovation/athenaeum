@@ -176,6 +176,7 @@ wb07-decisions-verdicts,tests/test_auto_apply.py
 wa2-models,tests/test_auto_apply_human_verdict.py
 wb27-cli-ledgers,tests/test_auto_apply_proposals.py
 wb07-decisions-verdicts,tests/test_auto_apply_threshold.py
+wb18-relevance-rules,tests/test_auto_memory_class_gate_3560.py
 wb14-intake,tests/test_auto_memory_frontmatter_type.py
 wa2-models,tests/test_auto_resolve.py
 wb27-cli-ledgers,tests/test_axiom_governance.py
@@ -264,6 +265,7 @@ wb11-fold-repair,tests/test_contact_record_fold.py
 wb21-storage-ops,tests/test_contact_surface_lint.py
 wb08-corrections,tests/test_contact_sync_ruleset.py
 wa2-models,tests/test_contact_value_placement.py
+wb18-relevance-rules,tests/test_content_class_rule_3556.py
 wb17-recall-surfaces,tests/test_context_core.py
 wb17-recall-surfaces,tests/test_context_excerpt_3032.py
 wb17-recall-surfaces,tests/test_context_neighbours_3070.py
@@ -377,6 +379,7 @@ wa2-models,tests/test_freetext_writeback.py
 wa2-models,tests/test_frontmatter_edit.py
 wb16-search-index,tests/test_fts5_schema_version.py
 wa1-config,tests/test_generated_docs_parity.py
+wa2-models,tests/test_generic_heading_gate_3538.py
 wb17-recall-surfaces,tests/test_generic_read_surfaces.py
 wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
@@ -565,6 +568,7 @@ wb17-recall-surfaces,tests/test_push_relevance_floor.py
 wb24-metrics,tests/test_push_used_scoring.py
 wb24-metrics,tests/test_push_used_scoring_cli.py
 wb09-retire-erasure,tests/test_quarantine.py
+wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb25-ops-host,tests/test_query_topics.py
@@ -640,6 +644,7 @@ wb09-retire-erasure,tests/test_retire_live_session_guard.py
 wb09-retire-erasure,tests/test_retire_no_history.py
 wb09-retire-erasure,tests/test_retire_pages.py
 wb09-retire-erasure,tests/test_retire_targets.py
+wb09-retire-erasure,tests/test_retire_tombstone_3560.py
 wb07-decisions-verdicts,tests/test_retraction_cascade.py
 wb05-mcp-memory,tests/test_retrieval_golden_1420.py
 wl1-wl3-librarian,tests/test_retry.py
@@ -757,6 +762,7 @@ legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py
 wb01-tiers,tests/test_tiers_auto_apply_threshold_gating.py
+wb11-fold-repair,tests/test_tombstone_status_pairs_3541.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py

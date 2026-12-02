@@ -167,12 +167,35 @@ def _snapshot(policy: RelevancePolicy) -> dict[str, Any]:
     }
 
 
+def _rule_table_lines(lines: list[str]) -> list[int]:
+    """Indices of the ``|`` lines of the RULES table, skipping a class table.
+
+    A ``| Class | Description |`` table (athenaeum#3556) may sit before or after
+    the rules table; its rows are never rule rows.
+    """
+    out: list[int] = []
+    in_class = False
+    for i, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped.startswith("|"):
+            in_class = False
+            continue
+        cells = tuple(c.strip().lower() for c in stripped.strip("|").split("|"))
+        if cells == ("class", "description"):
+            in_class = True
+        elif in_class and cells[:4] == ("verdict", "type", "tag", "subject"):
+            in_class = False
+        if not in_class:
+            out.append(i)
+    return out
+
+
 def _widen_header(lines: list[str]) -> None:
     """Widen a four-column header (and its separator row) to five, in place.
 
     Existing rule rows are left as they are: the loader pads a short row.
     """
-    table = [i for i, ln in enumerate(lines) if ln.strip().startswith("|")]
+    table = _rule_table_lines(lines)
     if not table:
         return
     head = lines[table[0]].strip()
@@ -196,11 +219,8 @@ def _stray_cell_error(existing: str | None) -> str | None:
     """
     if not existing:
         return None
-    table = [
-        (n, ln.strip())
-        for n, ln in enumerate(existing.splitlines(), start=1)
-        if ln.strip().startswith("|")
-    ]
+    all_lines = existing.splitlines()
+    table = [(i + 1, all_lines[i].strip()) for i in _rule_table_lines(all_lines)]
     if not table or len(table[0][1].strip("|").split("|")) != 4:
         return None
     for n, ln in table[1:]:
@@ -228,7 +248,7 @@ def _append_row(existing: str | None, row: str, *, with_store: bool = False) -> 
     if not existing:
         return f"{head}\n{sep_row}\n{row}\n"
     lines = existing.splitlines()
-    last_table = max((i for i, ln in enumerate(lines) if ln.strip().startswith("|")), default=None)
+    last_table = max(_rule_table_lines(lines), default=None)
     if last_table is None:
         sep = "" if existing.endswith("\n") else "\n"
         return f"{existing}{sep}\n{head}\n{sep_row}\n{row}\n"

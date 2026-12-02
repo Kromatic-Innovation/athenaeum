@@ -88,6 +88,7 @@ import yaml
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
+    DISMISS_VERDICT,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     shape_errors_only,
     validate_answer,
@@ -182,6 +183,7 @@ DecisionType = Literal[
     "dimension-proposal",
     "page-recompile",
     "relevance-policy-edit",
+    "quarantine",
 ]
 VALID_DECISION_TYPES: frozenset[str] = frozenset(
     (
@@ -200,6 +202,9 @@ VALID_DECISION_TYPES: frozenset[str] = frozenset(
         # answered `approve` / `reject`. See
         # :func:`_apply_relevance_policy_edit_answer`.
         "relevance-policy-edit",
+        # Issue athenaeum#3540: a quarantined raw file, answered `release` /
+        # `discard`. See :func:`_apply_quarantine_answer`.
+        "quarantine",
     )
 )
 
@@ -1588,6 +1593,26 @@ def _apply_short_name_escalated_answer(
 
     wiki_root = pending_path.parent
     target_uid = answer.verdict.strip()
+    if target_uid.lower() == DISMISS_VERDICT:
+        # Issue athenaeum#3556: out of scope. Archive the parked observation
+        # without attaching it to a page; the answerer / evidence ride on the
+        # answer file like any other answer.
+        dismissal = "dismissed (out of scope); no page attached"
+        if answer.note.strip():
+            dismissal += f": {answer.note.strip()}"
+        result = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=bool(result["ok"]),
+            error_code=None if result["ok"] else result.get("error_code"),
+            message=(
+                f"{dismissal}; archival completes on this same ingest-answers pass"
+                if result["ok"]
+                else result.get("message", "")
+            ),
+        )
     page_path = resolve_rename_target(wiki_root, target_uid)
     if page_path is None:
         return DecisionAnswerOutcome(
@@ -1669,7 +1694,7 @@ def _apply_merge_answer(
     from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 
     decision = answer.verdict.strip().lower()
-    if decision not in ("approve", "reject", "attach-as-subpage"):
+    if decision not in ("approve", "reject", "attach-as-subpage", "already-merged"):
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -1677,9 +1702,22 @@ def _apply_merge_answer(
             applied=False,
             error_code="invalid_decision",
             message=(
-                "verdict must be 'approve', 'reject' or 'attach-as-subpage', "
-                f"got {answer.verdict!r}"
+                "verdict must be 'approve', 'reject', 'attach-as-subpage' or "
+                f"'already-merged', got {answer.verdict!r}"
             ),
+        )
+    if decision == "already-merged":
+        # Issue athenaeum#3541: no fold, no reject ruling -- just archive.
+        from athenaeum.pending_merges import close_proposal_as_already_merged
+
+        closed = close_proposal_as_already_merged(merges_path, answer.decision_id, note=answer.note)
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=bool(closed.get("ok")),
+            error_code=closed.get("error_code"),
+            message=closed.get("message", ""),
         )
 
     cfg = config or {}
@@ -2441,6 +2479,77 @@ def _apply_relevance_policy_edit_answer(
     )
 
 
+#: Issue athenaeum#3540: ``approve`` / ``reject`` predate the ``release`` /
+#: ``discard`` vocabulary. ``approve`` is kept as an alias of ``release``;
+#: ``reject`` ("leave quarantined") is a no-op that leaves the item pending.
+_QUARANTINE_VERDICTS = ("release", "discard", "approve", "reject")
+
+
+def _apply_quarantine_answer(wiki_root: Path, answer: DecisionAnswer) -> DecisionAnswerOutcome:
+    """Apply one ``quarantine`` answer (issue athenaeum#3540).
+
+    ``release`` (alias ``approve``) moves the file back into ``raw/`` via
+    :func:`athenaeum.quarantine.release_quarantine`; the retry-schedule count
+    is keyed to the file in the stuck-file ledger and was removed when the
+    file was parked, so the next run starts with a fresh attempt count.
+    ``discard`` deletes the held file and writes the closing ledger record
+    (:func:`athenaeum.quarantine.discard_quarantine`). ``reject`` leaves the
+    item pending and quarantined. Either closing call tolerates a file that
+    was already deleted by hand (warning, closing record still written).
+    The budget event is recorded by the caller, not here.
+    """
+    from athenaeum.quarantine import discard_quarantine, release_quarantine
+
+    def _outcome(applied: bool, code: str | None, message: str) -> DecisionAnswerOutcome:
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=applied,
+            error_code=code,
+            message=message,
+        )
+
+    decision = answer.verdict.strip().lower()
+    if decision not in _QUARANTINE_VERDICTS:
+        return _outcome(
+            False,
+            "invalid_decision",
+            f"verdict must be one of {', '.join(_QUARANTINE_VERDICTS)}, got {answer.verdict!r}",
+        )
+    if decision == "reject":
+        # Not ``applied``: nothing changed, and the answer file is never
+        # retired, so an applied outcome would append a fresh answered event
+        # on every ingest walk.
+        return _outcome(False, "no_change", "left quarantined (no change); item stays pending")
+    closer = discard_quarantine if decision == "discard" else release_quarantine
+    try:
+        closer(
+            wiki_root,
+            wiki_root.parent / "raw",
+            quarantine_id=answer.decision_id,
+            note=answer.note,
+            record_budget=False,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        return _outcome(
+            False, "already_resolved" if "already released" in msg else "id_not_found", msg
+        )
+    except (OSError, local.LocalRefusal, storage.ConflictError, storage.BackendKeyError) as exc:
+        # A destination conflict or refused write fails THIS answer only; the
+        # walk continues and the item stays pending.
+        log.warning(
+            "decision_answers: quarantine %s of %s failed: %s: %s",
+            decision,
+            answer.decision_id,
+            type(exc).__name__,
+            exc,
+        )
+        return _outcome(False, "storage_error", f"{type(exc).__name__}: {exc}")
+    return _outcome(True, None, "discarded" if decision == "discard" else "released to raw/")
+
+
 def _apply_dimension_proposal_answer(
     knowledge_root: Path,
     wiki_root: Path,
@@ -2913,6 +3022,11 @@ def _older_scope_value(
     return existing_a if id_a <= id_b else existing_b
 
 
+def is_coordinate_dismissal(verdict: str) -> bool:
+    """Whether a ``coordinate`` *verdict* is the reserved dismissal (athenaeum#3560)."""
+    return verdict.strip().lower() == DISMISS_VERDICT
+
+
 def validate_coordinate_answer(
     wiki_root: Path,
     pending_path: Path,
@@ -2958,6 +3072,24 @@ def validate_coordinate_answer(
     from athenaeum.config import resolve_dimensions
     from athenaeum.decision_framing import validate_coordinate_payload
     from athenaeum.verdict_effects import parse_coordinate_batch_members
+
+    if is_coordinate_dismissal(verdict):
+        # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
+        # no pair/dimension checks, only an open item. An empty plan is how
+        # the caller tells it from a coordinate answer (a real answer's
+        # schema requires at least one pair).
+        pq_dismissed = next(
+            (q for q in parse_pending_questions(pending_path) if q.id == decision_id), None
+        )
+        if pq_dismissed is None:
+            return "id_not_found", f"coordinate item id not found: {decision_id}", []
+        if pq_dismissed.answered:
+            return (
+                "already_resolved",
+                f"coordinate item {decision_id} already answered",
+                [],
+            )
+        return None, "", []
 
     try:
         payload = json.loads(verdict)
@@ -3161,6 +3293,28 @@ def _apply_coordinate_answer(
     )
     if error_code is not None:
         return _refuse(error_code, message)
+
+    if is_coordinate_dismissal(answer.verdict):
+        # Issue athenaeum#3560: close the item as out of scope without writing
+        # any coordinate. The answerer / evidence ride on the answer file like
+        # any other answer; the note is the reason.
+        dismissal = "dismissed (out of scope); no coordinate written"
+        if answer.note.strip():
+            dismissal += f": {answer.note.strip()}"
+        dismissed = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        if not dismissed.get("ok"):
+            return _refuse(
+                dismissed.get("error_code") or "resolve_failed",
+                dismissed.get("message") or "the queue item could not be marked answered",
+            )
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=True,
+            error_code=None,
+            message=f"{dismissal}; archival completes on this same ingest-answers pass",
+        )
 
     # validate_coordinate_answer already resolved the registry internally
     # to check dimension membership; re-resolve it here (cheap — not a
@@ -3467,6 +3621,13 @@ def _raised_at_for(
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
+        if decision_type == "quarantine":
+            from athenaeum.quarantine import QUARANTINE_KIND, read_quarantine_ledger
+
+            for rec in read_quarantine_ledger(wiki_root):
+                if rec.get("kind") == QUARANTINE_KIND and str(rec.get("id")) == decision_id:
+                    return str(rec.get("created_at") or "")
+            return ""
         if decision_type == "relevance-policy-edit":
             from athenaeum.relevance_policy_edit import (
                 PROPOSAL_KIND,
@@ -3654,6 +3815,9 @@ def _apply_loaded_answer(
         # Issue athenaeum#2649: approve appends the rule to the
         # relevance policy file (audited); reject discards the request.
         outcome = _apply_relevance_policy_edit_answer(wiki_root, answer)
+    elif answer.decision_type == "quarantine":
+        # Issue athenaeum#3540: release / discard of a quarantined raw file.
+        outcome = _apply_quarantine_answer(wiki_root, answer)
     elif answer.decision_type == "page-recompile":
         # Issue athenaeum#2547: its own applier -- an approve runs the
         # recompile applier under the caller's run lock and WRITES

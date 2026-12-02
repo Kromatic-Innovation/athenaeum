@@ -178,6 +178,10 @@ class _StoreOps:
             StoreKey(surface=_RAW_SURFACE, key=original_key),
         )
 
+    def discard(self, quarantine_key: str) -> None:
+        if not self._store.delete(StoreKey(surface=_WIKI_SURFACE, key=quarantine_key)):
+            raise FileNotFoundError(quarantine_key)
+
 
 class _ViewOps:
     """The same operations over directory views of the two roots (athenaeum#3255).
@@ -264,6 +268,10 @@ class _ViewOps:
     def release(self, quarantine_key: str, original_key: str) -> None:
         assert self._raw_root is not None
         self._move(self._wiki_root, quarantine_key, self._raw_root, original_key)
+
+    def discard(self, quarantine_key: str) -> None:
+        if not self._wiki.delete(quarantine_key):
+            raise FileNotFoundError(quarantine_key)
 
 
 def _ops_for(store: Store | None, wiki_root: Any, raw_root: Any = None) -> _StoreOps | _ViewOps:
@@ -493,14 +501,30 @@ def requeue_legacy_quarantine(
     anything that failed the schedule. Eligible files are released via
     :func:`release_quarantine`; the next librarian run then processes them with
     a fresh attempt count. Returns one dict per considered record:
-    ``{id, ref, bound, status}`` with status ``eligible`` (dry run),
+    ``{id, ref, bound, status}`` (plus ``reason`` when skipped) with status ``eligible`` (dry run),
     ``requeued``, ``skipped`` or ``error:<ExcType>``.
     """
     out: list[dict[str, Any]] = []
     for rec in list_pending_quarantine(wiki_root, ledger_path=ledger_path, store=store):
         row = {"id": rec.get("id"), "ref": rec.get("ref"), "bound": rec.get("bound")}
-        if rec.get("bound") not in bounds or rec.get("attempts"):
-            out.append({**row, "status": "skipped"})
+        if rec.get("attempts"):
+            out.append(
+                {
+                    **row,
+                    "status": "skipped",
+                    "reason": "has retry history; use `quarantine release`",
+                }
+            )
+            continue
+        if rec.get("bound") not in bounds:
+            out.append(
+                {
+                    **row,
+                    "status": "skipped",
+                    "reason": f"bound {rec.get('bound')!r} is not requeue-eligible; "
+                    "use `quarantine release`",
+                }
+            )
             continue
         if not apply:
             out.append({**row, "status": "eligible"})
@@ -530,6 +554,7 @@ def release_quarantine(
     note: str = "",
     ledger_path: Any = None,
     store: Store | None = None,
+    record_budget: bool = True,
 ) -> dict[str, Any]:
     """Reverse a quarantine: move the file back into the discovery set (issue athenaeum#898, AC 6).
 
@@ -554,6 +579,61 @@ def release_quarantine(
     a release record that describes a file the operator must restore some
     other way — but a WARNING is logged naming exactly what happened.
     """
+    return _close_quarantine(
+        wiki_root,
+        raw_root,
+        quarantine_id=quarantine_id,
+        note=note,
+        ledger_path=ledger_path,
+        store=store,
+        discard=False,
+        record_budget=record_budget,
+    )
+
+
+def discard_quarantine(
+    wiki_root: Any,
+    raw_root: Any,
+    *,
+    quarantine_id: str,
+    note: str = "",
+    ledger_path: Any = None,
+    store: Store | None = None,
+    record_budget: bool = True,
+) -> dict[str, Any]:
+    """Permanently drop a quarantined file and close its record (athenaeum#3540).
+
+    The counterpart of :func:`release_quarantine` for a file the operator does
+    not want ingested: deletes the held file and appends a closing ``release``
+    record carrying ``disposition: "discarded"``, so the pending decision
+    clears through the same filter as a release. Same guards (unknown or
+    already-closed id raises ``ValueError``) and same missing-file rule (a file
+    already deleted by hand logs a warning and still writes the closing record).
+    """
+    return _close_quarantine(
+        wiki_root,
+        raw_root,
+        quarantine_id=quarantine_id,
+        note=note,
+        ledger_path=ledger_path,
+        store=store,
+        discard=True,
+        record_budget=record_budget,
+    )
+
+
+def _close_quarantine(
+    wiki_root: Any,
+    raw_root: Any,
+    *,
+    quarantine_id: str,
+    note: str,
+    ledger_path: Any,
+    store: Store | None,
+    discard: bool,
+    record_budget: bool,
+) -> dict[str, Any]:
+    """Shared body of :func:`release_quarantine` / :func:`discard_quarantine`."""
     ops = _ops_for(store, wiki_root, raw_root)
     records = read_quarantine_ledger(wiki_root, ledger_path=ledger_path, store=store)
     quarantined = next(
@@ -572,13 +652,17 @@ def release_quarantine(
     quarantine_key = str(quarantined.get("quarantine_path", ""))
     original_key = str(quarantined.get("original_path", ""))
     try:
-        ops.release(quarantine_key, original_key)
+        if discard:
+            ops.discard(quarantine_key)
+        else:
+            ops.release(quarantine_key, original_key)
     except FileNotFoundError:
         log.warning(
-            "athenaeum#898: quarantined file missing on disk at release time: %s "
-            "(ledger record %s) — releasing the ledger record anyway so the "
+            "athenaeum#898: quarantined file missing on disk at %s time: %s "
+            "(ledger record %s) — closing the ledger record anyway so the "
             "decision does not stay stuck forever; the file itself cannot be "
             "restored by this call.",
+            "discard" if discard else "release",
             quarantine_key,
             quarantine_id,
         )
@@ -597,6 +681,8 @@ def release_quarantine(
         "ref": quarantined.get("ref"),
         "note": note,
     }
+    if discard:
+        record["disposition"] = "discarded"
     ledger_key = _ledger_key(wiki_root, ledger_path)
     ops.append_ledger(
         ledger_key,
@@ -614,6 +700,9 @@ def release_quarantine(
     # ledger-write hiccup on the event log must never fail an already-
     # successful release.
     try:
+        if not record_budget:
+            # The unified applier records the event at its own choke point.
+            return record
         from athenaeum.decision_budget import record_decision_answered
 
         record_decision_answered(
@@ -646,4 +735,5 @@ __all__ = [
     "record_attempt",
     "requeue_legacy_quarantine",
     "release_quarantine",
+    "discard_quarantine",
 ]

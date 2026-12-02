@@ -4976,7 +4976,10 @@ def create_server(
             same value the librarian run summary reports, or null),
             `semantics`, `removal_protection` (what `always` protects), and
             `rules` — each with `rule`, `line`, `verdict`,
-            `type`, `tag`, `subject` and `store` (null unless a `route` rule).
+            `type`, `tag`, `subject`, `store` (null unless a `route` rule)
+            and `class` (the declared content class a rule names, as
+            `class:<name>` in `tag`, else null); plus `classes`, each declared
+            content class with its `name` and `description`.
             An invalid file returns `error`
             naming each bad rule instead.
         """
@@ -5017,6 +5020,8 @@ def create_server(
         - `type`: an entity type from the deployment's type vocabulary.
         - `tag`: a tag from its tag vocabulary; a tag also covers its
           `/`-separated children (`personal` covers `personal/travel`).
+          `class:<name>` names a content class the operator declared in the
+          policy file (see `relevance_policy`'s `classes`).
         - `subject_uid`: the `uid` (frontmatter) of the entity the rule is
           scoped to.
         - `store`: required for `route`, and refused for `always` / `never`:

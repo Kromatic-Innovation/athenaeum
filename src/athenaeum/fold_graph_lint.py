@@ -34,7 +34,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
+from athenaeum.models import (
+    is_retired,
+    is_tombstone,
+    parse_frontmatter,
+    slugify,
+    tombstone_target,
+)
 from athenaeum.storage import BackendKeyError, dir_view, local
 
 #: :class:`FoldGraphViolation.kind` values.
@@ -108,7 +114,9 @@ def _scan_pages(wiki_root: Path) -> tuple[int, dict[str, Path], dict[str, bool],
         slug_to_path[slug] = path
         tomb = is_tombstone(meta)
         slug_is_tombstone[slug] = tomb
-        if tomb:
+        # athenaeum#3560: a reversibly retired page leaves the fold graph
+        # whole (it keeps its ``folded_into`` for restore, but is no edge).
+        if tomb and not is_retired(meta):
             target = tombstone_target(meta)
             if target:
                 # Issue athenaeum#2545 (review follow-up): normalize through

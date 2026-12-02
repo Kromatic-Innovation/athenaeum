@@ -2300,6 +2300,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="relevance-class-cache",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="relevance_classify.py CLASS_CACHE_NAME",
+        face="local",
+        kind="relevance_class_cache",
+        anchor="cache",
+        path="relevance_class_cache.json",
+        private=False,
+        owners=(
+            "relevance_classify.py:CLASS_CACHE_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="reasoning-trigger-stamp",
         persistence_class="derived",
         operational_scope=None,

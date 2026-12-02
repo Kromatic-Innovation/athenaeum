@@ -255,7 +255,7 @@ The knobs these hooks read:
 | `KNOWLEDGE_STALE_SECONDS` | `86400` | `index-check` |
 | `ATHENAEUM_OP_KEY_PATH` | unset (skipped) | `index-check`: 1Password reference for `ANTHROPIC_API_KEY` |
 | `ATHENAEUM_OP_JEV_KEY_PATH` | unset (skipped) | `index-check`: 1Password reference for `JEV_API_KEY` |
-| `ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE` | unset (skipped) | `index-check`: keychain item holding `OP_SERVICE_ACCOUNT_TOKEN` |
+| `ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE` | unset (skipped) | `index-check`: macOS keychain item holding `OP_SERVICE_ACCOUNT_TOKEN`, read with `/usr/bin/security find-generic-password` (5 s timeout; any failure means no token) |
 | `ATHENAEUM_OP_TOKEN_KEYCHAIN_ACCOUNT` | `service-account-token` | `index-check` |
 | `OP_TOKEN_PREFER_ENV` | unset | `index-check`: `1` keeps an inherited `OP_SERVICE_ACCOUNT_TOKEN` |
 | `OP_READ_TIMEOUT_SEC` | `15` | `index-check`: bound on one `op read` |

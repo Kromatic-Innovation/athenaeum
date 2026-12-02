@@ -141,6 +141,16 @@ class TestScanNameCollisions:
         assert collisions[0].type == "company"
         assert len(collisions[0].pages) == 2
 
+    def test_a_reversibly_retired_page_is_not_a_collision_member(self, tmp_path: Path) -> None:
+        # athenaeum#3560: ``status: retired`` is a tombstone kind.
+        wiki = tmp_path / "wiki"
+        _write_page(wiki, "acme.md", uid="u1", name="Acme", type_="company")
+        _write_page(wiki, "acme-dup.md", uid="u2", name="Acme", type_="company")
+        assert len(scan_name_collisions(wiki)) == 1
+        dup = wiki / "acme-dup.md"
+        dup.write_text(dup.read_text().replace("uid: u2", "uid: u2\nstatus: retired"))
+        assert scan_name_collisions(wiki) == []
+
     def test_case_insensitive_grouping(self, tmp_path: Path) -> None:
         # athenaeum#2123: filenames differ by more than case (the scanner
         # groups on frontmatter `name:`, not filename) -- "acme.md"/"ACME.md"

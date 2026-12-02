@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
@@ -75,7 +76,9 @@ def _add_one(subparsers: argparse._SubParsersAction, name: str) -> None:
             "--apply takes a provenance snapshot commit, removes, reindexes and "
             "records --reason. Unknown, ambiguous or refused uids abort the whole "
             f"run before any write. Recovery is git-only: {_RECOVERY_HINT} "
-            f"{_OFF_CORPUS_HINT}"
+            f"{_OFF_CORPUS_HINT} For wiki pages only, `--mode tombstone` retires "
+            "reversibly instead (file and history kept, fold tombstones carried, "
+            "undone by `--restore`), and a page may be named by filename stem."
         )
     parser = subparsers.add_parser(name, help=help_text)
     select = parser.add_mutually_exclusive_group(required=True)
@@ -114,11 +117,36 @@ def _add_one(subparsers: argparse._SubParsersAction, name: str) -> None:
     )
     parser.add_argument(
         "--reason",
-        required=True,
-        help="Why this information is being retired. Recorded verbatim in "
+        default=None,
+        help="Why this information is being retired (required unless "
+        "--restore). Recorded verbatim in "
         "the archive commit messages, every withdrawn pending-merge "
         "proposal's archive note, and the off-corpus retirement ledger "
-        "(--apply only).",
+        "(--apply only). In --mode tombstone it is also stamped on each page "
+        "as `retired_reason`.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["archive", "tombstone"],
+        default="archive",
+        help="archive (default): git rm, recovery is git-only. tombstone "
+        "(athenaeum#3560): reversible retirement of wiki pages, for a page "
+        "family that is out of scope. Keeps each file (`status: retired`, "
+        "`retired_reason`, `retired_at`, and the prior status/embedded lines "
+        "for an exact restore), carries every page folded into a named page, "
+        "drops them from recall and from the comparator, and withdraws "
+        "pending merges and coordinate/question items that name them. "
+        "Each --uids entry may be a uid or a filename stem (`my-page` or "
+        "`my-page.md`). Undo with --restore.",
+    )
+    parser.add_argument(
+        "--restore",
+        action="store_true",
+        help="Bring pages retired with --mode tombstone back byte for byte "
+        "(named by uid or filename stem; a named fold canonical restores the "
+        "pages carried with it). Dry-run unless --apply. Withdrawn pending "
+        "merges and items are not re-raised; the next compile raises them "
+        "afresh if they still apply.",
     )
     parser.add_argument(
         "--force-retire",
@@ -209,6 +237,14 @@ def cmd_retire(args: argparse.Namespace) -> int:
         )
 
     cfg = load_config(knowledge_root)
+    if args.restore or args.mode == "tombstone":
+        if args.pageless:
+            print("--pageless cannot be combined with --mode tombstone/--restore", file=sys.stderr)
+            return 1
+        return _cmd_retire_reversible(args, knowledge_root, cfg)
+    if not args.reason:
+        print("--reason is required", file=sys.stderr)
+        return 1
     if args.pageless:
         plan = plan_pageless_retirement(knowledge_root, cfg)
     else:
@@ -317,5 +353,99 @@ def cmd_retire(args: argparse.Namespace) -> int:
         ):
             print("\n  nothing retired.")
         return 0
+    finally:
+        lock.release()
+
+
+def _cmd_retire_reversible(
+    args: argparse.Namespace, knowledge_root: Path, cfg: dict[str, Any]
+) -> int:
+    """``--mode tombstone`` / ``--restore`` (athenaeum#3560). Same exit codes as above."""
+    from athenaeum.librarian import rebuild_index
+    from athenaeum.retire_tombstone import (
+        apply_restore,
+        apply_tombstone_retirement,
+        plan_restore,
+        plan_tombstone_retirement,
+    )
+
+    restoring = bool(args.restore)
+    if not restoring and not args.reason:
+        print("--reason is required", file=sys.stderr)
+        return 1
+    if args.uids is None:
+        print("--uids is required with --mode tombstone/--restore", file=sys.stderr)
+        return 1
+    tokens = _read_uids(args.uids)
+    if restoring:
+        plan = plan_restore(knowledge_root, tokens)
+    else:
+        plan = plan_tombstone_retirement(knowledge_root, tokens, cfg, force=args.force_retire)
+    for msg in (*plan.errors, *plan.refused):
+        print(f"  ERR {msg}", file=sys.stderr)
+    if plan.blocked:
+        print("  nothing changed: a run covers everything it names or nothing.", file=sys.stderr)
+        return 1
+    verb = "restore" if restoring else "retire (tombstone)"
+    print(f"=== {verb} ({'APPLY' if args.apply else 'DRY RUN'}) ===")
+    if not restoring:
+        print(f"  reason: {args.reason}")
+    for name in plan.already:
+        print(f"  skip {name}: already {'live' if restoring else 'retired'}")
+    if not plan.entries:
+        print("Nothing selected - nothing to do.")
+        return 0
+    named = [e for e in plan.entries if e.carried_with is None]
+    carried = [e for e in plan.entries if e.carried_with is not None]
+    print(f"  pages: {len(named)}")
+    for e in named:
+        print(f"    {e.uid or '(no uid)'}: {e.path.name}")
+    if carried:
+        print(f"  carried tombstones: {len(carried)}")
+        for e in carried:
+            print(f"    {e.path.name}  (folded into {e.carried_with})")
+    if not restoring:
+        if plan.withdrawn_merges:
+            print("\n  PENDING MERGES TO WITHDRAW:")
+            for w in plan.withdrawn_merges:
+                print(f"    {w.merge_target_name}: {w.reason}")
+        if plan.withdrawn_items:
+            print("\n  PENDING QUESTION/COORDINATE ITEMS TO WITHDRAW:")
+            for line in plan.withdrawn_items:
+                print(f"    {line}")
+        if plan.left_items:
+            print("\n  LEFT PENDING (still name live pages):")
+            for line in plan.left_items:
+                print(f"    {line}")
+    if not args.apply:
+        return 2
+    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    if isinstance(lock, int):
+        return lock
+    try:
+        if restoring:
+            report = apply_restore(knowledge_root, plan, index_rebuilder=rebuild_index)
+        else:
+            report = apply_tombstone_retirement(
+                knowledge_root,
+                plan,
+                reason=args.reason,
+                config=cfg,
+                index_rebuilder=rebuild_index,
+            )
+        for err in report.errors:
+            print(f"  ERR {err}", file=sys.stderr)
+        if report.changed:
+            done = "restored" if restoring else "retired"
+            tail = "; committed." if report.committed else "."
+            print(f"\n  {done} {len(report.changed)} page(s){tail}")
+            if not restoring:
+                print(
+                    f"  withdrew {len(report.withdrawn_merges)} pending merge(s), "
+                    f"{len(report.withdrawn_items)} question/coordinate item(s)."
+                )
+                print("  Undo: `athenaeum retire --restore --uids <uid-or-stem> ... --apply`.")
+            rebuild_recall_index(knowledge_root, cfg, args)
+        return 1 if report.errors else 0
     finally:
         lock.release()

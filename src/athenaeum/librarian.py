@@ -216,6 +216,7 @@ from athenaeum.merge import (
 )
 from athenaeum.models import (
     ACCESS_LEVELS,
+    RETIRED_STATUS,
     AutoMemoryFile,
     ContentReader,
     EntityAction,
@@ -281,7 +282,11 @@ from athenaeum.quarantine import record_attempt as _record_quarantine_attempt
 from athenaeum.registry import assert_handles_placed, collect_handles
 from athenaeum.relatedness import run_index as relatedness_run_index
 from athenaeum.relatedness import stamp_related_edges
-from athenaeum.relevance_classify import gate_classified_entities, gate_update_actions
+from athenaeum.relevance_classify import (
+    gate_auto_memory_classes,
+    gate_classified_entities,
+    gate_update_actions,
+)
 from athenaeum.relevance_policy import (
     RelevancePolicy,
     filter_relevance_never,
@@ -818,8 +823,11 @@ def rebuild_index(wiki_root: Path) -> None:
         # EntityIndex, this reads meta["type"] directly rather than through
         # resolve_page_type, so "metadata" is deliberately not requested) --
         # a selective parse skips constructing every other frontmatter key.
-        meta, _ = parse_frontmatter_selective(text, {"uid", "name", "type"})
+        meta, _ = parse_frontmatter_selective(text, {"uid", "name", "type", "status"})
         if not meta or not meta.get("name"):
+            continue
+        # Issue athenaeum#3560: a reversibly retired page leaves the index.
+        if meta.get("status") == RETIRED_STATUS:
             continue
         etype = str(meta.get("type", "unknown"))
         uid = str(meta.get("uid", ""))
@@ -12325,6 +12333,20 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         auto_memory_files, _relevance_refused = filter_relevance_never(
             auto_memory_files, relevance_policy
         )
+        # Issue athenaeum#3560: a ``never`` rule on a content class needs the
+        # note classified; an auto-memory note never reaches the post-classify
+        # gate, so ask for its class here. No-op without such a rule, and
+        # without a classify client (dry-run / keyless).
+        if not ctx.dry_run and ctx.classify_client is not None:
+            auto_memory_files, _class_refused = gate_auto_memory_classes(
+                auto_memory_files,
+                relevance_policy,
+                client=ctx.classify_client,
+                usage=ctx.usage,
+                config=ctx.config,
+                cache_dir=_resolve_cache_dir(None),
+            )
+            _relevance_refused = [*_relevance_refused, *_class_refused]
         if _relevance_refused:
             log.info(
                 "relevance-policy: dropped %d auto-memory file(s) this run",

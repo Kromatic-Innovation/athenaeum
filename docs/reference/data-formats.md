@@ -242,6 +242,131 @@ before Tier-3 runs, so a covered fact is caught on an update as well as on a
 create. A raw carrying `explicit_remember: true` is exempt from all of this.
 The synchronous and Batch API transports share one decision for each step.
 
+**Content classes.** A rule can exclude a whole *kind* of content that has no
+type, tag or page of its own (for example agent and tooling governance notes
+that already live in a registry or skill file). Declare the class in a second
+table, with a short description of what belongs in it, then name it in a rule's
+`Tag` cell as `class:<name>`:
+
+```markdown
+| Class | Description |
+|-------|-------------|
+| agent-governance | Which repository belongs to which family, promotion or auto-merge grants, and how a named agent skill should behave. |
+
+| Verdict | Type | Tag | Subject |
+|---------|------|-----|---------|
+| never   |      | class:agent-governance | |
+```
+
+- A class name is lowercase letters, digits, `-` or `_`, declared once, with a
+  non-empty description. A rule naming an undeclared class fails validation. A
+  `route` rule cannot name a class. Class names and tag names are separate
+  namespaces, so a class never needs a `tags.md` entry.
+- **How a fact gets a class.** There is no new classifier and no new prompt
+  text. The Tier-2 classifier already returns one `category` per fact from the
+  list of tags the policy names; each declared class a rule names is added to
+  that same list as `class:<name> - <description>`, so the classifier can
+  choose it. The same confident-or-escalate rule applies: an unsure match goes
+  to the `reasoning_t2` tier, and an unresolved one is dropped with reason
+  `relevance-unsure`. A raw (or an item of one) that declares `class: <name>` in
+  its own frontmatter is matched deterministically, before any tier runs.
+- **Effect.** A `never` rule on a class drops matching facts at intake exactly
+  like any other `never` rule: last match wins, `explicit_remember: true`
+  exempts, the drop is written to the drop ledger (`athenaeum drops list`,
+  reason `relevance-policy: never tag=class:agent-governance (rule N, line L)`)
+  and can be restored from there. The policy applies forward only.
+- **Read-back.** `athenaeum relevance-policy` and the `relevance_policy` MCP
+  tool return each rule's `class` and a `classes` list (`name`, `description`,
+  `line`). `set_capture_rule` accepts `tag: "class:<name>"` for a class
+  already declared in the file; declaring a class is a hand edit of the file.
+- A top-level `class:` key in a raw's or wiki page's frontmatter is read as a
+  class tag. The page-removal protection (`always`) and `relevance-policy
+  report` read pages the same way, so a page declaring `class: <name>` is
+  matched by that class's rules there too.
+- **Auto-memory notes.** An auto-memory note declares no class and never reaches
+  the post-classify gate, so when a `never` rule names a class the run asks the
+  same `reasoning_t2` category call (the same prompt) which declared class the
+  note belongs to, and judges the answer with the same decision. A covered note
+  is excluded from compilation and written to the drop ledger, with reason
+  `relevance-policy: never tag=class:<name> (rule N, line L)`; the note itself is
+  never deleted or edited. An unsure answer keeps the note. Answers are cached
+  per note content and class list, so a note costs one call until it or the class
+  list changes. A note that declares its own `class:` or `explicit_remember:
+  true` is not asked. With no `never` rule on a class, nothing is asked or
+  changed.
+- **Example: agent coding-workflow rules.** An operator who keeps these rules in
+  their agents' instruction files, and does not want a wiki copy of them, can
+  declare a class and exclude it. History, incidents and dated decisions about
+  such rules are a different thing and stay in the wiki, which is what the
+  description says:
+
+  ```markdown
+  | Class | Description |
+  |-------|-------------|
+  | coding-workflow | Standing rules for how a coding agent works: when to commit leftover work, when to merge a passing change, branch and stash handling, testing before pushing. Not the history of those rules, or incidents and dated decisions about them. |
+
+  | Verdict | Type | Tag | Subject |
+  |---------|------|-----|---------|
+  | never   |      | class:coding-workflow | |
+  ```
+
+- A class table may sit before or after the rules table; the rules header row
+  ends an adjacent class table.
+- A policy that declares no class hashes, renders and classifies exactly as
+  before.
+
+**Dismissing a `coordinate` item.** A `coordinate` item asks for separator
+values (`subject`, `scope`, ...) for the pairs it lists. When the pages are out
+of scope, answer it with the same reserved verdict, `dismiss`, instead of
+inventing values:
+
+```bash
+athenaeum decisions answer --type coordinate --id <id> \
+  --answer '{"verdict": "dismiss", "note": "both pages are out of scope"}'
+```
+
+The item is closed with the answerer and evidence recorded like any answer
+(`--answerer-id`, `--evidence-strength`), and no coordinate is written to any page. It is
+refused when the item is unknown or already answered. Any other verdict must
+still be the JSON answer payload described by the item's `response_schema`.
+
+**Retiring pages reversibly.** `athenaeum retire --mode tombstone --reason
+"<why>" --uids <uid-or-filename-stem> ... --apply` takes wiki pages out of
+the corpus without deleting them. Each page keeps its file and history and gains
+`status: retired`, `embedded: false`, `retired_reason`, `retired_at` and
+`retired_prior` (the exact `status:` and `embedded:` lines it had). Every page
+folded into a named page, however deep the chain, is retired with it, so
+`fold-lint` finds no dangling target. Retired pages are skipped everywhere a
+fold tombstone is: recall, the comparator and name-collision proposals,
+`uid-collision-lint` and the entity index. Pending merges naming a retired page
+are withdrawn, and so are question and `coordinate` items whose every pair names
+one; a `coordinate` item that also names a live pair is left and listed. A page
+with no `uid:` is named by filename stem. `athenaeum retire --restore --uids
+<uid-or-stem> ... --apply` puts the pages back byte for byte (a named fold
+canonical restores the pages carried with it). Withdrawn items are not
+re-raised by the restore; the next compile raises them again if they still
+apply. A `coordinate` batch that names one retired page and one live pair is
+left pending, and the dry run lists it under `LEFT PENDING`; answer it, or
+dismiss it, by hand. Restoring a fold canonical restores every page folded into
+it that is still retired, including a tombstone retired by an earlier,
+separate run. A retired page is never edited by later passes (a contested flag
+is not written to it), so the restore stays exact. Without `--apply` both commands are a dry run.
+
+**Dismissing a short-name notice.** A parked short-name-collision notice
+(`short_name_escalated`) is normally answered with the uid of a page to attach
+the observation to. When the observation is simply out of scope, answer it with
+the reserved verdict `dismiss`:
+
+```bash
+athenaeum decisions answer --type question --id <id> \
+  --answer '{"verdict": "dismiss", "note": "agent governance; lives in the registry"}'
+```
+
+The parked observation is archived with the item, nothing is attached to any
+page, and no uid is named. The answer is recorded like any other: the answerer
+and evidence ride on the answer file, and the `note` is kept as the resolution
+text.
+
 **`always` is a hint, not a guarantee.** When the policy has an `always` rule,
 the classify prompt carries a short "Relevance hints" block, placed beside the
 observation filter, that lists those rules and tells the classifier a fact fitting
