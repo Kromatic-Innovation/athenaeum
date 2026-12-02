@@ -302,7 +302,7 @@ def run_drain(
     :func:`athenaeum.librarian.run` and a live ``discover_raw_files`` count.
 
     *heartbeat* (issue athenaeum#1230) is the caller's already-acquired run
-    lock's :meth:`~athenaeum.runlock.RunLock.heartbeat`, forwarded straight
+    lock's :meth:`~athenaeum.storage.runlock.RunLock.heartbeat`, forwarded straight
     into each window's ``run_fn`` call exactly like ``cmd_run``'s athenaeum#526
     (H10) fix does for the nightly path. This loop deliberately forces
     ``max_runtime=0`` (batch mode block-polls the Anthropic Batch API, which

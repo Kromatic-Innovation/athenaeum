@@ -30,7 +30,7 @@ from athenaeum.auto_apply_proposals import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
-from athenaeum.store import append_line_durable
+from athenaeum.storage.filestore import append_line_durable
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 
 # ---------------------------------------------------------------------------

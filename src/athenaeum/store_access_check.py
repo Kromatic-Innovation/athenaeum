@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The read-only check behind ``athenaeum store access check``.
+"""The read-only check behind the ``store access check`` subcommand.
 
 Layering: L3 (imports :mod:`athenaeum.store_rights`, L2, :mod:`athenaeum.store_access`,
 L2, :mod:`athenaeum.store_access_evidence`, L2, and :mod:`athenaeum.storage`, L1).

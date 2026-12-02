@@ -17,8 +17,8 @@ from athenaeum.dimension_proposals import (
     DIMENSION_PROPOSALS_LEDGER_VERSION,
     default_dimension_proposals_ledger_path,
 )
-from athenaeum.runlock import RunLock
-from athenaeum.store import append_line_durable
+from athenaeum.storage.filestore import append_line_durable
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
 _NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)

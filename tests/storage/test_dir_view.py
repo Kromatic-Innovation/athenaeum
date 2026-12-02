@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import stat
 from pathlib import Path
@@ -16,12 +17,13 @@ from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import local, wiki_dir
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import ANY, BackendKeyError, ConflictError, NotFoundError
+from athenaeum.storage.screen import ScreeningError
 from tests.storage.facade_support import (  # noqa: F401
     RecordingAuthorizer,
     _store_locations,
     facade,
 )
-from tests.storage.test_screening import NOTE, SentinelClassifier
+from tests.storage.test_screening import NOTE, PRIVATE, ROUTED, SentinelClassifier
 from tests.storage.test_screening import config as screening_config
 
 DEFAULT = "wiki-markdown-embedded"
@@ -458,31 +460,18 @@ def test_a_new_file_in_a_sensitive_location_is_0600(tmp_path: Path) -> None:
     del store
 
 
-def test_bound_view_passes_with_no_ambient_caller(tmp_path: Path) -> None:
-    """Transitional (athenaeum#3225 makes the missing caller a refusal)."""
-    authorizer = RecordingAuthorizer(deny_all=True)
+def test_a_bound_view_call_with_no_caller_is_refused(tmp_path: Path) -> None:
+    """athenaeum#3225: a view call with no ambient caller refuses, as a facade call does;
+    the authorizer is never asked and nothing is audited."""
+    authorizer = RecordingAuthorizer()
     store = facade(tmp_path, SENSITIVE_FILES, authorizer=authorizer)
     root = tmp_path / "knowledge"
     (root / "vault" / "s.md").write_bytes(b"secret")
-    wiki = storage.dir_view(root / "wiki")
-    with acting_as(None):
-        wiki.files.put("_pending_merges.md", b"x")
-        assert wiki.files.read("_pending_merges.md") == b"x"
-        assert wiki.files.delete("_pending_merges.md") is True
-        # ... and is audited where the facade audits: a sensitive location.
-        assert storage.dir_view(root / "vault").files.read("s.md") == b"secret"
-    (row,) = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
-    assert row["principal"] == "system:unattributed" and row["op"] == "read"
-    assert (row["location"], row["outcome"]) == ("vault", "granted")
-    # A caller that is named and denied is refused.
-    with acting_as(Caller.system("cli")), pytest.raises(AccessDenied):
-        wiki.files.read("_pending_merges.md")
-    del store
-
-
-def test_a_facade_that_requires_a_caller_refuses_an_unattributed_view_call(tmp_path: Path) -> None:
-    store = facade(tmp_path, require_caller=True)
-    view = storage.dir_view(tmp_path / "knowledge" / "wiki")
+    with acting_as(None), pytest.raises(storage.NoCallerError):
+        storage.dir_view(root / "vault").files.read("s.md")
+    assert authorizer.asked == []
+    assert local.ledger("access_audit", cache_dir=tmp_path / "cache").read() == []
+    view = storage.dir_view(root / "wiki")
     with acting_as(None):
         with pytest.raises(storage.NoCallerError):
             view.files.put("x.md", b"x")
@@ -492,35 +481,128 @@ def test_a_facade_that_requires_a_caller_refuses_an_unattributed_view_call(tmp_p
     del store
 
 
-def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
-    """TRANSITIONAL: athenaeum#3225 inverts this test.
+def _vault_record_names(store: Any) -> list[str]:
+    page = store._locations["vault"].backend.list("pages", "sensitivity/")
+    return sorted(meta.key.name for meta in page.items)
 
-    A view write stores exactly the bytes it is given, as the direct file write it
-    replaces did. Once athenaeum#3225 switches screening on inside ``_privacy_step``
-    the stored bytes of a ``route`` object are the screened ones and this test asserts
-    the opposite. The classifier is consulted, by the privacy audit (athenaeum#3522),
-    which records what screening would do and applies none of it.
-    """
-    classifier = SentinelClassifier()
-    store = facade(tmp_path, screening_config(), classifier=classifier)
+
+def test_route_write_through_a_view_is_screened_like_the_facade(tmp_path: Path) -> None:
+    """athenaeum#3225: a ``route`` object written through a view gets the facade's screen."""
+    store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
     root = tmp_path / "knowledge"
     note = NOTE.encode()
     with acting_as(Caller.system("cli")):
         store.pages.put("screened.md", note)
-        assert store.pages.read("screened.md") != note  # the classifier rewrites a facade put
-        assert storage.dir_view(root / "wiki").pages.put("exact.md", note)
-        storage.dir_view(root / "raw").files.put("sessions/n.md", note)
-        storage.dir_view(root / "raw").files.append("sessions/log.md", note)
-        storage.write_file(root / "wiki" / "_pending_questions.md", note)
-        audited = wiki_dir.privacy_audit_rows(tmp_path / "cache")
-        assert {r["outcome"] for r in audited} == {"would_rewrite"}  # recorded, not applied
-        assert len(audited) == 4
-        assert (root / "wiki" / "exact.md").read_bytes() == note
-        assert (root / "raw" / "sessions" / "n.md").read_bytes() == note
-        assert (root / "raw" / "sessions" / "log.md").read_bytes() == note
-        assert (root / "wiki" / "_pending_questions.md").read_bytes() == note
-        # the raw file is not stamped and not marked adopted
-        assert store._screening.is_unadopted("sessions/n.md", note)
+        by_facade = (root / "wiki" / "screened.md").read_bytes()
+        (record,) = _vault_record_names(store)
+        assert by_facade != note and ROUTED.encode() not in by_facade
+        assert PRIVATE.encode() not in by_facade  # a class with no vault is discarded
+
+        assert storage.dir_view(root / "wiki").pages.put("screened.md", note)
+        assert (root / "wiki" / "screened.md").read_bytes() == by_facade  # identical bytes
+        assert _vault_record_names(store) == [record]  # one record: the same one, not another
+
+        # A view rooted elsewhere, and a ledger row, reach the same screen.
+        storage.dir_view(root).pages.put("wiki/screened.md", note)
+        assert (root / "wiki" / "screened.md").read_bytes() == by_facade
+        assert _vault_record_names(store) == [record]
+        storage.dir_view(root / "wiki").files.append(
+            "_drops.jsonl", (json.dumps({"excerpt": ROUTED}) + "\n").encode()
+        )
+        assert ROUTED.encode() not in (root / "wiki" / "_drops.jsonl").read_bytes()
+        assert len(_vault_record_names(store)) == 2  # the ledger row's own record
+
+        # Counter-example: bytes that hold nothing private are stored byte for byte.
+        clean = b"- met on Tuesday\r\n- caf\xc3\xa9\n"
+        storage.dir_view(root / "wiki").pages.put("clean.md", clean)
+        assert (root / "wiki" / "clean.md").read_bytes() == clean
+    # the audit recorded what was then applied
+    outcomes = {
+        r["artifact"]: r["outcome"] for r in wiki_dir.privacy_audit_rows(tmp_path / "cache")
+    }
+    assert outcomes["screened.md"] == "would_rewrite" and outcomes["clean.md"] == "unchanged"
+
+
+def test_a_vault_record_outside_a_declared_vault_is_stored_untouched(tmp_path: Path) -> None:
+    """athenaeum#3225 (athenaeum#3522 audit group ``vault/sensitivity/<class>/<id>.md``): a
+    vault record that no namespace owns is a private value by design, so screening
+    leaves it as written instead of refusing it as an undeclared ``verify`` object."""
+    store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
+    root = tmp_path / "knowledge"
+    record = f"elsewhere/sensitivity/pii/{'a1' * 16}.md"
+    body = NOTE.encode()
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        view.files.put(record, body)
+        assert (root / record).read_bytes() == body
+        # Counter-example: the same bytes under a name that is not a record are refused.
+        for not_a_record in (f"elsewhere/notes/{'a1' * 16}.md", "elsewhere/sensitivity/pii/x.md"):
+            with pytest.raises(ScreeningError):
+                view.files.put(not_a_record, body)
+            assert not (root / not_a_record).exists()
+    assert _vault_record_names(store) == []
+    del store
+
+
+def test_a_note_under_an_extra_intake_root_gets_the_raw_treatment(tmp_path: Path) -> None:
+    """athenaeum#3225 (athenaeum#3522 audit group ``intake/<source>/*.md``): a note below a
+    relative ``recall.extra_intake_roots`` entry is a raw note, so a private value in it
+    is routed as raw would route it, not refused."""
+    config = screening_config()
+    config["recall"] = {"extra_intake_roots": ["intake/source"]}
+    store = facade(tmp_path, config, classifier=SentinelClassifier())
+    root = tmp_path / "knowledge"
+    note = NOTE.encode()
+    view = storage.dir_view(root)
+    with acting_as(Caller.system("cli")):
+        view.files.put("intake/source/n.md", note)
+        stored = (root / "intake" / "source" / "n.md").read_bytes()
+        assert stored != note and ROUTED.encode() not in stored
+        assert len(_vault_record_names(store)) == 1
+        # Outside the declared intake root the same note is still an undeclared object.
+        with pytest.raises(ScreeningError):
+            view.files.put("intake/other/n.md", note)
+        assert not (root / "intake" / "other" / "n.md").exists()
+    del store
+
+
+def test_a_route_class_no_rule_places_refuses_the_view_write(tmp_path: Path) -> None:
+    store = facade(tmp_path, screening_config(), classifier=SentinelClassifier(extra=("mystery",)))
+    root = tmp_path / "knowledge"
+    with acting_as(Caller.system("cli")), pytest.raises(ScreeningError, match="no storage.routes"):
+        storage.dir_view(root / "wiki").pages.put("n.md", NOTE.encode())
+    assert not (root / "wiki" / "n.md").exists() and _vault_record_names(store) == []
+
+
+def test_verify_write_with_a_private_value_is_refused_and_writes_nothing(tmp_path: Path) -> None:
+    store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
+    root = tmp_path / "knowledge"
+    wiki = storage.dir_view(root / "wiki")
+    with acting_as(Caller.system("cli")):
+        for call in (
+            lambda: wiki.files.put("_index.md", NOTE.encode()),  # state: verify
+            lambda: wiki.files.append(
+                "_raise_acceptance.jsonl", b'{"id": "' + NOTE.encode() + b'"}\n'
+            ),
+        ):
+            with pytest.raises(ScreeningError):
+                call()
+        assert not (root / "wiki" / "_index.md").exists()
+        assert not (root / "wiki" / "_raise_acceptance.jsonl").exists()
+        assert _vault_record_names(store) == []  # a verify write never reaches a vault
+
+        # A refused overwrite leaves the stored bytes as they were.
+        wiki.files.put("_index.md", b"clean\n")
+        with pytest.raises(ScreeningError):
+            wiki.files.put("_index.md", NOTE.encode())
+        assert (root / "wiki" / "_index.md").read_bytes() == b"clean\n"
+
+        # Counter-example: a clean verify write is stored byte for byte.
+        clean = b"# index\r\n- a\n"
+        wiki.files.put("_index.md", clean)
+        assert (root / "wiki" / "_index.md").read_bytes() == clean
+        wiki.files.append("_raise_acceptance.jsonl", b'{"id": "r1"}\n')
+        assert (root / "wiki" / "_raise_acceptance.jsonl").read_bytes() == b'{"id": "r1"}\n'
 
 
 # -- the privacy choke point ------------------------------------------------------------
@@ -529,7 +611,7 @@ def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
 def test_every_view_write_passes_the_privacy_step(tmp_path: Path, monkeypatch: Any) -> None:
     seen: list[tuple[str, str, bytes]] = []
 
-    def recorder(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
+    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
         seen.append((treatment, name, data))
         return data
 
@@ -785,13 +867,9 @@ def test_a_view_above_a_nested_location_asks_that_locations_authorizer(tmp_path:
         assert mode(root / "excluded" / "made" / "new.md") == 0o600
         assert mode(root / "excluded" / "made") == 0o700
     before = len(audit.read())
-    with acting_as(None):  # transitional: no caller passes, and is audited
-        authorizer.deny = set(_VAULT_OPS)
-        assert view.files.read(secret) == b"secret"
-    last = audit.read()[before:]
-    assert [(r["principal"], r["op"], r["location"], r["outcome"]) for r in last] == [
-        ("system:unattributed", "read", "excluded", "granted")
-    ]
+    with acting_as(None), pytest.raises(storage.NoCallerError):  # athenaeum#3225
+        view.files.read(secret)
+    assert audit.read()[before:] == []
     del store
 
 
@@ -1020,7 +1098,7 @@ def test_the_treatment_is_the_same_however_the_view_is_rooted(
 ) -> None:
     seen: list[tuple[str, str]] = []
 
-    def recorder(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
+    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
         seen.append((treatment, name))
         return data
 
@@ -1102,7 +1180,7 @@ def test_the_bytes_the_privacy_step_returns_are_the_bytes_stored(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Each write stores what the step returned, never what it was given."""
-    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda t, n, data, c: data.upper())
+    monkeypatch.setattr(wiki_dir, "_privacy_step", lambda access, t, n, data: data.upper())
     root = tmp_path / "s"
     view = storage.dir_view(root)
     view.files.put("a.md", b"abc")
@@ -1230,14 +1308,13 @@ def _assert_vault_is_still_a_vault(root: Path, cache: Path | None = None) -> Non
     before = len(audit.read())
     with acting_as(Caller.system("cli")):
         vault.files.append("made.jsonl", b"x", mode=0o644)
-    with acting_as(None):
+    with acting_as(None), pytest.raises(storage.NoCallerError):  # athenaeum#3225
         vault.files.put("unattributed.json", b"x", mode=0o644)
     assert mode(root / "vault" / "made.jsonl") == 0o600
-    assert mode(root / "vault" / "unattributed.json") == 0o600
+    assert not (root / "vault" / "unattributed.json").exists()
     rows = audit.read()[before:]
-    assert [(r["op"], r["location"]) for r in rows] == [("put", "vault"), ("put", "vault")]
+    assert [(r["op"], r["location"]) for r in rows] == [("put", "vault")]
     (root / "vault" / "made.jsonl").unlink()
-    (root / "vault" / "unattributed.json").unlink()
 
 
 @pytest.mark.parametrize("sensitive_first", [True, False])
@@ -1292,7 +1369,7 @@ def test_a_strict_and_a_default_facade_both_dropped_are_both_reopened(
     assert not (root / "wiki" / "x.md").exists()
     with acting_as(None), pytest.raises(storage.NoCallerError):
         # a third opening that requires a caller is honoured too
-        third = storage.open_facade(plain, root, require_caller=True, cache_dir=tmp_path / "cache")
+        third = storage.open_facade(plain, root, cache_dir=tmp_path / "cache")
         del third
         gc.collect()
         wiki.files.put("x.md", b"x")
@@ -1401,7 +1478,8 @@ def test_only_an_identical_reopening_reconnects_a_forgotten_root(
     for config, options in (
         (SENSITIVE_FILES, {"authorizer": twin}),  # equal, not identical
         (SENSITIVE_FILES, {}),  # the default authorizer
-        (SENSITIVE_FILES, {"authorizer": first, "require_caller": True}),  # one more option
+        # one more option
+        (SENSITIVE_FILES, {"authorizer": first, "namespace_modes": {"pages": 0o640}}),
         (plain, {"authorizer": first}),  # another configuration
     ):
         held = storage.open_facade(config, root, cache_dir=cache, **options)
@@ -1529,7 +1607,7 @@ def test_a_case_alias_gets_the_same_treatment_and_name(tmp_path: Path, monkeypat
     store, root = _vault_store(tmp_path)
     seen: list[tuple[str, str]] = []
 
-    def recorder(treatment: str, name: str, data: bytes, caller: Any) -> bytes:
+    def recorder(access: Any, treatment: str, name: str, data: bytes) -> bytes:
         seen.append((treatment, name))
         return data
 

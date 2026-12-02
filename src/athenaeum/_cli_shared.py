@@ -12,7 +12,7 @@ cycle. ``_cmd_drain`` was the only ``_cmd_*`` module reaching back into ``cli``
 restores ``_cmd_drain`` to.
 
 Layering: L5 presentation-support leaf. Imports only stdlib plus
-:mod:`athenaeum.config` and :mod:`athenaeum.runlock` (both low, neither imports
+:mod:`athenaeum.config` and :mod:`athenaeum.storage.runlock` (both low, neither imports
 ``cli`` or any ``_cmd_*`` module back). ``cli.py`` re-exports these names, so its
 own internal call sites (``_add_lock_args(run_parser)`` etc.) keep working
 unchanged.
@@ -282,7 +282,7 @@ def _acquire_or_exit(
 ) -> "RunLock | int":
     """Acquire the run lock or return :data:`EXIT_LOCK_HELD` (issue athenaeum#309).
 
-    Returns an acquired :class:`~athenaeum.runlock.RunLock` on success (the
+    Returns an acquired :class:`~athenaeum.storage.runlock.RunLock` on success (the
     caller must ``release()`` it, ideally in a ``finally``), or the
     :data:`EXIT_LOCK_HELD` exit code after printing the holder to stderr.
     The ``--wait`` flag overrides the resolved default timeout. *default_wait*
@@ -345,16 +345,16 @@ def rebuild_recall_index(
     cache_dir = local.probe(resolve_cache_dir(getattr(args, "cache_dir", None))).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
-    extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     local.ensure_cache_root(cache_dir)
     try:
         if backend == "vector":
             count = build_vector_index(
-                wiki_root, cache_dir, extra_roots=extra_roots, config=cfg
+                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         else:
             count = build_fts5_index(
-                wiki_root, cache_dir, extra_roots=extra_roots, config=cfg
+                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         print(f"  recall index rebuilt ({backend}): {count} page(s).")
     except Exception as exc:  # noqa: BLE001 - rebuild failure must not fail the caller

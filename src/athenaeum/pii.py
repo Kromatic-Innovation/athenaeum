@@ -22,7 +22,7 @@ surfaces, different lifecycles — kept as separate modules on purpose, though
 one definition of "what an email/phone looks like" shared by both.
 
 **Layering:** L3 service. Imports :mod:`athenaeum.storage` (L2),
-:mod:`athenaeum.models` (L1), and :mod:`athenaeum.atomic_io` (L0) at module
+:mod:`athenaeum.models` (L1), and :mod:`athenaeum.storage.filestore` (L0) at module
 scope — all strictly lower layers, so this remains a one-way edge. Consumed
 by :mod:`athenaeum.search` (the ``is_pii_flagged`` corpus-exclusion
 predicate), by the merge-candidate discovery in :mod:`athenaeum.wiki_dedupe`,

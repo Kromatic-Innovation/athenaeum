@@ -194,7 +194,7 @@ class TestProposeWikiPageMerges:
         ``_pending_merges.md``. The comparator's ``duplicate`` verdict must
         instead write EVIDENCE (athenaeum#658 D2) — never a merged body, never
         ``_pending_merges.md``."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
@@ -221,7 +221,7 @@ class TestProposeWikiPageMerges:
     def test_second_run_is_memoized_not_reenacted(self, duplicate_topic_wiki: Path) -> None:
         """Load-bearing: a pair whose verdict is already fresh in the ledger
         is skipped, not re-decided or re-enacted (issue athenaeum#715 AC5)."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))
@@ -291,7 +291,7 @@ class TestProposeWikiPageMerges:
         assert client.messages.create.call_count == 0
 
     def test_unrelated_page_not_included(self, duplicate_topic_wiki: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))
@@ -342,7 +342,7 @@ class TestProposeWikiPageMerges:
         yet ENFORCED, so ``cross_class_precheck`` survives as a pre-comparator
         filter (see module docstring) — a cross-class pair must never reach
         Gate 2."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         wiki_root = tmp_path / "knowledge" / "wiki"
@@ -549,7 +549,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
         gate (which no longer exists on this path). No legitimate pair is
         dropped; no proposal ever touches ``_pending_merges.md``.
         """
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         wiki_root = tmp_path / "knowledge" / "wiki"
@@ -1057,7 +1057,7 @@ def _seed_identical_pages(root: Path, n: int = 3) -> Path:
 
 def _run_pass(knowledge_root: Path, **kw):
     """Run the pass with a held lock and the comparator enabled."""
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
     kw.setdefault("config", _COMPARATOR_CONFIG)
@@ -1632,7 +1632,7 @@ class TestRunLevelCapsBoundThePairLoop:
         """AC4, first half: a pass handed a ``TokenUsage`` already at the cap
         must spend NOTHING — not even the one pair a check placed after the
         comparator call would have let through."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import STOP_REASON_BUDGET, propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))
@@ -1668,7 +1668,7 @@ class TestRunLevelCapsBoundThePairLoop:
         post-compile" 12,786s past the cap."""
         import time
 
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import STOP_REASON_DEADLINE, propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))
@@ -1700,7 +1700,7 @@ class TestRunLevelCapsBoundThePairLoop:
         passed (every caller before this issue), the pass behaves exactly as
         before and accounts for every pair. Without this, a bug that stopped
         the loop unconditionally would pass both tests above."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import (
             STOP_REASON_COMPLETED,
             propose_wiki_page_merges,
@@ -1731,7 +1731,7 @@ class TestRunLevelCapsBoundThePairLoop:
         """AC1's resumability half, measured rather than asserted by
         construction: a cap reached partway through stops the loop where it
         is and reports the remainder, instead of running the cluster out."""
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import STOP_REASON_BUDGET, propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))
@@ -1774,7 +1774,7 @@ class TestGate2CallsCountAgainstTheRunBudget:
         self, duplicate_topic_wiki: Path
     ) -> None:
         from athenaeum.models import TokenUsage
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
         client = _fake_llm_client(_content_payload("equivalent"))

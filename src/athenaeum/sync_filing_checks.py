@@ -14,9 +14,9 @@ published, and opens a decision in the store's own queue for each failure.
   sync: a crash is returned as a failed result and the caller reports it. No page
   is edited, held or reverted; the fix is an ordinary follow-up commit.
 * **No index.** Pages are read through the store seam
-  (:func:`athenaeum.store.read_file_at_revision`,
-  :func:`athenaeum.store.list_files_at_revision`) at the pushed commit, inside the one
-  repository that was pushed. The contact records and the entity index that the
+  (:func:`athenaeum.storage.backends.git.read_file_at_revision`,
+  :func:`athenaeum.storage.backends.git.list_files_at_revision`) at the pushed commit,
+  inside the one repository that was pushed. The contact records and the entity index that the
   attribution seam of :mod:`athenaeum.pii_attribution` builds are not consulted; the
   detectors are the same ones (:func:`athenaeum.pii.find_inline_emails`,
   :func:`athenaeum.pii.find_inline_phones`, the name forms of C2).
@@ -35,7 +35,7 @@ The checks and the queue item are :mod:`athenaeum.filing_checks`, shared with th
 filing checks after a raised copy is accepted (:mod:`athenaeum.raise_filing_checks`).
 
 Layering: L4. Imports :mod:`athenaeum.sync_integrate` (L4), :mod:`athenaeum.filing_checks`
-(L3), :mod:`athenaeum.page_merge` (L2) and :mod:`athenaeum.store` (L0). Runs no git
+(L3), :mod:`athenaeum.page_merge` (L2) and :mod:`athenaeum.storage.filestore` (L0). Runs no git
 command itself.
 """
 

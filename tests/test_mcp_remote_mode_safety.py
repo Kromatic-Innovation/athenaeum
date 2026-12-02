@@ -44,6 +44,7 @@ Unmarked: no network, no LLM call, and no corpus beyond a one-page temp wiki.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import re
@@ -155,13 +156,13 @@ def _only_write(corpus_root: Path, subdir: str) -> dict:
     return meta
 
 
-def _build_fts5_index(corpus_root: Path, *extra_roots: Path) -> None:
+def _build_fts5_index(corpus_root: Path, *indexed_roots: Path) -> None:
     from athenaeum.search import FTS5Backend
 
     FTS5Backend().build_index(
         corpus_root / "wiki",
         corpus_root.parent / "cache",
-        extra_roots=list(extra_roots),
+        indexed_roots=list(indexed_roots),
     )
 
 
@@ -687,7 +688,7 @@ class TestConcurrentRememberAndRecall:
             corpus,
             transport="http",
             search_backend="fts5",
-            extra_roots=[remote_root],
+            indexed_roots=[remote_root],
             config=_config("raw/remote-session"),
         )
         remember = _tool(server, "remember")
@@ -731,8 +732,13 @@ class TestConcurrentRememberAndRecall:
 
         workers: list[threading.Thread] = []
         for index in range(CONCURRENT_WRITES):
-            workers.append(threading.Thread(target=_do_remember, args=(index,)))
-            workers.append(threading.Thread(target=_do_recall, args=(index,)))
+            # athenaeum#3225: a plain thread starts with no caller; carry the test's.
+            for work in (_do_remember, _do_recall):
+                workers.append(
+                    threading.Thread(
+                        target=contextvars.copy_context().run, args=(work, index)
+                    )
+                )
         for worker in workers:
             worker.start()
         for worker in workers:

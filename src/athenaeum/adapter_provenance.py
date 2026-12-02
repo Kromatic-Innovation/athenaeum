@@ -92,7 +92,7 @@ and it must not be able to break the compile it observes.
 
 Layering: L3 service. Imports :mod:`athenaeum.config` (cache dir
 resolution), :mod:`athenaeum.models` (``parse_frontmatter``), and
-:mod:`athenaeum.store` (``append_line_durable``/``now_iso``) -- all L1/L2 or
+:mod:`athenaeum.storage.filestore` (``append_line_durable``/``now_iso``) -- all L1/L2 or
 below. Mirrors :mod:`athenaeum.push_metrics`'s layering exactly. Must never
 import :mod:`athenaeum.librarian` or :mod:`athenaeum.tiers` (that would
 close a cycle back to this module's own caller).

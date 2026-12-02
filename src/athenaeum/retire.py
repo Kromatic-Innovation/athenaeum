@@ -665,10 +665,10 @@ def _enrich_entry(entry: MergedWikiEntry, projects_root: Path | None) -> None:
     entry.retired = True
 
 
-def _resolve_members(entry: MergedWikiEntry, extra_roots: list[Path]) -> list[Path]:
+def _resolve_members(entry: MergedWikiEntry, indexed_roots: list[Path]) -> list[Path]:
     resolved: list[Path] = []
     for mp in entry.member_paths:
-        hit = resolve_member_path(mp, extra_roots)
+        hit = resolve_member_path(mp, indexed_roots)
         if hit is not None:
             resolved.append(hit)
     return resolved
@@ -838,7 +838,7 @@ def run_retire_pass(
         store: The Tier-A recoverability gate (design note §4.4 R1; issue
             athenaeum#978), injectable so a test can supply a fake declaring
             ``capabilities.versioned=False`` without a real git repo. Defaults
-            to a :class:`~athenaeum.store.FilesystemStore` over
+            to a :class:`~athenaeum.storage.filestore.FilesystemStore` over
             *knowledge_root* — same effective check as the ad-hoc
             ``(knowledge_root / ".git").exists()`` this replaces.
         live_session_guard: Issue athenaeum#1728 opt-out for the live-session guard
@@ -863,7 +863,7 @@ def run_retire_pass(
     """
     report = RetireReport(dry_run=dry_run)
     resolved_config = config if config is not None else load_config(knowledge_root)
-    extra_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
+    indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
     wiki_root = knowledge_root / "wiki"
     kr = local.probe(knowledge_root).resolved
     # Declared intake roots outside the knowledge directory (athenaeum#3544): a member there
@@ -908,7 +908,7 @@ def run_retire_pass(
     # in the wiki body AND that live under knowledge_root are retire-eligible.
     retiring: list[tuple[MergedWikiEntry, list[Path]]] = []
     for entry in entries:
-        members = _resolve_members(entry, extra_roots)
+        members = _resolve_members(entry, indexed_roots)
 
         eligible, hold_reason = _move_eligibility(entry, wiki_root, members)
         if not eligible:
@@ -1157,7 +1157,7 @@ def run_retire_pass(
     # last scope is retired. A missing root then reads as a misconfiguration
     # ("extra_intake_root not found") on the very next resolve. The root is
     # operator-configured, not a by-product of a file, so put it back.
-    for _root in extra_roots:
+    for _root in indexed_roots:
         dir_view(_root).ensure_dir()
 
     # Issue athenaeum#388/#682: rewrite each retired member's sibling ``MEMORY.md`` in the

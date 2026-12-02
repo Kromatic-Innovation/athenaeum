@@ -66,7 +66,7 @@ Layering: L4 domain/pipeline, the same layer as its S1 sibling
 :mod:`athenaeum.provider`, :mod:`athenaeum.prompt_safety` and
 :mod:`athenaeum.page_relations` (all L3),
 :mod:`athenaeum.config` (L2), :mod:`athenaeum.models`,
-:mod:`athenaeum.footnote_markers` and :mod:`athenaeum.store` (L1),
+:mod:`athenaeum.footnote_markers` and :mod:`athenaeum.storage.filestore` (L1),
 :mod:`athenaeum.json_utils` and :mod:`athenaeum._retry` (L0).
 """
 

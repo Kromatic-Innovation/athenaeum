@@ -46,7 +46,7 @@ from athenaeum.decision_framing import (
     validate_coordinate_payload,
 )
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import (
     apply_verdict_effect,
     parse_coordinate_batch_members,

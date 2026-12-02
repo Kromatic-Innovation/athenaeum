@@ -271,7 +271,7 @@ def subject_relation_counts_from_report(wiki_root: Path, report_path: Path) -> d
 
 def _resolve_cluster_member_path(knowledge_root: Path, member_path: str) -> Path:
     """A raw cluster row's ``member_paths`` entries are POSIX-relative to
-    one of the clustering pass's ``extra_roots`` -- normally
+    one of the clustering pass's ``indexed_roots`` -- normally
     ``raw/auto-memory/`` (issue athenaeum#1944's own "members resolved
     under raw/auto-memory/") -- or, when no configured root matched at
     write time, an absolute path verbatim (see

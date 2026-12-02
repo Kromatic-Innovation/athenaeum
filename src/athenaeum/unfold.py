@@ -87,8 +87,8 @@ hand.
 
 Layering: L4 domain/pipeline. Imports :mod:`athenaeum.models` (L1),
 :mod:`athenaeum.verdicts` (L2), :mod:`athenaeum.provenance` (L1),
-:mod:`athenaeum.atomic_io` (L0), :mod:`athenaeum.config` (L2), and
-:mod:`athenaeum.store` (L0/L1) at module scope; :mod:`athenaeum.answers`'s
+:mod:`athenaeum.storage.filestore` (L0), :mod:`athenaeum.config` (L2), and
+:mod:`athenaeum.storage.filestore` (L0/L1) at module scope; :mod:`athenaeum.answers`'s
 :func:`~athenaeum.answers.raise_pending_question` (L4) is imported
 function-locally in :func:`_queue_unfold_proposal`, mirroring
 :mod:`athenaeum.verdict_effects`'s own deferred-import style for its queue

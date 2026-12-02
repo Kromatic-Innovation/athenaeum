@@ -37,7 +37,7 @@ from pathlib import Path
 
 from athenaeum.merge import MergedWikiEntry
 from athenaeum.retire import _move_eligibility
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import (
     Basis,
     VerdictEntry,

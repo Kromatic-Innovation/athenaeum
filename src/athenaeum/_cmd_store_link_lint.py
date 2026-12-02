@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``athenaeum store-link-lint`` -- links that point at a more private store (athenaeum#2619).
+"""The ``store-link-lint`` subcommand -- links that point at a more private store (athenaeum#2619).
 
 Thin CLI dispatcher over :mod:`athenaeum.store_links`; read-only. Exit codes:
 ``0`` -- no violation; :data:`EXIT_VIOLATIONS_FOUND` (2) -- at least one link
@@ -22,7 +22,7 @@ EXIT_VIOLATIONS_FOUND = 2
 
 
 def cmd_store_link_lint(args: argparse.Namespace) -> int:
-    """Dispatch ``athenaeum store-link-lint``."""
+    """Dispatch the ``store-link-lint`` subcommand."""
     report = scan_store_links(_resolve_knowledge_root(args))
     if args.json:
         payload = {
@@ -43,7 +43,7 @@ def cmd_store_link_lint(args: argparse.Namespace) -> int:
 
 
 def add_store_link_lint_subparser(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``athenaeum store-link-lint`` on *subparsers*."""
+    """Register the ``store-link-lint`` subcommand on *subparsers*."""
     parser = subparsers.add_parser(
         "store-link-lint",
         help=(

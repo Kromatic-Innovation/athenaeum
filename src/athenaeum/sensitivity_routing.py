@@ -74,7 +74,7 @@ CONFIGURED surface's own primitives, never a hardcoded parallel store" — by
 resolving its vault root through the existing ``storage.mapping``/adapter
 layer (athenaeum#429) and rendering records with
 :func:`athenaeum.models.render_frontmatter` /
-:func:`athenaeum.atomic_io.atomic_write_text`, the same primitives §7.1's
+:func:`athenaeum.storage.filestore.atomic_write_text`, the same primitives §7.1's
 settled path and ``storage_migrate._render_excluded_record`` are built
 from. It does NOT reuse §7.1's *uid-keyed* contact-record shape itself, for
 the AC3 reason above — §7.1's shape has no field to hold a value with no
@@ -455,10 +455,7 @@ def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
 
     The name and the ``(path, text)`` call shape are a cross-lane test seam
     (tests/test_storage_multi_target.py replaces this function on this module to
-    inject a failing target) and must not change until
-    Kromatic-Innovation/athenaeum#3225. The annotation is deliberately
-    ``PathLike``, so this function is not in the frozen-signature list; that does
-    not make it free to change.
+    inject a failing target); change that test with this function.
     """
     target = Path(path)
     dir_view(target.parent).pages.put(target.name, text.encode("utf-8"))

@@ -267,7 +267,7 @@ class TestAttachAsSubpageNotReproposed:
         assert _open_ids(wiki) == []
 
     def test_wiki_dedupe_also_skips_before_any_comparison(self, tmp_path: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
             _BODY_A,
@@ -366,7 +366,7 @@ class TestProvenance:
 
 class TestWikiDedupeHonoursRulings:
     def test_rejected_pair_is_skipped_before_any_comparison(self, tmp_path: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
             _BODY_A,
@@ -399,7 +399,7 @@ class TestWikiDedupeHonoursRulings:
         client.messages.create.assert_not_called()
 
     def test_pair_is_compared_again_once_cooldown_lapses(self, tmp_path: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
             _BODY_A,
@@ -458,7 +458,7 @@ class TestQueuedDuplicateNamesEarlierRuling:
     """
 
     def _run(self, tmp_path: Path, *, auto_apply: bool) -> Path:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
             _BODY_A,
@@ -539,7 +539,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         self, tmp_path: Path
     ) -> None:
         from athenaeum.models import is_tombstone, parse_frontmatter
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.conftest import init_git_repo
         from tests.test_wiki_dedupe import (
@@ -589,7 +589,7 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         exactly as strict as before this fix -- cooldown-awareness is an
         opt-in, never a silent widening of what auto-apply can override."""
         from athenaeum.models import is_tombstone, parse_frontmatter
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.conftest import init_git_repo
         from tests.test_wiki_dedupe import (
@@ -651,7 +651,7 @@ class TestStampDoesNotOutliveCooldown:
         days: float,
         seed=None,
     ):
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
         from tests.test_wiki_dedupe import (
             _BODY_A,
@@ -705,7 +705,7 @@ class TestStampDoesNotOutliveCooldown:
         """A ``distinct`` the stamp already earned in the verdict ledger
         (e.g. from another comparator caller) is re-decided after the lapse."""
         from athenaeum.comparator import page_from_path, record_comparison
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         def seed(root: Path, a: Path, b: Path) -> None:
             lock = RunLock(root)

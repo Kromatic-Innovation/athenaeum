@@ -19,7 +19,7 @@ frontmatter.
 
 Layering: L2 primitive, a sibling of :mod:`athenaeum.intake`. Imports only
 :mod:`athenaeum.config` (L2), :mod:`athenaeum.models` / :mod:`athenaeum.schemas`
-(L1), :mod:`athenaeum.page_text` (L0) and :mod:`athenaeum.atomic_io` (L0); imported by
+(L1), :mod:`athenaeum.page_text` (L0) and :mod:`athenaeum.storage.filestore` (L0); imported by
 the L4 librarian and batch.
 
 Lives in its own module (re-exported from :mod:`athenaeum.librarian`) so that

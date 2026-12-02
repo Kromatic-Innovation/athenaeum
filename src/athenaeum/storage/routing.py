@@ -48,7 +48,7 @@ may change between minor releases until the extension point is promoted with a
 companion ``docs/extending/storage-adapter-contract.md``.
 
 Layering: L1 (data model — storage-surface resolution for wiki entity
-classes). Imports :mod:`athenaeum.atomic_io` (L0) for the actual write and
+classes). Imports :mod:`athenaeum.storage.filestore` (L0) for the actual write and
 :mod:`athenaeum.config` (L2) to resolve adapters/mapping — the one place in
 this module's assigned L0/L1 set that legitimately reaches up to L2, because
 "which surface a class maps to" is explicitly a config-owned decision (see
@@ -71,7 +71,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import athenaeum.storage.registry as _registry
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.config import (
     HISTORY_VALUES,
     StorageConfigError,
@@ -85,11 +84,16 @@ from athenaeum.config import (
 )
 from athenaeum.storage import load_config, paths
 from athenaeum.storage.backends.gitexec import set_repo_hooks_and_signing
-from athenaeum.store import FilesystemStore, ReadOnlySurfaceError, Store
+from athenaeum.storage.filestore import (
+    FilesystemStore,
+    ReadOnlySurfaceError,
+    Store,
+    atomic_write_text,
+)
 
-# One-directional edge, real (not deferred): athenaeum.store (L0/L1) imports
+# One-directional edge, real (not deferred): athenaeum.storage.filestore (L0/L1) imports
 # NOTHING from this module (see its module docstring's "Layering" note), so
-# this module importing athenaeum.store here carries no cycle —
+# this module importing athenaeum.storage.filestore here carries no cycle —
 # tests/test_import_graph_acyclic.py's zero-tolerance SCC guard (baseline
 # pinned to `[]` since issue athenaeum#640) would fail loudly if it did.
 
@@ -387,7 +391,7 @@ def register_store_backend(name: str, factory: StoreFactory) -> None:
     """Register a store implementation under the ``backing_store`` value *name*.
 
     *factory* receives a :class:`StoreBuildSpec` and returns a
-    :class:`~athenaeum.store.Store`. Adapters whose ``backing_store`` is *name*
+    :class:`~athenaeum.storage.filestore.Store`. Adapters whose ``backing_store`` is *name*
     then share the one instance :func:`open_store` builds through it. The
     built-in names (``markdown``, ``wiki-markdown``) cannot be shadowed, and a
     name already registered raises rather than being silently replaced.
@@ -1902,11 +1906,11 @@ def resolve_store_for_class(
     Same fail-closed resolution as :func:`surface_root_for_class` — an
     *entity_class* that ``storage.mapping`` routes to an unknown adapter
     raises :class:`StorageConfigError` here too — but returns a
-    :class:`athenaeum.store.Store` handle instead of a bare
+    :class:`athenaeum.storage.filestore.Store` handle instead of a bare
     :class:`~pathlib.Path`.
 
     Lives HERE, alongside :func:`surface_root_for_class` (the issue's
-    acceptance criterion), rather than in :mod:`athenaeum.store` the way
+    acceptance criterion), rather than in :mod:`athenaeum.storage.filestore` the way
     ``docs/extending/whole-store-adapter-design.md`` §6.4's layering paragraph
     describes. That module is deliberately built with no import of this one
     (see its docstring) so this module can import IT — a real, one-directional,
@@ -1916,7 +1920,7 @@ def resolve_store_for_class(
     the design note's stated module split; the resulting shape still honors
     D5 ("the existing seam is extended, never forked") — there is exactly one
     ``resolve_store_for_class`` implementation, defined here, and
-    :class:`~athenaeum.store.FilesystemStore` has no second entry point.
+    :class:`~athenaeum.storage.filestore.FilesystemStore` has no second entry point.
 
     Builds a ``{surface_name: root}`` mapping from every adapter this
     *config* makes available (:func:`available_adapters`) — not just the one
@@ -1933,9 +1937,9 @@ def open_store(
     config: dict[str, Any] | None,
     knowledge_root: Path,
     *,
-    extra_roots: Mapping[str, Path] | None = None,
+    extra_surfaces: Mapping[str, Path] | None = None,
 ) -> FilesystemStore:
-    """The one place production code builds a :class:`~athenaeum.store.FilesystemStore`
+    """The one place production code builds a :class:`~athenaeum.storage.filestore.FilesystemStore`
     (issue athenaeum#2614).
 
     Returns a store whose surface map carries every surface this *config*
@@ -1947,12 +1951,12 @@ def open_store(
     — those surfaces are only ever addressed by ``StoreKey.surface``, which
     such callers did not use.
 
-    *extra_roots* adds caller-private surfaces (``{name: root}``) on top of the
+    *extra_surfaces* adds caller-private surfaces (``{name: root}``) on top of the
     configured ones — for a module that addresses its own internal surface
     names (quarantine, the search index build) and has no config to derive
     them from. An extra root wins over a configured surface of the same name.
 
-    ``tests/test_open_store_sole_constructor.py`` fails the build if any other
+    ``tests/storage_wave/test_storage_boundary.py`` fails the build if any other
     production module constructs a ``FilesystemStore`` directly.
     """
     if main_store_backend(config) == "memory":
@@ -1964,8 +1968,8 @@ def open_store(
         name: adapter.resolve_root(knowledge_root)
         for name, adapter in available_adapters(config).items()
     }
-    if extra_roots:
-        roots.update(extra_roots)
+    if extra_surfaces:
+        roots.update(extra_surfaces)
     # athenaeum#3507: a store opened WITH a config records its hooks-and-signing setting
     # against its own roots; one opened without (``config=None``) records nothing, so it
     # cannot switch another store's setting off.
@@ -2398,7 +2402,7 @@ def resolve_indexed_surfaces(
     knowledge_root: Path,
     config: dict[str, Any] | None,
     *,
-    extra_roots: list[Path] | None = None,
+    indexed_roots: list[Path] | None = None,
 ) -> list[IndexedSurface]:
     """The ONE resolver for the non-wiki roots the search index scans (athenaeum#2616).
 
@@ -2422,7 +2426,7 @@ def resolve_indexed_surfaces(
     on disk is deleted. This is the one gather point for both the index build
     and recall, so the two cannot disagree.
 
-    *extra_roots* overrides the config's extra intake roots (callers that have
+    *indexed_roots* overrides the config's extra intake roots (callers that have
     already resolved them).
     """
     if config is None:
@@ -2449,12 +2453,12 @@ def resolve_indexed_surfaces(
                 indexed.append(IndexedSurface(prefix=name, root=root.resolve()))
         else:
             non_indexed[name] = root
-    if extra_roots is None:
-        extra_roots = resolve_extra_intake_roots(knowledge_root, config)
+    if indexed_roots is None:
+        indexed_roots = resolve_extra_intake_roots(knowledge_root, config)
     already = {s_.root for s_ in indexed}
     indexed.extend(
         IndexedSurface(prefix=r.name, root=r, intake=True)
-        for r in extra_roots
+        for r in indexed_roots
         if r.resolve() not in already  # a surface also listed as an extra root
         and r.resolve() not in unmounted  # ... or one this install does not mount
     )
@@ -2473,7 +2477,7 @@ def resolve_locator_surfaces(
     stores, so they are left out: a deployment with no extra storage surface
     gets ``[]`` and the historical wiki-only lookup.
     """
-    return resolve_indexed_surfaces(knowledge_root, config, extra_roots=[])
+    return resolve_indexed_surfaces(knowledge_root, config, indexed_roots=[])
 
 
 _RAW_INTAKE_FILENAME_RETRIES = 5
@@ -2539,7 +2543,7 @@ def write_raw_intake(target_dir: Path, content: str) -> Path:
     memory-backed store is written in memory and never reaches the disk; the
     files backend writes the same bytes, name and ``0600`` mode, atomically.
     Otherwise (no store holds the directory) the directory is created and the file
-    written via :func:`athenaeum.atomic_io.atomic_write_text`, so an interrupted
+    written via :func:`athenaeum.storage.filestore.atomic_write_text`, so an interrupted
     ``remember()`` never leaves a truncated intake file for the next compile to parse.
     """
     through = _facade_raw_target(target_dir)

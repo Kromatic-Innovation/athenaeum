@@ -22,8 +22,8 @@ naming the copy for each failure.
   (:func:`athenaeum.page_merge.page_units` names the units), so a finding already
   settled on an unchanged unit is not opened again.
 * **Through the store seam.** The copy and the other pages are read at the commit
-  that published the copy (:func:`athenaeum.store.read_file_at_revision`,
-  :func:`athenaeum.store.list_files_at_revision`); the version before a replacement
+  that published the copy (:func:`athenaeum.storage.backends.git.read_file_at_revision`,
+  :func:`athenaeum.storage.backends.git.list_files_at_revision`); the version before a replacement
   is the copy at that commit's parent. A target that is not a git repository has no
   commit, and its files are read as they stand. No index is consulted.
 * **Three checks**, those of :mod:`athenaeum.filing_checks`. The fourth, a value
@@ -32,7 +32,7 @@ naming the copy for each failure.
   ``content_hash`` was checked.
 
 Layering: L3. Imports :mod:`athenaeum.filing_checks` (L3), :mod:`athenaeum.page_merge`
-(L2) and :mod:`athenaeum.store` (L0). Runs no git command itself.
+(L2) and :mod:`athenaeum.storage.filestore` (L0). Runs no git command itself.
 """
 
 from __future__ import annotations

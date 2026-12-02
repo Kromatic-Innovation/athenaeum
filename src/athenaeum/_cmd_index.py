@@ -608,7 +608,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     "indexing the last good copy.",
                     file=sys.stderr,
                 )
-    extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     include_globs, exclude_globs = resolve_index_globs(cfg)
     embedding_model = resolve_embedding_model(cfg)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
@@ -654,7 +654,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     count = build_vector_index(
                         wiki_root,
                         cache_dir,
-                        extra_roots=extra_roots,
+                        indexed_roots=indexed_roots,
                         incremental=incremental,
                         include_globs=include_globs,
                         exclude_globs=exclude_globs,
@@ -687,7 +687,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 else:
                     print(
                         f"Vector index rebuilt{as_of_note} ({mode}): {count} pages "
-                        f"(wiki + {len(extra_roots)} extra root(s))"
+                        f"(wiki + {len(indexed_roots)} extra root(s))"
                     )
                     _rebuild_off_corpus_index_if_live(
                         cfg, knowledge_root, cache_dir, as_of, incremental
@@ -699,7 +699,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 count = build_fts5_index(
                     wiki_root,
                     cache_dir,
-                    extra_roots=extra_roots,
+                    indexed_roots=indexed_roots,
                     incremental=incremental,
                     include_globs=include_globs,
                     exclude_globs=exclude_globs,
@@ -712,7 +712,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
-                    f"(wiki + {len(extra_roots)} extra root(s))"
+                    f"(wiki + {len(indexed_roots)} extra root(s))"
                 )
                 _reindex_summary(command, backend, mode, count, t0, 0)
                 return 0

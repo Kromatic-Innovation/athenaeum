@@ -157,7 +157,7 @@ def test_up_front_check_beats_a_swallowing_builder_caller(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A command whose body would swallow DisabledError still exits as a no-op, lock-free."""
-    from athenaeum import runlock
+    from athenaeum.storage import runlock
 
     monkeypatch.setenv("ATHENAEUM_DISABLED", "compile")
     acquired: list[int] = []

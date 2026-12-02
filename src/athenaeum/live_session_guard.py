@@ -51,8 +51,8 @@ silently dropped -- :mod:`athenaeum.retire` counts and reports every hold
 this guard produces (``RetireReport.held_live_session``), in both a real run
 and ``--dry-run``.
 
-Layering: L2 leaf. Imports :mod:`athenaeum.atomic_io` and
-:mod:`athenaeum.store` (both L0), plus :mod:`athenaeum.models` (L1 hub, for
+Layering: L2 leaf. Imports :mod:`athenaeum.storage.filestore` and
+:mod:`athenaeum.storage.filestore` (both L0), plus :mod:`athenaeum.models` (L1 hub, for
 ``parse_frontmatter``) and :mod:`athenaeum.session_recovery` (L0/L1-boundary
 primitive, for the owner-recovery fallback) -- no config, no LLM client.
 Callers (:mod:`athenaeum.retire`) resolve config-driven defaults themselves
@@ -261,7 +261,7 @@ def is_live(
                 # age, and regardless of any OTHER session still live in the
                 # same scope. ``int(file_mtime)`` floors to whole seconds to
                 # match the marker's own second-precision timestamp
-                # (`athenaeum.store.now_iso`, issue athenaeum#1348): without this, a
+                # (`athenaeum.clock.now_iso`, issue athenaeum#1348): without this, a
                 # marker and file written in the SAME wall-clock second could
                 # compare unequal purely from the marker's coarser precision.
                 return False, ""

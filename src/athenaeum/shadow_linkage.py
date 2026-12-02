@@ -216,7 +216,7 @@ def run_shadow_linkage(
     complete_clusters: list[Cluster] = (
         cluster_auto_memory_files(
             files,
-            extra_roots=[wiki_root],
+            indexed_roots=[wiki_root],
             threshold=threshold,
             embeddings=embeddings,
             embedder_sources=embedder_sources,

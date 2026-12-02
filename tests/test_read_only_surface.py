@@ -42,8 +42,8 @@ from athenaeum.storage import (
     require_writable_path,
     resolve_locator_surfaces,
 )
+from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
-from athenaeum.store import StoreKey
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -181,7 +181,7 @@ class TestStoreRefuses:
         assert (kb / "recipes" / "new.md").read_bytes() == b"x"
 
     def test_error_is_named_and_a_capability_error(self, kb: Path, ro_page: Path) -> None:
-        from athenaeum.store import StoreCapabilityError
+        from athenaeum.storage.filestore import StoreCapabilityError
 
         assert issubclass(ReadOnlySurfaceError, StoreCapabilityError)
         with pytest.raises(ReadOnlySurfaceError, match="read_only"):
@@ -591,16 +591,16 @@ class TestReadOnlyMountIsServed:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = kb.with_name(kb.name + "-cache")
-        get_backend("fts5").build_index(kb / "wiki", cache, extra_roots=surfaces, config=cfg)
+        get_backend("fts5").build_index(kb / "wiki", cache, indexed_roots=surfaces, config=cfg)
         rendered = recall_search(
             kb / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
-            cache_dir=cache, extra_roots=[*surfaces], config=cfg,
+            cache_dir=cache, indexed_roots=[*surfaces], config=cfg,
         )
         assert "Pistachio Loaf" in rendered
         assert "uncompiled" not in rendered.lower()
         typed = recall_search(
             kb / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
-            cache_dir=cache, extra_roots=[*surfaces], config=cfg, type_filter="recipe",
+            cache_dir=cache, indexed_roots=[*surfaces], config=cfg, type_filter="recipe",
         )
         assert "Pistachio Loaf" in typed
         out = json.loads(entity_read(kb, "recipe-loaf", page_class="recipe", config=cfg))

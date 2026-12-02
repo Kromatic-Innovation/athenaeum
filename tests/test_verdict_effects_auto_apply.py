@@ -24,7 +24,7 @@ from athenaeum.comparator import (
     CompareOutcome,
     page_from_text,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import (
     AUTO_APPLY_FOLD_ON_DUPLICATE,
     AUTO_APPLY_OPERATIONS,

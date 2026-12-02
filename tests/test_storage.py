@@ -511,8 +511,8 @@ class TestByConstructionExclusion:
             "---\nname: alice\ntype: pii\n---\n+1-555-0100\n", encoding="utf-8"
         )
 
-        extra_roots = resolve_extra_intake_roots(knowledge_root, config=config)
-        scanned = {name for name, *_ in _scan_indexed_records(wiki_root, extra_roots)}
+        indexed_roots = resolve_extra_intake_roots(knowledge_root, config=config)
+        scanned = {name for name, *_ in _scan_indexed_records(wiki_root, indexed_roots)}
 
         assert "public.md" in scanned
         assert not any("alice-phone" in n for n in scanned)

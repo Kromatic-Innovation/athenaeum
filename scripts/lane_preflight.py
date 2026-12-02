@@ -14,7 +14,6 @@ cycles     the import-graph test: no import cycle outside the pinned baseline
 refusals   no ``except OSError`` in a finished module swallows a storage refusal, and the
            shrink-only allowlists did not grow
 seam       no new monkeypatch of ``pathlib.Path``/``shutil``/``builtins.open`` in tests
-frozen     ``tests/storage_wave/frozen_signatures.txt`` is unchanged
 scope      ``scripts/storage_wave_check.py <lane>`` when the branch belongs to a lane
 llm        ``scripts/check_llm_surface_receipt.py`` (pass ``--pr-body-file`` for a receipt)
 pushed     ``origin/<branch>`` exists, equals local ``HEAD``, and the tree is clean
@@ -41,11 +40,6 @@ from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 OWN_REPO = HERE.parent
-FROZEN_FILE = "tests/storage_wave/frozen_signatures.txt"
-FROZEN_MESSAGE = (
-    f"{FROZEN_FILE} changed: do not regenerate it, it is frozen until athenaeum#3225. Keep the "
-    "signature (put new arguments on a private helper) and remove the new cross-lane import."
-)
 TRACKER = "Kromatic-Innovation/athenaeum"
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 
@@ -239,12 +233,6 @@ def check_seam(ctx: Context) -> Result:
     return Result("seam", FAIL if new else PASS, detail)
 
 
-def check_frozen(ctx: Context) -> Result:
-    if FROZEN_FILE in changed_files(ctx):
-        return Result("frozen", FAIL, FROZEN_MESSAGE)
-    return Result("frozen", PASS)
-
-
 def check_scope(ctx: Context) -> Result:
     script = ctx.repo / "scripts" / "storage_wave_check.py"
     if not script.is_file():
@@ -380,7 +368,6 @@ CHECKS: dict[str, Callable[[Context], Result]] = {
     "cycles": check_cycles,
     "refusals": check_refusals,
     "seam": check_seam,
-    "frozen": check_frozen,
     "scope": check_scope,
     "llm": check_llm,
     "pushed": check_pushed,

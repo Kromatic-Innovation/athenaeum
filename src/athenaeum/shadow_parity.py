@@ -61,7 +61,7 @@ Reused, not reinvented, per this issue's own instruction:
 :mod:`athenaeum.shadow_linkage`'s provenance-stamping helpers
 (:func:`~athenaeum.shadow_linkage._get_version`,
 :func:`~athenaeum.shadow_linkage._get_git_sha`,
-:func:`athenaeum.store.now_iso`) — mirrored here rather than
+:func:`athenaeum.clock.now_iso`) — mirrored here rather than
 reimplemented, this module's own :func:`_corpus_digest_for_cases` follows
 the SAME shape as :func:`athenaeum.shadow_linkage._corpus_digest` but over
 this module's own :class:`ParityCase` corpus rather than a live
@@ -1085,7 +1085,7 @@ def run_shadow_parity(
     **Ledger wiring (issue athenaeum#1678).** ``run_cluster_comparator`` now
     calls :func:`athenaeum.comparator.record_comparison` instead of
     :func:`~athenaeum.comparator.compare_pages` directly, which requires an
-    already-acquired :class:`~athenaeum.runlock.RunLock` plus a
+    already-acquired :class:`~athenaeum.storage.runlock.RunLock` plus a
     ``wiki_root``. This function acquires ONE lock over *workdir* before the
     per-case loop and holds it for the loop's whole duration, passing
     ``wiki_root=workdir`` into every call — mirroring

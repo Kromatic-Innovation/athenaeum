@@ -670,7 +670,7 @@ def mark_processed(
 
 
 def make_raw_hold(knowledge_root: Path, config: dict[str, Any] | None) -> RawHold:
-    """The hold :mod:`athenaeum.store` consults before a whole-directory commit.
+    """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
 
     Given the repository root and the changed paths under ``raw/``, returns those
     that are in scope and whose current bytes are neither marked screened nor

@@ -66,7 +66,7 @@ from athenaeum.receipt_sealers import (
     unsealed_ranges,
     verify_all,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     NoopSealer,
     ReceiptEntry,

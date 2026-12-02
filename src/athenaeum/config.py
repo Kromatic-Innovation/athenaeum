@@ -2826,7 +2826,7 @@ def resolve_reindex_full_rehash_max_age_days(
 def resolve_lock_timeout(config: dict[str, Any] | None, *, default: float = 0.0) -> float:
     """Resolve the default run-lock wait (seconds) from env > yaml > 0 (athenaeum#309).
 
-    The single-machine run lock (:mod:`athenaeum.runlock`) fails fast by default
+    The single-machine run lock (:mod:`athenaeum.storage.runlock`) fails fast by default
     when another ``athenaeum run`` (or other mutating command) already holds
     ``<knowledge_root>/.athenaeum.lock``. Operators who prefer a mutating
     command to WAIT rather than exit — e.g. a manual run overlapping the nightly
@@ -2906,7 +2906,7 @@ def resolve_heartbeat_interval(config: dict[str, Any] | None) -> float:
 def resolve_lock_break_stale_after(config: dict[str, Any] | None) -> float | None:
     """Resolve the auto-break staleness threshold in seconds (athenaeum#397, default 6h).
 
-    A contended :meth:`~athenaeum.runlock.RunLock.acquire` auto-breaks a
+    A contended :meth:`~athenaeum.storage.runlock.RunLock.acquire` auto-breaks a
     wedged-but-alive holder's lock — WITHOUT requiring a human to pass
     ``--force`` — once the holder's heartbeat age exceeds this many seconds.
     Six hours is comfortably above any healthy librarian run (and well below
@@ -2945,7 +2945,7 @@ def resolve_lock_break_stale_after(config: dict[str, Any] | None) -> float | Non
 def resolve_lock_warn_stale_after(config: dict[str, Any] | None) -> float | None:
     """Resolve the loud-warning staleness threshold in seconds (athenaeum#397, default 2h).
 
-    A contended :meth:`~athenaeum.runlock.RunLock.acquire` logs a prominent
+    A contended :meth:`~athenaeum.storage.runlock.RunLock.acquire` logs a prominent
     "likely wedged" warning naming the holder once its heartbeat age exceeds
     this many seconds — independent of (and typically lower than) the
     auto-break threshold, so an operator gets an early heads-up even when
@@ -2983,7 +2983,7 @@ def resolve_lock_warn_stale_after(config: dict[str, Any] | None) -> float | None
 def resolve_lock_heartbeat_interval(config: dict[str, Any] | None) -> float:
     """Resolve the run lock's guaranteed background bump interval (athenaeum#1271, default 30s).
 
-    :class:`athenaeum.runlock.RunLock` starts a daemon thread the moment a
+    :class:`athenaeum.storage.runlock.RunLock` starts a daemon thread the moment a
     lock is acquired that refreshes the lockfile's ``heartbeat`` line every
     this-many seconds, independent of whatever the caller's own run loop is
     doing — see that module's "Staleness contract" docstring section for the
@@ -2996,9 +2996,9 @@ def resolve_lock_heartbeat_interval(config: dict[str, Any] | None) -> float:
 
     Precedence: ``ATHENAEUM_LOCK_HEARTBEAT_INTERVAL`` env, then
     ``librarian.lock_heartbeat_interval`` yaml, then ``30.0`` — matching
-    :data:`athenaeum.runlock.HEARTBEAT_INTERVAL_SECONDS`, duplicated here as a
+    :data:`athenaeum.storage.runlock.HEARTBEAT_INTERVAL_SECONDS`, duplicated here as a
     literal rather than imported (this module stays L2 and does not import
-    ``athenaeum.runlock`` at module or function scope, mirroring how
+    ``athenaeum.storage.runlock`` at module or function scope, mirroring how
     ``resolve_lock_break_stale_after``/``resolve_lock_warn_stale_after`` above
     hardcode their own defaults instead of reaching into ``runlock``). ``bool``
     and non-numeric values fall through to the default. Unlike
@@ -7219,7 +7219,7 @@ class StorageConfigError(ValueError):
 
 #: The values ``storage.history`` (and a per-adapter ``history``) may take.
 # Ordered none-first on purpose: a ("git", ...) tuple literal reads as a git argv to
-# tests/test_no_git_shelling_outside_store.py.
+# the storage boundary lint (tests/storage_wave/test_storage_boundary.py).
 HISTORY_VALUES = ("none", "git")
 
 

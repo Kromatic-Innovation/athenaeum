@@ -44,7 +44,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import runlock
 from athenaeum.cli import main
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import parse_frontmatter
@@ -64,6 +63,7 @@ from athenaeum.page_decompose import (
     split_into_clauses,
     write_report,
 )
+from athenaeum.storage import runlock
 
 V1_DIR = Path(__file__).parent / "fixtures" / "page_decompose"
 V1_SOURCE_UID = "src00001"

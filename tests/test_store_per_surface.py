@@ -15,14 +15,14 @@ import pytest
 
 from athenaeum import librarian
 from athenaeum.storage import open_store
-from athenaeum.store import (
+from athenaeum.storage.filestore import (
     FilesystemStore,
     Store,
     StoreCapabilityError,
     StoreKey,
     UnknownSurfaceError,
 )
-from athenaeum.store_conformance import StoreConformanceTests
+from tests.store_conformance_suite import StoreConformanceTests
 
 
 def _git(cwd: Path, *args: str) -> str:

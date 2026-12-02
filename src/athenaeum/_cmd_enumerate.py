@@ -195,7 +195,7 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
-    extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
 
     from athenaeum.pii import cli_sensitive_flag
@@ -214,7 +214,7 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
             fields=args.field,
             with_pii=include_sensitive,
             caller_audience=caller_audience,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             config=cfg,
             include_split=args.include_split,
         )

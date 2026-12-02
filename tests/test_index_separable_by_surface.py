@@ -54,7 +54,7 @@ def corpus(tmp_path: Path) -> dict[str, Path]:
 
 def _build(c: dict[str, Path], **kw: Any) -> FTS5Backend:
     backend = FTS5Backend()
-    backend.build_index(c["wiki"], c["cache"], extra_roots=[c["notes"], c["shared"]], **kw)
+    backend.build_index(c["wiki"], c["cache"], indexed_roots=[c["notes"], c["shared"]], **kw)
     return backend
 
 
@@ -290,7 +290,7 @@ def test_real_chromadb_build_list_remove(corpus: dict[str, Path]) -> None:
     pytest.importorskip("chromadb")
     backend = VectorBackend()
     cache = corpus["cache"]
-    backend.build_index(corpus["wiki"], cache, extra_roots=[corpus["notes"], corpus["shared"]])
+    backend.build_index(corpus["wiki"], cache, indexed_roots=[corpus["notes"], corpus["shared"]])
     assert backend.list_surface(cache, "notes") == ["notes/alice.md", "notes/only-notes.md"]
     assert backend.remove_surface(cache, "notes") == 2
     assert backend.list_surface(cache, "notes") == []
@@ -298,7 +298,7 @@ def test_real_chromadb_build_list_remove(corpus: dict[str, Path]) -> None:
     hits = [h[0] for h in backend.query("sharedquartz", cache, n=10)]
     assert "shared/alice.md" in hits
     # next incremental build restores the still-mounted surface
-    backend.build_index(corpus["wiki"], cache, extra_roots=[corpus["notes"], corpus["shared"]])
+    backend.build_index(corpus["wiki"], cache, indexed_roots=[corpus["notes"], corpus["shared"]])
     assert backend.list_surface(cache, "notes") == ["notes/alice.md", "notes/only-notes.md"]
 
 

@@ -360,7 +360,7 @@ class TestCli:
         """``backfill --apply`` WRITES, so it takes the run lock the way
         every other writing ``_cmd_*`` module does (issue athenaeum#2453)."""
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         path = _page(wiki, "a.md", "uid: a\nname: A", "# A\n\nA is a page.\n")
         before = path.read_text(encoding="utf-8")

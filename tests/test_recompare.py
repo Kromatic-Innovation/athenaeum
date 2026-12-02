@@ -33,7 +33,7 @@ from athenaeum.recompare import (
     recompare_pending_merges,
     resolve_source_path,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 
 
 def _fake_client(payload_json: str) -> MagicMock:

@@ -51,8 +51,8 @@ from athenaeum.dimensions import (
     validate_intake_temporal,
 )
 from athenaeum.models import WikiEntity
-from athenaeum.runlock import RunLock
 from athenaeum.schemas import validate_wiki_meta
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import append_verdict, build_verdict_entry, lookup_pair
 
 

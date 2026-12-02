@@ -48,7 +48,7 @@ module or those two ever mutates a claim's storage state.
 
 Layering: L4 domain/pipeline module, a peer of
 :mod:`athenaeum.dimension_proposals`. Imports :mod:`athenaeum.usage_report`
-(L3) and :mod:`athenaeum.store` (L3, for the shared durable-append/now_iso
+(L3) and :mod:`athenaeum.storage.filestore` (L3, for the shared durable-append/now_iso
 primitives); :mod:`athenaeum.config` is imported function-locally in
 :func:`run_tier_movement_proposal_drafting` only, mirroring
 :mod:`athenaeum.dimension_proposals`'s module-level import of the same

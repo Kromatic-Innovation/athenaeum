@@ -72,8 +72,8 @@ the operator.
 
 Layering: L2. Imports only :mod:`athenaeum.models` (frontmatter
 primitives — the same table-row scanning convention
-:func:`~athenaeum.storage.load_schema_list` uses), :mod:`athenaeum.atomic_io`,
-and :mod:`athenaeum.store` (the shared durable-ledger primitives every
+:func:`~athenaeum.storage.load_schema_list` uses), :mod:`athenaeum.storage.filestore`,
+and :mod:`athenaeum.storage.filestore` (the shared durable-ledger primitives every
 other write-boundary guard in this layer already uses, e.g.
 :mod:`athenaeum.wiki_write_guard`). Imports nothing from L3+
 (:mod:`athenaeum.tiers`, :mod:`athenaeum.librarian`), so either may import

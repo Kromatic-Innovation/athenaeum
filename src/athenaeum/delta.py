@@ -94,7 +94,7 @@ class AffectedScope:
     new_paths: set[Path]
 
 
-def _relpath_for(path: Path, extra_roots: Sequence[Path]) -> str:
+def _relpath_for(path: Path, indexed_roots: Sequence[Path]) -> str:
     """Relpath of *path* under the first matching extra root (POSIX), else str.
 
     Mirrors the member-path scheme :func:`athenaeum.clusters.cluster_auto_memory_files`
@@ -102,7 +102,7 @@ def _relpath_for(path: Path, extra_roots: Sequence[Path]) -> str:
     ``member_paths``. Works for a removed file (pure path arithmetic; no stat).
     """
     ampath = local.probe(path).resolved
-    for root in extra_roots:
+    for root in indexed_roots:
         try:
             return ampath.relative_to(local.probe(root).resolved).as_posix()
         except ValueError:
@@ -113,7 +113,7 @@ def _relpath_for(path: Path, extra_roots: Sequence[Path]) -> str:
 def _resolve_all_embeddings(
     files: Sequence[AutoMemoryFile],
     *,
-    extra_roots: Sequence[Path],
+    indexed_roots: Sequence[Path],
     cache_dir: Path,
 ) -> tuple[dict[str, list[float]], set[str]]:
     """Return ``({abspath_str: vector}, hit_relpaths)``.
@@ -127,7 +127,7 @@ def _resolve_all_embeddings(
     """
     id_to_file: dict[str, AutoMemoryFile] = {}
     for am in files:
-        idx_id = _indexed_id_for(am, extra_roots)
+        idx_id = _indexed_id_for(am, indexed_roots)
         if idx_id is not None:
             id_to_file[idx_id] = am
 
@@ -149,7 +149,7 @@ def _resolve_all_embeddings(
             if hit_file is None:
                 continue
             embeddings[str(hit_file.path)] = vec
-            hit_relpaths.add(_relpath_for(hit_file.path, extra_roots))
+            hit_relpaths.add(_relpath_for(hit_file.path, indexed_roots))
 
     missing = [am for am in files if str(am.path) not in embeddings]
     if missing:
@@ -162,7 +162,7 @@ def compute_affected_clusters(
     prior_rows: list[dict[str, Any]],
     all_files: Sequence[AutoMemoryFile],
     *,
-    extra_roots: Sequence[Path],
+    indexed_roots: Sequence[Path],
     cache_dir: Path,
     threshold: float,
     max_affected_clusters: int,
@@ -177,7 +177,7 @@ def compute_affected_clusters(
         prior_rows: Rows of the existing cluster report (``member_paths`` are
             POSIX relpaths under the first extra root).
         all_files: The full current auto-memory corpus (discovery order).
-        extra_roots: Intake roots, for relpath ↔ absolute translation.
+        indexed_roots: Intake roots, for relpath ↔ absolute translation.
         cache_dir: Shared embedder cache (chromadb lives under it).
         threshold: Single-linkage cosine cutoff (must match the cluster pass).
         max_affected_clusters / max_affected_members: D2 blow-up caps.
@@ -203,10 +203,10 @@ def compute_affected_clusters(
     # Live corpus maps.
     file_by_relpath: dict[str, AutoMemoryFile] = {}
     for am in all_files:
-        file_by_relpath[_relpath_for(am.path, extra_roots)] = am
+        file_by_relpath[_relpath_for(am.path, indexed_roots)] = am
 
     embeddings, hit_relpaths = _resolve_all_embeddings(
-        all_files, extra_roots=extra_roots, cache_dir=cache_dir
+        all_files, indexed_roots=indexed_roots, cache_dir=cache_dir
     )
 
     # Translate changed absolute paths → relpaths; classify new vs known;
@@ -214,7 +214,7 @@ def compute_affected_clusters(
     changed_relpaths: set[str] = set()
     new_paths: set[Path] = set()
     for p in changed:
-        rp = _relpath_for(p, extra_roots)
+        rp = _relpath_for(p, indexed_roots)
         changed_relpaths.add(rp)
         prior_cid = path_to_cid.get(rp)
         is_live = rp in file_by_relpath
@@ -338,7 +338,7 @@ def compute_affected_clusters(
 
     # Preserve discovery order so re-clustered member_paths match a full run.
     pool = [
-        am for am in all_files if _relpath_for(am.path, extra_roots) in pool_relpaths
+        am for am in all_files if _relpath_for(am.path, indexed_roots) in pool_relpaths
     ]
 
     log.info(

@@ -102,8 +102,8 @@ per-model attribution stay *unpriceable* — counted and reported, never dropped
 and never priced at zero.
 
 **Layering:** L3 service. Module scope imports :mod:`athenaeum.config` (L2)
-and, as of issue athenaeum#980 (S5), :mod:`athenaeum.store` (L0/L1, for the
-shared :func:`~athenaeum.store.append_line_durable` primitive — strictly
+and, as of issue athenaeum#980 (S5), :mod:`athenaeum.storage.filestore` (L0/L1, for the
+shared :func:`~athenaeum.storage.filestore.append_line_durable` primitive — strictly
 DOWNWARD, so no cycle). ``athenaeum.models.TokenUsage`` is a
 ``TYPE_CHECKING``-only import
 (the type is never constructed here — callers pass their own accumulator in)
@@ -373,7 +373,7 @@ def _migrate_legacy_ledger(legacy_path: Path, new_path: Path) -> None:
     winner (or, if the winner crashed mid-migration, a future attempt once a
     legacy file reappears) to finish the merge. Each line of the claimed file
     is appended individually through
-    :func:`athenaeum.store.append_line_durable` — the same ``O_APPEND`` +
+    :func:`athenaeum.storage.filestore.append_line_durable` — the same ``O_APPEND`` +
     ``fsync`` primitive every writer in this module already uses — so a
     record a live writer appends to *new_path* at the same moment interleaves
     safely instead of being lost or overwritten. The claimed file is removed
@@ -508,7 +508,7 @@ def durable_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -> Pa
     never become claims and never enter the embedded index)") applies here
     too. It does: ``spend.jsonl`` is append-only cost telemetry with the same
     shape and the same hazard as ``_push_records.jsonl`` —
-    :meth:`athenaeum.store.FilesystemStore.snapshot` is ``git add -A`` over
+    :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` is ``git add -A`` over
     ``knowledge_root``, so a populated ledger anywhere inside it is committed
     into corpus history on every librarian snapshot regardless of whether its
     governing issue used those exact words. The operator decision recorded in
@@ -520,7 +520,7 @@ def durable_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -> Pa
     the "do not restore symmetry" instruction the prior text left here is
     withdrawn along with the ruling it protected. R3's class/scope
     declaration is unchanged (``operational``/``store-durable``) — see
-    :data:`athenaeum.store.ARTIFACT_REGISTRY`'s ``spend-ledger`` entry;
+    :data:`athenaeum.storage.filestore.ARTIFACT_REGISTRY`'s ``spend-ledger`` entry;
     "store-durable" never implied "wiki root" (§5.2's post-athenaeum#1591
     correction note, generalized by athenaeum#1601).
     """
@@ -2305,7 +2305,7 @@ def reservation_ledger_path(wiki_root: Path, *, cache_dir: Path | None = None) -
     made it always resolve to the cache dir — and this issue brings the
     reservation ledger to the same place, using the same ``wiki_root``/
     ``cache_dir`` artifact pair as athenaeum#980's telemetry-stays-outside-
-    the-corpus rule: :meth:`athenaeum.store.FilesystemStore.snapshot` is
+    the-corpus rule: :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` is
     ``git add -A`` over *wiki_root*, so a populated reservation ledger left
     there is committed into corpus history on every librarian snapshot.
 

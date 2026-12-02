@@ -33,7 +33,7 @@ from collections.abc import Callable
 import pytest
 
 from athenaeum.search import _scan_surface
-from athenaeum.store import StoreKey
+from athenaeum.storage.filestore import StoreKey
 from tests.store_fakes import InMemoryStore, LatencyInjectingStore
 
 _SURFACE = "wiki"

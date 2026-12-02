@@ -28,7 +28,7 @@ look like a legitimate corpus change. :mod:`athenaeum.detection_state` and
 :mod:`athenaeum.zero_yield` both chose the cache dir for this reason, and this
 module follows ``detection_state``'s shape precedent exactly: a single JSON
 document at ``<cache_dir>/pending_batches.json``, written through
-:func:`athenaeum.atomic_io.atomic_write_text`, read fail-open.
+:func:`athenaeum.storage.filestore.atomic_write_text`, read fail-open.
 
 **Fail-open is load-bearing, not politeness.** A missing, empty, or unparseable
 store loads as ``{}`` and logs at WARNING, never raises — a marker store must
@@ -50,7 +50,7 @@ entity-class -> storage-surface adapter (``resolve_adapter_for_class``,
 entity class; routing it there would be a category error.
 
 **Layering:** L3 service. Module scope imports :mod:`athenaeum.config` and
-:mod:`athenaeum.atomic_io` (both L2) and nothing else from the package.
+:mod:`athenaeum.storage.filestore` (both L2) and nothing else from the package.
 Consumed by the L4 :mod:`athenaeum.librarian` claim pass and clean-exit sweep —
 never imports ``librarian`` back.
 """

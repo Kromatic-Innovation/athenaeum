@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import _cmd_run, cli, librarian, store
+from athenaeum import _cmd_run, cli, librarian
 from athenaeum._cli_shared import EXIT_LOCK_HELD, _acquire_or_exit
 from athenaeum.config import resolve_lock_timeout
-from athenaeum.runlock import LockHeld, RunLock, read_holder
-from athenaeum.store import holder_command, lease_holds_current_inode
+from athenaeum.storage import filestore as store
+from athenaeum.storage.filestore import holder_command, lease_holds_current_inode
+from athenaeum.storage.runlock import LockHeld, RunLock, read_holder
 
 
 @pytest.fixture(autouse=True)
@@ -199,7 +200,7 @@ class TestBoundedWait:
             now[0] += 100.0
 
         try:
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 with pytest.raises(LockHeld):
                     RunLock(
                         tmp_path, wait=700, sleep=fake_sleep, monotonic=lambda: now[0]

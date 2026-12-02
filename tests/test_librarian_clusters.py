@@ -36,7 +36,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 
-def _build_vector_index(knowledge_root: Path, extra_roots) -> Path:
+def _build_vector_index(knowledge_root: Path, indexed_roots) -> Path:
     """Build the chromadb vector index and return the cache dir.
 
     The cluster pass reads from this cache dir — wiring it up here means
@@ -53,10 +53,10 @@ def _build_vector_index(knowledge_root: Path, extra_roots) -> Path:
     cache_dir = knowledge_root / ".athenaeum-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     # build_index requires a wiki root — an empty dir is fine; the
-    # collection still gets populated from extra_roots.
+    # collection still gets populated from indexed_roots.
     wiki_root = knowledge_root / "wiki"
     wiki_root.mkdir(parents=True, exist_ok=True)
-    VectorBackend().build_index(wiki_root, cache_dir, extra_roots=extra_roots)
+    VectorBackend().build_index(wiki_root, cache_dir, indexed_roots=indexed_roots)
     return cache_dir
 
 
@@ -344,11 +344,11 @@ class TestClusterVoltaireFixture:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
-        cache_dir = _build_vector_index(voltaire_near_duplicate_root, extra_roots)
+        indexed_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
+        cache_dir = _build_vector_index(voltaire_near_duplicate_root, indexed_roots)
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=cache_dir,
             threshold=DEFAULT_CLUSTER_THRESHOLD,
         )
@@ -386,11 +386,11 @@ class TestClusterVoltaireFixture:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
-        cache_dir = _build_vector_index(voltaire_near_duplicate_root, extra_roots)
+        indexed_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
+        cache_dir = _build_vector_index(voltaire_near_duplicate_root, indexed_roots)
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=cache_dir,
         )
         voltaire_cluster = next(c for c in clusters if len(c.member_paths) > 1)
@@ -438,7 +438,7 @@ class TestClusterFormationIsCompleteLinkage:
         )
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=[tmp_path / "raw" / "auto-memory"],
+            indexed_roots=[tmp_path / "raw" / "auto-memory"],
             threshold=0.9,
             embeddings=embeddings,
         )
@@ -478,7 +478,7 @@ class TestClusterFormationIsCompleteLinkage:
 
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=[tmp_path / "raw" / "auto-memory"],
+            indexed_roots=[tmp_path / "raw" / "auto-memory"],
             threshold=0.9,
             embeddings=embeddings,
         )
@@ -499,11 +499,11 @@ class TestClusterContradictionFixture:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(contradiction_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(contradiction_root)
-        cache_dir = _build_vector_index(contradiction_root, extra_roots)
+        indexed_roots = resolve_extra_intake_roots(contradiction_root)
+        cache_dir = _build_vector_index(contradiction_root, indexed_roots)
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=cache_dir,
         )
 
@@ -524,11 +524,11 @@ class TestSingletonPassthrough:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
-        cache_dir = _build_vector_index(singleton_pair_root, extra_roots)
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
+        cache_dir = _build_vector_index(singleton_pair_root, indexed_roots)
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=cache_dir,
         )
 
@@ -540,7 +540,7 @@ class TestSingletonPassthrough:
     def test_empty_input_yields_empty_output(self) -> None:
         from athenaeum.clusters import cluster_auto_memory_files
 
-        assert cluster_auto_memory_files([], extra_roots=[]) == []
+        assert cluster_auto_memory_files([], indexed_roots=[]) == []
 
 
 class TestFallbackEmbedder:
@@ -561,11 +561,11 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         # Intentionally point at a cache dir with no vector index.
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=singleton_pair_root / ".empty-cache",
             threshold=0.9,  # high threshold so the two unrelated files stay apart
         )
@@ -602,12 +602,12 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
 
         caplog.set_level(logging.INFO, logger="athenaeum.clusters")
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=singleton_pair_root / ".empty-cache",
             threshold=0.9,
         )
@@ -656,8 +656,8 @@ class TestFallbackEmbedder:
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
         assert len(files) == 2
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
-        served_id = _indexed_id_for(files[0], extra_roots)
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
+        served_id = _indexed_id_for(files[0], indexed_roots)
 
         def _fake_fetch_embeddings(
             self: VectorBackend, ids: Iterable[str], cache_dir: Path
@@ -671,7 +671,7 @@ class TestFallbackEmbedder:
         out_counts: dict[str, int] = {}
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=singleton_pair_root / ".empty-cache",
             threshold=0.9,
             out_embedder_counts=out_counts,
@@ -693,10 +693,10 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=singleton_pair_root / ".empty-cache",
             threshold=0.9,
         )
@@ -728,8 +728,8 @@ class TestFallbackEmbedder:
         from athenaeum.search import VectorBackend
 
         files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
-        extra_roots = resolve_extra_intake_roots(singleton_pair_root)
-        expected_ids = {_indexed_id_for(am, extra_roots) for am in files}
+        indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
+        expected_ids = {_indexed_id_for(am, indexed_roots) for am in files}
 
         def _fake_fetch_embeddings(
             self: VectorBackend, ids: Iterable[str], cache_dir: Path
@@ -740,7 +740,7 @@ class TestFallbackEmbedder:
 
         clusters = cluster_auto_memory_files(
             files,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             cache_dir=singleton_pair_root / ".empty-cache",
             threshold=0.9,
         )
@@ -768,9 +768,12 @@ class TestFallbackEmbedder:
             "from pathlib import Path\n"
             "from athenaeum.clusters import _fallback_embeddings\n"
             "from athenaeum.librarian import discover_auto_memory_files\n"
+            "from athenaeum.request_context import RequestContext, acting_as\n"
             "from athenaeum.storage import content_reader_for\n"
             f"root = Path({str(singleton_pair_root)!r})\n"
-            "files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
+            # athenaeum#3225: a store read with no caller refuses; run as an entry point would.
+            "with acting_as(RequestContext.system('cli')):\n"
+            "    files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
             "vecs = _fallback_embeddings(files)\n"
             "payload = json.dumps(vecs, sort_keys=True).encode()\n"
             "sys.stdout.write(hashlib.sha256(payload).hexdigest())\n"
@@ -878,8 +881,8 @@ class TestClusterOnlyRun:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import run
 
-        extra_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
-        cache_dir = _build_vector_index(voltaire_near_duplicate_root, extra_roots)
+        indexed_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
+        cache_dir = _build_vector_index(voltaire_near_duplicate_root, indexed_roots)
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
         rc = run(

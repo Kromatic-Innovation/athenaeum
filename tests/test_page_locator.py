@@ -189,14 +189,14 @@ class TestReadPath:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = kb.with_name(kb.name + "-cache")
-        get_backend("fts5").build_index(kb / "wiki", cache, extra_roots=surfaces)
+        get_backend("fts5").build_index(kb / "wiki", cache, indexed_roots=surfaces)
         rendered = recall_search(
             kb / "wiki",
             "zephyrloaf",
             top_k=5,
             search_backend="fts5",
             cache_dir=cache,
-            extra_roots=[*surfaces],
+            indexed_roots=[*surfaces],
             config=CONFIG,
             type_filter="project",
         )

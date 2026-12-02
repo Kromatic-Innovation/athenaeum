@@ -46,8 +46,8 @@ to every existing shallow, underscore-excluding wiki scan
 exclusion convention itself.
 
 Layering: L2 leaf. Imports only :mod:`athenaeum.entity_schema` (declared
-types), :mod:`athenaeum.schemas` (``KNOWN_TYPES``), :mod:`athenaeum.store`
-(the shared durable JSONL-append primitive), and :mod:`athenaeum.atomic_io`
+types), :mod:`athenaeum.schemas` (``KNOWN_TYPES``), :mod:`athenaeum.storage.filestore`
+(the shared durable JSONL-append primitive), and :mod:`athenaeum.storage.filestore`
 — none of which import back into :mod:`athenaeum.intake`,
 :mod:`athenaeum.tiers`, :mod:`athenaeum.librarian`, or :mod:`athenaeum.batch`,
 so this module can be imported at top level from any of those without

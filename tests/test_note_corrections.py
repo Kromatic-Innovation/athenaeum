@@ -31,7 +31,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import runlock
 from athenaeum.cli import EXIT_LOCK_HELD, main
 from athenaeum.note_corrections import (
     ACTIONS,
@@ -46,6 +45,7 @@ from athenaeum.note_corrections import (
     previously_applied,
     section_id,
 )
+from athenaeum.storage import runlock
 
 SOURCE_UID = "src00001"
 TARGET_UID = "tgt00001"

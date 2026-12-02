@@ -51,7 +51,7 @@ not noisy. Sealing is then a supervised or batched step —
 
 **Where seals live.** ``<ledger_dir>/_seals/<YYYY-MM>.jsonl``, one JSON object
 per sealed range, ``O_APPEND`` + fsync via
-:func:`athenaeum.store.append_line_durable` — the same durability shape as the
+:func:`athenaeum.storage.filestore.append_line_durable` — the same durability shape as the
 receipt ledger itself. Deliberately a SUBDIRECTORY: the ledger's own readers
 glob ``<ledger_dir>/*.jsonl``, so a sibling ``2026-10.seals.jsonl`` would be
 parsed as receipts.
@@ -64,7 +64,7 @@ ranges only; no receipt content crosses into it.
 Layering: L2, mirroring :mod:`athenaeum.transcript_receipts`. Imports
 :mod:`athenaeum.transcript_receipts` (L2, for the ``Sealer`` Protocol and
 ``SealRecord``), :mod:`athenaeum.config` (L2, the five resolvers) and
-:mod:`athenaeum.store` (L1, the durable append). ``cryptography`` is imported
+:mod:`athenaeum.storage.filestore` (L1, the durable append). ``cryptography`` is imported
 LAZILY, inside the functions that sign or verify, so importing this module
 costs nothing on an install without the optional ``signing`` extra.
 """
@@ -594,7 +594,7 @@ def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
     """Every parseable JSON object in *path*; a torn trailing line is skipped.
 
     Same tolerance rule as every other append-only reader in this codebase
-    (see :func:`athenaeum.store.append_line_durable`'s docstring for why a
+    (see :func:`athenaeum.storage.filestore.append_line_durable`'s docstring for why a
     torn TRAILING line is the only corruption shape possible).
     """
     data = read_ledger_bytes(wiki_root, name)
@@ -921,7 +921,7 @@ def unsealed_ranges(wiki_root: Path, month: str) -> list[RangeRef]:
 def seal_all_unsealed(wiki_root: Path, sealer: SigningSealer) -> SealAllReport:
     """Seal every unsealed range in every partition. Needs a reachable key.
 
-    No :class:`~athenaeum.runlock.RunLock` is required: this appends only to
+    No :class:`~athenaeum.storage.runlock.RunLock` is required: this appends only to
     the seal store, never to the receipt ledger, so it does not participate
     in the ledger's single-appender contract. It signs ranges that are
     already on disk, so a concurrent intake appending NEW lines simply
@@ -1018,7 +1018,7 @@ def require_lock(lock: Any) -> None:
         raise LockNotHeld(
             "receipt_sealers: anchoring write attempted without an acquired "
             "RunLock — the nightly anchoring path reuses "
-            "athenaeum.runlock.RunLock rather than inventing a second lock "
+            "athenaeum.storage.runlock.RunLock rather than inventing a second lock "
             "(issue athenaeum#2040)."
         )
 

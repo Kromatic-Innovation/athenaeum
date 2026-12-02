@@ -98,7 +98,7 @@ class TestAttachAndDetach:
 class TestRunLock:
     def test_exits_75_when_lock_is_held(self, knowledge: Path) -> None:
         from athenaeum._cli_shared import EXIT_LOCK_HELD
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         lock = RunLock(knowledge, wait=0)
         lock.acquire()
@@ -120,7 +120,7 @@ class TestRunLock:
         assert rc == EXIT_LOCK_HELD
 
     def test_lock_is_released_after_success(self, knowledge: Path) -> None:
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         rc = main(
             ["relate", "--child", "child001", "--parent", "parent01", "--path", str(knowledge)]

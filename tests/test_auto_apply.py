@@ -38,7 +38,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.unfold import UNFOLD_DIRECT, unfold_page
 from athenaeum.verdict_effects import _canonical_side, make_pair_key
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry, mark_pairs_stale

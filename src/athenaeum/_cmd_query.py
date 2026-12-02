@@ -448,7 +448,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
     from athenaeum.storage import resolve_indexed_surfaces
 
-    extra_roots = resolve_indexed_surfaces(knowledge_root, cfg)
+    indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
 
     # Issue athenaeum#312: resolve the read-scope pin (CLI > env > yaml). None = owner.
     caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
@@ -512,7 +512,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             backend.build_index(
                 wiki_root,
                 query_cache,
-                extra_roots=extra_roots,
+                indexed_roots=indexed_roots,
                 as_of=as_of,
                 config=cfg,
             )
@@ -594,7 +594,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#3090: never print a hit for a file that is gone (same
     # shared filter as the MCP `recall` tool).
-    hits = _drop_vanished_hits(hits, wiki_root, extra_roots)
+    hits = _drop_vanished_hits(hits, wiki_root, indexed_roots)
 
     # Issues athenaeum#885/#886: ONE index per surface class for the whole
     # command, shared across every hit — never one scan per hit. Each loads
@@ -608,7 +608,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     withheld_access_count = 0
     printed_hits = 0
     for filename, _name, score in hits:
-        page_path, display_prefix = _resolve_hit_path(filename, wiki_root, extra_roots)
+        page_path, display_prefix = _resolve_hit_path(filename, wiki_root, indexed_roots)
         preview = ""
         fm: dict[str, object] = {}
         readable = False
@@ -662,7 +662,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#3043: mark a raw-intake hit exactly as the MCP tool
         # does, via the SAME predicate. Prefixed onto the preview column so the
         # tab-separated column count and the filename column are unchanged.
-        if _is_uncompiled_display_prefix(display_prefix, extra_roots):
+        if _is_uncompiled_display_prefix(display_prefix, indexed_roots):
             preview = f"[uncompiled] {preview}".rstrip()
         print(f"{score:.2f}\t{filename}\t{preview}{excluded_suffix}")
         printed_hits += 1

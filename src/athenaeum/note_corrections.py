@@ -109,7 +109,7 @@ Layering: L4 domain/pipeline — same layer as
 allowed; see that module's own docstring for the identical claim about
 :mod:`athenaeum.entity_resolution`). Everything else it reads is at or
 below that: :mod:`athenaeum.footnote_markers` (L1), :mod:`athenaeum.models`
-(L1), :mod:`athenaeum.store` (L1) and :mod:`athenaeum.atomic_io` (L0).
+(L1), :mod:`athenaeum.storage.filestore` (L1) and :mod:`athenaeum.storage.filestore` (L0).
 """
 
 from __future__ import annotations
@@ -540,7 +540,7 @@ def previously_applied(wiki_root: Path, batch_id: str) -> bool:
     Mirrors :func:`athenaeum.corrections.previously_handed_off_refs`:
     a missing ledger or an unreadable/malformed line is tolerated as "not
     yet applied" rather than raised, so a corrupted trailing ledger line
-    (the one torn-write case :func:`athenaeum.store.append_line_durable`'s
+    (the one torn-write case :func:`athenaeum.storage.filestore.append_line_durable`'s
     own docstring allows) never blocks a fresh batch.
     """
     try:

@@ -214,7 +214,7 @@ def _exclusive_lock(lock_path: Path, timeout: float | None = None) -> Iterator[N
     """Hold an exclusive lock on *lock_path* for the duration of the block.
 
     Required because concurrent sessions append to one chain (unlike
-    ``athenaeum.store.append_line_durable``'s single-appender assumption) —
+    ``athenaeum.storage.filestore.append_line_durable``'s single-appender assumption) —
     see ``tests/test_promptwitness_ledger.py``'s eight-concurrent-appenders
     test.
 

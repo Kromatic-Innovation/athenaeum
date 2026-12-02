@@ -152,7 +152,7 @@ def default_rule_proposals_ledger_path(wiki_root: Path) -> Path:
 
 
 def _now_iso(now: datetime | None = None) -> str:
-    """Thin delegation to :func:`athenaeum.store.now_iso` (issue athenaeum#1348),
+    """Thin delegation to :func:`athenaeum.clock.now_iso` (issue athenaeum#1348),
     kept as a module-private wrapper only because its ``now: datetime | None``
     parameter name/position differs from the shared helper's ``when`` — the
     rendering rule itself lives in exactly one place, per the athenaeum#980

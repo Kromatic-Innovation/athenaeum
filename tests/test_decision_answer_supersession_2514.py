@@ -18,13 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.decision_answers import (
     apply_decision_answers,
     render_decision_answer,
     write_decision_answer,
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+from athenaeum.storage.filestore import atomic_write_text
 
 
 @pytest.fixture

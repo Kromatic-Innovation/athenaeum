@@ -876,7 +876,7 @@ def recall_search(
     *,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
-    extra_roots: Sequence[IndexedRoot] | None = None,
+    indexed_roots: Sequence[IndexedRoot] | None = None,
     caller_audience: set[str] | None = None,
     config: dict[str, object] | None = None,
     with_pii: bool = False,
@@ -901,7 +901,7 @@ def recall_search(
             results flow through one code path regardless of backend.
         cache_dir: Directory containing the search index (required for
             fts5/vector backends; ignored by keyword).
-        extra_roots: Additional intake roots that were fed into the index
+        indexed_roots: Additional intake roots that were fed into the index
             at build time (e.g. ``raw/auto-memory``). Used here to resolve
             hit filenames of the form ``<root_name>/<relpath>`` back to
             on-disk paths when rendering snippets.
@@ -1072,7 +1072,7 @@ def recall_search(
         top_k,
         search_backend,
         cache_dir,
-        extra_roots or [],
+        indexed_roots or [],
         caller_audience,
         config,
         with_pii=with_pii,
@@ -1316,7 +1316,7 @@ _OFF_CORPUS_HIT_PREFIX = "off-corpus/"
 def _resolve_hit_path(
     filename: str,
     wiki_root: Path,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     *,
     off_corpus_root: Path | None = None,
 ) -> tuple[Path | None, str]:
@@ -1352,7 +1352,7 @@ def _resolve_hit_path(
         return wiki_root / filename, f"wiki/{filename}"
 
     root_name, _, rel = filename.partition("/")
-    for item in extra_roots:
+    for item in indexed_roots:
         surface = as_indexed_surface(item)
         if surface.prefix == root_name:
             return surface.root / rel, filename
@@ -1366,7 +1366,7 @@ def _resolve_hit_path(
 def _drop_vanished_hits(
     hits: list[tuple[str, str, float]],
     wiki_root: Path,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     *,
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
@@ -1381,7 +1381,7 @@ def _drop_vanished_hits(
     kept: list[tuple[str, str, float]] = []
     for hit in hits:
         path, _ = _resolve_hit_path(
-            hit[0], wiki_root, extra_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
         )
         if path is not None and not local.probe(path).is_file:
             continue
@@ -1797,7 +1797,7 @@ def _reorder_hits_by_currency(
     hits: list[tuple[str, str, float]],
     *,
     wiki_root: Path,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
     """Stable-partition *hits* so an expired daily-bucket page sorts after
@@ -1826,7 +1826,7 @@ def _reorder_hits_by_currency(
     for hit in hits:
         filename = hit[0]
         page_path, _ = _resolve_hit_path(
-            filename, wiki_root, extra_roots, off_corpus_root=off_corpus_root
+            filename, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
         if page_path is not None and local.probe(page_path).is_file:
@@ -1864,7 +1864,7 @@ def _reorder_hits_by_supersession(
     hits: list[tuple[str, str, float]],
     *,
     wiki_root: Path,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
     """Stable-partition *hits* so a declared-superseded page sorts after every
@@ -1905,7 +1905,7 @@ def _reorder_hits_by_supersession(
     for hit in hits:
         filename = hit[0]
         page_path, _ = _resolve_hit_path(
-            filename, wiki_root, extra_roots, off_corpus_root=off_corpus_root
+            filename, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
         )
         fm: dict[str, object] = {}
         if page_path is not None and local.probe(page_path).is_file:
@@ -1922,7 +1922,7 @@ def _reorder_hits_by_supersession(
 
 
 def _is_uncompiled_display_prefix(
-    display_prefix: str, extra_roots: Sequence[IndexedRoot] = ()
+    display_prefix: str, indexed_roots: Sequence[IndexedRoot] = ()
 ) -> bool:
     """True when *display_prefix* names a raw-intake (pre-compile) hit.
 
@@ -1938,11 +1938,11 @@ def _is_uncompiled_display_prefix(
     Issue athenaeum#2621: a hit from a configured storage SURFACE (an
     :class:`~athenaeum.storage.IndexedSurface` with ``intake=False``, e.g. a
     read-only mount of a shared recipe repository) holds compiled pages, so it
-    is not uncompiled; pass *extra_roots* so the prefix can be matched.
+    is not uncompiled; pass *indexed_roots* so the prefix can be matched.
     """
     if display_prefix.startswith("wiki/") or display_prefix.startswith(_OFF_CORPUS_HIT_PREFIX):
         return False
-    for item in extra_roots:
+    for item in indexed_roots:
         surface = as_indexed_surface(item)
         if not surface.intake and display_prefix.startswith(f"{surface.prefix}/"):
             return False
@@ -1953,7 +1953,7 @@ def _reorder_hits_uncompiled_last(
     hits: list[tuple[str, str, float]],
     *,
     wiki_root: Path,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     off_corpus_root: Path | None = None,
 ) -> list[tuple[str, str, float]]:
     """Stable-partition *hits* so an uncompiled raw-intake hit sorts after
@@ -1979,9 +1979,9 @@ def _reorder_hits_uncompiled_last(
     uncompiled: list[tuple[str, str, float]] = []
     for hit in hits:
         _, display_prefix = _resolve_hit_path(
-            hit[0], wiki_root, extra_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
         )
-        if _is_uncompiled_display_prefix(display_prefix, extra_roots):
+        if _is_uncompiled_display_prefix(display_prefix, indexed_roots):
             uncompiled.append(hit)
         else:
             compiled.append(hit)
@@ -2183,7 +2183,7 @@ def _recall_via_backend(
     top_k: int,
     backend_name: str,
     cache_dir: Path | None,
-    extra_roots: Sequence[IndexedRoot],
+    indexed_roots: Sequence[IndexedRoot],
     caller_audience: set[str] | None = None,
     config: dict[str, object] | None = None,
     *,
@@ -2542,7 +2542,7 @@ def _recall_via_backend(
                 hits = [(rescue_filename, rescue_name, rescue_score), *hits]
 
     hits = _drop_vanished_hits(
-        hits, wiki_root, extra_roots, off_corpus_root=off_corpus_root
+        hits, wiki_root, indexed_roots, off_corpus_root=off_corpus_root
     )
 
     if not hits:
@@ -2586,13 +2586,13 @@ def _recall_via_backend(
         _reorder_head = _reorder_hits_by_currency(
             _reorder_head,
             wiki_root=wiki_root,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             off_corpus_root=off_corpus_root,
         )
         _reorder_head = _reorder_hits_by_supersession(
             _reorder_head,
             wiki_root=wiki_root,
-            extra_roots=extra_roots,
+            indexed_roots=indexed_roots,
             off_corpus_root=off_corpus_root,
         )
     # Issue athenaeum#2313 (AC5): unlike the two reorders above, this one runs
@@ -2601,7 +2601,7 @@ def _recall_via_backend(
     _reorder_head = _reorder_hits_uncompiled_last(
         _reorder_head,
         wiki_root=wiki_root,
-        extra_roots=extra_roots,
+        indexed_roots=indexed_roots,
         off_corpus_root=off_corpus_root,
     )
     hits = _reorder_head + _reorder_tail
@@ -2628,7 +2628,7 @@ def _recall_via_backend(
         # type in the render loop below exactly as it always has, never
         # here, so this never duplicates that read for the common case.
         page_path, _ = _resolve_hit_path(
-            hit[0], wiki_root, extra_roots, off_corpus_root=off_corpus_root
+            hit[0], wiki_root, indexed_roots, off_corpus_root=off_corpus_root
         )
         if page_path is None or not local.probe(page_path).is_file:
             return None
@@ -2691,7 +2691,7 @@ def _recall_via_backend(
         page_path, display_prefix = _resolve_hit_path(
             filename,
             wiki_root,
-            extra_roots,
+            indexed_roots,
             off_corpus_root=off_corpus_root,
         )
         body = ""
@@ -2847,7 +2847,7 @@ def _recall_via_backend(
         # above already ranks it below one.
         uncompiled_marker = (
             " [uncompiled]"
-            if _is_uncompiled_display_prefix(display_prefix, extra_roots)
+            if _is_uncompiled_display_prefix(display_prefix, indexed_roots)
             else ""
         )
         block = (
@@ -3213,11 +3213,11 @@ def _refresh_extra_root_index(
             # `raw/<subdir>` could run AFTER that sibling's build and, seeing
             # a narrower corpus than the manifest records, diff the sibling's
             # freshly-indexed entries as REMOVED.
-            extra_roots = resolve_indexed_surfaces(wiki_root.parent, config)
+            indexed_roots = resolve_indexed_surfaces(wiki_root.parent, config)
             get_backend(search_backend).build_index(
                 wiki_root,
                 cache_dir,
-                extra_roots=extra_roots,
+                indexed_roots=indexed_roots,
                 incremental=True,
                 full_rehash_max_age_days=math.inf,
                 config=config,
@@ -3484,6 +3484,13 @@ def remember_write(
     # athenaeum#3175: route / discard BEFORE the raw note exists. The label above
     # was resolved on the original text (so a routed value still raises the
     # note's access label); the vault write happens here, the raw write below.
+    store_root = knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent)
+    # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
+    # and the raw write, so both writers find the store that owns their directory and a
+    # memory-configured location (a vault, or the raw store) is written in memory
+    # instead of on disk. Opened on demand from the config and root the screening uses;
+    # ``facade_for`` returns a live one when a caller holds it.
+    store = facade_for(store_root, config)
     try:
         from athenaeum.sensitivity_routing import (
             SensitivityRoutingError,
@@ -3493,8 +3500,7 @@ def remember_write(
         screened_content = screen_intake_content(
             content,
             config=config,
-            knowledge_root=knowledge_root
-            or (wiki_root.parent if wiki_root is not None else raw_root.parent),
+            knowledge_root=store_root,
         )
     except SensitivityRoutingError as exc:
         return f"Error: value routing failed, nothing was written: {exc}"
@@ -3513,15 +3519,6 @@ def remember_write(
         override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
         if override_error:
             return override_error
-    # athenaeum#3247: hold the store's facade across the write, so the raw-intake
-    # writer finds the store that owns ``target_dir`` and a memory-configured store is
-    # written in memory instead of on disk. Opened on demand from the config and root
-    # the screening above already used; ``facade_for`` returns a live one when a caller
-    # holds it.
-    store = facade_for(
-        knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent),
-        config,
-    )
     filepath = write_raw_intake(target_dir, final_content)
     del store
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
@@ -4069,7 +4066,7 @@ READ_ENTITY_TOOL_INPUT_SCHEMA: dict[str, Any] = {
 # `scan_retraction_cascade` is NOT in the read-only group despite being named
 # alongside the other nine read tools in the issue: its body
 # (`athenaeum.retraction_cascade.scan_retraction_cascade`, via
-# `athenaeum.store.append_line_durable`) durably appends newly-flagged
+# `athenaeum.storage.filestore.append_line_durable`) durably appends newly-flagged
 # `(merge, retracted source)` pairs to `wiki/_pending_retractions.jsonl`,
 # which `list_pending_decisions` then surfaces as `type: "retraction"` items
 # — a real, user-visible modification of the decision queue, not a cache or
@@ -4137,7 +4134,7 @@ def create_server(
     *,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
-    extra_roots: Sequence[IndexedRoot] | None = None,
+    indexed_roots: Sequence[IndexedRoot] | None = None,
     caller_audience: set[str] | None = None,
     screening: dict | None = None,
     remote_policy: RemotePolicy | None = None,
@@ -4154,7 +4151,7 @@ def create_server(
         wiki_root: Path to the compiled wiki directory.
         search_backend: Search backend: ``"keyword"``, ``"fts5"``, or ``"vector"``.
         cache_dir: Directory for search index files (fts5/vector backends).
-        extra_roots: Additional intake roots that were indexed alongside
+        indexed_roots: Additional intake roots that were indexed alongside
             the wiki. Passed through to :func:`recall_search` so raw
             intake hits resolve to their on-disk path.
         caller_audience: Read-scope pin for this server process (issue athenaeum#312,
@@ -4810,7 +4807,7 @@ def create_server(
         # `recall.extra_intake_roots` FRESH from *config* on every call,
         # the same way `_refresh_extra_root_index` already does for
         # `remember`'s write side -- rather than trusting this closure's
-        # `extra_roots`, resolved ONCE at server startup
+        # `indexed_roots`, resolved ONCE at server startup
         # (`athenaeum._cmd_serve` calls `resolve_extra_intake_roots` before
         # `create_server`). A PRE-EXISTING install upgrading to this version
         # has no `raw/claude-session` directory until its first `remember`
@@ -4827,7 +4824,7 @@ def create_server(
         # *config* dict, not the YAML file again.
         from athenaeum.storage import resolve_indexed_surfaces
 
-        live_extra_roots = resolve_indexed_surfaces(wiki_root.parent, config)
+        live_indexed_roots = resolve_indexed_surfaces(wiki_root.parent, config)
         # Issue athenaeum#2383: the serve-time sensitive-reads pin, applied by
         # coercing `include_sensitive` OFF before the search runs -- deliberately
         # EARLIER than the `_excluded_block_for_hit` assembly site the issue's
@@ -4856,7 +4853,7 @@ def create_server(
             top_k,
             search_backend=search_backend,
             cache_dir=cache_dir,
-            extra_roots=live_extra_roots,
+            indexed_roots=live_indexed_roots,
             caller_audience=caller_audience,
             config=config,
             with_pii=False if withheld else include_sensitive_value,
@@ -5190,7 +5187,7 @@ def create_server(
                 fields=fields or [],
                 with_pii=False if withheld else include_sensitive_value,
                 caller_audience=caller_audience,
-                extra_roots=extra_roots,
+                indexed_roots=indexed_roots,
                 config=config,
                 known_classes=_enumerate_known_classes(),
                 include_split=include_split,

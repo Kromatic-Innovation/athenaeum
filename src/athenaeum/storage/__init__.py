@@ -187,8 +187,15 @@ __all__ = [
     "Repository",
     "RunLock",
     "Store",
+    "StoreCapabilities",
     "StoreConflictError",
     "StoreKey",
+    "StoreKeyError",
+    "StoreLease",
+    "StoreLeaseHeldError",
+    "UnknownSurfaceError",
+    "ObjectMeta",
+    "Record",
     "WorkingTreeNotCleanError",
     "has_raw_hold",
     "has_repository",
@@ -263,8 +270,8 @@ _BACKEND_MODULES: dict[str, str] = {
 
 
 #: Names served from the facade modules (athenaeum#3237). ``open_facade`` is
-#: ``athenaeum.storage.facade.open_store``: ``open_store`` here is still the
-#: legacy one until athenaeum#3225.
+#: ``athenaeum.storage.facade.open_store``: ``open_store`` here is the
+#: store builder in ``routing``.
 _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "AccessDenied": ("athenaeum.storage.authz", "AccessDenied"),
     "Authorizer": ("athenaeum.storage.authz", "Authorizer"),
@@ -301,6 +308,8 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.wiki_dir", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
+    "StoreLease": ("athenaeum.storage.filestore", "Lease"),
+    "StoreLeaseHeldError": ("athenaeum.storage.filestore", "LeaseHeldError"),
 }
 
 _GIT = "athenaeum.storage.backends.git"
@@ -309,10 +318,10 @@ _GIT = "athenaeum.storage.backends.git"
 _FACADE = "athenaeum.storage.facade"
 
 #: Names for the storage wave (athenaeum#3519): the repository handle and its results
-#: and errors, the run lock and the sync lease, and the legacy store names that frozen
-#: signatures still spell. Each is the object its home module defines, so an
-#: ``isinstance`` check or a ``lock: RunLock`` annotation keeps working. The legacy
-#: store names go with athenaeum#3225.
+#: and errors, the run lock and the sync lease, and the file store's names
+#: (:mod:`athenaeum.storage.filestore`) that module signatures still spell. Each is
+#: the object its home module defines, so an ``isinstance`` check or a
+#: ``lock: RunLock`` annotation keeps working.
 _WAVE_NAMES: dict[str, str] = {
     "ARTIFACT_REGISTRY": "athenaeum.storage.registry",
     "HistoryError": "athenaeum.storage.backends.gitexec",
@@ -336,10 +345,10 @@ _WAVE_NAMES: dict[str, str] = {
         ),
         _GIT,
     ),
-    **dict.fromkeys(("LockHeld", "RunLock"), "athenaeum.runlock"),
+    **dict.fromkeys(("LockHeld", "RunLock"), "athenaeum.storage.runlock"),
     **dict.fromkeys(
         ("LEASE_HELD", "LEASE_NOT_TAKEN", "LEASE_TAKEN", "release_all_leases"),
-        "athenaeum.sync_lease",
+        "athenaeum.storage.sync_lease",
     ),
     **dict.fromkeys(
         (
@@ -348,12 +357,20 @@ _WAVE_NAMES: dict[str, str] = {
             "Store",
             "StoreConflictError",
             "StoreKey",
+            "StoreCapabilities",
+            "StoreKeyError",
+            "UnknownSurfaceError",
+            "ObjectMeta",
+            "Record",
             "note_no_restore_point",
             "register_known_commands",
         ),
-        "athenaeum.store",
+        "athenaeum.storage.filestore",
     ),
     "DEFERRED_REPORT_SECONDS": "athenaeum.storage.txn",
+    # The file store's own lease types. ``Lease`` and ``LeaseHeldError`` are taken by
+    # the backend protocol's classes above, so the file store's are served under
+    # these names (the package root re-exports them as ``Lease`` / ``LeaseHeldError``).
     # Declared external intake roots (athenaeum#3506).
     **dict.fromkeys(
         (

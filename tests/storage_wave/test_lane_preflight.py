@@ -80,7 +80,7 @@ def _push(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", BRANCH)
 
 
-@pytest.mark.parametrize("check", ["ruff", "lint", "cycles", "refusals", "frozen", "pushed"])
+@pytest.mark.parametrize("check", ["ruff", "lint", "cycles", "refusals", "pushed"])
 def test_a_clean_lane_passes(lane: Path, check: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, out = _run(lane, check, capsys)
     assert code == 0, out
@@ -189,23 +189,11 @@ def test_a_branch_whose_name_only_suffixes_another_ref_is_missing(
     assert "does not exist" in capsys.readouterr().out
 
 
-def test_an_edit_to_the_frozen_file_fails_with_the_lane_message(
-    lane: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    frozen = lane / "tests" / "storage_wave" / "frozen_signatures.txt"
-    frozen.parent.mkdir(parents=True, exist_ok=True)
-    frozen.write_text("m.f(p: Path) -> None\n")
-    _commit(lane)
-    _push(lane)
-    code, out = _run(lane, "frozen", capsys)
-    assert code != 0 and "do not regenerate" in out and "private helper" in out
-
-
 def test_the_receipt_names_every_check_and_skip_is_not_a_pass(
     lane: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code = _preflight().main(
-        ["--repo", str(lane), "--branch", BRANCH, "--only", "frozen,pushed", "--skip", "pushed"]
+        ["--repo", str(lane), "--branch", BRANCH, "--only", "refusals,pushed", "--skip", "pushed"]
     )
     out = capsys.readouterr().out
-    assert code == 0 and "PASS frozen" in out and "SKIP pushed" in out
+    assert code == 0 and "PASS refusals" in out and "SKIP pushed" in out

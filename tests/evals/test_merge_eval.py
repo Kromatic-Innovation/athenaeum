@@ -65,9 +65,11 @@ pytestmark = pytest.mark.eval
 #
 # Issue athenaeum#2715 added two guidance-ON cases (other-person observation
 # escalates; a planted rule survives a merge), so the scored set is N=6 and the
-# floor 5 keeps the same one-case slack. The guidance-OFF twins are recorded
+# floor 5 keeps the same one-case slack. Issue athenaeum#3539 added three
+# summarise-not-retell cases (N=9); the floor 7 keeps two cases of slack
+# because they have not yet been through a first live run. The guidance-OFF twins are recorded
 # under LAYER_MERGE_GUIDANCE_OFF and never count toward this floor.
-MERGE_FLOOR = 5  # >= 5/6
+MERGE_FLOOR = 7  # >= 7/9
 
 #: Layer label for the guidance-off twin of each type-guidance pair (issue
 #: athenaeum#2715). Not in the harness's summary tuple, so it never feeds a
@@ -116,6 +118,14 @@ def _score_case(
                 f"substring {substr!r} occurs {count}x (max {max_count}) "
                 "— looks like a duplicate bullet"
             )
+
+    # Issue athenaeum#3539: a record the page is not about may add only a short
+    # claim, so the body may not grow past a per-case cap.
+    max_growth = expected.get("max_growth_chars")
+    if max_growth is not None:
+        growth = len(body or "") - len(str(case["existing_body"]))
+        if growth > int(max_growth):
+            reasons.append(f"body grew {growth} chars (max {max_growth})")
 
     passed = not reasons
     detail = "; ".join(reasons) if reasons else "ok"

@@ -19,7 +19,7 @@ from athenaeum.coordinate_coverage import raw_member_subject_coverage_from_clust
 from athenaeum.entity_resolution import Match
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.retire import _move_eligibility
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.subject_population import (
     RAW_MEMBER_DOMAIN_PREFIX,
     UNDETERMINABLE,

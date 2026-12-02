@@ -9,10 +9,8 @@ the local ``access_audit`` ledger for a sensitive location, and only then call a
 backend. A denied call reaches no backend; a failed audit write fails the call.
 
 The caller is ambient: ``with acting_as(caller):`` sets it
-(:mod:`athenaeum.request_context`). With none set the call is refused when
-:data:`REQUIRE_CALLER` (or ``open_store(require_caller=True)``) is on. The
-transitional default acts as ``Caller.system("unattributed")`` and logs once;
-athenaeum#3225 turns that into a refusal and removes the switch.
+(:mod:`athenaeum.request_context`). A call with none set is refused
+(:class:`NoCallerError`, athenaeum#3225); there is no unattributed fallback.
 
 ``routing.open_store`` still returns the legacy ``FilesystemStore`` for the
 callers that have not migrated; the facade reaches the same names through
@@ -118,7 +116,6 @@ __all__ = [
     "PagePolicy",
     "RecallEngine",
     "Ref",
-    "REQUIRE_CALLER",
     "SourceStamper",
     "StorageFacade",
     "UnclassifiedPathError",
@@ -130,24 +127,15 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
 
 _log = logging.getLogger(__name__)
 
 #: The short lease a commit, a recovery and a sweep hold (``run`` stays one-run-at-a-time).
 TXN_LEASE = "txn"
 
-#: The transitional switch. ``False`` (default): a call with no ambient caller
-#: acts as ``Caller.system("unattributed")`` and logs once. ``True``: it is
-#: refused. ``open_store(require_caller=...)`` overrides it per facade.
-#: Removed by athenaeum#3225, which makes the refusal unconditional.
-REQUIRE_CALLER = False
-
-_unattributed_logged = False
-
-
 class NoCallerError(PermissionError):
-    """A facade call was made with no ambient caller while a caller is required."""
+    """A facade call was made with no ambient caller (athenaeum#3225: always refused)."""
 
 
 class UnclassifiedPathError(PermissionError):
@@ -472,7 +460,6 @@ def open_store(
     create: bool = False,
     authorizer: Authorizer | None = None,
     stamper: SourceStamper | None = None,
-    require_caller: bool | None = None,
     cache_dir: Path | str | None = None,
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
@@ -517,7 +504,6 @@ def open_store(
     options: dict[str, Any] = {
         "authorizer": authorizer,
         "stamper": stamper,
-        "require_caller": require_caller,
         "cache_dir": cache_dir,
         "vault_read_allowed": vault_read_allowed,
         "classifier": classifier,
@@ -595,7 +581,6 @@ def open_store(
             locations=locations,
             authorizer=authorizer,
             stamper=stamper if stamper is not None else NoStamper(),
-            require_caller=require_caller,
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
@@ -705,10 +690,9 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     The caller rule is the facade's own, shared and not copied: the caller comes
     from :meth:`StorageFacade._caller` and the decision from :meth:`StorageFacade._gate`
     (so a sensitive location is audited too). So a call with no ambient caller is
-    refused when the store requires one, and is otherwise made as
-    ``system:unattributed`` (with the facade's warning, once per process), and whatever
-    the authorizer decides for that principal stands, exactly as for the same
-    operation on the same location through the facade.
+    refused (:class:`NoCallerError`), and whatever the authorizer decides for the
+    ambient caller stands, exactly as for the same operation on the same location
+    through the facade.
     """
     targets = [os.fspath(path) for path in paths] or [os.fspath(root)]
 
@@ -815,13 +799,13 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
 
 
 def _take_repository_lease(root: Path) -> tuple[str, str]:
-    from athenaeum.sync_lease import acquire_repo_lease
+    from athenaeum.storage.sync_lease import acquire_repo_lease
 
     return acquire_repo_lease(root)
 
 
 def _release_repository_lease(root: Path) -> None:
-    from athenaeum.sync_lease import release_repo_lease
+    from athenaeum.storage.sync_lease import release_repo_lease
 
     release_repo_lease(root)
 
@@ -832,13 +816,13 @@ _git.set_repository_services(
 
 
 def run_lock(root: str | os.PathLike[str], **options: Any) -> RunLock:
-    """A :class:`~athenaeum.runlock.RunLock` on the knowledge root *root*, not yet acquired.
+    """A :class:`~athenaeum.storage.runlock.RunLock` on the knowledge root *root*, not yet acquired.
 
-    The spelled-out constructor for callers that may not import ``athenaeum.runlock``
+    The spelled-out constructor for callers that may not import ``athenaeum.storage.runlock``
     (athenaeum#3519); *options* are ``RunLock``'s own (``wait``, ``force``,
     ``break_stale_after``, ``warn_stale_after``, ``heartbeat_interval``).
     """
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
 
     return RunLock(Path(root), **options)
 
@@ -1482,7 +1466,6 @@ class StorageFacade:
         locations: Mapping[str, _Location],
         authorizer: Authorizer,
         stamper: SourceStamper,
-        require_caller: bool | None,
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
         caller_audience: CallerAudience | None = None,
@@ -1497,7 +1480,6 @@ class StorageFacade:
         self._locations = dict(locations)
         self._authorizer = authorizer
         self._stamper = stamper
-        self._require_caller = require_caller
         self._cache_dir = cache_dir
         self._engine: RecallEngine | None = None
         self._invalidators: list[Callable[[Ref], None]] = []
@@ -1562,22 +1544,12 @@ class StorageFacade:
 
     def _caller(self) -> RequestContext:
         caller = current_caller()
-        if caller is not None:
-            return caller
-        strict = REQUIRE_CALLER if self._require_caller is None else self._require_caller
-        if strict:
+        if caller is None:
             raise NoCallerError(
                 "no caller is set; run the work inside `with acting_as(caller):` "
                 "(Caller.system(name) for a routine an entry point started)"
             )
-        global _unattributed_logged
-        if not _unattributed_logged:
-            _unattributed_logged = True
-            _log.warning(
-                "storage call with no ambient caller; acting as system:unattributed "
-                "(a refusal once athenaeum#3225 lands)"
-            )
-        return RequestContext.system("unattributed")
+        return caller
 
     def _class_read_allowed(self, caller: RequestContext, sensitivity_class: str) -> bool:
         """Whether *caller* may read values of *sensitivity_class* by its ``read_policy``.
@@ -1640,22 +1612,16 @@ class StorageFacade:
         """The check and the audit for a directory view call (athenaeum#3517).
 
         :func:`athenaeum.storage.wiki_dir.dir_view` has no authorizer of its own: every
-        call of a view bound to this facade comes here first. A named caller is checked
-        and audited exactly as :meth:`_gate` does, and a denial is
-        :class:`~athenaeum.storage.authz.AccessDenied`. Transitional (removed by
-        athenaeum#3225): with no ambient caller the call passes as
-        ``system:unattributed`` whatever the authorizer would say, and is audited where
-        a facade call is, on a sensitive location. A facade that requires a caller
-        refuses it (:class:`NoCallerError`), as it refuses its own calls.
+        call of a view bound to this facade comes here first. The ambient caller is
+        checked and audited exactly as :meth:`_gate` does, and a denial is
+        :class:`~athenaeum.storage.authz.AccessDenied`. A call with no ambient caller is
+        refused (:class:`NoCallerError`), as the facade refuses its own calls
+        (athenaeum#3225).
         """
         if location not in self._locations:
             raise AccessDenied(op, location, "unknown location")
-        attributed = current_caller() is not None
         caller = self._caller()
-        if attributed:
-            self._gate(caller, op, [location])
-        elif self._sensitive(location):
-            self._audit(caller, op, location, Decision.allow())
+        self._gate(caller, op, [location])
         return caller
 
     def _in_git_tree(self, loc: _Location) -> bool:
@@ -1688,7 +1654,7 @@ class StorageFacade:
         loc = self._locations[location]
         if loc.history == "none" or loc.adapter.purgeable or self._in_git_tree(loc):
             return
-        from athenaeum.store import StoreCapabilityError
+        from athenaeum.storage.filestore import StoreCapabilityError
 
         raise StoreCapabilityError(
             f"{op} refused on surface {location!r}: it is neither versioned "
@@ -1811,10 +1777,7 @@ class StorageFacade:
             return {}
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
         self._gate(caller, op, [loc for loc, _ in targets])
-        if job is not None:
-            self._gate(caller, "put", list(job.vault_locations))
-            data = job.apply(self._store_vault_record).encode("utf-8")
-        data = self._screen_ledger(caller, ref.namespace, ref.name, data)
+        data = self._screen_apply(caller, ref, data, job)
         if ref.namespace == "raw":
             data = self._stamper.stamp(caller, ref, data)
         written = {
@@ -1824,6 +1787,57 @@ class StorageFacade:
         if ref.namespace == "raw" and op == "put":
             self._mark_adopted(ref, [loc for loc, _ in targets], data)
         return written
+
+    def _screen_apply(
+        self, caller: RequestContext, ref: Ref, data: bytes, job: _screen.ScreenJob | None
+    ) -> bytes:
+        """Apply the screen to *data*: the one path of :meth:`_write` and of a directory view.
+
+        Authorizes the vault locations the *job* routes to, writes the vault records,
+        returns the screened bytes (a ledger's rows are screened too). A private value no
+        rule places refuses the write (:class:`ScreeningError`) before any record.
+        """
+        if job is not None:
+            self._gate(caller, "put", list(job.vault_locations))
+            data = job.apply(self._store_vault_record).encode("utf-8")
+        return self._screen_ledger(caller, ref.namespace, ref.name, data)
+
+    def _screen_for_view(
+        self,
+        treatment: str,
+        namespace: str,
+        name: str,
+        data: bytes,
+        location: str | None,
+        caller: RequestContext,
+    ) -> bytes:
+        """The bytes a directory view stores for *data* (athenaeum#3225), or a refusal.
+
+        *treatment* is what the artifact registry declares for the object. ``route``
+        screens as :meth:`_write` does (vault record first, then the pointer);
+        ``verify`` refuses a private value and never changes the bytes (a ledger's rows
+        are checked field by field, as for a facade write); ``opaque`` is untouched.
+        """
+        if treatment == _registry.OPAQUE:
+            return data
+        ref = Ref(namespace, name)
+        in_place = [location] if location is not None else []
+        if treatment == _registry.ROUTE or namespace == "ledgers":
+            job = self._screen_job(ref, data, in_place)
+            return self._screen_apply(caller, ref, data, job)
+        if self._classifier is None:
+            return data
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ScreeningError(
+                f"{namespace}:{name} is not UTF-8 text, so it cannot be screened"
+            ) from exc
+        if self._classifier.classify(text, page_type=None, source=None):
+            raise ScreeningError(
+                f"{namespace}:{name} is a machine record and holds a private value"
+            )
+        return data
 
     def _screen_job(
         self, ref: Ref, data: bytes, locations: Sequence[str]
@@ -2788,7 +2802,7 @@ class StorageFacade:
 
     def release_all_leases(self) -> None:
         """Drop every repository sync lease this process holds (the end of a run)."""
-        from athenaeum.sync_lease import release_all_leases
+        from athenaeum.storage.sync_lease import release_all_leases
 
         release_all_leases()
 

@@ -177,7 +177,7 @@ class TestWrite:
         assert old.is_file()
         assert (hr / "c3d4e5f6.md").is_file()
         cfg = _cfg(True)
-        surfaces = resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])
+        surfaces = resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])
         index = load_entity_index(tmp_path / "wiki", surfaces, reader=content_reader)
         assert index.get_by_uid(UID) == old
         assert index.get_by_uid("c3d4e5f6") == hr / "c3d4e5f6.md"
@@ -192,12 +192,12 @@ class TestRoundTrip:
                 f"---\nname: other{i}\ntype: note\n---\n\nUnrelated wiki page {i}.\n",
                 encoding="utf-8",
             )
-        roots = resolve_indexed_surfaces(tmp_path, cfg, extra_roots=[])
+        roots = resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])
         cache = tmp_path / "cache"
-        get_backend("fts5").build_index(tmp_path / "wiki", cache, extra_roots=roots, config=cfg)
+        get_backend("fts5").build_index(tmp_path / "wiki", cache, indexed_roots=roots, config=cfg)
         rendered = recall_search(
             tmp_path / "wiki", "quokkamarker", top_k=3, search_backend="fts5",
-            cache_dir=cache, extra_roots=roots, config=cfg,
+            cache_dir=cache, indexed_roots=roots, config=cfg,
         )
         assert "quokkamarker" in rendered.lower()
         assert f"hr/{UID}.md" in rendered

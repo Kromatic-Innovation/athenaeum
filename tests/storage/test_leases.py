@@ -19,14 +19,14 @@ from typing import Any
 
 import pytest
 
-from athenaeum.runlock import LockHeld, RunLock
 from athenaeum.storage import backend as b
 from athenaeum.storage import lease as lease_mod
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import Key, LeaseHeldError, LeaseLostError
 from athenaeum.storage.backends.memory import MemoryBackend
 from athenaeum.storage.facade import open_store
-from athenaeum.sync_lease import (
+from athenaeum.storage.runlock import LockHeld, RunLock
+from athenaeum.storage.sync_lease import (
     LEASE_HELD,
     LEASE_TAKEN,
     acquire_repo_lease,
@@ -277,7 +277,7 @@ def _plain_lease_elsewhere(store: Any) -> None:
 _RUNLOCK_CHILD = textwrap.dedent(
     """
     import sys
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
     RunLock(sys.argv[1]).acquire()
     print("held", flush=True)
     sys.stdin.read()
@@ -385,7 +385,7 @@ _SYNC_CHILD = textwrap.dedent(
     """
     import sys
     from pathlib import Path
-    from athenaeum.sync_lease import acquire_repo_lease
+    from athenaeum.storage.sync_lease import acquire_repo_lease
     acquire_repo_lease(Path(sys.argv[1]))
     print("held", flush=True)
     sys.stdin.read()
@@ -436,7 +436,7 @@ def test_a_held_lease_is_renewed_past_its_ttl_and_lost_only_after_the_holder_sto
 _JOIN_PROBE = textwrap.dedent(
     """
     import sys
-    from athenaeum.runlock import LockHeld, RunLock
+    from athenaeum.storage.runlock import LockHeld, RunLock
     try:
         RunLock(sys.argv[1]).acquire()
         print("ACQUIRED")

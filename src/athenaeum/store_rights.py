@@ -19,7 +19,7 @@ validate resolves the same way.
 
 **Never on the recall path.** Resolution runs when a librarian run starts
 (:func:`record_run_start_rights`, called from ``librarian.run``) and, later, when
-``athenaeum store access check`` runs (access S5 adds that caller). The run-start
+the ``store access check`` subcommand runs (access S5 adds that caller). The run-start
 call logs the result and holds it in a process-wide table, which the write guard
 (access S3, :func:`declared_surface_rights`) consults: an owner who does not hold
 compile on a declared store is refused on that store's pages. The same table

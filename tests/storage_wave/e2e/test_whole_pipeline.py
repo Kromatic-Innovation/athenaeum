@@ -4,7 +4,7 @@
 A lane's acceptance test answers only for that lane's own modules
 (``Guard(lane=...)``). This test is the one place that blames every module: each
 phase runs under ``Guard()`` on the memory config and on plain files without git.
-It is red until athenaeum#3225 removes the legacy modules; athenaeum#3225 removes
+It runs in the default selection: athenaeum#3225 removed the legacy modules and
 the ``storage_wave`` marker.
 """
 
@@ -16,8 +16,6 @@ import pytest
 
 from tests.storage_wave.e2e.pipeline import PHASES
 from tests.storage_wave.support import Guard, files_no_git_config, memory_config
-
-pytestmark = pytest.mark.storage_wave
 
 
 @pytest.mark.parametrize("phase", sorted(PHASES))

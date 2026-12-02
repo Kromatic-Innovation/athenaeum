@@ -29,7 +29,7 @@ CONFIG: dict[str, Any] = {
                 "corpus_policy": {"embedded": False, "recallable": False, "merge_eligible": False},
             }
         },
-        "mapping": {"contact": "contacts"},
+        "routes": [{"page_type": "contact", "fields": ["email"], "to": ["contacts"]}],
     }
 }
 SECRET = b"riley@example.invalid"

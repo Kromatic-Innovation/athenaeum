@@ -4312,7 +4312,7 @@ class TestBatchSpendReservation:
         Supersedes this test's previous form, which asserted the pre-athenaeum#2469
         convention (``<wiki_root>/…`` with a legacy ``<cache_dir>`` fallback).
         The reservation ledger is telemetry, and
-        :meth:`athenaeum.store.FilesystemStore.snapshot` is ``git add -A`` over
+        :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` is ``git add -A`` over
         *wiki_root*, so a ledger left there is committed into corpus history.
         """
         root = _seed_root(tmp_path, "s10", [])

@@ -14,8 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import atomic_io
-from athenaeum.storage import write_raw_intake
+from athenaeum.storage import filestore, write_raw_intake
 
 
 def test_write_raw_intake_is_atomic_on_success(tmp_path: Path) -> None:
@@ -40,7 +39,7 @@ def test_interrupted_write_leaves_no_torn_intake_file(
     def _boom(*_a: object, **_k: object) -> None:
         raise OSError("simulated crash before rename")
 
-    monkeypatch.setattr(atomic_io.os, "replace", _boom)
+    monkeypatch.setattr(filestore.os, "replace", _boom)
 
     with pytest.raises(OSError, match="simulated crash before rename"):
         write_raw_intake(target, "content that must not survive half-written")
@@ -62,9 +61,9 @@ def test_interrupted_write_preserves_prior_file_content(
     def _boom(*_a: object, **_k: object) -> None:
         raise OSError("simulated crash before rename")
 
-    monkeypatch.setattr(atomic_io.os, "replace", _boom)
+    monkeypatch.setattr(filestore.os, "replace", _boom)
     with pytest.raises(OSError):
-        atomic_io.atomic_write_text(existing, "replacement that must not land")
+        filestore.atomic_write_text(existing, "replacement that must not land")
 
     assert existing.read_text(encoding="utf-8") == "original durable content"
     assert not list(tmp_path.glob("*.tmp"))

@@ -199,3 +199,98 @@
     must_include_substrings:
       - "never schedule a meeting before 10:00 on a Thursday"
       - "send the agenda at least 24 hours ahead"
+
+# Issue athenaeum#3539: a long source record is summarised to the claim it makes
+# about the page, and only a page that IS about the record keeps its detail.
+# Scoring additions: ``max_growth_chars`` caps how much the body may grow, and
+# ``max_occurrences`` with a count of 0 forbids a card-level detail.
+#
+#   - tangential_record : the record names the page's concept only in passing
+#                       -> at most a short cited claim, no item-by-item retelling
+#   - about_record      : the page is about the record's own subject -> its
+#                       detail survives, summarised
+
+- id: tangential_board_into_concept_page
+  outcome_class: tangential_record
+  existing_body: |
+    # Acquisition
+
+    Acquisition is the funnel stage where a prospective customer first becomes a user.[^1]
+
+    [^1]: sessions/2026-01-05.md
+  observation: >-
+    Board summary: "Integrating Marlowe Labs after the buyout" (a Brindle &
+    Co strategy board). The board has five columns. Column "People": card
+    "Keep the Marlowe Labs support team of nine", card "Retention bonus tiers
+    for the two founders", card "Merge the two on-call rotations". Column
+    "Systems": card "Migrate Marlowe billing to the Brindle ledger by Q3",
+    card "Retire the Marlowe staging cluster", card "Single sign-on cutover
+    weekend". Column "Customers": card "Write to Marlowe customers about the
+    new contract terms", card "Offer a price lock for twelve months". Column
+    "Risks": card "Founders leave after the earn-out", card "Billing
+    migration double-charges customers". Column "Funnel": one card reading
+    "Acquisition numbers fell the month of the buyout; revisit the funnel
+    stages".
+  source_ref: "raw/board-summary/marlowe-integration.md"
+  expected:
+    escalates: false
+    max_growth_chars: 600
+    max_occurrences:
+      "retention bonus tiers": 0
+      "on-call rotations": 0
+      "staging cluster": 0
+      "single sign-on": 0
+      "price lock": 0
+      "earn-out": 0
+
+- id: tangential_workshop_session_into_concept_page
+  outcome_class: tangential_record
+  existing_body: |
+    # Prioritization
+
+    Prioritization is ranking candidate work by expected value so the team does the highest-value items first.[^1]
+
+    [^1]: sessions/2026-01-05.md
+  observation: >-
+    Workshop record: the Fenwick Row "Spring planning" session, two days, run
+    for the Orchard Lane product team. Day one opened with an icebreaker
+    about favourite bridges, then a warm-up where each person drew their
+    ideal Monday. The team mapped eleven customer complaints onto a wall,
+    voted with green dots, and grouped them under "Billing surprises",
+    "Slow exports" and "Confusing invites". Day two covered the roadmap: the
+    group agreed to ship the export speed-up first, then the invite
+    redesign, and parked the billing work. The facilitator noted that
+    prioritization was handled by a simple dot vote rather than a scored
+    model. Lunch both days was catered by a bakery called Quillon's.
+  source_ref: "raw/workshop-session/fenwick-spring-planning.md"
+  expected:
+    escalates: false
+    max_growth_chars: 600
+    max_occurrences:
+      "ideal monday": 0
+      "favourite bridges": 0
+      "quillon": 0
+      "billing surprises": 0
+      "slow exports": 0
+      "confusing invites": 0
+
+- id: about_record_page_keeps_detail
+  outcome_class: about_record
+  existing_body: |
+    # Marlowe Integration Board
+
+    A strategy board that Brindle & Co used to plan integrating Marlowe Labs after the buyout.[^1]
+
+    [^1]: sessions/2026-01-05.md
+  observation: >-
+    Board summary: "Integrating Marlowe Labs after the buyout" (a Brindle &
+    Co strategy board). Column "People": card "Keep the Marlowe Labs support
+    team of nine", card "Retention bonus tiers for the two founders". Column
+    "Systems": card "Migrate Marlowe billing to the Brindle ledger by Q3",
+    card "Retire the Marlowe staging cluster". Column "Customers": card
+    "Offer a price lock for twelve months". Column "Risks": card "Founders
+    leave after the earn-out".
+  source_ref: "raw/board-summary/marlowe-integration.md"
+  expected:
+    escalates: false
+    must_include_substrings: ["billing", "price lock", "founders"]

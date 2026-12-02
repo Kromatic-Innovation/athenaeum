@@ -30,7 +30,7 @@ import pytest
 from athenaeum.config import resolve_transcript_receipts_enabled
 from athenaeum.models import AutoMemoryFile
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     LockNotHeld,
     NoopSealer,

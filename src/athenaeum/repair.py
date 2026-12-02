@@ -23,7 +23,7 @@ are downstream consumers of already-parseable frontmatter.
 
 Layering: L4 domain/pipeline module. Sits below schema validation
 (:mod:`athenaeum.schemas`) in the read path and may import L3 services
-(``atomic_io``, ``models``, ``provenance``, ``transcript_verify``) freely.
+(``filestore``, ``models``, ``provenance``, ``transcript_verify``) freely.
 Some of those imports are deferred (function-local) to keep this module's
 own top-level import surface light and avoid cycles with the SCC those
 helpers belong to — that pattern is deliberate, not an oversight to clean up.
@@ -923,4 +923,160 @@ def repair_value_quoting(wiki_root: Path, apply: bool = False) -> RepairReport:
         return "---\n" + new_fm + "\n---\n" + body, "value-quoting repaired"
 
     _repair_pages(wiki_root, report, plan, apply=apply)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Trailing prose after the footnote block (issue athenaeum#3539)
+
+
+def repair_trailing_prose(wiki_root: Path, apply: bool = False) -> RepairReport:
+    """Move prose that sits after a page's footnote block up above it.
+
+    A merge that appended new paragraphs at the end of a page left them after
+    the ``[^n]:`` definitions, in no section. This pass applies
+    :func:`athenaeum.footnote_markers.relocate_trailing_prose` to every live
+    page's body: the prose moves, paragraph by paragraph and in order, to the
+    end of the text above the footnote block; the definitions stay together at
+    the bottom. Nothing is reworded, merged or dropped, so the pass is lossless
+    and idempotent; a page with no trailing prose is not touched. Frontmatter
+    bytes are preserved verbatim. Tombstones are skipped.
+    """
+    from athenaeum.footnote_markers import relocate_trailing_prose
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.page_relations import is_inactive_relation_target
+
+    report = RepairReport()
+    if not local.probe(wiki_root).is_dir:
+        report.errors.append((wiki_root, "wiki root not found"))
+        return report
+
+    def plan(path: Path, text: str) -> tuple[str, str] | None:
+        parts = _split_frontmatter(text)
+        if parts is None:
+            fm_block, body = "", text
+        else:
+            fm, body = parts
+            fm_block = "---\n" + fm + "\n---\n"
+            meta, _ = parse_frontmatter(text)
+            if isinstance(meta, dict) and is_inactive_relation_target(meta):
+                return None
+        moved = relocate_trailing_prose(body)
+        if moved == body:
+            return None
+        return fm_block + moved, "trailing prose moved above the footnote block"
+
+    _repair_pages(wiki_root, report, plan, apply=apply)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Board-retelling detector (issue athenaeum#3539)
+
+#: Default source-path marker of a Mural board-summary raw record. A footnote
+#: definition that contains it counts as one board citation. Overridable: this
+#: engine ships the mechanism, a deployment decides what its records are called.
+BOARD_SOURCE_MARKER = "mural-board-summary/"
+
+#: Default floor of board citations that makes a page a retelling suspect.
+BOARD_MIN_SOURCES = 10
+
+
+@dataclass
+class BoardRetellingReport:
+    """Result of a board-retelling scan.
+
+    ``pages`` is ``(path, uid, n_board_sources, body_chars)`` per suspect,
+    most-cited first. ``flagged`` counts the pages marked ``needs_split:
+    true`` (or, in a dry run, that would be).
+    """
+
+    files_scanned: int = 0
+    pages: list[tuple[Path, str, int, int]] = field(default_factory=list)
+    flagged: int = 0
+    already_flagged: int = 0
+    errors: list[tuple[Path, str]] = field(default_factory=list)
+
+
+def count_marker_citations(body: str, marker: str) -> int:
+    """Distinct footnote definitions in *body* whose source contains *marker*."""
+    from athenaeum.footnote_markers import parse_footnote_definitions
+
+    return sum(1 for src in parse_footnote_definitions(body).values() if marker in src)
+
+
+def find_board_retellings(
+    wiki_root: Path,
+    *,
+    min_sources: int = BOARD_MIN_SOURCES,
+    marker: str = BOARD_SOURCE_MARKER,
+    flag_for_recompile: bool = False,
+    apply: bool = False,
+) -> BoardRetellingReport:
+    """List live pages citing at least *min_sources* board-summary records.
+
+    Read-only unless *flag_for_recompile* and *apply* are both set, in which
+    case each listed page that is not already flagged gets ``needs_split:
+    true`` in its frontmatter (one surgical line edit, compare-and-swap
+    write), which makes it a candidate for ``athenaeum recompile`` -- the LLM
+    path that condenses and moves sections. Nothing here rewrites page prose.
+
+    The list is a count of citations, not a judgement: a page that is genuinely
+    about a workshop or engagement and cites many board summaries is listed
+    too. Raising *min_sources*, or leaving such pages out, before flagging is
+    the operator's call.
+    """
+    from athenaeum.models import parse_frontmatter
+    from athenaeum.page_relations import is_inactive_relation_target
+
+    report = BoardRetellingReport()
+    if not local.probe(wiki_root).is_dir:
+        report.errors.append((wiki_root, "wiki root not found"))
+        return report
+
+    for path in _iter_wiki_files(wiki_root):
+        report.files_scanned += 1
+        for attempt in range(_MAX_RETRIES):
+            try:
+                text, version = _read_versioned(path)
+            except (*_READ_ERRORS, UnicodeDecodeError) as exc:
+                report.errors.append((path, f"read_error: {exc}"))
+                break
+            meta, body = parse_frontmatter(text)
+            if not isinstance(meta, dict) or is_inactive_relation_target(meta):
+                break
+            n = count_marker_citations(body, marker)
+            if n < min_sources:
+                break
+            already = meta.get("needs_split") is True
+            if attempt == 0:
+                report.pages.append((path, str(meta.get("uid") or ""), n, len(body)))
+                if already:
+                    report.already_flagged += 1
+            if not flag_for_recompile or already:
+                break
+            parts = _split_frontmatter(text)
+            if parts is None:
+                break
+            if not apply:
+                report.flagged += 1
+                break
+            fm, rest = parts
+            new_text = (
+                "---\n" + set_frontmatter_scalar(fm, "needs_split", "true") + "\n---\n" + rest
+            )
+            try:
+                _atomic_write(path, new_text, expect=version)
+            except ConflictError as exc:
+                if attempt == _MAX_RETRIES - 1:
+                    report.errors.append((path, f"write_error: {exc}"))
+                continue
+            except _REFUSALS:
+                raise
+            except OSError as exc:
+                report.errors.append((path, f"write_error: {exc}"))
+                break
+            report.flagged += 1
+            break
+    report.pages.sort(key=lambda row: (-row[2], row[0].name))
     return report

@@ -79,7 +79,7 @@ INLINE_REDACTION_MARKER` this module reuses rather than redefining) and
 :mod:`athenaeum.librarian` (whose :func:`~athenaeum.librarian.reindex` the
 CLI layer calls after a successful ``--apply --reindex`, never this module
 directly). May import L3 services (:mod:`athenaeum.pii`) and L0/L1
-(:mod:`athenaeum.atomic_io`) freely. This module is a **pure planner plus a
+(:mod:`athenaeum.storage.filestore`) freely. This module is a **pure planner plus a
 narrow, guarded writer** — :func:`build_restore_plan` never touches disk;
 :func:`apply_restore_plan` is the only function that writes, and only after
 the safety pins above pass. The CLI (:mod:`athenaeum._cmd_pii_restore`,

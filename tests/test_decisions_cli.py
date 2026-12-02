@@ -463,7 +463,7 @@ def test_challenge_coordinate_stale_marks_named_pairs_only(tmp_path: Path) -> No
     unrelated verdict (a DIFFERENT answer id) untouched (issue
     athenaeum#1994, the first production caller of
     `verdicts.select_stale_for_coordinate_challenged`)."""
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
     from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry, iter_live_entries
 
     wiki = tmp_path / "wiki"
@@ -515,7 +515,7 @@ def test_challenge_coordinate_already_stale_is_distinct_from_no_match(tmp_path: 
     """Seer finding on PR athenaeum#2010: `marked_stale == 0` means EITHER
     "nothing matched" OR "everything matching was already stale" -- two
     different facts. The CLI text output must not conflate them."""
-    from athenaeum.runlock import RunLock
+    from athenaeum.storage.runlock import RunLock
     from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry, mark_pairs_stale
 
     wiki = tmp_path / "wiki"

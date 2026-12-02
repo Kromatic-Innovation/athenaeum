@@ -34,7 +34,7 @@ A directory whose name is not a valid ``store_id`` is reported and never read.
 
 Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.store_decisions`,
-:mod:`athenaeum.store_access`, :mod:`athenaeum.store` (L2 and below),
+:mod:`athenaeum.store_access`, :mod:`athenaeum.storage.filestore` (L2 and below),
 :mod:`athenaeum.config` and :mod:`athenaeum.intake` (path helpers only).
 """
 

@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import routing
+from athenaeum.storage.filestore import atomic_write_text
 from tests.storage.facade_support import _store_locations  # noqa: F401
 
 PLAIN: dict[str, Any] = {"storage": {"history": "none"}}

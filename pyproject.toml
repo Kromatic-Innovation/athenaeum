@@ -440,7 +440,7 @@ testpaths = ["tests"]
 # evals.yml's `suite=calibration` dispatch input (`pytest -m calibration`),
 # guarded by its own CALIBRATION_TOKEN_CEILING (tests/evals/harness.py).
 # tests/evals/test_containment_ci_wiring.py pins the split.
-addopts = "--ignore=tests/benchmarks -m 'not eval and not embedding and not rollout and not nightly and not calibration and not storage_wave'"
+addopts = "--ignore=tests/benchmarks -m 'not eval and not embedding and not rollout and not nightly and not calibration'"
 markers = [
     "regression: contract regression tests pinning resolver outputs against canonical fixtures",
     "live: opt-in live-LLM tests; require ATHENAEUM_LIVE_TESTS=1 and ANTHROPIC_API_KEY",
@@ -450,6 +450,6 @@ markers = [
     "calibration: operator-run live-API calibration sweep (millions of tokens); never marked eval, deselected by default, runs only via evals.yml's suite=calibration dispatch under its own CALIBRATION_TOKEN_CEILING (athenaeum#2287)",
     "nightly: token-free but slow or measurement-only (full-corpus sweeps, printed tables); deselected by default, runs in nightly.yml via -m nightly. A small default-suite test must still pin the property it covers",
     "real_git_config: opt out of the autouse git-config isolation in tests/conftest.py (athenaeum#2729) -- the test sees the ambient GIT_CONFIG_* / global and system git config, e.g. because it deliberately exercises a real hook manager",
-    "storage_wave: the storage boundary worklist, one case per module under src/athenaeum that still touches files, git or a subprocess directly (tests/storage_wave/test_storage_boundary.py); red until the storage wave lands, so deselected by default and run with `pytest -m storage_wave` (athenaeum#3241)",
+    "storage_wave: the storage boundary worklist, one case per module under src/athenaeum that still touches files, git or a subprocess directly (tests/storage_wave/test_storage_boundary.py); runs in the default selection since athenaeum#3225 (athenaeum#3241)",
     "reads_live_knowledge_tree: declared opt-in for a test whose documented purpose is reading the real default knowledge root or cache dir (tests/fixtures/default_root_guard.py, athenaeum#2183) -- every other test is forbidden from touching either",
 ]

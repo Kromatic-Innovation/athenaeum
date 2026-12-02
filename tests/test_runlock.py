@@ -13,15 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import runlock
-from athenaeum.atomic_io import atomic_write_text
 from athenaeum.cli import main
 from athenaeum.config import (
     resolve_lock_break_stale_after,
     resolve_lock_heartbeat_interval,
     resolve_lock_warn_stale_after,
 )
-from athenaeum.runlock import (
+from athenaeum.storage import runlock
+from athenaeum.storage.filestore import atomic_write_text
+from athenaeum.storage.runlock import (
     LockHeld,
     RunLock,
     heartbeat_age_seconds,
@@ -419,7 +419,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
             monkeypatch.setattr(runlock, "_pid_alive", lambda _pid: True)
 
             lock2 = RunLock(tmp_path, break_stale_after=1.0)
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 lock2.acquire()  # breaks lock1's flock and succeeds
             try:
                 assert any(
@@ -478,7 +478,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
         try:
             time.sleep(threshold + 0.2)  # acquire age exceeds threshold; no refresh
             lock2 = RunLock(tmp_path, break_stale_after=threshold)
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 lock2.acquire()  # real heartbeat is stale → auto-break fires
             try:
                 assert any(
@@ -542,7 +542,7 @@ class TestRunLockAutoBreakStaleHeartbeat:
             monkeypatch.setattr(runlock, "_pid_alive", lambda _pid: True)
 
             lock2 = RunLock(tmp_path)  # both thresholds disabled
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 with pytest.raises(LockHeld):
                     lock2.acquire()
             assert not any(
@@ -562,7 +562,7 @@ class TestWaiterStaleFdReopen:
     """
 
     def test_holds_current_inode_true_for_live_fd(self, tmp_path: Path) -> None:
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         lock = RunLock(tmp_path)
         fd = store.lease_open_fd(lock.lockfile)
@@ -572,7 +572,7 @@ class TestWaiterStaleFdReopen:
             os.close(fd)
 
     def test_holds_current_inode_false_after_break(self, tmp_path: Path) -> None:
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         lockfile = tmp_path / runlock.LOCKFILE_NAME
         lock = RunLock(tmp_path)
@@ -592,7 +592,7 @@ class TestWaiterStaleFdReopen:
     def test_holds_current_inode_false_when_path_unlinked(
         self, tmp_path: Path
     ) -> None:
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         lock = RunLock(tmp_path)
         fd = store.lease_open_fd(lock.lockfile)
@@ -808,7 +808,7 @@ class TestIngestPathLongRunSurvivesContendedBreak:
     """AC2 (issue athenaeum#1230): pin the CHOSEN behaviour end to end — a
     holder that heartbeats while making progress past `break_stale_after`
     must not be broken by a contending `acquire`. Uses an injected clock (no
-    real multi-hour sleep): `athenaeum.store` is where every ISO timestamp
+    real multi-hour sleep): `athenaeum.storage.filestore` is where every ISO timestamp
     this module reads/writes actually comes from (`RunLock` re-exports its
     helpers — see the module docstring), so patching `store.datetime` moves
     both what `heartbeat()` writes and what `heartbeat_age_seconds` reads.
@@ -817,7 +817,7 @@ class TestIngestPathLongRunSurvivesContendedBreak:
     def _install_fake_clock(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> dict[str, datetime]:
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         fake_now = {"t": datetime.now(timezone.utc)}
 
@@ -902,7 +902,7 @@ class TestRunLockLoudStaleWarning:
             monkeypatch.setattr(runlock, "_pid_alive", lambda _pid: True)
 
             lock2 = RunLock(tmp_path, warn_stale_after=1.0)  # auto-break off
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 with pytest.raises(LockHeld):
                     lock2.acquire()
             assert any(
@@ -926,7 +926,7 @@ class TestRunLockLoudStaleWarning:
             monkeypatch.setattr(runlock, "_pid_alive", lambda _pid: True)
 
             lock2 = RunLock(tmp_path)  # warn_stale_after=None (default)
-            with caplog.at_level("WARNING", logger="athenaeum.runlock"):
+            with caplog.at_level("WARNING", logger="athenaeum.storage.runlock"):
                 with pytest.raises(LockHeld):
                     lock2.acquire()
             assert not any(
@@ -996,7 +996,7 @@ class TestHeartbeatRewriteNeverExposesAPartialPayload:
     one -- never empty, and never a mix of the new prefix and a leftover old
     tail.
 
-    Pins the mechanism directly against `athenaeum.store`'s primitive (not
+    Pins the mechanism directly against `athenaeum.storage.filestore`'s primitive (not
     through `RunLock`'s background thread, which would make the timing
     non-deterministic) by patching `os.write` to read the lockfile
     immediately before and after the one write call the fixed implementation
@@ -1015,7 +1015,7 @@ class TestHeartbeatRewriteNeverExposesAPartialPayload:
         old_host: str,
         new_host: str,
     ) -> dict[str, object]:
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         lockfile = tmp_path / "lock-2229"
         fd = store.lease_open_fd(lockfile)
@@ -1107,7 +1107,7 @@ class TestHeartbeatRewriteNeverExposesAPartialPayload:
         """A SHORT `os.write` (ENOSPC is the realistic cause) would leave on
         disk exactly the `new_prefix + old_tail` state the single-write design
         exists to make impossible. It must be loud, not silently persisted."""
-        from athenaeum import store
+        from athenaeum.storage import filestore as store
 
         lockfile = tmp_path / "lock-2229-short"
         fd = store.lease_open_fd(lockfile)

@@ -125,7 +125,7 @@ an orphan is visible and harmless, a dangling link is neither.
 
 **Ledger and snapshot (AC5/AC6).** One ``undo`` record naming the plan id,
 appended to the SAME ledger file, then exactly ONE
-:meth:`athenaeum.store.FilesystemStore.snapshot` commit -- ledger append
+:meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` commit -- ledger append
 first so the record itself lands in that commit, the same order
 :func:`athenaeum.page_recompile_apply.write_apply` uses. The planner's own
 skip is NOT here: it reads this record from the module that owns the
@@ -149,7 +149,7 @@ Layering: L4 domain/pipeline, the same layer as its siblings
 ``tests/test_layer_boundary.py``). Imports :mod:`athenaeum.page_relations`
 (L3) for the page-discovery and relation-row primitives it reuses rather
 than duplicates, :mod:`athenaeum.models` (L1),
-:mod:`athenaeum.atomic_io` (L0) and :mod:`athenaeum.store` (L0/L1);
+:mod:`athenaeum.storage.filestore` (L0) and :mod:`athenaeum.storage.filestore` (L0/L1);
 :func:`athenaeum.answers.raise_pending_question` (L4) is imported
 function-locally in :func:`_queue_undo_proposal`, mirroring
 :mod:`athenaeum.unfold`'s own deferred-import style for the same call.

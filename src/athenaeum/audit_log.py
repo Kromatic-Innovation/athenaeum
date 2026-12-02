@@ -34,7 +34,7 @@ logs only the exception's TYPE NAME on an ``error`` outcome) — an arbitrary
 argument or page text this module exists to keep out.
 
 **File mode.** The log is created at ``0600`` — unlike
-:func:`athenaeum.store.append_line_durable`'s ``0644`` — because this file
+:func:`athenaeum.storage.filestore.append_line_durable`'s ``0644`` — because this file
 sits immediately downstream of a verified identity and a content digest;
 every other append-only ledger in this package is operational telemetry with
 no such adjacency. The ``audit_log`` kind of :mod:`athenaeum.storage.local` is
@@ -51,7 +51,7 @@ function can interleave lines but never interleave WITHIN a line.
 
 Layering: L1 — stdlib-only (``hashlib``/``json``/``pathlib``), the tier-zero
 :mod:`athenaeum.storage.local`, plus one
-L1 import (:func:`athenaeum.store.now_iso`, the package's one UTC-ISO
+L1 import (:func:`athenaeum.clock.now_iso`, the package's one UTC-ISO
 renderer); no L2-or-above import, so both :mod:`athenaeum.mcp_server` and
 :mod:`athenaeum.mcp_auth` (L5) can depend on it without reaching through
 each other.

@@ -174,7 +174,7 @@ def find_unclaimed_raw_files(
 
     non_intake = resolve_non_intake_sources(config)
     exempt_refs = load_exempt(knowledge_root)
-    extra_roots = {
+    indexed_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(knowledge_root, config=config)
     }
     # Issue athenaeum#797 §3.1: a `.jsonl` claimed by the correction phase is
@@ -242,7 +242,7 @@ def find_unclaimed_raw_files(
             )
             continue
 
-        if len(parts) == 3 and _resolved(fpath.parent.parent) in extra_roots:
+        if len(parts) == 3 and _resolved(fpath.parent.parent) in indexed_roots:
             # raw/<auto-memory-root>/<scope>/<file> -- the auto-memory shape.
             scope = parts[1]
             group_key = f"{source}/{scope}"

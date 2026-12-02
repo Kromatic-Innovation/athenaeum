@@ -20,8 +20,8 @@ touch off-corpus claims (:func:`append_verdict_off_corpus`) so they never
 land in the in-git ledger athenaeum#712 (:mod:`athenaeum.verdicts`) built.
 
 **Design-lock §8.5 compliance — no second storage abstraction.** Every
-physical read/write in this module goes through the SAME :class:`athenaeum.store.Store`
-protocol and :class:`athenaeum.store.FilesystemStore` implementation S1
+physical read/write in this module goes through the SAME :class:`athenaeum.storage.filestore.Store`
+protocol and :class:`athenaeum.storage.filestore.FilesystemStore` implementation S1
 shipped — :func:`off_corpus_store` builds a second *instance* of exactly
 that class, addressing a second, physically distinct root, which is the
 whole point of the store contract being an adapter seam (design note §1:
@@ -33,18 +33,18 @@ athenaeum#429/#532) — this module adds no new routing concept, only a new
 config knob (``off_corpus.adapter``) naming WHICH already-configured
 adapter is the off-corpus one. Its ``derived``/``operational`` artifacts
 (the two index shards, the ledger shard) are declared in
-:data:`athenaeum.store.ARTIFACT_REGISTRY` (R3), the same catalogue every
+:data:`athenaeum.storage.filestore.ARTIFACT_REGISTRY` (R3), the same catalogue every
 other store artifact in this repo declares through.
 
 **Why a genuine erasure needs a SEPARATE root, not just a gitignored
-subdirectory.** :class:`~athenaeum.store.FilesystemStore`'s ``versioned``
+subdirectory.** :class:`~athenaeum.storage.filestore.FilesystemStore`'s ``versioned``
 capability is declared from whether the *store's own* ``knowledge_root``
-constructor argument has a ``.git`` directory (:mod:`athenaeum.store`'s
+constructor argument has a ``.git`` directory (:mod:`athenaeum.storage.filestore`'s
 ``FilesystemStore.__init__`` docstring). If the off-corpus surface's root
 were merely a subdirectory of the operator's real (git-tracked)
 ``knowledge_root`` — even a ``.gitignore``'d one — a stray ``git add -A``
 run against the KNOWLEDGE root (for example the wiki store's own
-:meth:`~athenaeum.store.Store.snapshot`) could still sweep it into history,
+:meth:`~athenaeum.storage.filestore.Store.snapshot`) could still sweep it into history,
 silently defeating the whole point of ``purgeable``. So this module refuses
 (loudly — D6) to build an off-corpus store whose resolved root sits inside
 the configured ``knowledge_root`` at all (see :func:`off_corpus_root`) —
@@ -69,7 +69,7 @@ cache dir in S5/athenaeum#980).
 
 Layering: L3 domain module, a peer of :mod:`athenaeum.quarantine` and
 :mod:`athenaeum.verdicts`. Imports :mod:`athenaeum.storage` (L2, which
-serves the legacy :mod:`athenaeum.store` names until athenaeum#3225) upward, and
+serves the file store's names) upward, and
 :mod:`athenaeum.search` (L3) function-locally (mirroring how
 :mod:`athenaeum.librarian` already imports ``search`` lazily, so importing this module
 costs nothing extra at process start). Deliberately has NO import of :mod:`athenaeum.verdicts` — the
@@ -180,7 +180,7 @@ def off_corpus_root(config: dict[str, Any] | None, knowledge_root: Path) -> Path
 
 
 def off_corpus_store(config: dict[str, Any] | None, knowledge_root: Path) -> Store | None:
-    """Build the off-corpus :class:`~athenaeum.store.Store`. ``None`` when disabled.
+    """Build the off-corpus :class:`~athenaeum.storage.filestore.Store`. ``None`` when disabled.
 
     Constructed with the off-corpus root itself as the ``knowledge_root``
     constructor argument (not the operator's real knowledge root) — see the
@@ -264,7 +264,7 @@ def query_off_corpus(
 
     Returns ``(hits, off_corpus_root)`` — the caller (:mod:`athenaeum.mcp_server`)
     needs the root to resolve hit filenames back to on-disk paths, the same
-    way it already does for ``extra_roots``. Degrades to an empty hit list
+    way it already does for ``indexed_roots``. Degrades to an empty hit list
     (never raises) on an unbuilt/degraded off-corpus index or an
     unrecognized backend name — a caller must be able to merge this result
     into the primary corpus recall unconditionally without a try/except of
@@ -388,7 +388,7 @@ def append_verdict_off_corpus(
     as :func:`athenaeum.verdicts.append_verdict` does for the in-git ledger.
 
     Durability matches the in-git ledger: ``O_APPEND`` + fsync via
-    :meth:`~athenaeum.store.Store.append`. Unlike the in-git ledger, this
+    :meth:`~athenaeum.storage.filestore.Store.append`. Unlike the in-git ledger, this
     shard has no ``RunLock`` single-appender requirement of its own — the
     caller (:func:`athenaeum.verdicts.record_pair_decision`) already runs
     under the same process-wide lock the in-git path requires, and this

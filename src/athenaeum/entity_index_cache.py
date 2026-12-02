@@ -23,7 +23,7 @@ never change an answer.
 discards the whole cache and rebuilds from the pages. It never raises because
 of the cache, and a failed cache write only costs the next call a rebuild.
 
-**Concurrency:** writes go through :func:`athenaeum.atomic_io.atomic_write_text`
+**Concurrency:** writes go through :func:`athenaeum.storage.filestore.atomic_write_text`
 (a unique same-directory temp file, then ``os.replace``). Several processes may
 load and rebuild at once. Readers see a complete old or new file, never a torn
 one. A slower writer may replace a newer snapshot with an older one, which is

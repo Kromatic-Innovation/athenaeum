@@ -66,7 +66,7 @@ signal_mining.ShapeKey`), :mod:`athenaeum.dimensions` (L1/L2, for
 :class:`~athenaeum.dimensions.DimensionKind`/:class:`~athenaeum.dimensions.
 NullMeans` — read-only; this module never calls :func:`~athenaeum.dimensions.
 build_registry` or writes to it), :mod:`athenaeum.config` (L2), and
-:mod:`athenaeum.store` (L3, for the shared durable-append/now_iso
+:mod:`athenaeum.storage.filestore` (L3, for the shared durable-append/now_iso
 primitives). :mod:`athenaeum.decisions` imports this module for its mapper;
 this module never imports ``decisions`` back, so no cycle.
 """

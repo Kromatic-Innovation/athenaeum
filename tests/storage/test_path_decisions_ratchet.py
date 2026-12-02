@@ -109,6 +109,28 @@ ALLOWED: dict[Site, tuple[str, str, int]] = {
         "the lexical prefix match of the normalised path against an intake target",
         1,
     ),
+    ("filestore.py", "uncommitted_paths", "(knowledge_root / rel).resolve"): (
+        KEY,
+        "resolved path of a git-reported record, a set member matched by equality against the "
+        "resolved requested paths; no containment verdict (moved in with athenaeum#3225)",
+        1,
+    ),
+    ("filestore.py", "uncommitted_paths", "Path(p).resolve"): (
+        KEY,
+        "resolved requested path looked up in that set; no containment verdict (moved in with "
+        "athenaeum#3225)",
+        1,
+    ),
+    ("sync_lease.py", "acquire_repo_lease", "gdir.resolve"): (
+        KEY,
+        "key of the per-process held-lease table; no verdict (moved in with athenaeum#3225)",
+        1,
+    ),
+    ("sync_lease.py", "release_repo_lease", "git_dir(repo).resolve"): (
+        KEY,
+        "key of the per-process held-lease table; no verdict (moved in with athenaeum#3225)",
+        1,
+    ),
     ("lease.py", "_git_dir_of", "(root / target).resolve"): (
         KEY,
         "the git directory a .git file names, handed to a backend root",

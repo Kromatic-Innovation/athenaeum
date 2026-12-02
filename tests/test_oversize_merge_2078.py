@@ -125,6 +125,11 @@ def _big_body() -> str:
     return body
 
 
+def _prose_above_footnotes(body: str) -> str:
+    """The page's prose up to its footnote block (athenaeum#3539: new text goes above it)."""
+    return body[: body.index("[^1]: src/a.md")].rstrip("\n")
+
+
 class TestAC2AppendMode:
     def test_params_send_bounded_tail_not_whole_body(self) -> None:
         body = _big_body()
@@ -140,7 +145,7 @@ class TestAC2AppendMode:
         merged, esc = tier3_merge_full(_action(), body, "s/x.md", client)
         assert esc is None
         assert merged is not None
-        assert merged.startswith(body.rstrip("\n"))  # existing content intact
+        assert merged.startswith(_prose_above_footnotes(body))  # existing content intact
         assert "UNIQUE-HEAD-MARKER" in merged
         assert "Lisbon office" in merged
         # the model's [^1] collided with the page's [^1]; it was renumbered
@@ -152,7 +157,7 @@ class TestAC2AppendMode:
         body = _big_body()
         client = _client("ADDS_NEW_CLAIM: true\nOnly a short rewrite.")
         merged, _ = tier3_merge_full(_action(), body, "s/x.md", client)
-        assert merged is not None and merged.startswith(body.rstrip("\n"))
+        assert merged is not None and merged.startswith(_prose_above_footnotes(body))
         assert len(merged) > len(body)
 
     def test_no_new_claim_records_only_a_citation(self) -> None:

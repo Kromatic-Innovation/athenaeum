@@ -11,7 +11,7 @@ from pathlib import Path
 
 from athenaeum.dimension_proposals import read_dimension_proposals_ledger
 from athenaeum.librarian import RunContext, _run_signal_mining_phase
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
 _NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)

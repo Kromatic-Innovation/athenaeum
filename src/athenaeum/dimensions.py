@@ -1112,7 +1112,7 @@ def maybe_flip_to_enforced(
 
         flipped, marked = maybe_flip_to_enforced(dimension, coverage=cov, on_flip=on_flip)
 
-    ``lock`` (an already-acquired :class:`athenaeum.runlock.RunLock`) is the
+    ``lock`` (an already-acquired :class:`athenaeum.storage.runlock.RunLock`) is the
     caller's responsibility to hold before invoking *on_flip*, per every
     other mutating ``verdicts.py`` call's single-appender contract.
     """

@@ -26,7 +26,7 @@ from athenaeum.pii_verdicts import (
     record_is_pii,
     record_not_pii,
 )
-from athenaeum.runlock import RunLock
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import iter_live_entries
 
 SYNTHETIC_ALIAS_VALUE = "user@example-ssh-host.test"

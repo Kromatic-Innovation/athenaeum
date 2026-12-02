@@ -817,7 +817,7 @@ class TestLintPiiAllowlistCLI:
         # YAML allowlist entry would be -- without any allowlist file at all.
         from athenaeum.pii_classification_decision import CLASS_NOT_PII_ALIAS
         from athenaeum.pii_verdicts import record_not_pii
-        from athenaeum.runlock import RunLock
+        from athenaeum.storage.runlock import RunLock
 
         root = _wiki(tmp_path)
         wiki_root = root / "wiki"

@@ -365,7 +365,7 @@ def run_cluster_comparator(
     this codebase (:func:`athenaeum.recompare.recompare_pending_merges`,
     :func:`athenaeum.wiki_dedupe.propose_wiki_page_merges`) and the run-level
     lifecycle :func:`athenaeum.merge.merge_clusters_to_wiki` sits inside:
-    the caller acquires ONE :class:`~athenaeum.runlock.RunLock` for the
+    the caller acquires ONE :class:`~athenaeum.storage.runlock.RunLock` for the
     whole run (``with RunLock(knowledge_root) as lock:``) and holds it for
     the run's duration, passing the SAME instance into every mutating call
     the run makes — this function's *lock* parameter is that same instance,
@@ -421,7 +421,7 @@ def run_cluster_comparator(
             pair that actually reaches ``record_comparison`` with
             *wiki_root* still ``None`` raises :class:`ValueError`.
         lock: Issue athenaeum#1678. The caller's already-acquired
-            :class:`~athenaeum.runlock.RunLock` — see "Single-appender
+            :class:`~athenaeum.storage.runlock.RunLock` — see "Single-appender
             contract" above. Like *wiki_root*, only required once a pair
             actually reaches :func:`~athenaeum.comparator.record_comparison`.
 
