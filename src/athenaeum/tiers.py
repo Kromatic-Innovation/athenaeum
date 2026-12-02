@@ -160,9 +160,11 @@ from athenaeum.provider import (
     text_or_truncated,
 )
 from athenaeum.relevance_policy import (
+    CLASS_PREFIX,
     CONFIDENCES,
     RelevancePolicy,
     policy_categories,
+    policy_category_descriptions,
 )
 from athenaeum.schema_text import _SCHEMA_FRAGMENT_MAX_CHARS, _load_schema_text  # noqa: F401
 from athenaeum.search import embed_texts
@@ -2877,7 +2879,14 @@ def render_relevance_category_section(policy: "RelevancePolicy | None") -> str:
         r.verdict == "never" and r.tag is not None for r in policy.rules
     ):
         return ""
-    categories = "\n".join(f"- {c}" for c in policy_categories(policy))
+    # A declared content class (athenaeum#3556) is listed as ``class:<name>``
+    # with its description; a tag stays a bare name, so a policy with no class
+    # renders the same bytes as before.
+    described = policy_category_descriptions(policy)
+    categories = "\n".join(
+        f"- {c} - {described[c]}" if c in described else f"- {c}"
+        for c in policy_categories(policy)
+    )
     return "\n" + RELEVANCE_CATEGORY_PROMPT.replace("<<categories>>", categories)
 
 
@@ -3293,9 +3302,12 @@ def _parse_relevance_category(
     reads as *unsure*.
     """
     raw_category = item.get("category")
+    # A ``class:<name>`` category (athenaeum#3556) is a declared content class;
+    # a name no rule declares matches nothing, exactly like an unknown tag.
     category = (
         raw_category.strip()
-        if isinstance(raw_category, str) and raw_category.strip() in valid_tags
+        if isinstance(raw_category, str)
+        and (raw_category.strip() in valid_tags or raw_category.strip().startswith(CLASS_PREFIX))
         else None
     )
     raw_conf = item.get("confidence")

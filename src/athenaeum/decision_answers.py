@@ -88,6 +88,7 @@ import yaml
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
+    DISMISS_VERDICT,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     shape_errors_only,
     validate_answer,
@@ -1588,6 +1589,26 @@ def _apply_short_name_escalated_answer(
 
     wiki_root = pending_path.parent
     target_uid = answer.verdict.strip()
+    if target_uid.lower() == DISMISS_VERDICT:
+        # Issue athenaeum#3556: out of scope. Archive the parked observation
+        # without attaching it to a page; the answerer / evidence ride on the
+        # answer file like any other answer.
+        dismissal = "dismissed (out of scope); no page attached"
+        if answer.note.strip():
+            dismissal += f": {answer.note.strip()}"
+        result = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=bool(result["ok"]),
+            error_code=None if result["ok"] else result.get("error_code"),
+            message=(
+                f"{dismissal}; archival completes on this same ingest-answers pass"
+                if result["ok"]
+                else result.get("message", "")
+            ),
+        )
     page_path = resolve_rename_target(wiki_root, target_uid)
     if page_path is None:
         return DecisionAnswerOutcome(

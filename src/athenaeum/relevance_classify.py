@@ -68,6 +68,7 @@ from athenaeum.relevance_policy import (
     RelevancePolicy,
     declared_facts,
     policy_categories,
+    policy_category_descriptions,
     raw_is_explicit_remember,
 )
 from athenaeum.storage import local
@@ -126,6 +127,7 @@ def build_escalation_request(
     entity: ClassifiedEntity,
     categories: list[str],
     config: dict[str, Any] | None = None,
+    descriptions: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Messages API kwargs for the reasoning-tier category call.
 
@@ -135,7 +137,10 @@ def build_escalation_request(
     because it warns that the knob is inert while T2 merge screening is off,
     which is not true of this caller.
     """
-    listing = "\n".join(f"- {c}" for c in categories)
+    described = descriptions or {}
+    listing = "\n".join(
+        f"- {c} - {described[c]}" if c in described else f"- {c}" for c in categories
+    )
     user_msg = (
         "## Fact\n"
         + fence_untrusted(
@@ -198,13 +203,14 @@ def escalate_category(
     usage: Any | None = None,
     config: dict[str, Any] | None = None,
     raw_ref: str = "",
+    descriptions: Mapping[str, str] | None = None,
 ) -> tuple[str | None, bool]:
     """Ask the reasoning tier which category *entity* belongs to.
 
     Returns ``(category, sure)``; see :func:`parse_escalation_response`. A
     call that raises propagates (the raw is retried), it is never "unsure".
     """
-    params = build_escalation_request(entity, categories, config)
+    params = build_escalation_request(entity, categories, config, descriptions)
     response = with_retry(
         lambda: client.messages.create(**params),
         description=f"relevance_escalate {raw_ref}",
@@ -246,6 +252,7 @@ def gate_classified_entities(
         policy = RelevancePolicy()
     explicit = raw_is_explicit_remember(raw_content, jsonl=jsonl)
     categories = policy_categories(policy)
+    descriptions = policy_category_descriptions(policy)
     out = CategoryGateOutcome()
     for c in classified:
         # A person-hint item (athenaeum#2654) carries category + confidence like
@@ -292,7 +299,13 @@ def gate_classified_entities(
         if decision.capture == CAPTURE_UNSURE:
             out.escalated += 1
             category, sure = escalate_category(
-                c, categories, client=client, usage=usage, config=config, raw_ref=raw_ref
+                c,
+                categories,
+                client=client,
+                usage=usage,
+                config=config,
+                raw_ref=raw_ref,
+                descriptions=descriptions,
             )
             if not sure:
                 # Fail closed: the reasoning tier is unsure too. Dropped, not held.
