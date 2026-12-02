@@ -67,6 +67,7 @@ from athenaeum.relevance_policy import (
     DROP_REASON_UNSURE,
     RelevancePolicy,
     declared_facts,
+    normalize_category,
     policy_categories,
     policy_category_descriptions,
     raw_is_explicit_remember,
@@ -190,8 +191,8 @@ def parse_escalation_response(text: str, categories: list[str]) -> tuple[str | N
     cat = obj.get("category")
     if cat is None:
         return None, sure
-    if isinstance(cat, str) and cat.strip() in categories:
-        return cat.strip(), sure
+    if isinstance(cat, str) and normalize_category(cat) in categories:
+        return normalize_category(cat), sure
     return None, False
 
 

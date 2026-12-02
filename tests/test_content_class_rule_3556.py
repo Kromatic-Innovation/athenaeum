@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -301,3 +302,16 @@ def test_dismiss_archives_the_parked_observation_without_attaching(
     # Recorded with its answerer, like any other answer: it rides on the answer file.
     answer_files = [f for f in raw.rglob("*") if f.is_file()]
     assert any("operator" in f.read_text() for f in answer_files)
+
+
+def test_an_echoed_class_description_still_matches_the_rule() -> None:
+    from athenaeum.relevance_classify import parse_escalation_response
+
+    echoed = "class:agent-governance - Registry rulings and skill-behaviour rules for agents."
+    assert _parse_relevance_category({"category": echoed, "confidence": "high"}, ["active"]) == (
+        "class:agent-governance",
+        "high",
+    )
+    assert parse_escalation_response(
+        json.dumps({"category": echoed, "confidence": "high"}), ["class:agent-governance"]
+    ) == ("class:agent-governance", True)

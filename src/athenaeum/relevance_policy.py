@@ -722,6 +722,19 @@ def policy_categories(policy: RelevancePolicy | None) -> list[str]:
     return seen
 
 
+def normalize_category(value: str) -> str:
+    """A classifier's category with any echoed class description removed.
+
+    The class list is offered as ``class:<name> - <description>``; a model may
+    answer with the whole line. A class name has no whitespace, so the first
+    token is the category. A tag category is returned stripped, unchanged.
+    """
+    value = value.strip()
+    if value.startswith(CLASS_PREFIX):
+        return value.split()[0]
+    return value
+
+
 def policy_category_descriptions(policy: RelevancePolicy | None) -> dict[str, str]:
     """``{"class:<name>": description}`` for each declared class a rule names.
 

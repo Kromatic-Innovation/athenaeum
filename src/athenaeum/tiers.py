@@ -163,6 +163,7 @@ from athenaeum.relevance_policy import (
     CLASS_PREFIX,
     CONFIDENCES,
     RelevancePolicy,
+    normalize_category,
     policy_categories,
     policy_category_descriptions,
 )
@@ -3304,12 +3305,11 @@ def _parse_relevance_category(
     raw_category = item.get("category")
     # A ``class:<name>`` category (athenaeum#3556) is a declared content class;
     # a name no rule declares matches nothing, exactly like an unknown tag.
-    category = (
-        raw_category.strip()
-        if isinstance(raw_category, str)
-        and (raw_category.strip() in valid_tags or raw_category.strip().startswith(CLASS_PREFIX))
-        else None
-    )
+    category = None
+    if isinstance(raw_category, str):
+        candidate = normalize_category(raw_category)
+        if candidate in valid_tags or candidate.startswith(CLASS_PREFIX):
+            category = candidate
     raw_conf = item.get("confidence")
     confidence = (
         raw_conf.strip().lower()
