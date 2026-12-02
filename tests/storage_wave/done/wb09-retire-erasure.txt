@@ -10,3 +10,4 @@ quarantine
 retire
 retire_pages
 retire_targets
+retire_tombstone
