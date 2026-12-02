@@ -190,6 +190,7 @@ from athenaeum.models import (
     AutoMemoryFile,
     ContentReader,
     TokenUsage,
+    is_retired,
     is_tombstone,
     parse_frontmatter,
     parse_merge_rejected_with,
@@ -517,6 +518,10 @@ def discover_wiki_dedupe_candidates(
             continue
         page_type = str(meta.get("type") or "")
         if page_type not in DEDUPE_CANDIDATE_TYPES:
+            continue
+        # athenaeum#3560: a reversibly retired page is out of scope for every
+        # comparator pass, whatever its type.
+        if is_retired(meta):
             continue
         # athenaeum#429: honor the storage-adapter corpus policy — a class routed to a
         # non-merge-eligible surface is dropped (fail-closed). No-op by default

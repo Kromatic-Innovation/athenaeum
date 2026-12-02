@@ -176,6 +176,7 @@ wb07-decisions-verdicts,tests/test_auto_apply.py
 wa2-models,tests/test_auto_apply_human_verdict.py
 wb27-cli-ledgers,tests/test_auto_apply_proposals.py
 wb07-decisions-verdicts,tests/test_auto_apply_threshold.py
+wb18-relevance-rules,tests/test_auto_memory_class_gate_3560.py
 wb14-intake,tests/test_auto_memory_frontmatter_type.py
 wa2-models,tests/test_auto_resolve.py
 wb27-cli-ledgers,tests/test_axiom_governance.py
@@ -646,6 +647,7 @@ wb09-retire-erasure,tests/test_retire_live_session_guard.py
 wb09-retire-erasure,tests/test_retire_no_history.py
 wb09-retire-erasure,tests/test_retire_pages.py
 wb09-retire-erasure,tests/test_retire_targets.py
+wb09-retire-erasure,tests/test_retire_tombstone_3560.py
 wb07-decisions-verdicts,tests/test_retraction_cascade.py
 wb05-mcp-memory,tests/test_retrieval_golden_1420.py
 wl1-wl3-librarian,tests/test_retry.py

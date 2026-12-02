@@ -72,3 +72,4 @@ wiki_vectors,umask,baseline
 wiki_vectors_generation,umask,baseline
 witness_hook_errors,private,baseline
 zero_yield_state,umask,baseline
+relevance_class_cache,umask,athenaeum.relevance_classify.gate_auto_memory_classes (athenaeum#3560: born in storage state; no pre-storage writer)

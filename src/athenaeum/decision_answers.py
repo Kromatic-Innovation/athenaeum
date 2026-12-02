@@ -3022,6 +3022,11 @@ def _older_scope_value(
     return existing_a if id_a <= id_b else existing_b
 
 
+def is_coordinate_dismissal(verdict: str) -> bool:
+    """Whether a ``coordinate`` *verdict* is the reserved dismissal (athenaeum#3560)."""
+    return verdict.strip().lower() == DISMISS_VERDICT
+
+
 def validate_coordinate_answer(
     wiki_root: Path,
     pending_path: Path,
@@ -3067,6 +3072,24 @@ def validate_coordinate_answer(
     from athenaeum.config import resolve_dimensions
     from athenaeum.decision_framing import validate_coordinate_payload
     from athenaeum.verdict_effects import parse_coordinate_batch_members
+
+    if is_coordinate_dismissal(verdict):
+        # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
+        # no pair/dimension checks, only an open item. An empty plan is how
+        # the caller tells it from a coordinate answer (a real answer's
+        # schema requires at least one pair).
+        pq_dismissed = next(
+            (q for q in parse_pending_questions(pending_path) if q.id == decision_id), None
+        )
+        if pq_dismissed is None:
+            return "id_not_found", f"coordinate item id not found: {decision_id}", []
+        if pq_dismissed.answered:
+            return (
+                "already_resolved",
+                f"coordinate item {decision_id} already answered",
+                [],
+            )
+        return None, "", []
 
     try:
         payload = json.loads(verdict)
@@ -3270,6 +3293,28 @@ def _apply_coordinate_answer(
     )
     if error_code is not None:
         return _refuse(error_code, message)
+
+    if is_coordinate_dismissal(answer.verdict):
+        # Issue athenaeum#3560: close the item as out of scope without writing
+        # any coordinate. The answerer / evidence ride on the answer file like
+        # any other answer; the note is the reason.
+        dismissal = "dismissed (out of scope); no coordinate written"
+        if answer.note.strip():
+            dismissal += f": {answer.note.strip()}"
+        dismissed = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        if not dismissed.get("ok"):
+            return _refuse(
+                dismissed.get("error_code") or "resolve_failed",
+                dismissed.get("message") or "the queue item could not be marked answered",
+            )
+        return DecisionAnswerOutcome(
+            path=answer.path,
+            decision_id=answer.decision_id,
+            decision_type=answer.decision_type,
+            applied=True,
+            error_code=None,
+            message=f"{dismissal}; archival completes on this same ingest-answers pass",
+        )
 
     # validate_coordinate_answer already resolved the registry internally
     # to check dimension membership; re-resolve it here (cheap — not a

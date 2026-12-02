@@ -951,17 +951,28 @@ def stamp_tombstone(meta: dict[str, object], folded_into: str) -> dict[str, obje
     return stamped
 
 
+#: ``status:`` value of a page an operator retired reversibly (athenaeum#3560).
+#: A tombstone kind (listed in :data:`TOMBSTONE_STATUSES`): ``athenaeum retire
+#: --restore`` brings it back byte for byte.
+RETIRED_STATUS = "retired"
+
+
+def is_retired(meta: Mapping[str, object] | None) -> bool:
+    """Whether *meta* is a reversibly retired page (``status: retired``)."""
+    return bool(meta) and meta.get("status") == RETIRED_STATUS  # type: ignore[union-attr]
+
+
 #: ``status:`` values that mark a page as a tombstone. The single extension
 #: point for a new tombstone kind: add its status here and every
 #: tombstone-aware path picks it up.
-TOMBSTONE_STATUSES: tuple[str, ...] = (TOMBSTONE_STATUS,)
+TOMBSTONE_STATUSES: tuple[str, ...] = (TOMBSTONE_STATUS, RETIRED_STATUS)
 
 
 def is_tombstone(meta: Mapping[str, object] | None) -> bool:
     """Whether *meta* is a tombstone — issues athenaeum#716, athenaeum#3541.
 
     A page is a tombstone when its ``status`` is one of
-    :data:`TOMBSTONE_STATUSES` (``folded``), OR when it carries a non-blank
+    :data:`TOMBSTONE_STATUSES` (``folded``, ``retired``), OR when it carries a non-blank
     ``folded_into:`` target whatever its ``status`` says. The second arm is
     deliberate: a post-compile pass once overwrote ``status: folded`` with
     ``contradiction-flagged`` on pages that already had a fold target, and
