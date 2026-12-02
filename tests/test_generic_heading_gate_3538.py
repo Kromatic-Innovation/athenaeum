@@ -126,12 +126,25 @@ def test_tier1_skips_generic_heading_page(tmp_path: Path, content_reader) -> Non
 
 
 # AC4: plural roles are not people.
-@pytest.mark.parametrize("name", ["Acme co-Presidents", "the team", "Founders", "Acme Directors"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Acme co-Presidents",
+        "the team",
+        "Founders",
+        "Acme Directors",
+        "Acme leadership team",
+        "Leadership",
+    ],
+)
 def test_plural_roles_detected(name: str) -> None:
     assert is_plural_role_name(name)
 
 
-@pytest.mark.parametrize("name", ["Ada Lovelace", "Jane President", "Acme Team Lead"])
+@pytest.mark.parametrize(
+    "name",
+    ["Ada Lovelace", "Jane President", "Acme Team Lead", "Jane Board", "Bob Team", "Sam Staff"],
+)
 def test_individuals_are_not_plural_roles(name: str) -> None:
     assert not is_plural_role_name(name)
 

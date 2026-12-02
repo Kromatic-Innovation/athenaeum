@@ -111,18 +111,13 @@ DEFAULT_PLURAL_ROLE_WORDS: frozenset[str] = frozenset(
         "officers",
         "owners",
         "leaders",
-        "leadership",
         "investors",
         "advisors",
         "advisers",
         "engineers",
         "developers",
         "employees",
-        "staff",
-        "team",
         "teams",
-        "group",
-        "board",
         "members",
         "attendees",
         "participants",
@@ -130,11 +125,29 @@ DEFAULT_PLURAL_ROLE_WORDS: frozenset[str] = frozenset(
         "customers",
         "clients",
         "users",
-        "everyone",
         "ceos",
         "cfos",
         "ctos",
         "coos",
+    }
+)
+
+#: Collective nouns that name a group only as the WHOLE name (``the team``,
+#: ``Leadership``). As a last token they are ordinary surnames (``Jane Board``).
+COLLECTIVE_GROUP_NAMES: frozenset[str] = frozenset(
+    {"team", "teams", "group", "board", "staff", "leadership", "everyone", "management"}
+)
+
+#: Two-word collective phrases recognised as a name suffix (``Acme leadership team``).
+COLLECTIVE_GROUP_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "leadership team",
+        "management team",
+        "executive team",
+        "founding team",
+        "core team",
+        "board members",
+        "senior leadership",
     }
 )
 
@@ -206,7 +219,8 @@ def resolve_plural_role_words(config: dict[str, Any] | None = None) -> frozenset
 def is_plural_role_name(name: str, config: dict[str, Any] | None = None) -> bool:
     """True when *name* denotes a plural role or group rather than one individual.
 
-    Matches when the normalized name is a bare group word (``the team``), or
+    Matches when the normalized name is a bare group word (``the team``), ends in a collective
+    phrase (``Acme leadership team``), or
     its last token is a plural role word (``Acme co-Presidents``,
     ``Founders``). A ``co`` prefix token (from ``co-Presidents``) is ignored.
     """
@@ -214,9 +228,11 @@ def is_plural_role_name(name: str, config: dict[str, Any] | None = None) -> bool
     if not normalized:
         return False
     words = resolve_plural_role_words(config)
-    if normalized in words:
+    if normalized in words or normalized in COLLECTIVE_GROUP_NAMES:
         return True
     tokens = normalized.split()
+    if " ".join(tokens[-2:]) in COLLECTIVE_GROUP_SUFFIXES:
+        return True
     last = tokens[-1]
     if last in words:
         return True

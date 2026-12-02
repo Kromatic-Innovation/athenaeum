@@ -2383,9 +2383,11 @@ def gate_create_name_classifications(
             # heading name would keep a grab-bag page accreting; drop it.
             if is_generic_heading_name(c.name, config):
                 log.warning(
-                    "tier3-generic-heading-match-rejected ref=%s name=%r (issue athenaeum#3538)",
+                    "tier3-generic-heading-match-rejected ref=%s name=%r observation=%r "
+                    "(issue athenaeum#3538)",
                     raw_ref,
                     c.name,
+                    c.observations[:500],
                 )
                 rejected.append(c.name)
                 continue

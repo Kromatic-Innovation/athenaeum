@@ -377,6 +377,7 @@ wa2-models,tests/test_freetext_writeback.py
 wa2-models,tests/test_frontmatter_edit.py
 wb16-search-index,tests/test_fts5_schema_version.py
 wa1-config,tests/test_generated_docs_parity.py
+wa2-models,tests/test_generic_heading_gate_3538.py
 wb17-recall-surfaces,tests/test_generic_read_surfaces.py
 wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
