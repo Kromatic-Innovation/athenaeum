@@ -9,10 +9,8 @@ the local ``access_audit`` ledger for a sensitive location, and only then call a
 backend. A denied call reaches no backend; a failed audit write fails the call.
 
 The caller is ambient: ``with acting_as(caller):`` sets it
-(:mod:`athenaeum.request_context`). With none set the call is refused when
-:data:`REQUIRE_CALLER` (or ``open_store(require_caller=True)``) is on. The
-transitional default acts as ``Caller.system("unattributed")`` and logs once;
-athenaeum#3225 turns that into a refusal and removes the switch.
+(:mod:`athenaeum.request_context`). A call with none set is refused
+(:class:`NoCallerError`, athenaeum#3225); there is no unattributed fallback.
 
 ``routing.open_store`` still returns the legacy ``FilesystemStore`` for the
 callers that have not migrated; the facade reaches the same names through
@@ -118,7 +116,6 @@ __all__ = [
     "PagePolicy",
     "RecallEngine",
     "Ref",
-    "REQUIRE_CALLER",
     "SourceStamper",
     "StorageFacade",
     "UnclassifiedPathError",
@@ -137,17 +134,8 @@ _log = logging.getLogger(__name__)
 #: The short lease a commit, a recovery and a sweep hold (``run`` stays one-run-at-a-time).
 TXN_LEASE = "txn"
 
-#: The transitional switch. ``False`` (default): a call with no ambient caller
-#: acts as ``Caller.system("unattributed")`` and logs once. ``True``: it is
-#: refused. ``open_store(require_caller=...)`` overrides it per facade.
-#: Removed by athenaeum#3225, which makes the refusal unconditional.
-REQUIRE_CALLER = False
-
-_unattributed_logged = False
-
-
 class NoCallerError(PermissionError):
-    """A facade call was made with no ambient caller while a caller is required."""
+    """A facade call was made with no ambient caller (athenaeum#3225: always refused)."""
 
 
 class UnclassifiedPathError(PermissionError):
@@ -472,7 +460,6 @@ def open_store(
     create: bool = False,
     authorizer: Authorizer | None = None,
     stamper: SourceStamper | None = None,
-    require_caller: bool | None = None,
     cache_dir: Path | str | None = None,
     vault_read_allowed: VaultReadCheck | None = None,
     classifier: Classifier | None = None,
@@ -517,7 +504,6 @@ def open_store(
     options: dict[str, Any] = {
         "authorizer": authorizer,
         "stamper": stamper,
-        "require_caller": require_caller,
         "cache_dir": cache_dir,
         "vault_read_allowed": vault_read_allowed,
         "classifier": classifier,
@@ -591,7 +577,6 @@ def open_store(
             locations=locations,
             authorizer=authorizer,
             stamper=stamper if stamper is not None else NoStamper(),
-            require_caller=require_caller,
             cache_dir=cache_dir,
             classifier=classifier,
             caller_audience=caller_audience,
@@ -701,10 +686,9 @@ def _gate_repository(root: Path, op: str, paths: Sequence[Path] = ()) -> None:
     The caller rule is the facade's own, shared and not copied: the caller comes
     from :meth:`StorageFacade._caller` and the decision from :meth:`StorageFacade._gate`
     (so a sensitive location is audited too). So a call with no ambient caller is
-    refused when the store requires one, and is otherwise made as
-    ``system:unattributed`` (with the facade's warning, once per process), and whatever
-    the authorizer decides for that principal stands, exactly as for the same
-    operation on the same location through the facade.
+    refused (:class:`NoCallerError`), and whatever the authorizer decides for the
+    ambient caller stands, exactly as for the same operation on the same location
+    through the facade.
     """
     targets = [os.fspath(path) for path in paths] or [os.fspath(root)]
 
@@ -1478,7 +1462,6 @@ class StorageFacade:
         locations: Mapping[str, _Location],
         authorizer: Authorizer,
         stamper: SourceStamper,
-        require_caller: bool | None,
         cache_dir: Path | str | None,
         classifier: Classifier | None = None,
         caller_audience: CallerAudience | None = None,
@@ -1493,7 +1476,6 @@ class StorageFacade:
         self._locations = dict(locations)
         self._authorizer = authorizer
         self._stamper = stamper
-        self._require_caller = require_caller
         self._cache_dir = cache_dir
         self._engine: RecallEngine | None = None
         self._invalidators: list[Callable[[Ref], None]] = []
@@ -1558,22 +1540,12 @@ class StorageFacade:
 
     def _caller(self) -> RequestContext:
         caller = current_caller()
-        if caller is not None:
-            return caller
-        strict = REQUIRE_CALLER if self._require_caller is None else self._require_caller
-        if strict:
+        if caller is None:
             raise NoCallerError(
                 "no caller is set; run the work inside `with acting_as(caller):` "
                 "(Caller.system(name) for a routine an entry point started)"
             )
-        global _unattributed_logged
-        if not _unattributed_logged:
-            _unattributed_logged = True
-            _log.warning(
-                "storage call with no ambient caller; acting as system:unattributed "
-                "(a refusal once athenaeum#3225 lands)"
-            )
-        return RequestContext.system("unattributed")
+        return caller
 
     def _class_read_allowed(self, caller: RequestContext, sensitivity_class: str) -> bool:
         """Whether *caller* may read values of *sensitivity_class* by its ``read_policy``.
@@ -1636,22 +1608,16 @@ class StorageFacade:
         """The check and the audit for a directory view call (athenaeum#3517).
 
         :func:`athenaeum.storage.wiki_dir.dir_view` has no authorizer of its own: every
-        call of a view bound to this facade comes here first. A named caller is checked
-        and audited exactly as :meth:`_gate` does, and a denial is
-        :class:`~athenaeum.storage.authz.AccessDenied`. Transitional (removed by
-        athenaeum#3225): with no ambient caller the call passes as
-        ``system:unattributed`` whatever the authorizer would say, and is audited where
-        a facade call is, on a sensitive location. A facade that requires a caller
-        refuses it (:class:`NoCallerError`), as it refuses its own calls.
+        call of a view bound to this facade comes here first. The ambient caller is
+        checked and audited exactly as :meth:`_gate` does, and a denial is
+        :class:`~athenaeum.storage.authz.AccessDenied`. A call with no ambient caller is
+        refused (:class:`NoCallerError`), as the facade refuses its own calls
+        (athenaeum#3225).
         """
         if location not in self._locations:
             raise AccessDenied(op, location, "unknown location")
-        attributed = current_caller() is not None
         caller = self._caller()
-        if attributed:
-            self._gate(caller, op, [location])
-        elif self._sensitive(location):
-            self._audit(caller, op, location, Decision.allow())
+        self._gate(caller, op, [location])
         return caller
 
     def _in_git_tree(self, loc: _Location) -> bool:

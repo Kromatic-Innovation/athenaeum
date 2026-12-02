@@ -12,7 +12,7 @@ import pytest
 
 from athenaeum.request_context import Caller, RequestContext, acting_as
 from athenaeum.storage.authz import AccessDenied, DefaultAuthorizer
-from athenaeum.storage.facade import open_store
+from athenaeum.storage.facade import NoCallerError, open_store
 from athenaeum.storage.filestore import StoreCapabilityError
 from athenaeum.vault_read_gate import caller_vault_read_check
 from tests.storage.facade_support import (  # noqa: F401
@@ -112,15 +112,17 @@ def test_one_facade_serves_two_requests_without_sharing_answers(tmp_path: Path) 
         assert store.pages.read("s.md", page_type="secret") == b"secret"
 
 
-def test_a_call_with_no_caller_is_anonymous_and_reads_no_vault(tmp_path: Path) -> None:
+def test_a_call_with_no_caller_is_refused(tmp_path: Path) -> None:
+    """athenaeum#3225: no ambient caller refuses every call, the vault and the wiki alike."""
     store = facade(tmp_path, VAULT_CONFIG)
     with acting_as(Caller.system("cli")):
         store.pages.put("s.md", b"secret", page_type="secret")
         store.pages.put("w.md", b"wiki")
     with acting_as(None):
-        with pytest.raises(AccessDenied):
+        with pytest.raises(NoCallerError):
             store.pages.read("s.md", page_type="secret")
-        assert store.pages.read("w.md") == b"wiki"  # only the vault is closed
+        with pytest.raises(NoCallerError):
+            store.pages.read("w.md")
 
 
 def test_the_serve_process_caller_reads_no_vault(tmp_path: Path) -> None:
@@ -131,7 +133,7 @@ def test_the_serve_process_caller_reads_no_vault(tmp_path: Path) -> None:
         store.pages.read("s.md", page_type="secret")
 
 
-def test_a_thread_started_inside_a_call_has_no_caller_and_reads_no_vault(tmp_path: Path) -> None:
+def test_a_thread_started_inside_a_call_has_no_caller_and_is_refused(tmp_path: Path) -> None:
     store = facade(tmp_path, VAULT_CONFIG, vault_read_allowed=_grants(ALICE))
     with acting_as(Caller.system("cli")):
         store.pages.put("s.md", b"secret", page_type="secret")
@@ -141,14 +143,14 @@ def test_a_thread_started_inside_a_call_has_no_caller_and_reads_no_vault(tmp_pat
         try:
             store.pages.read("s.md", page_type="secret")
             outcome["read"] = "allowed"
-        except AccessDenied:
-            outcome["read"] = "denied"
+        except NoCallerError:
+            outcome["read"] = "refused"
 
     with acting_as(ALICE):
         plain = threading.Thread(target=work)
         plain.start()
         plain.join()
-        assert outcome["read"] == "denied"  # a plain thread does not inherit the caller
+        assert outcome["read"] == "refused"  # a plain thread does not inherit the caller
         carried = threading.Thread(target=contextvars.copy_context().run, args=(work,))
         carried.start()
         carried.join()

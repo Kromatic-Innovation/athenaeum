@@ -1633,10 +1633,9 @@ class Repository:
     symlink they ask only about the locations that hold it (and, for a prefix, the ones
     below it); every other call asks about the whole repository.
     A repository no store was opened on in this process is the transitional equivalent
-    of the direct git call it replaces (until athenaeum#3225). The caller rule is the
-    facade's own: with no ambient caller the call is made as ``system:unattributed``
-    (refused outright when the store was opened with ``require_caller``) and the
-    authorizer decides, as it does for a named caller. A whole-repository call on a
+    of the direct git call it replaces. The caller rule is the facade's own: a call
+    with no ambient caller is refused (athenaeum#3225) and the authorizer decides for
+    the ambient caller. A whole-repository call on a
     repository that holds a location the caller may not read is therefore refused: on
     a knowledge root, which holds the off-corpus location, do repository work inside
     ``acting_as(...)`` as an owner caller (``cli``, ``hook`` or ``scheduled``).

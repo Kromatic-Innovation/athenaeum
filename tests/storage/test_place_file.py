@@ -136,7 +136,7 @@ def test_a_dropped_facade_stops_owning_its_paths(tmp_path: Path) -> None:
 
 
 def test_the_facade_authorization_is_not_bypassed(tmp_path: Path) -> None:
-    facade(tmp_path, require_caller=True)
+    facade(tmp_path)
     target = tmp_path / "knowledge" / "wiki" / "a.md"
     with acting_as(None), pytest.raises(facade_mod.NoCallerError):
         storage.place_file(target, b"x")

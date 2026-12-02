@@ -460,31 +460,18 @@ def test_a_new_file_in_a_sensitive_location_is_0600(tmp_path: Path) -> None:
     del store
 
 
-def test_bound_view_passes_with_no_ambient_caller(tmp_path: Path) -> None:
-    """Transitional (athenaeum#3225 makes the missing caller a refusal)."""
-    authorizer = RecordingAuthorizer(deny_all=True)
+def test_a_bound_view_call_with_no_caller_is_refused(tmp_path: Path) -> None:
+    """athenaeum#3225: a view call with no ambient caller refuses, as a facade call does;
+    the authorizer is never asked and nothing is audited."""
+    authorizer = RecordingAuthorizer()
     store = facade(tmp_path, SENSITIVE_FILES, authorizer=authorizer)
     root = tmp_path / "knowledge"
     (root / "vault" / "s.md").write_bytes(b"secret")
-    wiki = storage.dir_view(root / "wiki")
-    with acting_as(None):
-        wiki.files.put("_pending_merges.md", b"x")
-        assert wiki.files.read("_pending_merges.md") == b"x"
-        assert wiki.files.delete("_pending_merges.md") is True
-        # ... and is audited where the facade audits: a sensitive location.
-        assert storage.dir_view(root / "vault").files.read("s.md") == b"secret"
-    (row,) = local.ledger("access_audit", cache_dir=tmp_path / "cache").read()
-    assert row["principal"] == "system:unattributed" and row["op"] == "read"
-    assert (row["location"], row["outcome"]) == ("vault", "granted")
-    # A caller that is named and denied is refused.
-    with acting_as(Caller.system("cli")), pytest.raises(AccessDenied):
-        wiki.files.read("_pending_merges.md")
-    del store
-
-
-def test_a_facade_that_requires_a_caller_refuses_an_unattributed_view_call(tmp_path: Path) -> None:
-    store = facade(tmp_path, require_caller=True)
-    view = storage.dir_view(tmp_path / "knowledge" / "wiki")
+    with acting_as(None), pytest.raises(storage.NoCallerError):
+        storage.dir_view(root / "vault").files.read("s.md")
+    assert authorizer.asked == []
+    assert local.ledger("access_audit", cache_dir=tmp_path / "cache").read() == []
+    view = storage.dir_view(root / "wiki")
     with acting_as(None):
         with pytest.raises(storage.NoCallerError):
             view.files.put("x.md", b"x")
@@ -837,13 +824,9 @@ def test_a_view_above_a_nested_location_asks_that_locations_authorizer(tmp_path:
         assert mode(root / "excluded" / "made" / "new.md") == 0o600
         assert mode(root / "excluded" / "made") == 0o700
     before = len(audit.read())
-    with acting_as(None):  # transitional: no caller passes, and is audited
-        authorizer.deny = set(_VAULT_OPS)
-        assert view.files.read(secret) == b"secret"
-    last = audit.read()[before:]
-    assert [(r["principal"], r["op"], r["location"], r["outcome"]) for r in last] == [
-        ("system:unattributed", "read", "excluded", "granted")
-    ]
+    with acting_as(None), pytest.raises(storage.NoCallerError):  # athenaeum#3225
+        view.files.read(secret)
+    assert audit.read()[before:] == []
     del store
 
 
@@ -1282,14 +1265,13 @@ def _assert_vault_is_still_a_vault(root: Path, cache: Path | None = None) -> Non
     before = len(audit.read())
     with acting_as(Caller.system("cli")):
         vault.files.append("made.jsonl", b"x", mode=0o644)
-    with acting_as(None):
+    with acting_as(None), pytest.raises(storage.NoCallerError):  # athenaeum#3225
         vault.files.put("unattributed.json", b"x", mode=0o644)
     assert mode(root / "vault" / "made.jsonl") == 0o600
-    assert mode(root / "vault" / "unattributed.json") == 0o600
+    assert not (root / "vault" / "unattributed.json").exists()
     rows = audit.read()[before:]
-    assert [(r["op"], r["location"]) for r in rows] == [("put", "vault"), ("put", "vault")]
+    assert [(r["op"], r["location"]) for r in rows] == [("put", "vault")]
     (root / "vault" / "made.jsonl").unlink()
-    (root / "vault" / "unattributed.json").unlink()
 
 
 @pytest.mark.parametrize("sensitive_first", [True, False])
@@ -1344,7 +1326,7 @@ def test_a_strict_and_a_default_facade_both_dropped_are_both_reopened(
     assert not (root / "wiki" / "x.md").exists()
     with acting_as(None), pytest.raises(storage.NoCallerError):
         # a third opening that requires a caller is honoured too
-        third = storage.open_facade(plain, root, require_caller=True, cache_dir=tmp_path / "cache")
+        third = storage.open_facade(plain, root, cache_dir=tmp_path / "cache")
         del third
         gc.collect()
         wiki.files.put("x.md", b"x")
@@ -1453,7 +1435,7 @@ def test_only_an_identical_reopening_reconnects_a_forgotten_root(
     for config, options in (
         (SENSITIVE_FILES, {"authorizer": twin}),  # equal, not identical
         (SENSITIVE_FILES, {}),  # the default authorizer
-        (SENSITIVE_FILES, {"authorizer": first, "require_caller": True}),  # one more option
+        (SENSITIVE_FILES, {"authorizer": first, "namespace_modes": {"pages": 0o640}}),  # one more option
         (plain, {"authorizer": first}),  # another configuration
     ):
         held = storage.open_facade(config, root, cache_dir=cache, **options)

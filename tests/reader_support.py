@@ -35,7 +35,6 @@ def facade_over(root: Path) -> StorageFacade:
         locations={DEFAULT_ADAPTER_NAME: location},
         authorizer=DefaultAuthorizer(config, Path(root)),
         stamper=NoStamper(),
-        require_caller=False,
         cache_dir=Path(root) / ".reader-cache",
     )
 

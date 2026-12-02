@@ -58,7 +58,10 @@ def _refused_on(call: Any) -> str:
 
 
 def _answers(repo: Repository, inner: str) -> dict[str, Any]:
-    """What an anonymous caller gets from each kind of read: a value or the refusing location."""
+    """What a non-owner caller gets from each kind of read: a value or the refusing location.
+
+    ``system:serve`` holds no vault grant, as the anonymous caller did before athenaeum#3225
+    made a call with no caller a refusal."""
 
     def outcome(call: Any) -> Any:
         try:
@@ -66,7 +69,7 @@ def _answers(repo: Repository, inner: str) -> dict[str, Any]:
         except storage.AccessDenied as refused:
             return ("refused", refused.op, refused.location)
 
-    with acting_as(None):
+    with acting_as(Caller.system("serve")):
         return {
             "raw listing": outcome(lambda: repo.tracked_paths("raw")),
             "raw read": outcome(lambda: repo.read_path_at("raw/a.md", "HEAD")),
@@ -531,7 +534,7 @@ def test_only_an_identical_reopening_reconnects_a_forgotten_root(
         {"authorizer": twin},  # equal, not identical
         {"authorizer": RecordingAuthorizer()},
         {},  # the default authorizer
-        {"authorizer": authorizer, "require_caller": True},
+        {"authorizer": authorizer, "namespace_modes": {"pages": 0o640}},
     ):
         held = storage.open_facade(GIT, root, cache_dir=cache, **options)
         _refused_as_forgotten(repo)
