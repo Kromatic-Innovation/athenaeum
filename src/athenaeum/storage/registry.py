@@ -2477,14 +2477,14 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="machine-local",
         location="knowledge root",
-        source_ref="runlock.py LOCKFILE_NAME",
+        source_ref="storage/runlock.py LOCKFILE_NAME",
         face="local",
         kind=None,
         kind_pending="lock file at the knowledge root; the lock accessor needs a store-side anchor first",
         anchor="knowledge-root",
         path=".athenaeum.lock",
         owners=(
-            "runlock.py:LOCKFILE_NAME",
+            "storage/runlock.py:LOCKFILE_NAME",
         ),
     ),
     ArtifactDeclaration(

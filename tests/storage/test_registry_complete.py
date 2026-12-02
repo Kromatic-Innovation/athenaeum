@@ -702,7 +702,10 @@ OUT_OF_SCOPE: dict[tuple[str, str], str] = {
     "the working directory",
     ("_cmd_recover_parked.py", '"recovery-state.json"'): "operator-named path beside the "
     "parked-corrections manifest",
-    ("sync_lease.py", "LEASE_FILE"): "lease file inside the git directory, not store content",
+    (
+        "storage/sync_lease.py",
+        "LEASE_FILE",
+    ): "lease file inside the git directory, not store content",
 }
 
 

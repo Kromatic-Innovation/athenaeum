@@ -113,7 +113,6 @@ import os
 import re
 import socket
 import stat
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -129,6 +128,8 @@ except ImportError:  # pragma: no cover - non-POSIX (Windows)
     fcntl = None  # type: ignore[assignment]
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import paths
+from athenaeum.storage.backends import gitexec
 from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
 
 # ---------------------------------------------------------------------------
@@ -1035,7 +1036,13 @@ class FilesystemStore:
         knowledge = self._knowledge_root
         if found == knowledge:
             return found
-        if found in knowledge.parents:
+        # ``found`` is a strict ancestor of the knowledge root when the knowledge
+        # root lies inside it (decided by identity, athenaeum#3505).
+        try:
+            strict_ancestor = paths.is_within_path(knowledge, found)
+        except (paths.PathRefused, OSError):
+            strict_ancestor = False
+        if strict_ancestor:
             return None
         return found
 
@@ -1375,14 +1382,17 @@ class FilesystemStore:
             return list(existing)
 
         try:
-            result = subprocess.run(
-                ["git", "status", "--porcelain", "-z", "--", *[str(p) for p in existing]],
-                cwd=str(knowledge_root),
-                capture_output=True,
-                text=True,
+            result = gitexec.run_git(
+                knowledge_root,
+                "status",
+                "--porcelain",
+                "-z",
+                "--",
+                *[str(p) for p in existing],
                 check=False,
+                text=True,
             )
-        except OSError:
+        except (OSError, gitexec.GitTimeoutError):
             return list(existing)
         if result.returncode != 0:
             return list(existing)
