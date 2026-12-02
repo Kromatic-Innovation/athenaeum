@@ -444,6 +444,11 @@ register_kind(
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
+# What screening each directory-view write would have done (athenaeum#3522). Private: a
+# row names the object written (a page name is often a person's name), never a value.
+register_kind(
+    "view_privacy_audit", private=True, relpath="view-privacy-audit.jsonl", apis=("ledger",)
+)
 # ``create_mode=0o644``: the old appenders (``store.append_line_durable``) created these
 # ``0644``; a new file keeps exactly that, whatever the umask (file modes never loosen,
 # epic Kromatic-Innovation/athenaeum#3221).

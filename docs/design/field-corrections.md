@@ -588,6 +588,18 @@ describe, and consulting it anyway manufactures a phantom incumbent out of the p
 provenance. This is the same reading §4 already gives the list path, where `op: add` of a
 value not yet present applies without consulting rank at all.
 
+**Which `updated:` the tie-break compares against.** The page's `updated:` as it stood
+*before the current batch first wrote the page*, not the stamp an earlier record of the
+same batch just left (issue athenaeum#3621). A multi-field batch applied on a later day
+than its `observed_at` would otherwise apply its first field, stamp the page with today's
+date, and then defer every later field against that stamp. The comparison becomes
+"incoming `observed_at` vs when the page was last touched by anything else". The
+pre-batch value is used only while the page still carries the stamp this batch wrote:
+a page touched by anything else since, including an earlier batch in the same run, is
+compared at its current stamp, so a replayed or late batch with an older `observed_at`
+still defers and cross-writer arbitration is unchanged. The tracking is per batch and
+holds nothing across batches or runs.
+
 *(Issue athenaeum#865 surfaced this: a page created by the tier-0 create path carries
 `source: <the submitter>` and `updated: <today>`, so a second record filling any other
 field tied on rank against its own batch's source and then lost the `observed_at`

@@ -498,7 +498,8 @@ def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
     A view write stores exactly the bytes it is given, as the direct file write it
     replaces did. Once athenaeum#3225 switches screening on inside ``_privacy_step``
     the stored bytes of a ``route`` object are the screened ones and this test asserts
-    the opposite.
+    the opposite. The classifier is consulted, by the privacy audit (athenaeum#3522),
+    which records what screening would do and applies none of it.
     """
     classifier = SentinelClassifier()
     store = facade(tmp_path, screening_config(), classifier=classifier)
@@ -507,12 +508,13 @@ def test_view_write_is_byte_exact_during_the_wave(tmp_path: Path) -> None:
     with acting_as(Caller.system("cli")):
         store.pages.put("screened.md", note)
         assert store.pages.read("screened.md") != note  # the classifier rewrites a facade put
-        calls = len(classifier.calls)
         assert storage.dir_view(root / "wiki").pages.put("exact.md", note)
         storage.dir_view(root / "raw").files.put("sessions/n.md", note)
         storage.dir_view(root / "raw").files.append("sessions/log.md", note)
         storage.write_file(root / "wiki" / "_pending_questions.md", note)
-        assert len(classifier.calls) == calls  # nothing was screened
+        audited = wiki_dir.privacy_audit_rows(tmp_path / "cache")
+        assert {r["outcome"] for r in audited} == {"would_rewrite"}  # recorded, not applied
+        assert len(audited) == 4
         assert (root / "wiki" / "exact.md").read_bytes() == note
         assert (root / "raw" / "sessions" / "n.md").read_bytes() == note
         assert (root / "raw" / "sessions" / "log.md").read_bytes() == note
@@ -1147,6 +1149,11 @@ def test_only_the_choke_point_calls_an_engine_write() -> None:
     outside = sorted({c for c in calls if c[0] not in engines and "names.append" not in c[1]})
     list_appends = {c for c in outside if c[1].split(".")[0] in {"out", "targets", "holders"}}
     writes = sorted(set(outside) - list_appends)
+    # The audit's own row (athenaeum#3522) goes to a machine-local ledger, not to a view.
+    ledger = "local.ledger(PRIVACY_AUDIT_KIND, cache_dir=store._cache_dir).append"
+    audit = ("_privacy_audit", ledger)
+    assert audit in writes
+    writes.remove(audit)
     assert writes == [
         ("_view_write", "engine.append"),
         ("_view_write", "engine.move"),

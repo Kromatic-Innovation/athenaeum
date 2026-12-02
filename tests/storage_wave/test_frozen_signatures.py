@@ -13,8 +13,10 @@ arguments)`` for a class (its ``__init__``, else its annotated fields). A name
 moved by athenaeum#3233 is listed where it now lives.
 
 ``test_frozen_signatures_are_unchanged`` fails when a listed signature changes
-or its function disappears. It does not fail when a new function qualifies:
-regenerate then, from the repository root::
+or its function disappears. A wave lane never answers either failure by
+regenerating the file: it is frozen until athenaeum#3225, and the lane scope
+check rejects an edit to it (:data:`LANE_GUIDANCE` is the message). Only the
+orchestrator regenerates it, from the repository root::
 
     PYTHONPATH=src:. python -m tests.storage_wave.test_frozen_signatures --write
 
@@ -31,6 +33,8 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
 from tests.storage_wave.test_storage_boundary import _load_script, modules
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +43,14 @@ FROZEN = HERE / "frozen_signatures.txt"
 UNCLAIMED = "unclaimed"
 
 _PATH = re.compile(r"\bPath\b")
+
+#: What a wave lane does when a frozen-signature test fails. Shared by
+#: ``scripts/storage_wave_check.py`` (its scope failure for this file says the same).
+LANE_GUIDANCE = (
+    "do not regenerate frozen_signatures.txt: it is frozen until athenaeum#3225 and a lane "
+    "may not edit it. Keep the signature as it was (add new arguments to a private helper "
+    "instead) and remove the new cross-lane import that made the function qualify."
+)
 _HEADER = """\
 # Frozen signatures (athenaeum#3241): public functions and classes with a `Path`
 # in their signature that a module or test of another lane imports. A lane keeps
@@ -239,10 +251,7 @@ def changed(frozen: list[str], index: dict[str, str]) -> list[str]:
 
 def test_frozen_signatures_are_unchanged() -> None:
     problems = changed(read_frozen(), signature_index())
-    assert not problems, (
-        "a frozen signature changed (see tests/storage_wave/test_frozen_signatures.py):\n"
-        + "\n".join(problems)
-    )
+    assert not problems, f"a frozen signature changed: {LANE_GUIDANCE}\n" + "\n".join(problems)
 
 
 def test_the_check_notices_a_changed_or_missing_signature() -> None:
@@ -252,6 +261,32 @@ def test_the_check_notices_a_changed_or_missing_signature() -> None:
     assert len(changed(["m.f(p: Path, q: int) -> None"], index)) == 1
     assert len(changed(["m.g(p: Path) -> None"], index)) == 1
     assert changed(["class m.C(p: Path)"], {"m.C": "class m.C(p: Path)"}) == []
+
+
+def test_a_changed_frozen_signature_tells_a_lane_not_to_regenerate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """athenaeum#3602: the failure names the way out, not ``--write``."""
+    key = next(iter(signature_index()))
+    monkeypatch.setattr(sys.modules[__name__], "read_frozen", lambda: [f"{key}(extra: Path) -> X"])
+    with pytest.raises(AssertionError) as caught:
+        test_frozen_signatures_are_unchanged()
+    message = str(caught.value)
+    assert "do not regenerate" in message and "athenaeum#3225" in message
+    assert "private helper" in message and "cross-lane import" in message
+    assert "--write" not in message
+
+
+def test_the_lane_scope_check_gives_the_same_guidance_for_the_frozen_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check = _load_script("storage_wave_check")
+    monkeypatch.setattr(check, "changed_files", lambda: [check.FROZEN_FILE])
+    lane = next(iter(sorted(check.known_lanes(check.owners.read_module_lanes(), {}))))
+    assert check.main([lane]) == 1
+    err = capsys.readouterr().err
+    assert f"outside lane {lane}: {check.FROZEN_FILE}" in err
+    assert "do not regenerate" in err and "private helper" in err
 
 
 def test_every_frozen_line_is_well_formed_sorted_and_unique() -> None:
@@ -266,8 +301,8 @@ def test_the_file_matches_a_fresh_generation() -> None:
     """Every function that qualifies today is frozen: regenerate when this fails."""
     missing = sorted(set(frozen_lines()) - set(read_frozen()))
     assert not missing, (
-        "functions with a Path in their signature that another lane imports are not frozen; "
-        "regenerate with `--write`:\n" + "\n".join(missing[:20])
+        "functions with a Path in their signature are now imported by another lane: "
+        f"{LANE_GUIDANCE}\n" + "\n".join(missing[:20])
     )
 
 

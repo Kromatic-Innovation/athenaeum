@@ -1,0 +1,50 @@
+# Byte-dependent writers (athenaeum#3522): what each needs before athenaeum#3225 turns
+# screening on for directory-view writes. During the wave a view write stores exactly
+# the bytes it is given; once screening is on, a `route` object can be stored rewritten
+# (a private value replaced by a pointer) and a `verify` one refused.
+#
+# A writer is listed when it depends on the stored bytes equalling the bytes it gave.
+# Resolutions:
+#   no-change           the writer is right as it is once screening is on
+#   use-stored-version  the writer must use the version `put` returns, or re-read, and
+#                       measure what was stored rather than what it gave
+#   treatment-corrected the artifact's declared treatment is wrong for what it holds and
+#                       is corrected in the artifact registry before the switch
+# A module owned by a storage-wave lane is changed only after that lane merges; every
+# `use-stored-version` and `treatment-corrected` row is applied with athenaeum#3225: until
+# the switch the stored bytes are the given bytes, so the change cannot be observed.
+#
+# The group rows come from two audit runs: the end-to-end suite
+# (tests/storage_wave/e2e with privacy_audit_plugin), and the default suite with the same
+# plugin, which reaches far more view writes. A row with a placeholder (`<id>`, `*`)
+# stands for every object of that shape.
+#
+# Writer lines:  writer <module>:<symbol> | <resolution> | <basis>
+# Group lines:   group <namespace>:<artifact> <outcome> | <resolution> | <basis>
+# tests/storage_wave/test_byte_dependent_writers.py checks that every writer symbol
+# exists in its module and that every resolution is one of the three above.
+
+writer athenaeum.page_recompile_apply:write_apply | use-stored-version | The post-write checks compare the re-read page with the text it gave (post-write-byte-mismatch) and look for each placed unit byte for byte in the re-read body (post-write-unit-missing). A screened page fails both with no write-path defect. The expected text must be the stored version that put returned.
+writer athenaeum.page_recompile_apply:_build_ledger_record | use-stored-version | A sub-page's post_content_hash is hashed from the text it gave, while the parent, target and standalone hashes are measured from the re-read page. If a sub-page is screened, page_recompile_undo finds the hash changed and refuses the undo. Measure the sub-page from its re-read bytes, as the others are.
+writer athenaeum.page_recompile_apply:_git_blob_id | no-change | It hashes each pre-image, which is text read back from the store before the write, so it names bytes that are already stored.
+writer athenaeum.page_recompile_undo:read_git_blob | no-change | It restores by pre_blob_id: it reads the pre-image from git and checks the hash of the bytes it read, not of the bytes it writes.
+writer athenaeum.page_recompile_undo:_write_undo_pages | no-change | The restore is a compare-and-swap at the version read before it. A screened restore stores the pointer form of a pre-image that predates the switch, which is what screening is for. No later step compares the restored bytes with the blob.
+writer athenaeum.raise_acceptance:_blob_id | no-change | accept_raise calls it after the copy is written. It returns the repository's content id of the working file, or git's hash of the bytes read back, so the accepted version is named by its stored bytes.
+writer athenaeum.raise_acceptance_ledger:record_acceptance | no-change | It records the blob id its caller passes (see raise_acceptance:_blob_id) in a machine-local ledger and writes no page bytes.
+writer athenaeum.raise_supersede:_finish | use-stored-version | It pins accepted_text, the text it gave, as the accepted blob, then writes the copy through a view. Once the copy is screened, the next three-way merge reads a base the copy never held, and the pinned blob keeps the unscreened value in the store's git objects. Pin the payload as it was stored: re-read the copy after the write.
+writer athenaeum.raise_supersede:_apply_supersede | no-change | Its three-way merge reads the ancestor by blob id from the latest accepted row. That is correct once _finish records the stored form; it needs no change of its own.
+writer athenaeum.sync_integrate:_merge_one_page | no-change | Merged pages are written by write_merge_commit as git objects, not through a directory view, so view screening never rewrites them. The blob ids in a page conflict record name the objects it commits.
+writer athenaeum.pending_merges:_apply_fold_into_existing | use-stored-version | Found by this audit; not in the original list. canonical_content_hash is hashed from final_target_text, the text it gave, and recorded in the merge provenance as the basis unfold compares against. Hash the target page as stored.
+
+group :vault/sensitivity/<class>/<id>.md would_refuse | treatment-corrected | A vault record written by sensitivity_routing.atomic_write_text through a view of a vault directory that is not a declared location of the open store. The name falls in no namespace, so it reads as an undeclared verify object, and every record (a private value by design) would be refused. A vault record is never screened when the facade writes it (_store_vault_record), nor when its directory is a declared vault location, where the audit reads unchanged. Declare that directory, or give a vault record outside a declared location its own treatment.
+group :intake/<source>/*.md would_refuse | treatment-corrected | A raw note under an intake root placed elsewhere in the tree is outside the raw namespace of the owning location, so it reads as an undeclared verify object, not as raw (route). Once screening is on, a private value in such a note would be refused instead of routed. Map a declared intake root's notes to the raw treatment.
+group state:_stuck_files.json would_refuse | no-change | The stuck-files manifest holds file names and counts. The audit classifier's phone pattern matched digits in it; no value was found. verify is right for a machine record.
+group ledgers:_verdicts/<month>.jsonl would_refuse | no-change | No class found: test fixtures append a line that is not JSON to a verdict-shard name. A real verdict row is JSON. Refusing bytes that are not rows is what screen_ledger does today.
+group ledgers:_log.jsonl would_refuse | no-change | No class found: a test fixture writes bytes that are not JSON rows to this name. Same reasoning as the verdict shard.
+group state:_index.md would_refuse | no-change | Tests plant a private value in a machine record. verify, which refuses it, is the declared treatment.
+group ledgers:_raise_acceptance.jsonl would_refuse | no-change | Tests plant a private value in a ledger with no declared free text. Refusal is right, and its writer records ids and hashes only.
+group pages:*.md would_rewrite | no-change | Pages are free text, so route is right. Their byte-dependent writers are listed above.
+group raw:sessions/*.md would_rewrite | no-change | Raw notes are free text, so route is right. Rows come from tests that plant values; no writer found here compares stored bytes with given ones (not traced past the audit).
+group queue:_pending_questions.md would_rewrite | no-change | A free-text queue, so route is right. Rows come from tests that plant values (not traced past the audit).
+group ledgers:_drops.jsonl would_rewrite | no-change | excerpt and reason are declared free text, so a value there is routed. The row is re-serialised as Ledger does.
+group queue:_pending_merges.md would_rewrite | no-change | The merge queue is free text (candidate names, reasons), so route is the right treatment. Its writer re-reads with read_versioned and replaces with expect=version, so it never assumes the stored bytes equal the bytes it gave. The phone class here is the audit classifier matching timestamps, not a value.

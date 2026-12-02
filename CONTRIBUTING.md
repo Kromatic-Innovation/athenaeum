@@ -238,6 +238,44 @@ be written or removed. Add a registry row for every kind you register (a store f
 waits for athenaeum#3227 names it as `interim_kind`), and keep a public method name off the
 boundary lint's Path-method list.
 
+## Storage-wave lanes: run the preflight before you hand back
+
+A storage-wave lane (the issues of the storage rework, athenaeum#3221) runs one command
+before it hands back, from the lane's checkout with its branch pushed:
+
+```bash
+python scripts/lane_preflight.py --pr-body-file <your PR body>
+```
+
+It prints a receipt, one PASS, FAIL or SKIP line per check, and exits non-zero on any FAIL.
+The checks are the defects reviewers kept finding by hand: `ruff` at 100 columns, `mypy` as CI
+runs it, the public-safe lint on a clean export of `HEAD` (a bare `#N` issue reference), the
+import-cycle test, a swallowed storage refusal (`except OSError` around a storage call that
+does not first re-raise `AccessDenied`, `LocalRefusal` or `BackendKeyError`), a new
+monkeypatch of `pathlib.Path`, `shutil` or `builtins.open` in a test, an edit to the frozen
+signatures file, the lane scope check, the eval receipt check, an unpushed branch
+(`origin/<branch>` missing or not equal to `HEAD`), and the tests of every touched module on
+a scratch `git merge origin/develop` tree. The merged-tree run uses a temporary worktree and
+never changes your checkout. `--only` and `--skip` choose checks; a skipped check is printed
+as SKIP, not as a pass.
+
+Two rules the preflight enforces:
+
+- **Never regenerate `tests/storage_wave/frozen_signatures.txt`.** It is frozen until
+  athenaeum#3225. When a frozen-signature test fails, keep the signature (give a private helper
+  the new arguments) and remove the new cross-lane import that made the function qualify.
+- **Count facade calls, do not spy on the stdlib.** A test that has to prove a module goes
+  through storage uses the `facade_io_counts` fixture (`tests/storage_wave/seam.py`), not a
+  monkeypatch of `Path.read_text`, `shutil.move` or `open`. The offenders that predate the
+  lint are in `tests/storage_wave/seam_monkeypatch_allowlist.txt`, and so are the
+  `except OSError` handlers in `tests/storage_wave/oserror_swallow_allowlist.txt`. Both lists
+  only shrink: delete a line when you fix its site, and never add one.
+
+A new machine-local kind also needs a row in `tests/storage_wave/kind_write_modes.csv` naming
+the module and function of the writer it replaces and the file mode that writer used
+(`private` for 0600 and 0700, `umask` otherwise); `tests/storage_wave/test_invariants.py`
+fails when the kind's `private` flag disagrees with that row.
+
 ## Making "the tests passed" a checkable claim
 
 Plain `pytest tests/ -v` is fine for a quick check or a single test

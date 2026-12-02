@@ -201,9 +201,12 @@ __all__ = [
     "dir_view",
     "facade_for",
     "intake_roots_status",
+    "privacy_audit_report",
+    "privacy_audit_rows",
     "record_intake_roots",
     "read_file",
     "remove_file",
+    "render_privacy_audit_report",
     "write_file",
 ]
 
@@ -272,6 +275,11 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     # athenaeum#3517: the directory view, the file sugar and the facade lookup.
     **dict.fromkeys(
         ("DirView", "Stamp", "append_file", "dir_view", "read_file", "remove_file", "write_file"),
+        ("athenaeum.storage.wiki_dir", ""),
+    ),
+    # athenaeum#3522: the view privacy audit's report.
+    **dict.fromkeys(
+        ("privacy_audit_report", "privacy_audit_rows", "render_privacy_audit_report"),
         ("athenaeum.storage.wiki_dir", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
