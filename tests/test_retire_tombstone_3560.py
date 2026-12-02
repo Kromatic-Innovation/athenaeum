@@ -353,3 +353,54 @@ class TestCoordinateDismissCli:
         assert "dismiss" in text and "op" in text
         # no page was touched
         assert (tmp_path / "wiki" / "page-a.md").read_text() == "---\nname: Page A\n---\nbody\n"
+
+
+def _git_root(tmp_path: Path, src: Path) -> Path:
+    root = tmp_path.parent / (tmp_path.name + "-kr")
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True)
+    for f in src.glob("*.md"):
+        (wiki / f.name).write_text(f.read_text())
+    _git(root, "init", "-b", "develop")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "T")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "seed")
+    return root
+
+
+class TestReviewFollowUps:
+    def test_non_bmp_reason_survives_parse_and_encode(self) -> None:
+        text = _page("u1", "N")
+        retired = retire_text(text, "out of scope \U0001f600", "t")
+        meta, _ = parse_frontmatter(retired)
+        assert meta["retired_reason"] == "out of scope \U0001f600"
+        meta["retired_reason"].encode("utf-8")  # type: ignore[union-attr]
+        assert restore_text(retired) == text
+
+    def test_mixed_coordinate_batch_is_left_pending_and_reported(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from tests.test_coordinate_answer_loop import _seed_two_pair_coordinate_batch
+
+        with RunLock(tmp_path) as lock:
+            _seed_two_pair_coordinate_batch(tmp_path, lock)
+        root = _git_root(tmp_path, tmp_path)
+        args = ("--path", str(root), "--cache-dir", str(root.parent / "cache"))
+        assert _run("--uids", "page-1a", "--mode", "tombstone", "--reason", "r", *args) == 2
+        assert "LEFT PENDING" in capsys.readouterr().out
+        retire = ("--uids", "page-1a", "--mode", "tombstone", "--reason", "r", "--apply")
+        assert _run(*retire, *args) == 0
+        pending = parse_pending_questions(root / "wiki" / "_pending_questions.md")
+        assert pending and not any(q.answered for q in pending)
+
+    def test_restoring_a_canonical_also_restores_independently_retired_tombstones(
+        self, kroot: Path
+    ) -> None:
+        wiki = kroot / "wiki"
+        before = _snapshot(wiki)
+        args = ("--path", str(kroot), "--cache-dir", str(kroot.parent / "cache"))
+        assert _run("--uids", "t000", "--mode", "tombstone", "--reason", "r", "--apply", *args) == 0
+        assert _run("--uids", "c001", "--mode", "tombstone", "--reason", "r", "--apply", *args) == 0
+        assert _run("--restore", "--uids", "c001", "--apply", *args) == 0
+        assert _snapshot(wiki) == before

@@ -345,7 +345,12 @@ with no `uid:` is named by filename stem. `athenaeum retire --restore --uids
 <uid-or-stem> ... --apply` puts the pages back byte for byte (a named fold
 canonical restores the pages carried with it). Withdrawn items are not
 re-raised by the restore; the next compile raises them again if they still
-apply. Without `--apply` both commands are a dry run.
+apply. A `coordinate` batch that names one retired page and one live pair is
+left pending, and the dry run lists it under `LEFT PENDING`; answer it, or
+dismiss it, by hand. Restoring a fold canonical restores every page folded into
+it that is still retired, including a tombstone retired by an earlier,
+separate run. A retired page is never edited by later passes (a contested flag
+is not written to it), so the restore stays exact. Without `--apply` both commands are a dry run.
 
 **Dismissing a short-name notice.** A parked short-name-collision notice
 (`short_name_escalated`) is normally answered with the uid of a page to attach

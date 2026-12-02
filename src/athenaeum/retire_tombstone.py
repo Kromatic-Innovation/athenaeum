@@ -126,9 +126,9 @@ def retire_text(text: str, reason: str, at: str) -> str:
         new_lines.append(f"status: {RETIRED_STATUS}{eol}")
     if prior["embedded"] is None:
         new_lines.append(f"embedded: false{eol}")
-    new_lines.append(f"retired_reason: {json.dumps(reason)}{eol}")
-    new_lines.append(f"retired_at: {json.dumps(at)}{eol}")
-    new_lines.append(f"retired_prior: {json.dumps(prior)}{eol}")
+    new_lines.append(f"retired_reason: {json.dumps(reason, ensure_ascii=False)}{eol}")
+    new_lines.append(f"retired_at: {json.dumps(at, ensure_ascii=False)}{eol}")
+    new_lines.append(f"retired_prior: {json.dumps(prior, ensure_ascii=False)}{eol}")
     return text[: m.start(1)] + "\n".join(new_lines) + text[m.end(1) :]
 
 

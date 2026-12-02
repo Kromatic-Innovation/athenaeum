@@ -165,6 +165,7 @@ from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
 from athenaeum.models import (
     TOMBSTONE_STATUS,
     EscalationItem,
+    is_retired,
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
@@ -696,6 +697,10 @@ def _rewrite_frontmatter(path: Path, mutate: Callable[[dict[str, Any]], None]) -
         meta, body = parse_frontmatter(raw.decode("utf-8"))
         if not isinstance(meta, dict):
             meta = {}
+        if is_retired(meta):
+            # athenaeum#3560: a reversibly retired page is left byte for byte
+            # (a re-render would break the exact restore); no edit applies.
+            return
         was_tombstone = is_tombstone(meta)
         mutate(meta)
         if was_tombstone:
