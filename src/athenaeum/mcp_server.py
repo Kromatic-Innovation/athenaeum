@@ -3484,6 +3484,13 @@ def remember_write(
     # athenaeum#3175: route / discard BEFORE the raw note exists. The label above
     # was resolved on the original text (so a routed value still raises the
     # note's access label); the vault write happens here, the raw write below.
+    store_root = knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent)
+    # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
+    # and the raw write, so both writers find the store that owns their directory and a
+    # memory-configured location (a vault, or the raw store) is written in memory
+    # instead of on disk. Opened on demand from the config and root the screening uses;
+    # ``facade_for`` returns a live one when a caller holds it.
+    store = facade_for(store_root, config)
     try:
         from athenaeum.sensitivity_routing import (
             SensitivityRoutingError,
@@ -3493,8 +3500,7 @@ def remember_write(
         screened_content = screen_intake_content(
             content,
             config=config,
-            knowledge_root=knowledge_root
-            or (wiki_root.parent if wiki_root is not None else raw_root.parent),
+            knowledge_root=store_root,
         )
     except SensitivityRoutingError as exc:
         return f"Error: value routing failed, nothing was written: {exc}"
@@ -3513,15 +3519,6 @@ def remember_write(
         override_error = _audit_relevance_override(wiki_root, final_content, audit_transport)
         if override_error:
             return override_error
-    # athenaeum#3247: hold the store's facade across the write, so the raw-intake
-    # writer finds the store that owns ``target_dir`` and a memory-configured store is
-    # written in memory instead of on disk. Opened on demand from the config and root
-    # the screening above already used; ``facade_for`` returns a live one when a caller
-    # holds it.
-    store = facade_for(
-        knowledge_root or (wiki_root.parent if wiki_root is not None else raw_root.parent),
-        config,
-    )
     filepath = write_raw_intake(target_dir, final_content)
     del store
     # athenaeum#2922: the reply's first line stays the bare ``Saved to <path>``;
