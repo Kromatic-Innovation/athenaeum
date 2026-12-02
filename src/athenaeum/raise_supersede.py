@@ -559,7 +559,7 @@ def _apply_supersede(
         return _finish(
             copy, new_text, msg, uid, target_store_id=target_store_id,
             target_root=Path(target_root), cache_dir=cache_dir, location=location, now=now,
-            accepted_text=ancestor_text,
+            accepted_text=ancestor_text, pin_stored=True,
         )
 
     # Edited in the target: a three-way merge, ancestor read by blob id.
@@ -625,6 +625,7 @@ def _finish(
     now: datetime | None,
     accepted_text: str | None = None,
     accepted_blob: str | None = None,
+    pin_stored: bool = False,
 ) -> Outcome:
     """Write the copy, commit it and record the supersede ``accepted``.
 
@@ -633,7 +634,18 @@ def _finish(
     payload did not change (the successor form).
     """
     assert msg.raise_id is not None
+    commit = _write_and_commit(
+        Path(target_root), copy, new_text, msg, uid, "Apply a supersede to a raised copy"
+    )
     if accepted_text is not None:
+        # athenaeum#3225: pin the payload AS STORED. A screened write may store other
+        # bytes than *new_text*; when the copy IS the payload (``pin_stored``: it was
+        # not merged with local edits) the re-read copy is what the next merge must
+        # read as its base. A merged copy carries local edits and keeps *accepted_text*.
+        if pin_stored:
+            stored_text = _read_text(copy.path)
+            if stored_text != new_text:
+                accepted_text = stored_text
         repo = storage.repository(Path(target_root))
         if repo is None:
             raise storage.HistoryError(f"{target_root} is not inside a git repository")
@@ -642,9 +654,6 @@ def _finish(
             ref=f"{ANCESTOR_REF_PREFIX}/{msg.raise_id}/{msg.message_id}",
         )
     assert accepted_blob is not None
-    commit = _write_and_commit(
-        Path(target_root), copy, new_text, msg, uid, "Apply a supersede to a raised copy"
-    )
     row = _record(
         cache_dir, msg, target_store_id, location,
         disposition=DISPOSITION_ACCEPTED, payload_hash=msg.content_hash,

@@ -543,3 +543,25 @@ def test_a_copy_in_a_subdirectory_is_committed_from_the_store_root(env: Env) -> 
     subprocess.run(["git", "-C", str(env.root), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(env.root), "commit", "-qm", "move"], check=True)
     assert env.supersede(body=NEW_BODY).status == rs.APPLIED
+
+
+def test_the_pinned_accepted_blob_is_the_copy_as_stored(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """athenaeum#3225: a screened write stores other bytes than it was given; the pinned
+    accepted version is the re-read copy, not the text the writer gave."""
+    real_write = rs._write_text
+
+    def screened(path: Path, text: str) -> Any:
+        return real_write(path, text.replace("15 December", "[[vault:date-1]]"))
+
+    monkeypatch.setattr(rs, "_write_text", screened)
+    out = env.supersede(body=NEW_BODY)
+    assert out.status == rs.APPLIED, out
+    stored = env.copy_path().read_text(encoding="utf-8")
+    assert "[[vault:date-1]]" in stored
+    row = disposition_of(env.cache, _mid(1))
+    assert row is not None and row.blob_id is not None
+    pinned = read_blob(env.root, row.blob_id)
+    assert pinned is not None
+    assert b"[[vault:date-1]]" in pinned and b"15 December" not in pinned
