@@ -346,6 +346,30 @@ def _approve_reject_schema(*, description: str) -> dict[str, Any]:
     }
 
 
+def _quarantine_schema() -> dict[str, Any]:
+    """Answer schema for ``quarantine`` (athenaeum#3540).
+
+    ``release`` / ``discard`` are the verdicts; ``approve`` (= release) and
+    ``reject`` (= leave quarantined, a no-op) are the pre-applier vocabulary,
+    kept so an answer written against the old presentation still applies.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "verdict": {
+                "type": "string",
+                "enum": ["release", "discard", "approve", "reject"],
+                "description": "release = move the file back to raw/ for a fresh "
+                "ingestion attempt; discard = delete the quarantined file; "
+                "approve = alias of release; reject = leave it quarantined.",
+            },
+            "note": _NOTE_PROPERTY,
+        },
+        "required": ["verdict"],
+        "additionalProperties": False,
+    }
+
+
 def _page_recompile_schema() -> dict[str, Any]:
     """The three-verdict answer schema for ``page-recompile`` (issue
     athenaeum#2547 AC7).
@@ -558,10 +582,7 @@ _TYPE_FRAMING: dict[str, dict[str, Any]] = {
     "quarantine": {
         "reversibility": REVERSIBILITY_REVERSIBLE_WITH_WORK,
         "routing": ROUTING_AUTHORITY,
-        "schema": _approve_reject_schema(
-            description="approve = release the file for ingestion; reject = "
-            "leave it quarantined.",
-        ),
+        "schema": _quarantine_schema(),
         "default_action": "leave quarantined",
         "default_consequences": (
             "The file is never ingested, so whatever it contains stays "
@@ -836,9 +857,9 @@ _TYPE_FRAMING: dict[str, dict[str, Any]] = {
 #: until the ratification child (the next one; see the module this issue's
 #: own "Out of scope" section names) lands
 #: ``decision_answers._apply_dimension_proposal_answer`` and registers it
-#: there. This is the SAME declared-but-not-yet-answerable state
-#: "quarantine" already lives in (see that type's own comment on
-#: :data:`_DEFAULT_ACCEPTANCE_VERDICT` above) -- not a half-wired bug.
+#: there. That is a declared-but-not-yet-answerable state, not a half-wired
+#: bug. ("quarantine" lived in the same state until athenaeum#3540 gave it
+#: an applier.)
 #: ``tests/test_dimension_proposals.py``'s misroute-guard tests assert both
 #: halves hold: the item is listed, and answering it is refused cleanly by
 #: every inbound caller (the CLI, the MCP triage path), never dispatched
@@ -1044,17 +1065,13 @@ def proposed_default_for(decision_type: str) -> dict[str, str]:
 #: so it can never register as a "default acceptance" -- see
 #: :func:`is_default_acceptance`.
 #:
-#: Deliberately does NOT include ``quarantine``, even though it uses
-#: :func:`_approve_reject_schema` too: :func:`answerable_as` returns
-#: ``None`` for it (:data:`ANSWERABLE_AS` has no entry), so it has no
-#: applier and cannot be answered through
-#: :mod:`athenaeum.decision_answers`'s ``apply_decision_answers`` at all
-#: today -- it resolves only through :func:`athenaeum.quarantine.
-#: release_quarantine`'s own dedicated path. A table entry this function
-#: can never actually be asked about would be a declared-but-unreachable
-#: type (the exact Seer finding on PR athenaeum#2005 for ``confirmation`` before the
-#: ``origin_decision_type`` fix below) -- dropped rather than left looking
-#: live. Add it back if/when ``quarantine`` grows an inbound applier.
+#: Deliberately does NOT include ``quarantine``. Since athenaeum#3540 it HAS
+#: an inbound applier (:func:`athenaeum.decision_answers.
+#: _apply_quarantine_answer`, verdicts ``release`` / ``discard``, with
+#: ``approve`` / ``reject`` kept as aliases), but its proposed default is
+#: "leave quarantined", which is no verdict an operator answers with: the
+#: ``reject`` alias is a no-op that leaves the item pending, so an answer
+#: of it is not an acceptance of anything. Add an entry only if that changes.
 #:
 #: Issue athenaeum#2016: ``dimension-proposal`` now has an inbound applier
 #: (:func:`athenaeum.decision_answers._apply_dimension_proposal_answer`), so
@@ -1319,6 +1336,16 @@ _OPTION_COPY: dict[tuple[str, str], _Opt] = {
         "Require the alternative",
         ["The originally intended behaviour is built."],
         ["More work for the raiser."],
+    ),
+    ("quarantine", "release"): (
+        "Release for ingestion",
+        ["The file returns to raw/ and is retried with a fresh attempt count."],
+        ["Whatever tripped the gate may trip it again."],
+    ),
+    ("quarantine", "discard"): (
+        "Discard the file",
+        ["The quarantined file is deleted and the decision closes."],
+        ["The file's content is gone and cannot be restored from here."],
     ),
     ("quarantine", "approve"): (
         "Release for ingestion",
@@ -1721,10 +1748,9 @@ def shape_errors_only(errors: list[str]) -> list[str]:
 #: answer against the question path: the confirmation-ness lives in the
 #: block, not in the answer file.
 #:
-#: ``retraction`` and ``quarantine`` are deliberately ABSENT rather than
-#: guessed at. Neither has an inbound applier at all, so there is nothing to
-#: translate to, and inventing one here would be a cut-over smuggled in
-#: through a lookup table.
+#: ``retraction`` is deliberately ABSENT rather than guessed at. It has no
+#: inbound applier at all, so there is nothing to translate to, and inventing
+#: one here would be a cut-over smuggled in through a lookup table.
 ANSWERABLE_AS: dict[str, str] = {
     "question": "question",
     "confirmation": "question",
@@ -1755,6 +1781,9 @@ ANSWERABLE_AS: dict[str, str] = {
     # Issue athenaeum#2649: self-mapped; answerable from day one -- the
     # applier lands in the slice that files the item.
     "relevance-policy-edit": "relevance-policy-edit",
+    # Issue athenaeum#3540: self-mapped; applier is
+    # `athenaeum.decision_answers._apply_quarantine_answer`.
+    "quarantine": "quarantine",
 }
 
 
