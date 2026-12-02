@@ -281,6 +281,11 @@ def load_store_declaration(
         text = local.read_store_declaration(surface_root, DECLARATION_RELPATH)
         if text is None:
             return None
+    except local.LocalRefusal:
+        # A refusal is never an unreadable file: let it reach the caller. The ungated
+        # reader passes no authorization gate, so ``LocalRefusal`` is the only refusal
+        # it can raise.
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         return StoreDeclarationInvalid(
             (Problem(DECLARATION_RELPATH, f"cannot be read: {type(exc).__name__}"),)

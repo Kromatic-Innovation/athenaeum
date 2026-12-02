@@ -73,12 +73,16 @@ def surface_name_of(locator: PageLocator, path: Path) -> str:
     """
     try:
         path = local.probe(path).resolved
+    except local.LocalRefusal:
+        raise  # a refusal is not an unresolvable path; never swallow it
     except OSError:  # pragma: no cover - defensive
         pass
     name = locator.surface_of(path)
     if name == PageLocator.WIKI_SURFACE:
         try:
             wiki = local.probe(locator.wiki_root).resolved
+        except local.LocalRefusal:
+            raise  # a refusal is not an unresolvable path; never swallow it
         except OSError:  # pragma: no cover - defensive
             wiki = locator.wiki_root
         if path != wiki and wiki not in path.parents:
