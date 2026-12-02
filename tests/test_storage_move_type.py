@@ -273,15 +273,25 @@ class TestApply:
         assert not (kb / "wiki" / "soup.md").exists()
         assert storage_move.MoveRecord.from_json(record.to_json()) == record
 
-    def test_a_symlinked_page_is_still_moved(self, kb: Path) -> None:
+    def test_a_page_symlinked_to_a_non_page_file_stops_the_plan(self, kb: Path) -> None:
+        # athenaeum#3486: every page read goes through the store, and the store does
+        # not read a page that is a symlink to a name outside its namespace
+        # (athenaeum#3513). The plan's link scan stops on it, naming the page, and
+        # nothing is moved. (Before, the scan read the link's target directly and the
+        # page was moved; that was athenaeum#3554's behaviour.)
+        from athenaeum.storage import BackendKeyError
+
         wiki = kb / "wiki"
         (wiki / "real.txt").write_bytes((wiki / "soup.md").read_bytes())
         (wiki / "soup.md").unlink()
         (wiki / "soup.md").symlink_to("real.txt")
-        plan = storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
-        record = storage_move.apply_move(plan, _cfg(kb), kb)
-        assert "soup.md" in record.moved
-        assert (_recipes(kb) / "soup.md").is_file() and not (wiki / "soup.md").exists()
+        def listing() -> list[str]:
+            return sorted(str(p) for root in (wiki, _recipes(kb)) for p in root.rglob("*"))
+
+        before = listing()
+        with pytest.raises(BackendKeyError, match="soup.md"):
+            storage_move.plan_move(_cfg(kb), kb, "recipe", "recipes")
+        assert listing() == before
 
     def test_a_moved_page_keeps_its_mode_and_modified_time(self, kb: Path) -> None:
         source = kb / "wiki" / "loaf.md"
