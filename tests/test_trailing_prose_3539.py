@@ -206,3 +206,10 @@ def test_indented_closing_fence_is_recognised() -> None:
     assert relocate_trailing_prose(late).index("Late.") < relocate_trailing_prose(late).index(
         "[^1]: raw/a.md"
     )
+
+
+def test_lazy_continuation_line_stays_with_its_definition() -> None:
+    body = "Text.[^1]\n\n[^1]: first part\nlazy rest of it\n\nLate prose.\n"
+    out = relocate_trailing_prose(body)
+    assert out == "Text.[^1]\n\nLate prose.\n\n[^1]: first part\nlazy rest of it\n"
+    assert relocate_trailing_prose(out) == out

@@ -462,7 +462,17 @@ def relocate_trailing_prose(body: str) -> str:
             blanks.append(line)
             continue
         indented = line[:1] == "\t" or line.startswith("    ") or (not blanks and line[:1] == " ")
-        if last_was_def and indented:
+        # A non-blank line right under a definition (no blank line between)
+        # is its lazy continuation, unless it opens a heading, a fence or
+        # another definition.
+        lazy = (
+            not blanks
+            and not FOOTNOTE_DEF_RE.match(line)
+            and not _LINK_REF_RE.match(line)
+            and not _HEADING_RE.match(line)
+            and not _FENCE_RE.match(line)
+        )
+        if last_was_def and (indented or lazy):
             # A (possibly multi-paragraph) continuation of the definition above.
             defs.extend(blanks)
             defs.append(line)

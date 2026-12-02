@@ -1020,6 +1020,11 @@ def find_board_retellings(
     true`` in its frontmatter (one surgical line edit, compare-and-swap
     write), which makes it a candidate for ``athenaeum recompile`` -- the LLM
     path that condenses and moves sections. Nothing here rewrites page prose.
+
+    The list is a count of citations, not a judgement: a page that is genuinely
+    about a workshop or engagement and cites many board summaries is listed
+    too. Raising *min_sources*, or leaving such pages out, before flagging is
+    the operator's call.
     """
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target

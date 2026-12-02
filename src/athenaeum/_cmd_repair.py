@@ -120,8 +120,10 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "board-summary records (issue athenaeum#3539): the pages most likely "
         "to retell boards instead of summarising them. Read-only by default; "
         "with --flag-recompile --apply, marks each `needs_split: true` so "
-        "`athenaeum recompile` (the LLM condensing path) picks it up. Not "
-        "included in --all.",
+        "`athenaeum recompile` (the LLM condensing path) picks it up. A page "
+        "genuinely about a workshop or engagement that cites many board "
+        "summaries is listed too; raise --min-board-sources, or skip such "
+        "pages, before --flag-recompile --apply. Not included in --all.",
     )
     repair_mode.add_argument(
         "--all",
