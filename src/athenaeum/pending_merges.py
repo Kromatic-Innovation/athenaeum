@@ -80,6 +80,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -4670,7 +4671,7 @@ def revalidate_pending_merges(
 
 
 def close_proposal_as_already_merged(
-    merges_path: Path,
+    merges_path: os.PathLike[str] | str,
     merge_id: str,
     *,
     note: str = "",
@@ -4689,8 +4690,11 @@ def close_proposal_as_already_merged(
     Refuses (``ok: False``) unless EVERY source is a tombstone and they all
     resolve to the same page. Returns ``{"ok", "error_code", "message"}``.
     """
+    merges_path = Path(merges_path)
     wiki_root = merges_path.parent
     knowledge_root = wiki_root.parent
+    # The note lands inside a block-structured archive: one line, no rule markers.
+    note = " ".join(note.split()).replace("---", "- - -")
     for attempt in range(_CAS_ATTEMPTS):
         text, merges_version = _read_text_versioned(merges_path)
         if text is None:

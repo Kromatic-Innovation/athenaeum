@@ -23,6 +23,7 @@ ledger rewrite it reuses.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,7 +95,9 @@ def _read(view: DirView, name: str):
     return found, (meta if isinstance(meta, dict) else {}), body
 
 
-def repair_tombstone_status(wiki_root: Path, *, apply: bool = False) -> TombstoneRepairReport:
+def repair_tombstone_status(
+    wiki_root: str | os.PathLike[str], *, apply: bool = False
+) -> TombstoneRepairReport:
     """Restore ``status: folded`` on every page with ``folded_into:`` but another status."""
     report = TombstoneRepairReport()
     wiki_root = Path(wiki_root)
@@ -153,7 +156,9 @@ def _target_key(target: str | None, uids: set[str]) -> str | None:
     return rest if sep and head in uids else key
 
 
-def repair_tombstone_pairs(wiki_root: Path, *, apply: bool = False) -> TombstoneRepairReport:
+def repair_tombstone_pairs(
+    wiki_root: str | os.PathLike[str], *, apply: bool = False
+) -> TombstoneRepairReport:
     """Drop the unprefixed duplicate of each both-tombstone same-uid pair (see module doc)."""
     report = TombstoneRepairReport()
     wiki_root = Path(wiki_root)
@@ -202,6 +207,7 @@ def repair_tombstone_pairs(wiki_root: Path, *, apply: bool = False) -> Tombstone
     for dup, kept in removals:
         if not apply:
             report.removed.append((dup, kept))
+            _plan_repoints(view, dup, kept, report)
             continue
         _apply_removal(view, wiki_root, dup, kept, report)
     renames = {Path(d).stem: Path(k).stem for d, k in report.removed}
@@ -215,6 +221,20 @@ def repair_tombstone_pairs(wiki_root: Path, *, apply: bool = False) -> Tombstone
         except (OSError, ConflictError) as exc:
             report.errors.append(("_merge_provenance.jsonl", str(exc)))
     return report
+
+
+def _plan_repoints(view: DirView, dup: str, kept: str, report: TombstoneRepairReport) -> None:
+    """Dry run: record the ``folded_into`` repoints an apply would make."""
+    old, new = Path(dup).stem, Path(kept).stem
+    for name in _names(view):
+        if name == dup:
+            continue
+        try:
+            _found, meta, _body = _read(view, name)
+        except _READ_ERRORS:
+            continue
+        if meta.get(FOLDED_INTO_FIELD) == old:
+            report.repointed.append((name, old, new))
 
 
 def _as_prefixed_pair(uid: str, pages: list[tuple[str, dict]]):

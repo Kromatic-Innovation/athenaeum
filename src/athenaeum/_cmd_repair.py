@@ -534,7 +534,8 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             print(f"=== repair tombstone-pairs ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")
             print(f"  {'removed' if args.apply else 'would_remove'}: {len(report.removed)}")
-            print(f"  repointed:     {len(report.repointed)}")
+            verb2 = "repointed" if args.apply else "would_repoint"
+            print(f"  {verb2}: {len(report.repointed)}")
             print(f"  live_pairs:    {len(report.live_pairs)} (reported, never removed)")
             print(f"  unresolved:    {len(report.unresolved)} (reported, never removed)")
             print(f"  ledger_slugs:  {report.ledger_records_updated}")

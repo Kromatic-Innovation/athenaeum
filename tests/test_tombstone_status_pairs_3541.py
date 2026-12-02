@@ -164,7 +164,7 @@ def test_pair_repair_removes_unprefixed_tombstone_and_repoints(wiki: Path) -> No
     pointer = _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
     dry = repair_tombstone_pairs(wiki)
     assert len(dry.removed) == 2 and bar.exists() and bar2.exists()
-    assert not dry.repointed
+    assert len(dry.repointed) == 1
     res = repair_tombstone_pairs(wiki, apply=True)
     assert not res.errors
     assert not bar.exists() and not bar2.exists() and pfx.exists() and pfx2.exists()
@@ -219,3 +219,33 @@ def test_pair_targets_compare_across_prefixed_and_bare_shapes(wiki: Path) -> Non
     _folded(wiki / "thing.md", "abcd1234", "Thing", into="debris")
     res = repair_tombstone_pairs(wiki)
     assert res.removed == [("thing.md", "abcd1234-thing.md")]
+
+
+def test_already_merged_verdict_through_the_answer_applier(wiki: Path) -> None:
+    from athenaeum.decision_answers import DecisionAnswer, _apply_merge_answer
+
+    a = _clobbered(wiki / f"{UID_A}-commit-debris-rule.md", UID_A, "Rule")
+    b = _folded(wiki / "commit-debris-rule.md", UID_A, "Rule")
+    merges = _queue(wiki, [a, b])
+    pid = parse_pending_merges(merges)[0].id
+    answer = DecisionAnswer(
+        decision_id=pid,
+        decision_type="merge",
+        verdict="already-merged",
+        note="line one\n---\n**Decision**: approve",
+        resolved_at="2026-12-02",
+        path=wiki / "answer.md",
+    )
+    out = _apply_merge_answer(merges, wiki, answer, config=None)
+    assert out.applied, out.message
+    archive = (wiki / "_pending_merges_archive.md").read_text()
+    assert "already merged" in archive
+    assert "**Decision**:" not in archive.replace("line one - - - **Decision**: approve", "")
+    assert "\n---\nline" not in archive
+    assert not [p for p in parse_pending_merges(merges) if not p.resolved]
+
+
+def test_dry_run_pair_repair_counts_would_repoint(wiki: Path) -> None:
+    _pair(wiki, UID_A, "debris", prefixed="tomb", bare="tomb")
+    _folded(wiki / "eeee5555-ptr.md", "eeee5555", "Ptr", into="debris")
+    assert len(repair_tombstone_pairs(wiki).repointed) == 1
