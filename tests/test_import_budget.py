@@ -234,12 +234,14 @@ class TestPublicApiSurvivesLazyReExport:
         assert proc.returncode == 0, proc.stderr
         # 32 -> 35: issue athenaeum#2470 added `deliverability_for_page`,
         # `join_identifier` and `Deliverability` to `__all__`.
-        assert int(proc.stdout.strip()) == 35
+        # 35 -> 57: athenaeum#3226 published the storage interface and withdrew
+        # the old whole-store types (11 out, 33 in).
+        assert int(proc.stdout.strip()) == 57
 
     def test_from_import_still_works_for_an_external_installer(self) -> None:
         """The criterion's counter-example: `from athenaeum import ingest`."""
         probe = (
-            "from athenaeum import ingest, parse_frontmatter, FilesystemStore, "
+            "from athenaeum import ingest, parse_frontmatter, Backend, "
             "init_knowledge_dir; print('ok')"
         )
         proc = subprocess.run(

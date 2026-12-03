@@ -724,6 +724,7 @@ wx-shared,tests/test_store_backend_registry.py
 wb19-sync-federation,tests/test_store_boundary.py
 wx-shared,tests/test_store_conformance.py
 wa2-models,tests/test_store_conformance_harness.py
+wx-shared,tests/test_store_contract_doc.py
 wb07-decisions-verdicts,tests/test_store_decisions.py
 wb19-sync-federation,tests/test_store_intake.py
 wb19-sync-federation,tests/test_store_intake_dispatch.py
