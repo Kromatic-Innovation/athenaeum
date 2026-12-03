@@ -246,8 +246,7 @@ class TestAC1SharedPageRouting:
 class TestAC2DefaultOffLeavesBehaviourUnchanged:
     def test_nothing_declared_downgrades_to_an_ordinary_child_group(self, wiki: Path) -> None:
         """With the knob unset, `shared:<group>` downgrades to `child:<group>`
-        -- the SAME "re-planned without it" fallback `merge:<group>` already
-        gets when `librarian.page_recompile.merge_near_duplicates` is off.
+        -- a "re-planned without it" fallback.
         That means a normal split sub-page of the SOURCE page is created
         (`child:<group>` has always meant that, with or without this
         issue), but neither subject page is touched at all: no relation is

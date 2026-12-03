@@ -416,36 +416,26 @@ def _with_sensitive_reads_withheld_notice(rendered: str) -> str:
             )
     return rendered + SENSITIVE_READS_WITHHELD_NOTICE
 
-#: JSON key (and markdown lead-in) carrying the deprecated-flag-name notice a
-#: tool call returns when it spelled the sensitive-read flag ``with_pii`` or
-#: ``include_excluded`` (issue athenaeum#3163).
-DEPRECATION_NOTICE_KEY = "deprecation_notice"
+#: Tool arguments removed outright (athenaeum#3378), mapped to the argument
+#: that replaced them. A call that passes one is refused with an error naming
+#: the replacement; the names are not in any tool's schema.
+REMOVED_TOOL_ARGUMENTS: dict[str, str] = {
+    "with_pii": "include_sensitive",
+    "include_excluded": "include_sensitive",
+}
 
 
-def _with_deprecation_notices(rendered: str, notices: list[str]) -> str:
-    """Attach flag-rename notices to a ``recall`` result of EITHER shape.
-
-    Same two-shape rule as :func:`_with_sensitive_reads_withheld_notice`: a
-    strict JSON document (handle-shaped query) gets a ``deprecation_notice``
-    key, markdown gets one trailing line. No notices returns *rendered*
-    untouched.
-    """
-    if not notices:
-        return rendered
-    text = " ".join(notices)
-    if rendered.lstrip().startswith("{"):
-        try:
-            payload = json.loads(rendered)
-        except json.JSONDecodeError:
-            payload = None
-        if isinstance(payload, dict):
-            from athenaeum import pii
-
-            payload[DEPRECATION_NOTICE_KEY] = text
-            return json.dumps(
-                payload, indent=2, sort_keys=True, default=pii.json_date_default
+def _removed_tool_argument_message(arguments: Any) -> str | None:
+    """The refusal text for a removed argument in *arguments*, or ``None``."""
+    if not isinstance(arguments, dict):
+        return None
+    for name, replacement in REMOVED_TOOL_ARGUMENTS.items():
+        if name in arguments:
+            return (
+                f"`{name}` was removed in 0.33.0: use `{replacement}` instead "
+                "(same meaning)."
             )
-    return rendered + f"\n_Deprecated: {text}_\n"
+    return None
 
 
 #: JSON key (and markdown lead-in) carrying the undeclared-vault-data notice an
@@ -1100,7 +1090,6 @@ def entity_read(
     not_found_label: str = "entity",
     cache_dir: Path | None = None,
     sensitive_reads: bool = True,
-    deprecation_notices: list[str] | None = None,
     vault_read_allowed: Callable[[str], bool] | None = None,
 ) -> str:
     """Read one entity's page by uid, with excluded-field inclusion gated by a flag.
@@ -1172,8 +1161,6 @@ def entity_read(
         With *include_excluded* set (and not withheld), a routed-value
         pointer in the page body is replaced by its value when the caller may
         read it (:func:`athenaeum.sensitivity_routing.resolve_pointers_in_text`).
-        *deprecation_notices* (flag-rename notices from the tool wrapper) are
-        returned under ``deprecation_notice``.
     """
     from athenaeum import pii
 
@@ -1300,8 +1287,6 @@ def entity_read(
             caller_audience=caller_audience,
             vault_read_allowed=vault_read_allowed,
         )
-    if deprecation_notices:
-        payload[DEPRECATION_NOTICE_KEY] = " ".join(deprecation_notices)
     return json.dumps(payload, indent=2, default=pii.json_date_default)
 
 
@@ -3766,10 +3751,6 @@ def recall_tool_docstring(entity_classes_str: str) -> str:
                 every audience and policy filter. A field you do not receive
                 comes back as a redaction marker naming the field and how many
                 values exist, never as silence.
-            with_pii: Deprecated name for ``include_sensitive``; behaves the
-                same, the result carries a deprecation notice, and it is
-                will be removed in a future minor release (athenaeum#3378). Do not pass both with
-                different values.
             history: Opt into a HISTORY query (issue athenaeum#904) — set this when
                 you are explicitly asking about the past ("what did the
                 daily status say last week?") rather than the current state.
@@ -3861,7 +3842,7 @@ def remote_recall_tool_docstring(entity_classes_str: str) -> str:
 #: FastMCP generates from the real ``recall(...)`` function signature above
 #: (issue athenaeum#1733) -- so ``tests/evals/rollout.py``'s api-mode tool
 #: definition exposes the SAME parameters (``query``, ``top_k``, ``include_sensitive``,
-#: ``history``, ``type``, ``with_pii``), not a two-parameter paraphrase. Kept as a plain
+#: ``history``, ``type``), not a two-parameter paraphrase. Kept as a plain
 #: module constant (not derived from the live signature via introspection)
 #: because the real function lives inside ``create_server``'s closure and
 #: is never constructed without a ``wiki_root`` -- a schema needed at import
@@ -3903,14 +3884,6 @@ RECALL_TOOL_INPUT_SCHEMA: dict[str, Any] = {
                 "Narrow the search to one entity class (a page's `type:`). Omitting this "
                 "searches every class."
             ),
-        },
-        "with_pii": {
-            "type": ["boolean", "null"],
-            "description": (
-                "Deprecated name for `include_sensitive`; removed in the next minor "
-                "release."
-            ),
-            "default": None,
         },
     },
     "required": ["query"],
@@ -3988,10 +3961,6 @@ def read_entity_tool_docstring() -> str:
                 ``["observed"]`` for a caller that must not receive a
                 provider-sourced address by accident (issue athenaeum#866).
                 Default ``None`` — every value, each carrying its class.
-            include_excluded: Deprecated name for ``include_sensitive``;
-                behaves the same, the result carries a
-                ``deprecation_notice`` key, and it is removed in the next
-                minor release. Do not pass both with different values.
 
         Returns:
             A JSON string (``pii.EntityRead.to_dict()`` shape) — or a
@@ -4036,14 +4005,6 @@ READ_ENTITY_TOOL_INPUT_SCHEMA: dict[str, Any] = {
             "description": (
                 "Return only values of these usage classes, e.g. `[\"observed\"]`. "
                 "Default null — every value, each carrying its class."
-            ),
-            "default": None,
-        },
-        "include_excluded": {
-            "type": ["boolean", "null"],
-            "description": (
-                "Deprecated name for `include_sensitive`; removed in the next minor "
-                "release."
             ),
             "default": None,
         },
@@ -4774,6 +4735,26 @@ def create_server(
 
     mcp.add_middleware(_ActingAsRequestPrincipal())
 
+    class _RemovedToolArguments(_FastMCPMiddleware):
+        """Refuse a removed argument name with the name that replaced it.
+
+        Without this the tool schema would silently drop the argument and a
+        caller still sending ``with_pii`` would get the sensitive-reads-off
+        answer without being told why (athenaeum#3378).
+        """
+
+        async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+            message = _removed_tool_argument_message(
+                getattr(context.message, "arguments", None)
+            )
+            if message is not None:
+                from fastmcp.exceptions import ToolError
+
+                raise ToolError(message)
+            return await call_next(context)
+
+    mcp.add_middleware(_RemovedToolArguments())
+
     def _new_vault_gate(tool_name: str) -> "VaultReadGate | None":
         """The per-vault read check for one tool call, or ``None`` when ungated."""
         if serve_auth is None:
@@ -4794,15 +4775,8 @@ def create_server(
         include_sensitive: bool | None = None,
         history: bool = False,
         type: str | None = None,
-        with_pii: bool | None = None,
     ) -> str:
-        from athenaeum.pii import reconcile_sensitive_flag
-
-        # athenaeum#3163: `with_pii` is the deprecated spelling of
-        # `include_sensitive`; it behaves identically and returns a notice.
-        include_sensitive_value, deprecation_notices = reconcile_sensitive_flag(
-            "include_sensitive", include_sensitive, {"with_pii": with_pii}
-        )
+        include_sensitive_value = bool(include_sensitive)
         # Issue athenaeum#2313 (athenaeum#2321 review finding 1): re-resolve
         # `recall.extra_intake_roots` FRESH from *config* on every call,
         # the same way `_refresh_extra_root_index` already does for
@@ -4866,8 +4840,7 @@ def create_server(
         if withheld or (vault_gate is not None and vault_gate.denied):
             # A refused vault reads exactly as the ceiling being off.
             rendered = _with_sensitive_reads_withheld_notice(rendered)
-        rendered = _with_undeclared_vault_notice(rendered, config)
-        return _with_deprecation_notices(rendered, deprecation_notices)
+        return _with_undeclared_vault_notice(rendered, config)
 
     # Issue athenaeum#964: the docstring — and therefore the ``type`` parameter's
     # description FastMCP puts in the generated tool schema — is built HERE,
@@ -5130,21 +5103,8 @@ def create_server(
         fields: list[str] | None = None,
         include_sensitive: bool | None = None,
         include_split: bool = False,
-        with_pii: bool | None = None,
     ) -> dict:
-        from athenaeum.pii import reconcile_sensitive_flag
-
-        try:
-            include_sensitive_value, deprecation_notices = reconcile_sensitive_flag(
-                "include_sensitive", include_sensitive, {"with_pii": with_pii}
-            )
-        except ValueError as exc:
-            return {
-                "hits": [],
-                "next_cursor": None,
-                "known_classes": [],
-                "error": str(exc),
-            }
+        include_sensitive_value = bool(include_sensitive)
         try:
             parsed_predicates = [_predicate_from_dict(p) for p in (predicates or [])]
             # Issue athenaeum#2383: under the sensitive-reads pin, a PII-scoped
@@ -5204,8 +5164,6 @@ def create_server(
             "next_cursor": result.next_cursor,
             "known_classes": list(result.known_classes),
         }
-        if deprecation_notices:
-            out[DEPRECATION_NOTICE_KEY] = " ".join(deprecation_notices)
         return out
 
     # Issue athenaeum#965: same reason `recall`'s docstring is built above rather
@@ -5287,9 +5245,6 @@ def create_server(
                 `attach`/`fold`/`manual` are real entities of their own
                 type and are ALWAYS listed, regardless of this flag.
                 Default `False`.
-            with_pii: Deprecated name for `include_sensitive`; behaves the
-                same, returns a `deprecation_notice`, and is removed in the
-                next minor release. Do not pass both with different values.
 
         Returns:
             A dict with `hits` (each carrying `uid`, `type`, `name`, plus
@@ -5980,14 +5935,8 @@ def create_server(
         entity_class: str,
         include_sensitive: bool | None = None,
         usage_classes: list[str] | None = None,
-        include_excluded: bool | None = None,
     ) -> str:
-        from athenaeum.pii import reconcile_sensitive_flag
-
-        # athenaeum#3163: `include_excluded` is the deprecated spelling.
-        include_sensitive_value, deprecation_notices = reconcile_sensitive_flag(
-            "include_sensitive", include_sensitive, {"include_excluded": include_excluded}
-        )
+        include_sensitive_value = bool(include_sensitive)
         # Issue athenaeum#1756: this tool's description text now lives in the
         # module-level :func:`read_entity_tool_docstring` so a second caller --
         # ``tests/evals/rollout.py``'s api-mode PULL arms -- can serve the SAME
@@ -6008,7 +5957,6 @@ def create_server(
             caller_audience=caller_audience,
             config=config,
             cache_dir=cache_dir,
-            deprecation_notices=deprecation_notices,
             # Issue athenaeum#2383: the serve-time pin, not a tool argument.
             # `entity_read` turns this into `include_excluded=False` at the
             # assembly argument, so a caller passing `include_sensitive=True`

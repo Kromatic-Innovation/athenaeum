@@ -37,7 +37,7 @@ from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage.runlock import RunLock
 
-_AUTO_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}
+_AUTO_ON: dict[str, object] = {"librarian": {}}
 
 
 def _write_am(scope_dir: Path, filename: str, body: str, content_reader) -> AutoMemoryFile:
@@ -114,7 +114,6 @@ def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_clust
             lock=lock,
         )
 
-    assert result.gate_enabled is True
     assert result.pair_count == 3
     # One Gate-2 call landed per pair -- not one shared call for the
     # whole 3-member cluster, and not fewer than 3 via any prune step.

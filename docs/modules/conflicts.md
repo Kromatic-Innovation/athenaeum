@@ -110,9 +110,7 @@ later, in which case supersession applies instead of precedence.
   Cites` section. An untyped page is treated as compatible with everything, so an
   all-untyped corpus never trips this gate.
 - **A merge proposal is suppressed before it ever reaches the queue** when it fails any of:
-  an over-cluster (`max_merge_sources`, default 5), a mean pairwise cosine below
-  `min_merge_mean_similarity` (default 0.6, active by default), a single-linkage chain whose
-  minimum pairwise similarity falls below the clustering threshold, or a confidence below
+  an over-cluster (`max_merge_sources`, default 5) or a confidence below
   `min_merge_confidence` (default 0.0, opt-in). Suppression is deterministic in cluster
   shape, so a suppressed over-cluster is not silently re-emitted on the next run.
 - **The T1 reasoning-tier screen can only reject or pass up — never approve.** It runs on a

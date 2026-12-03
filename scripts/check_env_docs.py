@@ -155,11 +155,48 @@ def _scan(text: str) -> set[str]:
     return set(_ENV_RE.findall(text))
 
 
+#: Module-level assignments in ``config.py`` that only NAME retired settings so a
+#: stale config gets a notice. An ``ATHENAEUM_*`` literal inside one is not a
+#: live variable and must not be listed as one. Mirrored in
+#: ``scripts/gen_config_reference.py`` (the two scripts share no code).
+_REMOVED_SETTINGS_TABLES = frozenset(
+    {"_REMOVED_CONFIG_KEYS", "_REMOVED_ENV_VARS", "_REMOVED_CONFIG_VALUES"}
+)
+
+
+def _without_removed_settings_tables(text: str) -> str:
+    """*text* of ``config.py`` with the removed-settings table assignments blanked.
+
+    Uses the ast line span of each such assignment (not a text heuristic); line
+    numbers are preserved. A name also used elsewhere in the file keeps its
+    other occurrences.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    lines = text.splitlines(keepends=True)
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target]
+        else:
+            continue
+        if any(t.id in _REMOVED_SETTINGS_TABLES for t in targets):
+            for i in range(node.lineno - 1, (node.end_lineno or node.lineno)):
+                lines[i] = "\n"
+    return "".join(lines)
+
+
 def scan_tree(root: Path) -> set[str]:
     """Every ``ATHENAEUM_*`` name that appears in any ``*.py`` under *root*."""
     found: set[str] = set()
     for path in root.rglob("*.py"):
-        found |= _scan(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if path.name == "config.py":
+            text = _without_removed_settings_tables(text)
+        found |= _scan(text)
     return found
 
 

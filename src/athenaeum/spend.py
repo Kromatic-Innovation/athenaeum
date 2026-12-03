@@ -122,16 +122,16 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import run_overrides
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
-    SPEND_DRAIN_BUDGET_ENV,
     SPEND_SOURCE_ENV,
+    SPEND_SOURCE_RUN,
     SPEND_SOURCE_SKIPPED,
     SpendLimit,
     resolve_cache_dir,
@@ -2143,15 +2143,22 @@ def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
         "set it to null (the word none or null in the environment variable) "
         "for no limit"
     )
+    held = run_overrides.active()
     if (
-        limit.source == SPEND_SOURCE_ENV
+        limit.source == SPEND_SOURCE_RUN
         and env_var == _PER_RUN_ENV
-        and os.environ.get(SPEND_DRAIN_BUDGET_ENV)
+        and held is not None
+        and held.spend_drain_budget
     ):
         return (
             "; this limit is the drain's own budget for this window (the "
             "`athenaeum drain --max-usd` figure minus what earlier windows "
             "spent), not a config key. Raise --max-usd to give the drain more"
+        )
+    if limit.source == SPEND_SOURCE_RUN:
+        return (
+            "; this limit was passed to this run by its caller, so it "
+            f"overrides `spend.{key}` in athenaeum.yaml and {env_var}"
         )
     if limit.source == SPEND_SOURCE_ENV:
         return (

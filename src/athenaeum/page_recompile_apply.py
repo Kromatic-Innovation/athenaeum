@@ -161,7 +161,6 @@ from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.config import (
-    resolve_page_recompile_merge_near_duplicates,
     resolve_page_recompile_min_parent_chars,
     resolve_page_size_threshold_chars,
     resolve_shared_content_page_type,
@@ -1269,27 +1268,20 @@ def compute_apply(
                 downgraded.append((unit_id, disposition))
         plan = dataclasses_replace(plan, dispositions=tuple(downgraded), page_actions=())
 
-    merge_near_duplicates = resolve_page_recompile_merge_near_duplicates(config)
     # Issue athenaeum#2589 AC2: the page-type schema config declares which
     # page type, if any, holds shared content. Empty (nothing declared) is
     # the mechanism being OFF -- every `shared:<group>` disposition is
-    # downgraded to `child:<group>` below, exactly as `merge:<group>`
-    # already downgrades when `merge_near_duplicates` is off, so behaviour
-    # is unchanged from before this feature existed.
+    # downgraded to `child:<group>` below, so behaviour is
+    # unchanged from before this feature existed.
     shared_content_page_type = resolve_shared_content_page_type(config)
 
-    # AC11: with merging off, every `merge:<g>` disposition is treated as
-    # `child:<g>` instead -- the plan is "re-planned without" its merge
-    # groups rather than refused outright.
     effective: list[tuple[str, str]] = []
     for unit_id, disposition in plan.dispositions:
         verb, argument = split_disposition(disposition)
-        if verb == "merge" and not merge_near_duplicates:
-            effective.append((unit_id, f"child:{argument}"))
-        elif verb == SHARED_VERB and not shared_content_page_type:
-            # AC2: nothing declared -- treated as `child:<g>`, the same
-            # "re-planned without it" downgrade `merge` gets above. The
-            # unit stays on the recompiled page; nothing is lost.
+        if verb == SHARED_VERB and not shared_content_page_type:
+            # AC2: nothing declared -- treated as `child:<g>`: the plan is
+            # "re-planned without" its shared groups rather than refused
+            # outright. The unit stays on the recompiled page; nothing is lost.
             effective.append((unit_id, f"child:{argument}"))
         else:
             effective.append((unit_id, disposition))

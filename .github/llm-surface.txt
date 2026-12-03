@@ -328,15 +328,12 @@ src/athenaeum/config.py::resolve_min_cluster_cohesion_scopes
 # the name-similarity threshold
 src/athenaeum/config.py::resolve_name_similarity_threshold
 # the sibling-widening similarity floor
-src/athenaeum/config.py::resolve_sibling_widening_min_similarity
 # how many siblings are widened into
-src/athenaeum/config.py::resolve_sibling_widening_budget
 # how many sources enter a merge prompt
 src/athenaeum/config.py::resolve_max_merge_sources
 # the confidence gate on a merge verdict
 src/athenaeum/config.py::resolve_min_merge_confidence
 # the mean-similarity gate on a merge
-src/athenaeum/config.py::resolve_min_merge_mean_similarity
 # how much body text goes into a merge prompt
 src/athenaeum/config.py::resolve_merge_body_preview_chars
 # the confidence gate on a dedupe verdict

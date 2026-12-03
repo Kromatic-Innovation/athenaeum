@@ -11,8 +11,6 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.config import (
-    resolve_dimension_registry_epoch,
-    resolve_dimension_tree_epoch,
     resolve_dimensions,
 )
 from athenaeum.dimensions import (
@@ -1061,42 +1059,6 @@ class TestResolveDimensions:
         config = {"dimensions": [{"name": "Bad_Name", "kind": "identity"}]}
         with pytest.raises(DimensionRegistryError):
             resolve_dimensions(config)
-
-
-class TestResolveDimensionEpochs:
-    def test_registry_epoch_default(self) -> None:
-        assert resolve_dimension_registry_epoch(None) == 1
-
-    def test_registry_epoch_from_yaml(self) -> None:
-        config = {"librarian": {"dimensions_registry_epoch": 3}}
-        assert resolve_dimension_registry_epoch(config) == 3
-
-    def test_registry_epoch_env_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ATHENAEUM_DIMENSION_REGISTRY_EPOCH", "7")
-        config = {"librarian": {"dimensions_registry_epoch": 3}}
-        assert resolve_dimension_registry_epoch(config) == 7
-
-    def test_tree_epoch_default(self) -> None:
-        assert resolve_dimension_tree_epoch(None) == 1
-
-    def test_tree_epoch_from_yaml(self) -> None:
-        config = {"librarian": {"dimensions_tree_epoch": 2}}
-        assert resolve_dimension_tree_epoch(config) == 2
-
-    def test_epochs_populate_verdict_basis(self) -> None:
-        # Issue athenaeum#714 AC: "Both must appear in the ledger basis of any
-        # verdict written after this issue" — proves the wiring, since no
-        # live verdict-writing call site exists yet (the comparator that
-        # would call this in production is a separate, future child of
-        # epic athenaeum#709 — see this issue's Out-of-scope section).
-        from athenaeum.verdicts import Basis
-
-        basis = Basis(
-            registry_epoch=resolve_dimension_registry_epoch(None),
-            tree_epoch=resolve_dimension_tree_epoch(None),
-        )
-        assert basis.registry_epoch == 1
-        assert basis.tree_epoch == 1
 
 
 # ---------------------------------------------------------------------------
