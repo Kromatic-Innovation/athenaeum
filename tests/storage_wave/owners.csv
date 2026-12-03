@@ -147,6 +147,7 @@ wb21-storage-ops,tests/test_3181_storage_status.py
 wl1-wl3-librarian,tests/test_3219_run_no_history.py
 wb27-cli-ledgers,tests/test_3223_ingest_raw_targeted.py
 wb24-metrics,tests/test_3372_default_spend_limits.py
+wa1-config,tests/test_3379_run_overrides.py
 wb17-recall-surfaces,tests/test_3406_triggered_ingest_spend_limit.py
 wb26-ops-health,tests/test_3407_spend_limit_reporting.py
 wa1-config,tests/test_3460_removed_key_compile.py
