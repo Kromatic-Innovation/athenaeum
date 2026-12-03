@@ -6419,14 +6419,13 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py`, `src/athenaeum/run_overrides.py` |
 | `ATHENAEUM_MAX_API_CALLS` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MAX_FILES` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
-| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
+| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MERGE_CREATE_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_CREATE_THINKING` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_FULL_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_FULL_THINKING` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_PATCH_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_PATCH_THINKING` | `src/athenaeum/tiers.py` |
-| `ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY` | `src/athenaeum/config.py` |
 | `ATHENAEUM_NAME_RESOLUTION_CONFIRM_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_OP_JEV_KEY_PATH` | `src/athenaeum/claude_code_lifecycle.py` |
 | `ATHENAEUM_OP_KEY_PATH` | `src/athenaeum/claude_code_lifecycle.py` |
