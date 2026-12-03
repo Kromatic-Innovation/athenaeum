@@ -1234,10 +1234,19 @@ def _enact_applied_supersession(
     *,
     wiki_root: Path,
     now: datetime | None,
-) -> tuple[Path | None, str | None]:
-    """Enact an applied *decision*. Returns ``(loser_path, None)`` on success or
-    ``(None, reason)`` when it could not be enacted -- never raises, so the
-    caller can queue the verdict instead. A failure is logged, never silent.
+) -> tuple[Path | None, str | None, bool]:
+    """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
+
+    - success: ``(path, None, False)``;
+    - not enacted (the page is exactly as before): ``(None, reason, False)`` --
+      never raises, so the caller can queue the verdict instead;
+    - enactment wrote the page but then failed (the ledger append) and the page
+      could not be put back: ``(path, reason, True)`` -- the page is retired
+      without a ledger row. The caller must NOT queue or flag it contested.
+
+    A failure after the page write is rolled back to the page's exact prior
+    bytes through the same guarded write path before reporting a plain failure.
+    Every failure is logged.
     """
     loser_path: Path | None = None
     winner_meta: dict[str, Any] | None = None
@@ -1249,13 +1258,21 @@ def _enact_applied_supersession(
     if loser_path is None:
         reason = "no_on_disk_path_known_for_superseded_page"
         _LOG.warning("supersession not enacted (%s); queueing: loser=%s", reason, decision.loser_id)
-        return None, reason
+        return None, reason, False
+    loser_path = Path(loser_path)
+    pages = storage.dir_view(loser_path.parent).pages
+    try:
+        before = pages.read(loser_path.name)
+    except Exception as exc:  # noqa: BLE001 - nothing written yet; fall back to the queue
+        reason = f"{type(exc).__name__}: {exc}"
+        _LOG.warning("supersession enactment failed; queueing instead: %s", reason)
+        return None, reason, False
     try:
         from athenaeum.supersession import enact_supersession
 
         enacted = enact_supersession(
             decision,
-            loser_path=Path(loser_path),
+            loser_path=loser_path,
             winner_id=str(decision.winner_id),
             wiki_root=wiki_root,
             now=now,
@@ -1263,9 +1280,29 @@ def _enact_applied_supersession(
         )
     except Exception as exc:  # noqa: BLE001 - any failure must fall back to the queue
         reason = f"{type(exc).__name__}: {exc}"
-        _LOG.warning("supersession enactment failed; queueing instead: %s", reason)
-        return None, reason
-    return enacted, None
+        try:
+            current = pages.meta(loser_path.name)
+            now_bytes = pages.read(loser_path.name) if current is not None else None
+            if before is None or current is None or now_bytes is None:
+                raise FileNotFoundError(str(loser_path))
+            if now_bytes == before:
+                _LOG.warning("supersession enactment failed; queueing instead: %s", reason)
+                return None, reason, False
+            pages.put(loser_path.name, before, expect=current.version)
+        except Exception as rollback_exc:  # noqa: BLE001
+            _LOG.error(
+                "supersession of %s was written but then failed (%s) and could not be "
+                "rolled back (%s: %s): the page is retired WITHOUT a ledger row; run "
+                "`athenaeum decisions unfold` on it to reverse it",
+                loser_path,
+                reason,
+                type(rollback_exc).__name__,
+                rollback_exc,
+            )
+            return loser_path, reason, True
+        _LOG.warning("supersession enactment failed after the page write; rolled back: %s", reason)
+        return None, reason, False
+    return enacted, None, False
 
 
 def _apply_contradiction(
@@ -1325,9 +1362,23 @@ def _apply_contradiction(
             # audit-ledger record, which is what the `decisions unfold`
             # command reads to reverse it). Anything that stops it from
             # being enacted sends the verdict to the queue instead.
-            enacted, failure = _enact_applied_supersession(
+            enacted, failure, unrecorded = _enact_applied_supersession(
                 decision, page_a, page_b, path_a, path_b, wiki_root=wiki_root, now=now
             )
+            if unrecorded:
+                # Retired with no ledger row and no rollback: never queue it or
+                # flag it contested; say so for a human (and `decisions unfold`).
+                assert enacted is not None
+                artifacts.append(str(enacted))
+                details["enacted"] = True
+                details["loser_path"] = str(enacted)
+                details["enacted_without_ledger_record"] = failure
+                return EffectResult(
+                    verdict=VERDICT_CONTRADICTION,
+                    action="superseded",
+                    artifacts=artifacts,
+                    details=details,
+                )
             if failure is not None:
                 return _queue_contradiction(
                     page_a,

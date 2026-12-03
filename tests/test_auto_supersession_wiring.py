@@ -131,6 +131,80 @@ class TestSwitchOn:
         assert len(_queued(wiki)) == 1
 
 
+class TestLedgerAppendFailure:
+    def _fail_append(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*a: Any, **kw: Any) -> Path:
+            raise OSError("ledger disk full")
+
+        monkeypatch.setattr(sup_mod, "append_supersession_record", _boom)
+
+    def test_page_rolled_back_and_verdict_queued_not_flagged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
+        before = old_path.read_bytes()
+        self._fail_append(monkeypatch)
+        result = _apply(wiki, old_path, page_old, page_new, ON)
+        assert result.action == "queued"
+        assert "ledger disk full" in result.details["supersession_enact_failed"]
+        assert len(_queued(wiki)) == 1
+        meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
+        assert "superseded_by" not in meta
+        # Page content is restored, then queued and flagged contested as with the switch off.
+        # Restored to its prior content; the queue path then flags it contested
+        # exactly as with the switch off (that flag is the only difference).
+        assert {
+            k: v for k, v in meta.items() if k not in ("status", "contradictions_detected")
+        } == {"name": "old"}
+        assert before.split(b"---\n")[2] == old_path.read_bytes().split(b"---\n")[2]
+        assert read_supersession_records(wiki) == []
+
+    def test_rollback_failure_is_not_queued_and_logs_error(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
+        self._fail_append(monkeypatch)
+        import athenaeum.storage as storage_mod
+
+        original = old_path.read_bytes()
+        real_view = storage_mod.dir_view
+
+        class _View:
+            def __init__(self, view: Any) -> None:
+                self._v = view
+                self.pages = _Pages(view.pages)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._v, name)
+
+        class _Pages:
+            def __init__(self, pages: Any) -> None:
+                self._p = pages
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._p, name)
+
+            def put(self, key: Any, data: bytes, **kw: Any) -> Any:
+                if data == original:  # only the rollback writes the prior bytes back
+                    raise OSError("rollback refused")
+                return self._p.put(key, data, **kw)
+
+        monkeypatch.setattr(storage_mod, "dir_view", lambda path: _View(real_view(path)))
+        result = _apply(wiki, old_path, page_old, page_new, ON)
+        assert result.action == "superseded"
+        assert "enacted_without_ledger_record" in result.details
+        assert result.queued == []
+        assert _queued(wiki) == []
+        meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))
+        assert meta["superseded_by"] == "new"
+        assert "contradictions_detected" not in meta
+        assert "WITHOUT a ledger row" in caplog.text
+        assert str(old_path) in caplog.text
+
+
 class TestSwitchOff:
     def test_real_decision_queues_and_retires_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
