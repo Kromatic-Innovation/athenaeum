@@ -321,7 +321,48 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "and its drafter had no producer that ever called it, so the "
         "key is no longer read and has no effect"
     ),
+    "librarian.section_scoped_merge_enabled": (
+        "removed in athenaeum#3377; section-scoped merging (fencing only the "
+        "relevant section of a page into a merge prompt) is now always on, "
+        "so the key is no longer read and the whole-page fallback it "
+        "selected is gone"
+    ),
+    "librarian.page_recompile.merge_near_duplicates": (
+        "removed in athenaeum#3377; the applier now always merges the "
+        "near-duplicate sections a plan proposes, so the key (and its "
+        "environment-variable override) is no "
+        "longer read and merging can no longer be turned off"
+    ),
 }
+
+# Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
+# path of the key that still IS read. ``(dotted_key, value)`` -> notice.
+# The value loads (unchanged) and the key's resolver falls back to its
+# default, so the notice says what it is read as now.
+_REMOVED_CONFIG_VALUES: dict[tuple[str, str], str] = {
+    ("librarian.oversize_page_action", "split"): (
+        "removed in athenaeum#3377 (the reactive split disposition was "
+        "retired in athenaeum#2550); it is read as 'review', the default -- "
+        "an over-threshold page is flagged `needs_split` and the merge "
+        "proceeds; the unattended librarian.page_recompile pipeline "
+        "(see librarian.page_recompile.mode) replaces it"
+    ),
+}
+
+
+def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return ``(dotted_key, value, reason)`` for each removed VALUE set in *config*.
+
+    The value-level sibling of :func:`find_removed_config_keys`. Reads
+    nothing and logs nothing.
+    """
+    found: list[tuple[str, str, str]] = []
+    for (dotted_key, value), reason in _REMOVED_CONFIG_VALUES.items():
+        section, _, subkey = dotted_key.partition(".")
+        section_cfg = config.get(section)
+        if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
+            found.append((dotted_key, value, reason))
+    return found
 
 
 # Environment variables that USED TO be read and no longer are, mapped to why.
@@ -553,24 +594,13 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             config_path,
         )
 
-    # Issue athenaeum#2550: `librarian.oversize_page_action: split` is
-    # deprecated, not removed outright like `_REMOVED_CONFIG_KEYS` above --
-    # the KEY is still read (`resolve_oversize_page_action`), only this one
-    # VALUE is retired, mapped to "review" there. Warned exactly once per
-    # run, here, because `load_config` itself runs exactly once per run;
-    # `resolve_oversize_page_action` is called once per oversized page and
-    # would warn once per page if it warned at all.
-    librarian_cfg = result.get("librarian")
-    if (
-        isinstance(librarian_cfg, dict)
-        and librarian_cfg.get("oversize_page_action") == "split"
-    ):
+    for dotted_key, value, reason in find_removed_config_values(result):
         logger.warning(
-            "librarian.oversize_page_action: split in %s is deprecated (issue "
-            "athenaeum#2550) and is read as 'review' -- the reactive split "
-            "disposition is retired in favour of the unattended "
-            "librarian.page_recompile pipeline; see librarian.page_recompile.mode.",
+            "Ignoring removed config value %s: %s in %s: %s.",
+            dotted_key,
+            value,
             config_path,
+            reason,
         )
 
     return result
@@ -3756,7 +3786,10 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     every run reports its own cost but nothing bounds the running total
     across runs. The only legitimate reason to turn it off is a deployment
     that tracks spend some other way (for example a provider-side budget
-    alert) and does not want a second, redundant on-disk ledger.
+    alert) and does not want a second, redundant on-disk ledger. Every per-day
+    limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+    ``spend.max_pct_per_day``) needs the ledger: setting one while this is
+    ``false`` is a configuration error at load (athenaeum#3373).
     """
     env = os.environ.get("ATHENAEUM_SPEND_LEDGER_ENABLED")
     if env is not None:
@@ -4752,7 +4785,9 @@ def resolve_spend_max_tokens_per_day(config: dict[str, Any] | None) -> int | Non
     :func:`resolve_spend_accounting_timezone`; UTC by default only when the
     operator's own local timezone is UTC), plus the current run's accrued
     tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5007,7 +5042,9 @@ def resolve_spend_max_usd_per_day(config: dict[str, Any] | None) -> float | None
     while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
     environment variable means no limit. Precedence:
     ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-    ``20.0`` (ledger on) or ``None`` (ledger off).
+    ``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+    explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373); only the default is skipped.
     """
     return _resolve_spend_usd_limit(
         config,
@@ -5051,7 +5088,9 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
     denominator to apply a percentage to, so setting only one of the two knobs
     leaves behavior unchanged, exactly like every other ceiling's opt-in
     contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+    configuration is refused at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5060,6 +5099,64 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
         "ATHENAEUM_SPEND_MAX_PCT_PER_DAY",
         cast=float,
     )
+
+
+def spend_per_day_limits_without_ledger(config: dict[str, Any] | None) -> list[str]:
+    """Per-day limits the operator SET while the spend ledger is off (athenaeum#3373).
+
+    A per-day limit adds earlier spend from the spend ledger. With the ledger
+    off there is none, so the limit would count only the current run and read
+    stronger than it is. Returns one label per such limit, empty when the ledger
+    is on or no per-day limit was set.
+
+    "Set" means chosen by the operator, in ``athenaeum.yaml`` or in the
+    environment (both beat the default, as in every resolver): a usable
+    ``max_usd_per_day`` or ``max_tokens_per_day``, or a ``max_pct_per_day``
+    together with a ``weekly_token_limit`` (the pair that makes the percentage a
+    ceiling; one alone limits nothing). A limit that is only the shipped default
+    is not listed: it is skipped with a notice instead (athenaeum#3372). An
+    explicit ``null`` / ``none`` or an unusable value sets no limit and is not
+    listed. The ledger's own state is read through
+    :func:`resolve_spend_ledger_enabled`, so the environment counts there too.
+    """
+    if resolve_spend_ledger_enabled(config):
+        return []
+    found: list[str] = []
+    day_usd = spend_usd_per_day_limit(config)
+    if day_usd.value is not None and day_usd.source in (SPEND_SOURCE_ENV, SPEND_SOURCE_CONFIG):
+        found.append(f"spend.{SPEND_KEY_MAX_USD_PER_DAY}")
+    if resolve_spend_max_tokens_per_day(config) is not None:
+        found.append(f"spend.{SPEND_KEY_MAX_TOKENS_PER_DAY}")
+    if (
+        resolve_spend_max_pct_per_day(config) is not None
+        and resolve_spend_weekly_token_limit(config) is not None
+    ):
+        found.append("spend.max_pct_per_day")
+    return found
+
+
+def spend_per_day_ledger_message(limits: list[str]) -> str:
+    """The configuration error for *limits* from :func:`spend_per_day_limits_without_ledger`."""
+    return (
+        f"{', '.join(limits)} set while spend.ledger_enabled is false: a per-day limit "
+        "adds up earlier spend from the spend ledger, so with the ledger off it would "
+        "count only the current run. Turn the ledger back on (spend.ledger_enabled: true, "
+        "or unset ATHENAEUM_SPEND_LEDGER_ENABLED), or remove the per-day limit"
+    )
+
+
+def check_spend_per_day_needs_ledger(config: dict[str, Any] | None) -> None:
+    """Refuse a per-day spending limit set while the spend ledger is off (athenaeum#3373).
+
+    Raises :class:`StorageConfigError` naming the limit key(s) and
+    ``spend.ledger_enabled``, so a limit that reads as a daily cap but counts only
+    one run stops at configuration load. A per-day default is not refused: it is
+    skipped (:func:`spend_usd_per_day_limit`). See
+    :func:`spend_per_day_limits_without_ledger` for what counts as set.
+    """
+    limits = spend_per_day_limits_without_ledger(config)
+    if limits:
+        raise StorageConfigError(spend_per_day_ledger_message(limits))
 
 
 #: Default headroom-warning threshold (issue athenaeum#926): a run that ends at
@@ -5531,43 +5628,6 @@ def resolve_page_recompile_min_parent_chars(config: dict[str, Any] | None = None
                 if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
                     return raw
     return DEFAULT_PAGE_RECOMPILE_MIN_PARENT_CHARS
-
-
-#: Issue athenaeum#2540 AC11: default ON — the applier merges near-duplicate
-#: sections it validates (every citation and footnote from the merged
-#: originals carried forward, each original reachable via the apply's own
-#: snapshot commit per AC9) rather than keeping every originally-proposed
-#: group separate.
-DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES = True
-
-
-def resolve_page_recompile_merge_near_duplicates(config: dict[str, Any] | None = None) -> bool:
-    """Resolve ``librarian.page_recompile.merge_near_duplicates`` (issue athenaeum#2540 AC11).
-
-    Default ``True``. With this ``False``, the applier re-plans away any
-    ``merge`` group a plan carries (each merge group's units fall back to
-    separate ``child`` placement) rather than writing the merged text — a
-    kill switch for the merge guarantee, mirroring
-    :func:`resolve_section_scoped_merge_enabled`'s own "behavioral change
-    needs an off switch" shape.
-
-    Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-    ``yes``/``on``, case-insensitive) > yaml
-    ``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-    Non-bool yaml values and unrecognized env strings fall through to on.
-    """
-    env = os.environ.get("ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        librarian_cfg = config.get("librarian")
-        if isinstance(librarian_cfg, dict):
-            section = librarian_cfg.get("page_recompile")
-            if isinstance(section, dict):
-                raw = section.get("merge_near_duplicates")
-                if isinstance(raw, bool):
-                    return raw
-    return DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES
 
 
 #: Issue athenaeum#2540 AC12: the fraction of ``page_size_threshold_chars``
@@ -11837,9 +11897,8 @@ def resolve_shared_content_page_type(config: dict[str, Any] | None) -> str:
     declared, the value is the empty string, and every caller treats that
     as "the mechanism is off": no shared page is ever minted, and a
     ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-    instead** -- the same "re-planned without it" downgrade
-    ``librarian.page_recompile.merge_near_duplicates`` already gives a
-    ``merge:<group>`` disposition when IT is off. Example::
+    instead** -- the same "re-planned without it" downgrade a
+    ``shared:<group>`` disposition gets. Example::
 
         librarian:
           shared_content_page_type: relationship

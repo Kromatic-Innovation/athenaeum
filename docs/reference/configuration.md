@@ -2349,28 +2349,6 @@ run once no candidate is over the hard ceiling.
 Validated by `_page_recompile_budget_value`; default
 `DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN`.
 
-### `resolve_page_recompile_merge_near_duplicates`
-
-- **YAML path:** `librarian.page_recompile.merge_near_duplicates`
-- **Environment variable:** `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`
-- **CLI flag:** —
-- **Default:** `True`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve ``librarian.page_recompile.merge_near_duplicates`` (AC11).
-
-Default ``True``. With this ``False``, the applier re-plans away any
-``merge`` group a plan carries (each merge group's units fall back to
-separate ``child`` placement) rather than writing the merged text — a
-kill switch for the merge guarantee, mirroring
-`resolve_section_scoped_merge_enabled`'s own "behavioral change
-needs an off switch" shape.
-
-Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-``yes``/``on``, case-insensitive) > yaml
-``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-Non-bool yaml values and unrecognized env strings fall through to on.
-
 ### `resolve_page_recompile_min_parent_chars`
 
 - **YAML path:** `librarian.page_recompile.min_parent_chars`
@@ -3697,9 +3675,8 @@ type, if any, a deployment has opted a shared page into. **With nothing
 declared, the value is the empty string, and every caller treats that
 as "the mechanism is off": no shared page is ever minted, and a
 ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-instead** -- the same "re-planned without it" downgrade
-``librarian.page_recompile.merge_near_duplicates`` already gives a
-``merge:<group>`` disposition when IT is off. Example:
+instead** -- the same "re-planned without it" downgrade a
+``shared:<group>`` disposition gets. Example:
 ```
 librarian:
   shared_content_page_type: relationship
@@ -6084,7 +6061,10 @@ setting this ``false`` disables the cumulative spend ceilings entirely —
 every run reports its own cost but nothing bounds the running total
 across runs. The only legitimate reason to turn it off is a deployment
 that tracks spend some other way (for example a provider-side budget
-alert) and does not want a second, redundant on-disk ledger.
+alert) and does not want a second, redundant on-disk ledger. Every per-day
+limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+``spend.max_pct_per_day``) needs the ledger: setting one while this is
+``false`` is a configuration error at load.
 
 ### `resolve_spend_ledger_path`
 
@@ -6117,7 +6097,9 @@ On its own (the weekly limit unset) it does nothing — there is no
 denominator to apply a percentage to, so setting only one of the two knobs
 leaves behavior unchanged, exactly like every other ceiling's opt-in
 contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+configuration is refused at load.
 
 ### `resolve_spend_max_tokens_per_day`
 
@@ -6134,7 +6116,9 @@ start of the current ACCOUNTING day (— see
 `resolve_spend_accounting_timezone`; UTC by default only when the
 operator's own local timezone is UTC), plus the current run's accrued
 tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+at load.
 
 ### `resolve_spend_max_tokens_per_run`
 
@@ -6171,7 +6155,9 @@ USD. An absent key takes the shipped default of 20 US dollars, but only
 while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
 environment variable means no limit. Precedence:
 ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-``20.0`` (ledger on) or ``None`` (ledger off).
+``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+at load; only the default is skipped.
 
 ### `resolve_spend_max_usd_per_run`
 
