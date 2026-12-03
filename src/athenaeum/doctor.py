@@ -1207,13 +1207,17 @@ def check_spend_limits(config: dict) -> CheckResult:
 
     "ok" for a default or a deliberate limit. The detail names both limits,
     marks a default as such, and says when the per-day default was skipped
-    because the spend ledger is off. A value that is present but not a usable
+    because the spend ledger is off (a notice, status "ok"). A per-day limit the
+    operator SET while the ledger is off is "fail": ``load_config`` refuses it
+    (athenaeum#3373). A value that is present but not a usable
     limit (a typo such as ``1O``) is a warning naming the key and the value,
     because it reads as "no limit" (athenaeum#3407).
     """
     from athenaeum.config import (
         format_spend_limit,
         invalid_spend_usd_limit_values,
+        spend_per_day_ledger_message,
+        spend_per_day_limits_without_ledger,
         spend_usd_per_day_limit,
         spend_usd_per_run_limit,
     )
@@ -1226,6 +1230,16 @@ def check_spend_limits(config: dict) -> CheckResult:
             format_spend_limit("per-day", spend_usd_per_day_limit(config), metered=metered),
         )
     )
+    conflicts = spend_per_day_limits_without_ledger(config)
+    if conflicts:
+        # ``load_config`` refuses this configuration (athenaeum#3373); doctor
+        # loads without the refusal so it can say so.
+        return CheckResult(
+            "spend_limits",
+            "fail",
+            f"{spend_per_day_ledger_message(conflicts)} | {detail}",
+            fix="set spend.ledger_enabled to true, or remove the per-day limit",
+        )
     bad = invalid_spend_usd_limit_values(config)
     if not bad:
         return CheckResult("spend_limits", "ok", detail)
@@ -1637,7 +1651,7 @@ def run_checks(
     resolved_claude_dir = local.probe(
         (claude_config_dir or default_claude_config_dir()).expanduser()
     ).resolved
-    config = load_config(knowledge_root)
+    config = load_config(knowledge_root, enforce_spend_ledger=False)
 
     return [
         check_package_version(fetch=fetch),

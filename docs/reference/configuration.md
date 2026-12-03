@@ -6135,7 +6135,10 @@ setting this ``false`` disables the cumulative spend ceilings entirely —
 every run reports its own cost but nothing bounds the running total
 across runs. The only legitimate reason to turn it off is a deployment
 that tracks spend some other way (for example a provider-side budget
-alert) and does not want a second, redundant on-disk ledger.
+alert) and does not want a second, redundant on-disk ledger. Every per-day
+limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+``spend.max_pct_per_day``) needs the ledger: setting one while this is
+``false`` is a configuration error at load.
 
 ### `resolve_spend_ledger_path`
 
@@ -6168,7 +6171,9 @@ On its own (the weekly limit unset) it does nothing — there is no
 denominator to apply a percentage to, so setting only one of the two knobs
 leaves behavior unchanged, exactly like every other ceiling's opt-in
 contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+configuration is refused at load.
 
 ### `resolve_spend_max_tokens_per_day`
 
@@ -6185,7 +6190,9 @@ start of the current ACCOUNTING day (— see
 `resolve_spend_accounting_timezone`; UTC by default only when the
 operator's own local timezone is UTC), plus the current run's accrued
 tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+at load.
 
 ### `resolve_spend_max_tokens_per_run`
 
@@ -6222,7 +6229,9 @@ USD. An absent key takes the shipped default of 20 US dollars, but only
 while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
 environment variable means no limit. Precedence:
 ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-``20.0`` (ledger on) or ``None`` (ledger off).
+``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+at load; only the default is skipped.
 
 ### `resolve_spend_max_usd_per_run`
 

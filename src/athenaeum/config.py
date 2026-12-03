@@ -3712,7 +3712,10 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     every run reports its own cost but nothing bounds the running total
     across runs. The only legitimate reason to turn it off is a deployment
     that tracks spend some other way (for example a provider-side budget
-    alert) and does not want a second, redundant on-disk ledger.
+    alert) and does not want a second, redundant on-disk ledger. Every per-day
+    limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+    ``spend.max_pct_per_day``) needs the ledger: setting one while this is
+    ``false`` is a configuration error at load (athenaeum#3373).
     """
     env = os.environ.get("ATHENAEUM_SPEND_LEDGER_ENABLED")
     if env is not None:
@@ -4735,7 +4738,9 @@ def resolve_spend_max_tokens_per_day(config: dict[str, Any] | None) -> int | Non
     :func:`resolve_spend_accounting_timezone`; UTC by default only when the
     operator's own local timezone is UTC), plus the current run's accrued
     tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -4990,7 +4995,9 @@ def resolve_spend_max_usd_per_day(config: dict[str, Any] | None) -> float | None
     while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
     environment variable means no limit. Precedence:
     ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-    ``20.0`` (ledger on) or ``None`` (ledger off).
+    ``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+    explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373); only the default is skipped.
     """
     return _resolve_spend_usd_limit(
         config,
@@ -5034,7 +5041,9 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
     denominator to apply a percentage to, so setting only one of the two knobs
     leaves behavior unchanged, exactly like every other ceiling's opt-in
     contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+    configuration is refused at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5043,6 +5052,64 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
         "ATHENAEUM_SPEND_MAX_PCT_PER_DAY",
         cast=float,
     )
+
+
+def spend_per_day_limits_without_ledger(config: dict[str, Any] | None) -> list[str]:
+    """Per-day limits the operator SET while the spend ledger is off (athenaeum#3373).
+
+    A per-day limit adds earlier spend from the spend ledger. With the ledger
+    off there is none, so the limit would count only the current run and read
+    stronger than it is. Returns one label per such limit, empty when the ledger
+    is on or no per-day limit was set.
+
+    "Set" means chosen by the operator, in ``athenaeum.yaml`` or in the
+    environment (both beat the default, as in every resolver): a usable
+    ``max_usd_per_day`` or ``max_tokens_per_day``, or a ``max_pct_per_day``
+    together with a ``weekly_token_limit`` (the pair that makes the percentage a
+    ceiling; one alone limits nothing). A limit that is only the shipped default
+    is not listed: it is skipped with a notice instead (athenaeum#3372). An
+    explicit ``null`` / ``none`` or an unusable value sets no limit and is not
+    listed. The ledger's own state is read through
+    :func:`resolve_spend_ledger_enabled`, so the environment counts there too.
+    """
+    if resolve_spend_ledger_enabled(config):
+        return []
+    found: list[str] = []
+    day_usd = spend_usd_per_day_limit(config)
+    if day_usd.value is not None and day_usd.source in (SPEND_SOURCE_ENV, SPEND_SOURCE_CONFIG):
+        found.append(f"spend.{SPEND_KEY_MAX_USD_PER_DAY}")
+    if resolve_spend_max_tokens_per_day(config) is not None:
+        found.append(f"spend.{SPEND_KEY_MAX_TOKENS_PER_DAY}")
+    if (
+        resolve_spend_max_pct_per_day(config) is not None
+        and resolve_spend_weekly_token_limit(config) is not None
+    ):
+        found.append("spend.max_pct_per_day")
+    return found
+
+
+def spend_per_day_ledger_message(limits: list[str]) -> str:
+    """The configuration error for *limits* from :func:`spend_per_day_limits_without_ledger`."""
+    return (
+        f"{', '.join(limits)} set while spend.ledger_enabled is false: a per-day limit "
+        "adds up earlier spend from the spend ledger, so with the ledger off it would "
+        "count only the current run. Turn the ledger back on (spend.ledger_enabled: true, "
+        "or unset ATHENAEUM_SPEND_LEDGER_ENABLED), or remove the per-day limit"
+    )
+
+
+def check_spend_per_day_needs_ledger(config: dict[str, Any] | None) -> None:
+    """Refuse a per-day spending limit set while the spend ledger is off (athenaeum#3373).
+
+    Raises :class:`StorageConfigError` naming the limit key(s) and
+    ``spend.ledger_enabled``, so a limit that reads as a daily cap but counts only
+    one run stops at configuration load. A per-day default is not refused: it is
+    skipped (:func:`spend_usd_per_day_limit`). See
+    :func:`spend_per_day_limits_without_ledger` for what counts as set.
+    """
+    limits = spend_per_day_limits_without_ledger(config)
+    if limits:
+        raise StorageConfigError(spend_per_day_ledger_message(limits))
 
 
 #: Default headroom-warning threshold (issue athenaeum#926): a run that ends at
