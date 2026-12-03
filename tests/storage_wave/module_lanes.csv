@@ -116,6 +116,7 @@ intake,wb14-intake
 intake_audit,wb14-intake
 intake_destination,wb14-intake
 killswitch,wb23-spend-batch
+layout_migrate,wb21-storage-ops
 librarian,wl1-wl3-librarian
 live_session_guard,wb09-retire-erasure
 mcp_server,wb05-mcp-memory

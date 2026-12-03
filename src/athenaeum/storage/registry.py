@@ -1719,6 +1719,24 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="storage-layout-stamp",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref=(
+            "layout_migrate.py LAYOUT_STAMP_NAME: the layout version `athenaeum storage "
+            "migrate --apply` records once every pending migrate step finished; `athenaeum "
+            "run` compares it with the registered steps (athenaeum#3659)"
+        ),
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_storage_layout.json",
+        owners=(
+            "layout_migrate.py:LAYOUT_STAMP_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="fold-evidence",
         persistence_class="operational",
         operational_scope="store-durable",
