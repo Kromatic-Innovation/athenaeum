@@ -133,6 +133,7 @@ from athenaeum.storage import (
     content_reader_for,
     dir_view,
     discarded_page_types,
+    facade_for,
     local,
     note_vault_page,
     refuse_read_only_write,
@@ -1457,7 +1458,7 @@ def process_batch_run(
                     if resolve_drop_log(config):
                         for _rp_reason, _rp_excerpt in _rp_rows:
                             drops_mod.record_drop(
-                                effective_cache_dir,
+                                facade_for(wiki_root.parent, config),
                                 raw_ref=raw.ref,
                                 content=_rp_excerpt,
                                 stage=drops_mod.DROP_STAGE_OTHER,
@@ -1953,7 +1954,7 @@ def process_batch_run(
                 _rel_rows = [(d.reason, d.excerpt) for d in _rel_drops]
             for _rel_reason, _rel_text in _rel_rows:
                 drops_mod.record_drop(
-                    effective_cache_dir,
+                    facade_for(wiki_root.parent, config),
                     raw_ref=st.raw.ref,
                     content=_rel_text,
                     stage=drops_mod.DROP_STAGE_OTHER,

@@ -24,6 +24,7 @@ from athenaeum.relevance_policy import (
     render_policy,
 )
 from athenaeum.relevance_policy_edit import apply_rule_edit
+from athenaeum.storage import facade_for
 from athenaeum.tiers import _parse_relevance_category, render_relevance_category_section
 from tests import test_relevance_classify as trc
 from tests.test_decision_answers import _write_short_name_escalated_block
@@ -195,7 +196,7 @@ def test_pipeline_drops_a_classified_class_fact_into_the_drop_ledger(
     trc._run(root, monkeypatch, responder, batch=batch)
     assert not raw.exists() and trc._pages(root) == []
     assert responder.escalations == []
-    rows = iter_drops(trc._cache(root))
+    rows = iter_drops(facade_for(root))
     assert [r.reason for r in rows] == [
         "relevance-policy: never tag=class:agent-governance (rule 1, line 7)"
     ]

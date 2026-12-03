@@ -2476,10 +2476,12 @@ _TABLE = {
     "adapter_provenance": ("cache", "_adapter_provenance_records.jsonl", "file", False),
     "decay_sweep_records": ("cache", "_decay_sweep_records.jsonl", "file", False),
     "redaction_ledger": ("cache", "_redaction_ledger.jsonl", "file", False),
-    "drop_ledger": ("cache", "_drops.jsonl", "file", False),
     "store_intake_dispatch": ("cache", "_store_intake_dispatch.jsonl", "file", False),
-    # The cache files the raise ledgers sat in before athenaeum#3660 moved them into the
-    # store; only `athenaeum storage migrate` reaches them.
+    # The cache files the raise ledgers (athenaeum#3660) and the drop ledger and quarantine
+    # (athenaeum#3661) sat in before they moved into the store; only `athenaeum storage
+    # migrate` reaches them.
+    "legacy_drop_ledger": ("cache", "_drops.jsonl", "file", False),
+    "legacy_drop_quarantine": ("cache", "drop-quarantine", "dir", True),
     "legacy_raise_ledger": ("cache", "_raise_ledger.jsonl", "file", False),
     "legacy_raise_acceptance_ledger": ("cache", "_raise_acceptance.jsonl", "file", False),
     "pii_hazard_shadow": ("cache", "pii_hazard_shadow/{key}.jsonl", "file", True),
@@ -2487,7 +2489,6 @@ _TABLE = {
     "hook_notice_shown": ("cache", "hook_notice_shown", "dir", False),
     "live_session_markers": ("cache", "live-session-markers", "dir", True),
     "storage_moves": ("cache", "storage_moves", "dir", True),
-    "drop_quarantine": ("cache", "drop-quarantine", "dir", True),
     "wiki_vectors_generation": ("cache", "wiki-vectors/.generation", "file", False),
     "quiesce_marker": ("root", ".athenaeum-quiesce", "file", False),
     "schedule_launchd_plist": (
@@ -2557,8 +2558,8 @@ def test_the_writers_paths_agree_with_the_table():
     assert adapter_provenance.PROVENANCE_LEDGER_FILENAME == _TABLE["adapter_provenance"][1]
     assert decay_sweep.SWEEP_LEDGER_FILENAME == _TABLE["decay_sweep_records"][1]
     assert erasure.REDACTION_LEDGER_FILENAME == _TABLE["redaction_ledger"][1]
-    assert drops.DROP_LEDGER_FILENAME == _TABLE["drop_ledger"][1]
-    assert drops.DROP_QUARANTINE_DIRNAME == _TABLE["drop_quarantine"][1]
+    assert drops.DROP_LEDGER_FILENAME == _TABLE["legacy_drop_ledger"][1]
+    assert drops.DROP_QUARANTINE_DIRNAME == _TABLE["legacy_drop_quarantine"][1]
     assert store_intake_dispatch.DISPATCH_LEDGER_FILENAME == _TABLE["store_intake_dispatch"][1]
     assert raise_ledger.RAISE_LEDGER_FILENAME == _TABLE["legacy_raise_ledger"][1]
     assert (
@@ -2731,7 +2732,7 @@ def test_ensure_dir_never_chmods_through_a_link(tmp_path):
 
 
 def test_area_lists_nested_objects_for_the_restore_path(cache):
-    a = local.area("drop_quarantine", cache_dir=cache)
+    a = local.area("legacy_drop_quarantine", cache_dir=cache)
     a.put("src/raw.md", b"verbatim")
     a.put("top.md", b"x")
     assert a.list() == ["src/raw.md", "top.md"]
@@ -2739,8 +2740,8 @@ def test_area_lists_nested_objects_for_the_restore_path(cache):
 
 
 def test_drop_quarantine_is_private_and_existing_files_are_not_swept(cache):
-    assert local.kind("drop_quarantine").private is True
-    a = local.area("drop_quarantine", cache_dir=cache)
+    assert local.kind("legacy_drop_quarantine").private is True
+    a = local.area("legacy_drop_quarantine", cache_dir=cache)
     loose = cache / "drop-quarantine" / "old.md"
     loose.parent.mkdir(parents=True)
     loose.write_text("older")

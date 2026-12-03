@@ -53,11 +53,20 @@ route_sensitive_values`` has already run (every ``process_one`` caller runs
 it first, unconditionally, before any tier reads the body) — so a routed/
 redacted sensitive value is also never captured here.
 
-Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1, ``now_iso`` /
-``append_line_durable``) and :mod:`athenaeum.pii` (L3, the excerpt-masking
-detectors) — both at or below this module's own tier. Imported by
-:mod:`athenaeum.librarian` (L4) and :mod:`athenaeum._cmd_drops` (L5), both
-strictly above.
+**Where it lives.** The ledger and the quarantined files are the install's own
+state in its store (athenaeum#3661): the ledger is ``_drops.jsonl`` in the
+``ledgers`` namespace (``wiki/_drops.jsonl``) and a quarantined file is
+``drop-quarantine/<source>/<filename>`` in the ``quarantine`` namespace
+(``wiki/_quarantine/drop-quarantine/...``). Every function takes that *store*
+(``storage.facade_for`` of the knowledge root). Both moved there from the cache
+dir; ``athenaeum storage migrate`` moves an older install's files
+(:mod:`athenaeum.drops_migrate`). The store screens what it is given, so a
+quarantined file holds what the store's privacy screening made of the raw bytes.
+
+Layering: L3 (service). Imports :mod:`athenaeum.pii` (L3, the excerpt-masking
+detectors), at this module's own tier; every byte goes through the store facade
+the caller passes. Imported by :mod:`athenaeum.librarian` (L4) and
+:mod:`athenaeum._cmd_drops` (L5), both strictly above.
 """
 
 from __future__ import annotations
@@ -90,27 +99,25 @@ __all__ = [
     "DROP_STAGES",
     "DropRecord",
     "count_for_run",
-    "drop_ledger_path",
     "find_drop",
     "iter_drops",
     "latest_run_id",
-    "quarantine_dir",
+    "quarantine_name",
     "quarantine_raw_file",
     "record_drop",
     "restore_drop",
     "safe_excerpt",
 ]
 
-#: The drop ledger lives in the cache dir (design note §5.2 "operational"
-#: ledgers that are machine-local-adjacent but still durable fact records —
-#: see this module's artifact-registry row in ``store.ARTIFACT_REGISTRY``,
-#: ``name="drop-ledger"``). One JSONL row per drop, append-only.
+#: The drop ledger's name in the store's ``ledgers`` namespace (its artifact-registry
+#: row is ``drop-ledger``). One JSONL row per drop, append-only.
 DROP_LEDGER_FILENAME = "_drops.jsonl"
 
-#: Issue athenaeum#2609: the ``librarian.drop_action: quarantine`` subdirectory,
-#: also under the cache dir — holds the dropped raw file's ORIGINAL bytes
-#: (not the ledger's capped excerpt) so ``athenaeum drops restore`` can
-#: recover it verbatim instead of from a truncated, PII-masked copy.
+#: Issue athenaeum#2609: the ``librarian.drop_action: quarantine`` directory, the
+#: first segment of every name this module writes in the store's ``quarantine``
+#: namespace (registry row ``drop-quarantine``). It holds the dropped raw file's
+#: bytes (not the ledger's capped excerpt) so ``athenaeum drops restore`` can
+#: recover more than a truncated, PII-masked copy.
 DROP_QUARANTINE_DIRNAME = "drop-quarantine"
 
 #: Capped length (characters) of the content excerpt a drop row stores.
@@ -176,28 +183,9 @@ class DropRecord:
         )
 
 
-def drop_ledger_path(cache_dir: Path) -> Path:
-    """The drop ledger's path under *cache_dir*."""
-    return Path(cache_dir) / DROP_LEDGER_FILENAME
-
-
-def quarantine_dir(cache_dir: Path) -> Path:
-    """The ``librarian.drop_action: quarantine`` directory under *cache_dir*."""
-    return Path(cache_dir) / DROP_QUARANTINE_DIRNAME
-
-
-def _ledger(cache_dir: Path) -> Any:
-    """The drop ledger of *cache_dir* (``drop_ledger`` kind)."""
-    from athenaeum.storage import local
-
-    return local.ledger("drop_ledger", cache_dir=cache_dir)
-
-
-def _quarantine(cache_dir: Path) -> Any:
-    """The quarantine area of *cache_dir* (``drop_quarantine`` kind)."""
-    from athenaeum.storage import local
-
-    return local.area("drop_quarantine", cache_dir=cache_dir)
+def quarantine_name(raw_ref: str) -> str:
+    """The name of *raw_ref*'s quarantined copy in the store's ``quarantine`` namespace."""
+    return f"{DROP_QUARANTINE_DIRNAME}/{raw_ref}"
 
 
 def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
@@ -227,7 +215,7 @@ def safe_excerpt(content: str, max_chars: int = DROP_EXCERPT_MAX_CHARS) -> str:
 
 
 def record_drop(
-    cache_dir: Path,
+    store: Any,
     *,
     raw_ref: str,
     content: str,
@@ -236,13 +224,12 @@ def record_drop(
     run_id: str,
     now: datetime | None = None,
 ) -> DropRecord:
-    """Append one drop row and return it (issue athenaeum#2609).
+    """Append one drop row to *store*'s drop ledger and return it (issue athenaeum#2609).
 
     *content* is reduced to a capped, PII-masked excerpt via
     :func:`safe_excerpt` before it ever reaches the ledger line -- the
-    ledger never holds the raw file's full, unmasked body. Durable append
-    (:func:`athenaeum.storage.filestore.append_line_durable`): ``O_APPEND`` + ``fsync``,
-    the same primitive every other ledger in this codebase uses.
+    ledger never holds the raw file's full, unmasked body. The store screens
+    the row's free-text fields (``excerpt``, ``reason``) as it appends it.
 
     Callers are responsible for checking :func:`athenaeum.config.
     resolve_drop_log` first -- this function always writes when called (it
@@ -261,98 +248,91 @@ def record_drop(
         excerpt=safe_excerpt(content),
     )
     line = json.dumps(record.to_dict(), sort_keys=True)
-    _ledger(cache_dir).append_line(line + "\n")
+    store.ledgers.append(DROP_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
     return record
 
 
-def iter_drops(cache_dir: Path) -> list[DropRecord]:
-    """Read every well-formed drop row, oldest first.
+def iter_drops(store: Any) -> list[DropRecord]:
+    """Read every well-formed row of *store*'s drop ledger, oldest first.
 
     Tolerates a torn trailing line (a crash mid-write) or a hand-edit —
     skipped, not fatal, mirroring every other JSONL ledger reader in this
     codebase (e.g. :func:`athenaeum.pii._read_jsonl`). Returns ``[]`` when
     the ledger does not exist.
     """
-    from athenaeum.storage import local
-
-    try:
-        rows = _ledger(cache_dir).read(tolerant=True)
-    except (OSError, local.LocalRefusal):
+    if store.ledgers.meta(DROP_LEDGER_FILENAME) is None:
         return []
+    text = store.ledgers.read(DROP_LEDGER_FILENAME).decode("utf-8", errors="replace")
     records: list[DropRecord] = []
-    for data in rows:
-        rec = DropRecord.from_dict(data)
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        rec = DropRecord.from_dict(data) if isinstance(data, dict) else None
         if rec is not None:
             records.append(rec)
     return records
 
 
-def find_drop(cache_dir: Path, raw_ref: str) -> DropRecord | None:
+def find_drop(store: Any, raw_ref: str) -> DropRecord | None:
     """The MOST RECENT drop row for *raw_ref*, or ``None`` if it was never dropped."""
     match: DropRecord | None = None
-    for rec in iter_drops(cache_dir):
+    for rec in iter_drops(store):
         if rec.raw_ref == raw_ref:
             match = rec
     return match
 
 
-def latest_run_id(cache_dir: Path) -> str | None:
+def latest_run_id(store: Any) -> str | None:
     """The ``run_id`` of the most recently written drop row, or ``None``."""
-    records = iter_drops(cache_dir)
+    records = iter_drops(store)
     return records[-1].run_id if records else None
 
 
-def count_for_run(cache_dir: Path, run_id: str) -> int:
+def count_for_run(store: Any, run_id: str) -> int:
     """How many drop rows *run_id* wrote."""
-    return sum(1 for rec in iter_drops(cache_dir) if rec.run_id == run_id)
+    return sum(1 for rec in iter_drops(store) if rec.run_id == run_id)
 
 
-def quarantine_raw_file(cache_dir: Path, raw: Any) -> Path:
-    """Move a dropped raw file's bytes into the quarantine dir, preserving
-    its ``source/filename`` shape so :func:`restore_drop` can find it by
-    ``raw.ref`` later (issue athenaeum#2609, ``librarian.drop_action:
-    quarantine``). Returns the new path. The source file no longer exists
+def quarantine_raw_file(store: Any, raw: Any) -> str:
+    """Move a dropped raw file's bytes into *store*'s quarantine, under
+    :func:`quarantine_name` of its ``source/filename`` so :func:`restore_drop`
+    can find it by ``raw.ref`` later (issue athenaeum#2609, ``librarian.drop_action:
+    quarantine``). Returns that name. The source file no longer exists
     at ``raw.path`` after this call — this is a MOVE, not a copy, matching
     ``librarian.drop_action: delete``'s own "the raw no longer lives under
     raw/" contract; only the destination differs.
 
-    Uses :func:`shutil.move`, NOT ``Path.replace``/``os.rename`` (Seer
-    review on PR athenaeum#2639, Finding 2): the quarantine dir lives under
-    the CACHE dir while the raw file lives under the KNOWLEDGE root, and
-    those two roots are independently configurable (``ATHENAEUM_CACHE_DIR``
-    exists precisely so they can diverge) — so this move is not guaranteed
-    to stay on one filesystem. A same-filesystem rename raises ``OSError``
-    (``errno.EXDEV``, "Invalid cross-device link") the moment it crosses a
-    mount boundary; ``shutil.move`` already contains that exact fallback
-    (try ``os.rename`` first, and on failure fall back to ``copy2`` +
-    unlink-the-source) rather than this function hand-rolling a second copy
-    of it. The caller (``librarian.py``'s entity loop) is responsible for
+    The copy is written first and the raw file removed only after the store
+    accepted it. The caller (``librarian.py``'s entity loop) is responsible for
     calling this BEFORE recording the drop-ledger row, not after — see that
-    call site's own comment — so that a failure here (same-filesystem
-    permission error, full destination disk, etc.) never leaves the ledger
-    claiming a quarantine that did not happen.
+    call site's own comment — so that a failure here (a screening refusal, a
+    permission error, a full disk) never leaves the ledger claiming a
+    quarantine that did not happen.
     """
     from athenaeum.storage import dir_view
 
     source = dir_view(raw.path.parent).files
-    name = f"{raw.source}/{raw.path.name}"
+    name = quarantine_name(f"{raw.source}/{raw.path.name}")
     data = source.read(raw.path.name)
     if data is None:
         raise FileNotFoundError(f"{raw.path}: no such raw file to quarantine")
-    area = _quarantine(cache_dir)
-    area.put(name, data)
+    store.quarantine.put(name, data)
     source.delete(raw.path.name)
-    return area.locate(name)
+    return name
 
 
-def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
+def restore_drop(store: Any, raw_root: Path, raw_ref: str) -> Path:
     """Re-queue a dropped file's content as fresh raw intake (issue
     athenaeum#2609, ``athenaeum drops restore``).
 
     Recovery source, in preference order:
 
-    1. The quarantine directory (``librarian.drop_action: quarantine``) --
-       the file's ORIGINAL, unmasked, untruncated bytes, if still there.
+    1. The store's quarantine (``librarian.drop_action: quarantine``) --
+       the file's untruncated bytes as the store screened them, if still there.
     2. The drop ledger's own stored excerpt -- capped and PII-masked (see
        :func:`safe_excerpt`), the only copy available when
        ``librarian.drop_action: delete`` (the default) was in effect, or the
@@ -371,16 +351,16 @@ def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
     original filename, so this is unambiguously a re-QUEUE, not an in-place
     undelete. Returns the new file's path.
     """
-    record = find_drop(cache_dir, raw_ref)
+    record = find_drop(store, raw_ref)
     if record is None:
-        raise LookupError(f"{raw_ref!r} has no recorded drop in {drop_ledger_path(cache_dir)}")
+        raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger")
 
     source = raw_ref.split("/", 1)[0]
     from athenaeum.storage import dir_view
 
-    area = _quarantine(cache_dir)
-    held = area.present(raw_ref)
-    content = area.read(raw_ref).decode("utf-8") if held else record.excerpt
+    name = quarantine_name(raw_ref)
+    held = store.quarantine.meta(name) is not None
+    content = store.quarantine.read(name).decode("utf-8") if held else record.excerpt
     # ``Path.read_text`` / ``write_text`` translated line endings to ``\n``; keep that.
     content = content.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -393,7 +373,7 @@ def restore_drop(cache_dir: Path, raw_root: Path, raw_ref: str) -> Path:
     )
 
     if held:
-        area.delete(raw_ref)
+        store.quarantine.delete(name)
 
     log.info("drops restore: %s -> %s", raw_ref, dest)
     return dest

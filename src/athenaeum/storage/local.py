@@ -627,7 +627,6 @@ _LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (
     ("adapter_provenance", "_adapter_provenance_records.jsonl", False),
     ("decay_sweep_records", "_decay_sweep_records.jsonl", False),
     ("redaction_ledger", "_redaction_ledger.jsonl", False),
-    ("drop_ledger", "_drops.jsonl", False),
     ("store_intake_dispatch", "_store_intake_dispatch.jsonl", False),
     ("subject_population_reports", "1944/subject-population-{key}.jsonl", False),
 )
@@ -640,6 +639,7 @@ del _name, _relpath, _private
 _LEGACY_LEDGER_KINDS: tuple[tuple[str, str], ...] = (
     ("legacy_raise_ledger", "_raise_ledger.jsonl"),
     ("legacy_raise_acceptance_ledger", "_raise_acceptance.jsonl"),
+    ("legacy_drop_ledger", "_drops.jsonl"),
 )
 for _name, _relpath in _LEGACY_LEDGER_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("text",))
@@ -648,10 +648,16 @@ del _name, _relpath
 register_kind(
     "hook_notice_shown", private=False, relpath="hook_notice_shown", shape="dir", apis=("area",)
 )
-# Private (athenaeum#3518 review): it holds a dropped raw file's bytes verbatim, which can
-# carry private data. Fail closed: 0600 files, 0700 directories.
+# Where the drop quarantine sat before it moved into the store (athenaeum#3661); only
+# ``athenaeum storage migrate`` reaches it. Private (athenaeum#3518 review): it holds a
+# dropped raw file's bytes verbatim, which can carry private data. Fail closed: 0600
+# files, 0700 directories.
 register_kind(
-    "drop_quarantine", private=True, relpath="drop-quarantine", shape="dir", apis=("area",)
+    "legacy_drop_quarantine",
+    private=True,
+    relpath="drop-quarantine",
+    shape="dir",
+    apis=("area",),
 )
 register_kind(
     "live_session_markers",

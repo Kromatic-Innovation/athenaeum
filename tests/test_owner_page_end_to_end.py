@@ -28,7 +28,7 @@ from athenaeum.config import resolve_owner
 from athenaeum.drops import DROP_STAGE_CLASSIFY, iter_drops
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 
 OWNER_NAME = "Riley Quill"
 FACT_TEXT = "I prefer terse bullet-point status updates over long prose."
@@ -124,7 +124,7 @@ def test_owner_preference_compiles_and_recall_returns_it(
     meta, body = parse_frontmatter(text)
     assert meta["access"] == "personal"
     assert FACT_LINE in body
-    assert iter_drops(cache) == []
+    assert iter_drops(facade_for(knowledge)) == []
 
     # A fresh reindex and a fresh recall call, as a new session would do.
     assert (
@@ -149,7 +149,7 @@ def test_without_an_owner_the_same_fact_lands_in_the_drop_ledger(
 
     _compile(knowledge)
 
-    rows = iter_drops(cache)
+    rows = iter_drops(facade_for(knowledge))
     assert len(rows) == 1
     assert rows[0].stage == DROP_STAGE_CLASSIFY
     assert rows[0].raw_ref == f"sessions/{RAW_NAME}"

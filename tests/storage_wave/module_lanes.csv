@@ -99,6 +99,7 @@ do_not_email_divergence,wb22-subjects-owner
 doctor,wb26-ops-health
 drain,wb24-metrics
 drops,wb15-raw-recovery
+drops_migrate,wb21-storage-ops
 entity_index_cache,wb17-recall-surfaces
 entity_rename,wb10-merge-dedupe
 entity_schema,wa1-config

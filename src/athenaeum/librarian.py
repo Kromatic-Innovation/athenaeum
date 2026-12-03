@@ -10616,7 +10616,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             "ATHENAEUM_DROP_LOG) -- no drop-ledger rows will be "
                             "written this run (issue athenaeum#2609)"
                         )
-                    _drops_cache_dir = _resolve_cache_dir(None)
+                    # athenaeum#3661: the drop ledger and quarantine live in the store.
+                    _drops_store = _storage.facade_for(ctx.knowledge_root, ctx.config)
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -11242,7 +11243,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # not noise to suppress.
                                 if ctx.drop_log_enabled:
                                     drops_mod.record_drop(
-                                        _drops_cache_dir,
+                                        _drops_store,
                                         raw_ref=raw.ref,
                                         content=raw.content,
                                         stage=drops_mod.DROP_STAGE_NEVER_INGEST,
@@ -11277,15 +11278,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             )
                             # Seer review on PR athenaeum#2639, Finding 2:
                             # the on-disk disposition MUST happen BEFORE the
-                            # drop-ledger row is recorded, never after. The
-                            # quarantine dir (cache dir) and the raw file
-                            # (knowledge root) are independently configurable
-                            # roots that can sit on different filesystems, so
-                            # ``quarantine_raw_file`` (a ``shutil.move``, with
-                            # its own cross-device fallback — see that
-                            # function's docstring) can still raise for an
-                            # unrelated reason (permissions, a full
-                            # destination disk). Recording the ledger row
+                            # drop-ledger row is recorded, never after.
+                            # ``quarantine_raw_file`` (a store write, then the
+                            # raw file's removal) can raise (a screening
+                            # refusal, permissions, a full disk). Recording
+                            # the ledger row
                             # FIRST, as this used to, would durably claim a
                             # quarantine that never happened if that move
                             # then failed. Disposing first means a failure
@@ -11298,7 +11295,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # reading it after the file is moved/deleted
                             # never touches disk.
                             if _is_drop and ctx.drop_action == "quarantine":
-                                drops_mod.quarantine_raw_file(_drops_cache_dir, raw)
+                                drops_mod.quarantine_raw_file(_drops_store, raw)
                                 log.info("  Quarantined (dropped): %s", raw.path)
                             else:
                                 _remove_path(raw.path)
@@ -11322,7 +11319,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             if ctx.drop_log_enabled and not _rel_whole:
                                 for _rd in getattr(result, "relevance_drops", []):
                                     drops_mod.record_drop(
-                                        _drops_cache_dir,
+                                        _drops_store,
                                         raw_ref=raw.ref,
                                         content=_rd.excerpt,
                                         stage=drops_mod.DROP_STAGE_OTHER,
@@ -11342,7 +11339,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _drop_stage = drops_mod.DROP_STAGE_OTHER
                                     _drop_reason = result.relevance_drops[-1].reason
                                 drops_mod.record_drop(
-                                    _drops_cache_dir,
+                                    _drops_store,
                                     raw_ref=raw.ref,
                                     content=raw.content,
                                     stage=_drop_stage,
@@ -12317,7 +12314,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             if not ctx.dry_run and resolve_drop_log(ctx.config):
                 for _am, _gate in _relevance_refused:
                     drops_mod.record_drop(
-                        _resolve_cache_dir(None),
+                        _storage.facade_for(ctx.knowledge_root, ctx.config),
                         raw_ref=f"auto-memory/{_am.origin_scope}/{_am.path.name}",
                         content="\n".join(d.excerpt for d in _gate.drops),
                         stage=drops_mod.DROP_STAGE_OTHER,

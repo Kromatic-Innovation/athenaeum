@@ -919,7 +919,6 @@ List recorded drops, newest first.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--cache-dir` | — | — | Cache directory holding the drop ledger (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--limit` | `20` | — | Show at most N drops (default: 20; 0 = unlimited). |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
@@ -934,7 +933,6 @@ Re-queue a dropped raw file's recorded content as fresh raw intake.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--cache-dir` | — | — | Cache directory holding the drop ledger (default: ~/.cache/athenaeum). |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |

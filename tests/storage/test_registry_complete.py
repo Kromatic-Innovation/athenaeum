@@ -47,8 +47,6 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 #: leaving them on the local face would strand them when athenaeum#3227 migrates the store.
 MOVES_WITH_3227 = {
     "decay-sweep-records-ledger",
-    "drop-ledger",
-    "drop-quarantine",
     "redaction-ledger",
     "adapter-provenance-records",
 }
@@ -196,8 +194,8 @@ def test_redaction_and_adapter_provenance_ledgers_are_store_rows_that_wait_for_3
 def test_target_defaults_to_the_current_location() -> None:
     entry = _row("quarantine-ledger")
     assert entry.target == (entry.anchor, entry.path)
-    moved = _row("drop-ledger")
-    assert moved.target == ("knowledge-root", "wiki/_drops.jsonl")
+    moved = _row("decay-sweep-records-ledger")
+    assert moved.target == ("knowledge-root", "wiki/_decay_sweep_records.jsonl")
     assert moved.target != (moved.anchor, moved.path)
 
 
@@ -334,17 +332,16 @@ class TestArtifactRegistryClassMembership:
 
     def test_cache_dir_durable_ledgers_are_operational_store_durable(self) -> None:
         """The §5.2 table's cache-dir 'no' (not reconstructible) rows, all eight, are
-        declared 'operational'/'store-durable'. Six still sit in the cache dir; the raise
-        ledgers moved into the store (athenaeum#3660)."""
+        declared 'operational'/'store-durable'. Four still sit in the cache dir; the raise
+        ledgers (athenaeum#3660) and the drop ledger and quarantine (athenaeum#3661) moved
+        into the store."""
         in_cache = (
             "spend-ledger",
             "push-records-ledger",
             "push-references-ledger",
-            "drop-ledger",
-            "drop-quarantine",
             "decay-sweep-records-ledger",
         )
-        moved = ("raise-acceptance-ledger", "raise-ledger")
+        moved = ("raise-acceptance-ledger", "raise-ledger", "drop-ledger", "drop-quarantine")
         for name in in_cache + moved:
             entry = _row(name)
             assert entry.persistence_class == "operational"
@@ -498,9 +495,9 @@ def test_an_interim_kind_belongs_to_a_row_that_waits_for_3227() -> None:
     "bad",
     [
         {"face": "local", "interim_kind": "audit_log", "kind": "audit_log"},
-        {"anchor": "knowledge-root", "interim_kind": "drop_ledger"},
+        {"anchor": "knowledge-root", "interim_kind": "decay_sweep_records"},
         {"interim_kind": "config"},
-        {"interim_kind": "drop_ledger", "target_anchor": "", "target_path": ""},
+        {"interim_kind": "decay_sweep_records", "target_anchor": "", "target_path": ""},
     ],
 )
 def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
@@ -519,7 +516,7 @@ def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
     }
     with pytest.raises(ValueError):
         ArtifactDeclaration(**{**base, **bad})
-    assert ArtifactDeclaration(**{**base, "interim_kind": "drop_ledger"}).interim_kind
+    assert ArtifactDeclaration(**{**base, "interim_kind": "decay_sweep_records"}).interim_kind
 
 
 def test_every_registered_kind_has_a_row() -> None:
@@ -613,7 +610,7 @@ _TABLE_FILES = {
     "adapter_provenance": "_adapter_provenance_records.jsonl",
     "decay_sweep_records": "_decay_sweep_records.jsonl",
     "redaction_ledger": "_redaction_ledger.jsonl",
-    "drop_ledger": "_drops.jsonl",
+    "legacy_drop_ledger": "_drops.jsonl",
     "store_intake_dispatch": "_store_intake_dispatch.jsonl",
     "legacy_raise_ledger": "_raise_ledger.jsonl",
     "legacy_raise_acceptance_ledger": "_raise_acceptance.jsonl",
@@ -622,7 +619,7 @@ _TABLE_FILES = {
     "hook_notice_shown": "hook_notice_shown",
     "live_session_markers": "live-session-markers",
     "storage_moves": "storage_moves",
-    "drop_quarantine": "drop-quarantine",
+    "legacy_drop_quarantine": "drop-quarantine",
     "wiki_vectors_generation": "wiki-vectors/.generation",
     "quiesce_marker": ".athenaeum-quiesce",
     "schedule_launchd_plist": "Library/LaunchAgents/com.athenaeum.run.plist",

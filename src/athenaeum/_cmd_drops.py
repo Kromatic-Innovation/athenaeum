@@ -53,12 +53,6 @@ def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Knowledge directory (default: ~/knowledge)",
     )
     list_p.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=None,
-        help="Cache directory holding the drop ledger (default: ~/.cache/athenaeum).",
-    )
-    list_p.add_argument(
         "--limit",
         type=int,
         default=20,
@@ -81,12 +75,6 @@ def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_KNOWLEDGE_ROOT,
         help="Knowledge directory (default: ~/knowledge)",
     )
-    restore_p.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=None,
-        help="Cache directory holding the drop ledger (default: ~/.cache/athenaeum).",
-    )
     _add_lock_args(restore_p)
 
 
@@ -107,11 +95,11 @@ def cmd_drops(args: argparse.Namespace) -> int:
 def _cmd_drops_list(args: argparse.Namespace) -> int:
     """``athenaeum drops list``. Exit codes: 0 always (read-only; an empty
     ledger is not an error)."""
-    from athenaeum.config import resolve_cache_dir
     from athenaeum.drops import iter_drops
+    from athenaeum.storage import facade_for
 
-    cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
-    records = list(reversed(iter_drops(cache_dir)))  # newest first
+    store = facade_for(_resolve_knowledge_root(args))
+    records = list(reversed(iter_drops(store)))  # newest first
     limit = getattr(args, "limit", 20)
     if limit:
         records = records[:limit]
@@ -138,21 +126,18 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     restore); 75 (``EXIT_LOCK_HELD``) the run lock is held — named in
     ``docs/reference/exit-codes.md`` (issue athenaeum#2609).
     """
-    from athenaeum.config import resolve_cache_dir
     from athenaeum.drops import restore_drop
-    from athenaeum.storage import load_config
+    from athenaeum.storage import facade_for, load_config
 
     knowledge_root = _resolve_knowledge_root(args)
     raw_root = knowledge_root / "raw"
-    cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
+    config = load_config(knowledge_root)
 
-    lock: "RunLock | int" = _acquire_or_exit(
-        knowledge_root, args, load_config(knowledge_root)
-    )
+    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
     if isinstance(lock, int):
         return lock
     try:
-        dest = restore_drop(cache_dir, raw_root, args.ref)
+        dest = restore_drop(facade_for(knowledge_root, config), raw_root, args.ref)
     except LookupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

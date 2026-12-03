@@ -23,7 +23,8 @@ from athenaeum.intake_decision import (
 )
 from athenaeum.models import ClassifiedEntity
 from athenaeum.relevance_policy import parse_relevance_policy
-from tests.test_relevance_gate import PERSONAL, TRAVEL, WORK, _cache, _pages, _run, _seed
+from athenaeum.storage import facade_for
+from tests.test_relevance_gate import PERSONAL, TRAVEL, WORK, _pages, _run, _seed
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 STORE_A = "st_h4r5n2kd6wq3"
@@ -388,7 +389,7 @@ def test_transport_parity_and_equal_descriptions(tmp_path, monkeypatch):
         results.append(
             (
                 sorted(p.name for p in _pages(root)),
-                sorted(r.reason for r in iter_drops(_cache(root))),
+                sorted(r.reason for r in iter_drops(facade_for(root))),
                 sorted(repr(c) for c in calls),
             )
         )
