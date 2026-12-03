@@ -102,7 +102,7 @@ def _env_number(name: str, cast: Callable[[str], _T]) -> _T | None:
 
     On a malformed value it logs a WARNING naming the variable (M2) and returns
     ``None`` instead of silently swallowing the typo — every numeric knob
-    previously resolved a mistyped ``ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY=0.85x``
+    previously resolved a mistyped ``ATHENAEUM_MAX_RUNTIME=600x``
     to its default with no signal at any level.
 
     This settles the malformed-value policy for numeric knobs — WARN and fall
@@ -332,48 +332,6 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "environment-variable override) is no "
         "longer read and merging can no longer be turned off"
     ),
-}
-
-# Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
-# path of the key that still IS read. ``(dotted_key, value)`` -> notice.
-# The value loads (unchanged) and the key's resolver falls back to its
-# default, so the notice says what it is read as now.
-_REMOVED_CONFIG_VALUES: dict[tuple[str, str], str] = {
-    ("librarian.oversize_page_action", "split"): (
-        "removed in athenaeum#3377 (the reactive split disposition was "
-        "retired in athenaeum#2550); it is read as 'review', the default -- "
-        "an over-threshold page is flagged `needs_split` and the merge "
-        "proceeds; the unattended librarian.page_recompile pipeline "
-        "(see librarian.page_recompile.mode) replaces it"
-    ),
-}
-
-
-def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """Return ``(dotted_key, value, reason)`` for each removed VALUE set in *config*.
-
-    The value-level sibling of :func:`find_removed_config_keys`. Reads
-    nothing and logs nothing.
-    """
-    found: list[tuple[str, str, str]] = []
-    for (dotted_key, value), reason in _REMOVED_CONFIG_VALUES.items():
-        section, _, subkey = dotted_key.partition(".")
-        section_cfg = config.get(section)
-        if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
-            found.append((dotted_key, value, reason))
-    return found
-
-
-# Environment variables that USED TO be read and no longer are, mapped to why.
-# The config-file table above cannot see them, so an operator who set one in a
-# service unit or shell profile would otherwise be silently ignored. Set to
-# ANY value (including empty), the variable earns one notice, the same way a
-# removed yaml key does (athenaeum#3367).
-_REMOVED_ENV_VARS: dict[str, str] = {
-    "ATHENAEUM_COMPARATOR_ENABLED": (
-        "removed in athenaeum#3367; page de-duplication (the five-verdict "
-        "comparator) is now always on, whatever this was set to"
-    ),
     "librarian.dimensions_registry_epoch": (
         "removed in athenaeum#3380; its resolver had no caller, so this key "
         "(and its `ATHENAEUM_DIMENSION_REGISTRY_EPOCH` env var) is no longer "
@@ -430,6 +388,48 @@ _REMOVED_ENV_VARS: dict[str, str] = {
         "caller, so this key (and its "
         "`ATHENAEUM_POLICY_PACK_EDIT_PROPOSALS_ENABLED` env var) is no longer "
         "read and has no effect"
+    ),
+}
+
+# Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
+# path of the key that still IS read. ``(dotted_key, value)`` -> notice.
+# The value loads (unchanged) and the key's resolver falls back to its
+# default, so the notice says what it is read as now.
+_REMOVED_CONFIG_VALUES: dict[tuple[str, str], str] = {
+    ("librarian.oversize_page_action", "split"): (
+        "removed in athenaeum#3377 (the reactive split disposition was "
+        "retired in athenaeum#2550); it is read as 'review', the default -- "
+        "an over-threshold page is flagged `needs_split` and the merge "
+        "proceeds; the unattended librarian.page_recompile pipeline "
+        "(see librarian.page_recompile.mode) replaces it"
+    ),
+}
+
+
+def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return ``(dotted_key, value, reason)`` for each removed VALUE set in *config*.
+
+    The value-level sibling of :func:`find_removed_config_keys`. Reads
+    nothing and logs nothing.
+    """
+    found: list[tuple[str, str, str]] = []
+    for (dotted_key, value), reason in _REMOVED_CONFIG_VALUES.items():
+        section, _, subkey = dotted_key.partition(".")
+        section_cfg = config.get(section)
+        if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
+            found.append((dotted_key, value, reason))
+    return found
+
+
+# Environment variables that USED TO be read and no longer are, mapped to why.
+# The config-file table above cannot see them, so an operator who set one in a
+# service unit or shell profile would otherwise be silently ignored. Set to
+# ANY value (including empty), the variable earns one notice, the same way a
+# removed yaml key does (athenaeum#3367).
+_REMOVED_ENV_VARS: dict[str, str] = {
+    "ATHENAEUM_COMPARATOR_ENABLED": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to"
     ),
 }
 
