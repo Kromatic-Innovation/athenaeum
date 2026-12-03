@@ -15,14 +15,14 @@ import pytest
 
 from athenaeum.config import VALID_DROP_ACTIONS, resolve_drop_action, resolve_drop_log
 from athenaeum.drops import (
+    DROP_LEDGER_FILENAME,
     DROP_STAGE_CLASSIFY,
     DROP_STAGE_OTHER,
     count_for_run,
-    drop_ledger_path,
     find_drop,
     iter_drops,
     latest_run_id,
-    quarantine_dir,
+    quarantine_name,
     quarantine_raw_file,
     record_drop,
     restore_drop,
@@ -30,7 +30,16 @@ from athenaeum.drops import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import facade_for, load_entity_index
+from athenaeum.storage.facade import StorageFacade
+from tests.storage.facade_support import facade
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> StorageFacade:
+    """The install's store (athenaeum#3661: the drop ledger and quarantine live in it)."""
+    return facade(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # safe_excerpt: PII/excluded-field routing reuse
@@ -72,10 +81,9 @@ class TestSafeExcerpt:
 
 
 class TestDropLedger:
-    def test_record_and_read_back(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+    def test_record_and_read_back(self, tmp_path: Path, store: StorageFacade) -> None:
         rec = record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/20260101T000000Z-aaaaaaaa.md",
             content="nothing worth a page here",
             stage=DROP_STAGE_CLASSIFY,
@@ -84,36 +92,33 @@ class TestDropLedger:
         )
         assert rec.raw_ref == "sessions/20260101T000000Z-aaaaaaaa.md"
         assert rec.stage == DROP_STAGE_CLASSIFY
-        assert drop_ledger_path(cache_dir).exists()
+        assert store.ledgers.meta(DROP_LEDGER_FILENAME) is not None
 
-        rows = iter_drops(cache_dir)
+        rows = iter_drops(store)
         assert len(rows) == 1
         assert rows[0].raw_ref == rec.raw_ref
         assert rows[0].excerpt == "nothing worth a page here"
 
-    def test_iter_drops_empty_when_no_ledger(self, tmp_path: Path) -> None:
-        assert iter_drops(tmp_path / "nope") == []
+    def test_iter_drops_empty_when_no_ledger(self, tmp_path: Path, store: StorageFacade) -> None:
+        assert iter_drops(store) == []
 
-    def test_iter_drops_tolerates_torn_line(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+    def test_iter_drops_tolerates_torn_line(self, tmp_path: Path, store: StorageFacade) -> None:
         record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/a.md",
             content="one",
             stage=DROP_STAGE_OTHER,
             reason="T1 old format: x",
             run_id="run-1",
         )
-        path = drop_ledger_path(cache_dir)
-        with path.open("a", encoding="utf-8") as f:
-            f.write('{"raw_ref": "broken,\n')  # torn/malformed trailing line
-        rows = iter_drops(cache_dir)
+        # A torn/malformed trailing line.
+        store.ledgers.append(DROP_LEDGER_FILENAME, b'{"raw_ref": "broken,\n')
+        rows = iter_drops(store)
         assert len(rows) == 1
 
-    def test_find_drop_returns_most_recent(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+    def test_find_drop_returns_most_recent(self, tmp_path: Path, store: StorageFacade) -> None:
         record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/a.md",
             content="first",
             stage=DROP_STAGE_CLASSIFY,
@@ -121,24 +126,23 @@ class TestDropLedger:
             run_id="run-1",
         )
         record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/a.md",
             content="second",
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-2",
         )
-        found = find_drop(cache_dir, "sessions/a.md")
+        found = find_drop(store, "sessions/a.md")
         assert found is not None
         assert found.excerpt == "second"
 
-    def test_find_drop_none_when_never_dropped(self, tmp_path: Path) -> None:
-        assert find_drop(tmp_path / "cache", "sessions/never.md") is None
+    def test_find_drop_none_when_never_dropped(self, tmp_path: Path, store: StorageFacade) -> None:
+        assert find_drop(store, "sessions/never.md") is None
 
-    def test_count_for_run_and_latest_run_id(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+    def test_count_for_run_and_latest_run_id(self, tmp_path: Path, store: StorageFacade) -> None:
         record_drop(
-            cache_dir,
+            store,
             raw_ref="a.md",
             content="x",
             stage=DROP_STAGE_CLASSIFY,
@@ -146,7 +150,7 @@ class TestDropLedger:
             run_id="run-1",
         )
         record_drop(
-            cache_dir,
+            store,
             raw_ref="b.md",
             content="y",
             stage=DROP_STAGE_CLASSIFY,
@@ -154,21 +158,21 @@ class TestDropLedger:
             run_id="run-1",
         )
         record_drop(
-            cache_dir,
+            store,
             raw_ref="c.md",
             content="z",
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-2",
         )
-        assert count_for_run(cache_dir, "run-1") == 2
-        assert count_for_run(cache_dir, "run-2") == 1
-        assert latest_run_id(cache_dir) == "run-2"
+        assert count_for_run(store, "run-1") == 2
+        assert count_for_run(store, "run-2") == 1
+        assert latest_run_id(store) == "run-2"
 
-    def test_record_drop_rejects_unknown_stage(self, tmp_path: Path) -> None:
+    def test_record_drop_rejects_unknown_stage(self, tmp_path: Path, store: StorageFacade) -> None:
         with pytest.raises(ValueError):
             record_drop(
-                tmp_path / "cache",
+                store,
                 raw_ref="a.md",
                 content="x",
                 stage="bogus-stage",
@@ -176,19 +180,20 @@ class TestDropLedger:
                 run_id="run-1",
             )
 
-    def test_record_drop_excludes_pii_from_excerpt(self, tmp_path: Path) -> None:
+    def test_record_drop_excludes_pii_from_excerpt(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         """AC: a test proving an excluded field does not appear in the
         drop ledger."""
-        cache_dir = tmp_path / "cache"
         record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/a.md",
             content="Contact is priya.k@example.com for follow-up.",
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-1",
         )
-        raw_ledger_text = drop_ledger_path(cache_dir).read_text(encoding="utf-8")
+        raw_ledger_text = store.ledgers.read(DROP_LEDGER_FILENAME).decode("utf-8")
         assert "priya.k@example.com" not in raw_ledger_text
         assert "p***@example.com" in raw_ledger_text
 
@@ -212,127 +217,96 @@ class TestQuarantineAndRestore:
             reader=content_reader,
         )
 
-    def test_quarantine_moves_file(self, tmp_path: Path, content_reader) -> None:
-        cache_dir = tmp_path / "cache"
+    def test_quarantine_moves_file(
+        self, tmp_path: Path, store: StorageFacade, content_reader
+    ) -> None:
         raw = self._raw_file(tmp_path, "dropped content", content_reader=content_reader)
         original_path = raw.path
-        dest = quarantine_raw_file(cache_dir, raw)
+        dest = quarantine_raw_file(store, raw)
         assert not original_path.exists()
-        assert dest.exists()
-        assert dest == quarantine_dir(cache_dir) / raw.ref
-        assert dest.read_text(encoding="utf-8") == "dropped content"
+        assert dest == quarantine_name(raw.ref) == f"drop-quarantine/{raw.ref}"
+        assert store.quarantine.read(dest) == b"dropped content"
+        held = tmp_path / "knowledge" / "wiki" / "_quarantine" / "drop-quarantine" / raw.ref
+        assert held.read_bytes() == b"dropped content"
 
-    def test_quarantine_survives_cross_device_rename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    def test_quarantined_files_are_private(
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
-        """Seer review on PR athenaeum#2639, Finding 2: the quarantine dir
-        (cache dir) and the raw file (knowledge root) are independently
-        configurable and can land on different filesystems, where a plain
-        rename raises ``OSError(EXDEV)``. Force exactly that error out of
-        ``os.rename`` (what ``shutil.move`` tries first) and assert the
-        file still ends up quarantined via the copy+unlink fallback —
-        proving the fix is the real ``shutil.move`` semantics, not a
-        same-filesystem-only illusion of one."""
-        import errno
-        import os
-
-        cache_dir = tmp_path / "cache"
-        raw = self._raw_file(tmp_path, "cross-device content", content_reader=content_reader)
-        original_path = raw.path
-
-        real_rename = os.rename
-
-        def _rename_raises_exdev(src: object, dst: object, *a: object, **k: object) -> None:
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
-
-        monkeypatch.setattr(os, "rename", _rename_raises_exdev)
-        try:
-            dest = quarantine_raw_file(cache_dir, raw)
-        finally:
-            monkeypatch.setattr(os, "rename", real_rename)
-
-        assert not original_path.exists()
-        assert dest.exists()
-        assert dest.read_text(encoding="utf-8") == "cross-device content"
-
-    def test_quarantined_files_are_private(self, tmp_path: Path, content_reader) -> None:
-        cache_dir = tmp_path / "cache"
         raw = self._raw_file(tmp_path, "secret-ish", content_reader=content_reader)
-        dest = quarantine_raw_file(cache_dir, raw)
-        assert dest.stat().st_mode & 0o777 == 0o600
-        assert dest.parent.stat().st_mode & 0o777 == 0o700
+        quarantine_raw_file(store, raw)
+        held = tmp_path / "knowledge" / "wiki" / "_quarantine" / "drop-quarantine" / raw.ref
+        assert held.stat().st_mode & 0o777 == 0o600
 
     def test_restore_normalises_line_endings_and_follows_the_umask(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         import os
 
-        cache_dir = tmp_path / "cache"
         raw_root = tmp_path / "raw"
         raw = self._raw_file(tmp_path, "x", content_reader=content_reader)
         raw.path.write_bytes(b"one\r\ntwo\rthree\n")
         record_drop(
-            cache_dir,
+            store,
             raw_ref=raw.ref,
             content="x",
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-1",
         )
-        quarantine_raw_file(cache_dir, raw)
+        quarantine_raw_file(store, raw)
         old = os.umask(0o027)
         try:
-            dest = restore_drop(cache_dir, raw_root, raw.ref)
+            dest = restore_drop(store, raw_root, raw.ref)
         finally:
             os.umask(old)
         assert dest.read_bytes() == b"one\ntwo\nthree\n"
         assert dest.stat().st_mode & 0o777 == 0o640
 
-    def test_restore_raises_when_never_dropped(self, tmp_path: Path) -> None:
+    def test_restore_raises_when_never_dropped(self, tmp_path: Path, store: StorageFacade) -> None:
         with pytest.raises(LookupError):
-            restore_drop(tmp_path / "cache", tmp_path / "raw", "sessions/none.md")
+            restore_drop(store, tmp_path / "raw", "sessions/none.md")
 
     def test_restore_from_quarantine_recovers_full_content(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         """Restore re-queues the dropped file's content as raw intake —
         when quarantined, the FULL original content (not the capped
         excerpt) is what gets re-queued."""
-        cache_dir = tmp_path / "cache"
         raw_root = tmp_path / "raw"
         full_content = "A" * 900  # exceeds DROP_EXCERPT_MAX_CHARS (500)
         raw = self._raw_file(tmp_path, full_content, content_reader=content_reader)
         record_drop(
-            cache_dir,
+            store,
             raw_ref=raw.ref,
             content=full_content,
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-1",
         )
-        quarantine_raw_file(cache_dir, raw)
+        quarantine_raw_file(store, raw)
 
-        dest = restore_drop(cache_dir, raw_root, raw.ref)
+        dest = restore_drop(store, raw_root, raw.ref)
         assert dest.parent == raw_root / "sessions"
         assert dest.name != raw.path.name  # a fresh re-queue, not an undelete
         assert dest.read_text(encoding="utf-8") == full_content
         # The quarantined copy is consumed on restore.
-        assert not (quarantine_dir(cache_dir) / raw.ref).exists()
+        assert store.quarantine.meta(quarantine_name(raw.ref)) is None
 
-    def test_restore_from_ledger_excerpt_when_deleted(self, tmp_path: Path) -> None:
+    def test_restore_from_ledger_excerpt_when_deleted(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
         """Default (delete) disposition: only the ledger's own excerpt
         survives, and restore re-queues exactly that."""
-        cache_dir = tmp_path / "cache"
         raw_root = tmp_path / "raw"
         record_drop(
-            cache_dir,
+            store,
             raw_ref="sessions/20260101T000000Z-bbbbbbbb.md",
             content="short dropped note",
             stage=DROP_STAGE_CLASSIFY,
             reason=None,
             run_id="run-1",
         )
-        dest = restore_drop(cache_dir, raw_root, "sessions/20260101T000000Z-bbbbbbbb.md")
+        dest = restore_drop(store, raw_root, "sessions/20260101T000000Z-bbbbbbbb.md")
         assert dest.read_text(encoding="utf-8") == "short dropped note"
 
 
@@ -631,7 +605,10 @@ class TestEntityLoopIntegration:
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert not raw_path.exists(), "default disposition is delete"
 
-        rows = iter_drops(cache_dir)
+        # athenaeum#3661: the row is in the store, and nothing went to the cache dir.
+        rows = iter_drops(facade_for(root))
+        assert (root / "wiki" / DROP_LEDGER_FILENAME).exists()
+        assert not (cache_dir / DROP_LEDGER_FILENAME).exists()
         assert len(rows) == 1
         assert rows[0].stage == DROP_STAGE_CLASSIFY
         assert rows[0].raw_ref == "sessions/20260410T120000Z-aabbccdd.md"
@@ -640,7 +617,7 @@ class TestEntityLoopIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cache_dir = tmp_path / "cache"
-        self._run_with_classify_response(
+        root = self._run_with_classify_response(
             tmp_path,
             monkeypatch,
             "Met with Priya Nair about the roadmap.\n",
@@ -655,7 +632,7 @@ class TestEntityLoopIntegration:
             ],
             cache_dir=cache_dir,
         )
-        assert iter_drops(cache_dir) == []
+        assert iter_drops(facade_for(root)) == []
 
     def test_drop_log_disabled_writes_no_rows_and_summary_says_disabled(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
@@ -664,7 +641,7 @@ class TestEntityLoopIntegration:
 
         cache_dir = tmp_path / "cache"
         caplog.set_level(logging.INFO, logger="athenaeum")
-        self._run_with_classify_response(
+        root = self._run_with_classify_response(
             tmp_path,
             monkeypatch,
             "Another invented preference.\n",
@@ -672,7 +649,7 @@ class TestEntityLoopIntegration:
             cache_dir=cache_dir,
             extra_env={"ATHENAEUM_DROP_LOG": "0"},
         )
-        assert iter_drops(cache_dir) == []
+        assert iter_drops(facade_for(root)) == []
         assert any(
             "drops=disabled" in rec.message
             for rec in caplog.records
@@ -708,9 +685,13 @@ class TestEntityLoopIntegration:
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert not raw_path.exists()
-        quarantined = quarantine_dir(cache_dir) / "sessions" / "20260410T120000Z-aabbccdd.md"
-        assert quarantined.exists()
-        assert quarantined.read_text(encoding="utf-8") == "Nothing worth keeping here.\n"
+        # athenaeum#3661: the quarantined copy is in the store, and nothing went to the
+        # cache dir.
+        name = quarantine_name("sessions/20260410T120000Z-aabbccdd.md")
+        assert facade_for(root).quarantine.read(name) == b"Nothing worth keeping here.\n"
+        assert (root / "wiki" / "_quarantine" / name).exists()
+        assert not (cache_dir / "drop-quarantine").exists()
+        assert not (cache_dir / DROP_LEDGER_FILENAME).exists()
 
     def test_quarantine_failure_leaves_no_lying_ledger_row(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -739,7 +720,7 @@ class TestEntityLoopIntegration:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
-        def _quarantine_always_fails(cache_dir: Path, raw: object) -> Path:
+        def _quarantine_always_fails(store: object, raw: object) -> str:
             raise OSError("simulated: destination disk full")
 
         monkeypatch.setattr(drops_module, "quarantine_raw_file", _quarantine_always_fails)
@@ -756,5 +737,5 @@ class TestEntityLoopIntegration:
         # that never happened. Either the ledger file was never created, or
         # (equally acceptable) it exists but holds no row for this ref.
         target_ref = "sessions/20260410T120000Z-aabbccdd.md"
-        rows = [r for r in iter_drops(cache_dir) if r.raw_ref == target_ref]
+        rows = [r for r in iter_drops(facade_for(root)) if r.raw_ref == target_ref]
         assert rows == []

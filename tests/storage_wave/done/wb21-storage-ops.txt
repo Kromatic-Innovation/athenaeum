@@ -3,6 +3,7 @@ _cmd_contact_surface_lint
 _cmd_storage
 compile_routing
 contact_surface_lint
+drops_migrate
 layout_migrate
 raise_ledgers_migrate
 sensitivity_lint

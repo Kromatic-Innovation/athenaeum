@@ -18,6 +18,7 @@ from athenaeum.relevance_policy import (
     gate_raw_content,
     load_relevance_policy,
 )
+from athenaeum.storage import facade_for
 from tests.reader_support import reader_over
 
 POLICY = (
@@ -194,7 +195,7 @@ def test_whole_raw_never_is_dropped_recorded_and_deleted(tmp_path, monkeypatch, 
     assert not raw.exists()  # deleted on processing, exactly as today
     assert _pages(root) == []  # passthrough did NOT compile it
     client.messages.create.assert_not_called()
-    rows = iter_drops(_cache(root))
+    rows = iter_drops(facade_for(root))
     assert len(rows) == 1
     assert rows[0].reason.startswith("relevance-policy: never tag=personal")
 
@@ -212,7 +213,7 @@ def test_mixed_raw_compiles_only_uncovered_items(tmp_path, monkeypatch, batch):
     assert len(pages) == 1
     body = pages[0].read_text()
     assert "platform team" in body and "oat milk" not in body
-    rows = iter_drops(_cache(root))
+    rows = iter_drops(facade_for(root))
     assert len(rows) == 1 and rows[0].reason.startswith("relevance-policy: never")
 
 
@@ -230,7 +231,7 @@ def test_batch_parity_with_librarian(tmp_path, monkeypatch):
         outcomes.append(
             (
                 sorted(p.name for p in _pages(root)),
-                sorted(r.reason for r in iter_drops(_cache(root))),
+                sorted(r.reason for r in iter_drops(facade_for(root))),
                 sorted(p.name for p in sess.glob("*.md")),
             )
         )
@@ -246,7 +247,7 @@ def test_no_policy_file_behaviour_unchanged(tmp_path, monkeypatch, batch):
     rc, _ = _run(root, monkeypatch, batch=batch)
     assert rc == 0
     assert len(_pages(root)) == 1  # compiled as before
-    assert iter_drops(_cache(root)) == []
+    assert iter_drops(facade_for(root)) == []
 
 
 def test_invalid_policy_fails_closed_and_keeps_raw(tmp_path, monkeypatch):
@@ -291,7 +292,7 @@ def test_auto_memory_phase_drops_covered_file_but_never_deletes_it(tmp_path, mon
     _run_auto_memory_phase(ctx)
 
     assert covered.exists()
-    rows = iter_drops(_cache(root))
+    rows = iter_drops(facade_for(root))
     assert len(rows) == 1 and rows[0].reason.startswith("relevance-policy: never tag=personal")
     assert rows[0].raw_ref == "auto-memory/_unscoped/user_oat_milk.md"
 
@@ -395,6 +396,6 @@ def test_a_route_row_after_a_never_row_does_not_let_the_note_through(
     assert not raw.exists()
     assert _pages(root) == []
     client.messages.create.assert_not_called()
-    rows = iter_drops(_cache(root))
+    rows = iter_drops(facade_for(root))
     assert len(rows) == 1
     assert rows[0].reason.startswith("relevance-policy: never tag=personal")

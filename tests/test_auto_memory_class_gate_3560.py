@@ -18,6 +18,7 @@ import pytest
 from athenaeum.drops import iter_drops
 from athenaeum.relevance_classify import CLASS_CACHE_NAME, gate_auto_memory_classes
 from athenaeum.relevance_policy import load_relevance_policy
+from athenaeum.storage import facade_for
 
 from .test_relevance_gate import _cache, _seed
 
@@ -100,7 +101,7 @@ def test_phase_drops_a_class_note_into_the_ledger_and_keeps_the_file(
     _run_auto_memory_phase(ctx)
 
     assert note.exists() and other.exists()
-    rows = iter_drops(_cache(root))
+    rows = iter_drops(facade_for(root))
     assert [r.raw_ref for r in rows] == ["auto-memory/_unscoped/feedback_commit.md"]
     assert rows[0].reason.startswith("relevance-policy: never tag=class:coding-workflow")
     assert (_cache(root) / CLASS_CACHE_NAME).exists()

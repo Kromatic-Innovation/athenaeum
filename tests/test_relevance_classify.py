@@ -20,6 +20,7 @@ from athenaeum.relevance_classify import (
     parse_escalation_response,
 )
 from athenaeum.relevance_policy import load_relevance_policy
+from athenaeum.storage import facade_for
 from athenaeum.tiers import (
     DEFAULT_CLASSIFY_MODEL,
     Tier2ParseStats,
@@ -122,7 +123,7 @@ def _raw(root: Path, n: int, text: str) -> Path:
 
 
 def _reasons(root: Path) -> list[str]:
-    return sorted(r.reason for r in iter_drops(_cache(root)))
+    return sorted(r.reason for r in iter_drops(facade_for(root)))
 
 
 TRANSPORTS = pytest.mark.parametrize("batch", [False, True], ids=["sync", "batch"])
