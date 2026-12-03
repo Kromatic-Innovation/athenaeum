@@ -46,10 +46,13 @@ up to version 3 never runs a step that later arrives as version 2. So a new step
 takes a version higher than every version already merged, assigned in merge
 order, never in issue order. A production step is a module-level ``STEP`` in the module that
 holds it, added to :func:`production_steps` with a literal import there (inside
-the function, so importing this module imports no step and no step module
-imports a cycle)::
+the function, so importing this module imports no step). A step module takes
+:class:`MigrateStep`, :class:`PendingMove` and :class:`MigrateContext` from
+:mod:`athenaeum.layout_migrate_step`, never from this module: this module imports
+every step, so a step that imported it back would close an import cycle::
 
     # in athenaeum/<your_step_module>.py
+    from athenaeum.layout_migrate_step import MigrateStep, PendingMove
     STEP = MigrateStep(name="raise-ledgers", version=1, description="...",
                        detect=_detect, move=_move, finish=_finish)
 
@@ -82,6 +85,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
+
 #: The ``state`` object that records the store's layout version (``wiki/_storage_layout.json``).
 LAYOUT_STAMP_NAME = "_storage_layout.json"
 
@@ -90,46 +95,6 @@ LAYOUT_STAMP_NAME = "_storage_layout.json"
 EXIT_MIGRATION_PENDING = 2
 
 MIGRATE_COMMAND = "athenaeum storage migrate"
-
-
-@dataclass(frozen=True)
-class MigrateContext:
-    """What a detector and a mover are given."""
-
-    store: Any
-    knowledge_root: Path
-    config: dict[str, Any] | None
-    cache_dir: Path
-
-
-@dataclass(frozen=True)
-class PendingMove:
-    """One location a step still has to move.
-
-    ``location`` names the unit the step moves in one transaction and is unique
-    within the step; ``summary`` says what would move, for the dry run.
-    """
-
-    location: str
-    summary: str
-
-
-@dataclass(frozen=True)
-class MigrateStep:
-    """One registered move: a detector and a mover (see the module docstring)."""
-
-    name: str
-    version: int
-    description: str
-    detect: Callable[[MigrateContext], Sequence[PendingMove]]
-    move: Callable[[MigrateContext, Any, PendingMove], None]
-    finish: Callable[[MigrateContext, PendingMove], None] | None = None
-
-    def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("a migrate step needs a name")
-        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
-            raise ValueError(f"migrate step {self.name!r}: version must be a positive int")
 
 
 class LayoutStampError(ValueError):
@@ -141,7 +106,9 @@ _REGISTRY: dict[str, MigrateStep] = {}
 
 def production_steps() -> tuple[MigrateStep, ...]:
     """The steps this release ships. A move step adds a literal import and its ``STEP`` here."""
-    return ()
+    from athenaeum.raise_ledgers_migrate import STEP as raise_ledgers
+
+    return (raise_ledgers,)
 
 
 def _clash(step: MigrateStep, others: Sequence[MigrateStep]) -> None:

@@ -17,18 +17,20 @@ identifier is ever stored**: the parser accepts a fixed key set and treats a
 row with any other key (``body``, ``page``, ``uid``, ``path``, ...) as
 malformed, and the writer has no parameter that could carry either.
 
-The ledger is the install's own operational state, in the cache dir beside
-the other ledgers (see ``store.ARTIFACT_REGISTRY``, ``raise-acceptance-ledger``).
-It is outside the wiki and raw roots, so it is never a page and is never added
-to the recall index.
+The ledger is the install's own operational state, in the ``ledgers`` namespace
+of the install's store (``wiki/_raise_acceptance.jsonl``, see
+``store.ARTIFACT_REGISTRY``, ``raise-acceptance-ledger``), so it travels with the
+store. It moved there from the cache dir in athenaeum#3660; ``athenaeum storage
+migrate`` moves an older install's file. A ledger file is never a page and is
+never added to the recall index.
 
 Append-only JSONL. Where one message has several rows (a held message later
 accepted or rejected) the latest row is its disposition. A rejection of a
 ``raise_id`` is permanent: later messages for it are dropped by rule (§4.4).
 
-Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1),
-:mod:`athenaeum.raise_projection` (L2), :mod:`athenaeum.raise_messages` (L2)
-and :mod:`athenaeum.store_access` (L2).
+Layering: L3 (service). Imports :mod:`athenaeum.raise_projection` (L2),
+:mod:`athenaeum.raise_messages` (L2) and :mod:`athenaeum.store_access` (L2);
+every byte goes through the store facade the caller passes.
 """
 
 from __future__ import annotations
@@ -37,7 +39,6 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
@@ -49,7 +50,6 @@ from athenaeum.raise_messages import (
     RECORD_KINDS,
 )
 from athenaeum.raise_projection import is_message_id, is_raise_id
-from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
 
 __all__ = [
@@ -59,7 +59,6 @@ __all__ = [
     "DISPOSITIONS",
     "LOCATIONS",
     "REASON_CODES",
-    "acceptance_ledger_path",
     "disposition_of",
     "find_adjustment",
     "find_rejection",
@@ -68,7 +67,7 @@ __all__ = [
     "record_acceptance",
 ]
 
-#: The ledger file, in the install's cache dir (the install's own state).
+#: The ledger's name in the store's ``ledgers`` namespace (the install's own state).
 ACCEPTANCE_LEDGER_FILENAME = "_raise_acceptance.jsonl"
 
 DISPOSITION_ACCEPTED = "accepted"
@@ -344,13 +343,8 @@ class AcceptanceRow:
             return None
 
 
-def acceptance_ledger_path(cache_dir: Path) -> Path:
-    """The acceptance ledger's path under *cache_dir*."""
-    return Path(cache_dir) / ACCEPTANCE_LEDGER_FILENAME
-
-
 def record_acceptance(
-    cache_dir: Path,
+    store: Any,
     *,
     disposition: str,
     kind: str,
@@ -368,7 +362,10 @@ def record_acceptance(
     page_uids: tuple[str, ...] | None = None,
     now: datetime | None = None,
 ) -> AcceptanceRow:
-    """Append one disposition row and return it. Raises ``ValueError`` on a bad row."""
+    """Append one disposition row to *store*'s acceptance ledger and return it.
+
+    Raises ``ValueError`` on a bad row.
+    """
     row = AcceptanceRow(
         ts=now_iso(now),
         disposition=disposition,
@@ -390,57 +387,65 @@ def record_acceptance(
     if problem is not None:
         raise ValueError(f"not a valid acceptance row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    local.ledger("raise_acceptance_ledger", cache_dir=cache_dir).append_line(line + "\n")
+    store.ledgers.append(ACCEPTANCE_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
     return row
 
 
-def iter_rows(cache_dir: Path) -> list[AcceptanceRow]:
-    """Every well-formed row, oldest first. A torn or malformed line is skipped."""
-    try:
-        records = local.ledger("raise_acceptance_ledger", cache_dir=cache_dir).read(tolerant=True)
-    except (OSError, local.LocalRefusal):
+def iter_rows(store: Any) -> list[AcceptanceRow]:
+    """Every well-formed row of *store*'s acceptance ledger, oldest first.
+
+    A torn or malformed line is skipped. A store with no ledger yet has no rows.
+    """
+    if store.ledgers.meta(ACCEPTANCE_LEDGER_FILENAME) is None:
         return []
+    text = store.ledgers.read(ACCEPTANCE_LEDGER_FILENAME).decode("utf-8", errors="replace")
     rows: list[AcceptanceRow] = []
-    for data in records:
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except (ValueError, RecursionError):  # a torn line, bad JSON or absurd nesting
+            continue
         row = AcceptanceRow.from_dict(data)
         if row is not None:
             rows.append(row)
     return rows
 
 
-def disposition_of(cache_dir: Path, message_id: str) -> AcceptanceRow | None:
+def disposition_of(store: Any, message_id: str) -> AcceptanceRow | None:
     """The latest row for *message_id*: its current disposition, or ``None``.
 
     A row with reason ``duplicate`` records a re-delivery of the message; it
     never replaces the disposition of the delivery it duplicates.
     """
     match: AcceptanceRow | None = None
-    for row in iter_rows(cache_dir):
+    for row in iter_rows(store):
         if row.message_id == message_id and row.reason != "duplicate":
             match = row
     return match
 
 
-def find_adjustment(cache_dir: Path, raise_id: str) -> Adjustment | None:
+def find_adjustment(store: Any, raise_id: str) -> Adjustment | None:
     """The adjustment of type and tags to apply to a later payload for *raise_id*.
 
     The latest accepted row that recorded an adjustment wins (§4.4).
     """
     match: Adjustment | None = None
-    for row in iter_rows(cache_dir):
+    for row in iter_rows(store):
         if row.raise_id == raise_id and row.adjustment is not None:
             match = row.adjustment
     return match
 
 
-def find_rejection(cache_dir: Path, raise_id: str) -> AcceptanceRow | None:
+def find_rejection(store: Any, raise_id: str) -> AcceptanceRow | None:
     """The first rejection row for *raise_id*, or ``None`` when it was never rejected."""
-    for row in iter_rows(cache_dir):
+    for row in iter_rows(store):
         if row.raise_id == raise_id and row.disposition == DISPOSITION_REJECTED:
             return row
     return None
 
 
-def is_rejected(cache_dir: Path, raise_id: str) -> bool:
+def is_rejected(store: Any, raise_id: str) -> bool:
     """Whether *raise_id* is already rejected (later messages are dropped by rule)."""
-    return find_rejection(cache_dir, raise_id) is not None
+    return find_rejection(store, raise_id) is not None

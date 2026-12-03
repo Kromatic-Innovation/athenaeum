@@ -59,7 +59,7 @@ from athenaeum.raise_messages import (
     RaiseMessage,
     parse_batch,
 )
-from athenaeum.storage import STORE_RAW_DIRNAME, BackendKeyError, dir_view, local
+from athenaeum.storage import STORE_RAW_DIRNAME, BackendKeyError, dir_view, facade_for, local
 from athenaeum.store_decisions import (
     StoreDecisionRefused,
     file_decision,
@@ -114,6 +114,11 @@ class MessageContext:
     #: The acceptance-ledger location: a store's own raw tree on this install.
     location: str = "install_raw"
 
+    @property
+    def store(self) -> Any:
+        """The install's store, whose ``ledgers`` hold the acceptance ledger (athenaeum#3660)."""
+        return facade_for(self.knowledge_root)
+
 
 @dataclass(frozen=True)
 class HandlerResult:
@@ -164,7 +169,7 @@ def _handle_raise(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any]
         record,
         target_store_id=ctx.store_id,
         target_root=ctx.target_root,
-        cache_dir=ctx.cache_dir,
+        store=ctx.store,
         location=ctx.location,
         mounts=dict(ctx.mounts),
         asserter=ctx.asserter,
@@ -193,7 +198,7 @@ def _refile_if_unfiled(ctx: MessageContext, msg: RaiseMessage) -> None:
     message still ``held`` with no decision naming it is filed here (Seer review
     on PR athenaeum#3026). A failure here raises, so the message stays deferred.
     """
-    row = disposition_of(ctx.cache_dir, msg.message_id)
+    row = disposition_of(ctx.store, msg.message_id)
     if row is None or row.disposition != DISPOSITION_HELD:
         return
     queue = load_queue(ctx.knowledge_root, ctx.store_id)

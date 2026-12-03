@@ -2478,8 +2478,10 @@ _TABLE = {
     "redaction_ledger": ("cache", "_redaction_ledger.jsonl", "file", False),
     "drop_ledger": ("cache", "_drops.jsonl", "file", False),
     "store_intake_dispatch": ("cache", "_store_intake_dispatch.jsonl", "file", False),
-    "raise_ledger": ("cache", "_raise_ledger.jsonl", "file", False),
-    "raise_acceptance_ledger": ("cache", "_raise_acceptance.jsonl", "file", False),
+    # The cache files the raise ledgers sat in before athenaeum#3660 moved them into the
+    # store; only `athenaeum storage migrate` reaches them.
+    "legacy_raise_ledger": ("cache", "_raise_ledger.jsonl", "file", False),
+    "legacy_raise_acceptance_ledger": ("cache", "_raise_acceptance.jsonl", "file", False),
     "pii_hazard_shadow": ("cache", "pii_hazard_shadow/{key}.jsonl", "file", True),
     "subject_population_reports": ("cache", "1944/subject-population-{key}.jsonl", "file", False),
     "hook_notice_shown": ("cache", "hook_notice_shown", "dir", False),
@@ -2558,9 +2560,10 @@ def test_the_writers_paths_agree_with_the_table():
     assert drops.DROP_LEDGER_FILENAME == _TABLE["drop_ledger"][1]
     assert drops.DROP_QUARANTINE_DIRNAME == _TABLE["drop_quarantine"][1]
     assert store_intake_dispatch.DISPATCH_LEDGER_FILENAME == _TABLE["store_intake_dispatch"][1]
-    assert raise_ledger.RAISE_LEDGER_FILENAME == _TABLE["raise_ledger"][1]
+    assert raise_ledger.RAISE_LEDGER_FILENAME == _TABLE["legacy_raise_ledger"][1]
     assert (
-        raise_acceptance_ledger.ACCEPTANCE_LEDGER_FILENAME == _TABLE["raise_acceptance_ledger"][1]
+        raise_acceptance_ledger.ACCEPTANCE_LEDGER_FILENAME
+        == _TABLE["legacy_raise_acceptance_ledger"][1]
     )
     assert hook_status._NOTICE_SHOWN_DIRNAME == _TABLE["hook_notice_shown"][1]
     assert live_session_guard.MARKER_DIRNAME == _TABLE["live_session_markers"][1]

@@ -17,6 +17,7 @@ import yaml
 from athenaeum import raise_acceptance as ra
 from athenaeum import raise_filing_checks as rfc
 from athenaeum import raise_supersede as rs
+from athenaeum import storage
 from athenaeum.filing_checks import (
     CHECK_HELD_ELSEWHERE,
     CHECK_NAMES_OTHER,
@@ -105,6 +106,12 @@ class Env:
         self.git("init", "-q")
         self.commit_all("seed")
 
+    @property
+    def store(self) -> Any:
+        """The install's store: its ledgers hold the acceptance ledger (athenaeum#3660)."""
+        return storage.facade_for(self.kr)
+
+
     def git(self, *args: str) -> str:
         return subprocess.run(
             ["git", "-C", str(self.root), *args], capture_output=True, text=True, check=True
@@ -136,12 +143,12 @@ class Env:
     def submit(self, **kw: Any) -> ra.Outcome:
         return submit_raise(
             self.kr, self.msg(**kw), target_store_id=TARGET, target_root=self.root,
-            cache_dir=self.cache, location="install_raw",
+            store=self.store, location="install_raw",
         )
 
     def accept(self, decision_id: str, **kw: Any) -> ra.Outcome:
         return accept_raise(
-            self.kr, target_store_id=TARGET, target_root=self.root, cache_dir=self.cache,
+            self.kr, target_store_id=TARGET, target_root=self.root, store=self.store,
             decision_id=decision_id, **kw,
         )
 
@@ -156,7 +163,7 @@ class Env:
         record = self.msg(KIND_SUPERSEDE, body=body, seq=seq, message_id=_mid(mid))
         return apply_supersede(
             self.kr, record, target_store_id=TARGET, target_root=self.root,
-            cache_dir=self.cache, location="install_raw", **kw,
+            store=self.store, location="install_raw", **kw,
         )
 
     def copy_path(self) -> Path:
@@ -346,7 +353,7 @@ def test_ac2_the_copy_is_committed_and_accepted_before_the_checks_run(
         rel = kw["copy_path"].relative_to(env.root).as_posix()
         seen["committed"] = rel in env.git("ls-tree", "-r", "--name-only", "HEAD")
         seen["commit_is_head"] = kw["commit"] == env.head()
-        row = disposition_of(env.cache, _mid(0))
+        row = disposition_of(env.store, _mid(0))
         seen["ledger"] = row.disposition if row else None
         seen["raise_pending"] = env.pending(DECISION_KIND_RAISE)
         return real(knowledge_root, **kw)
@@ -368,8 +375,8 @@ def test_ac2_a_failing_check_leaves_the_outcome_as_a_clean_one(
     other = Env(tmp_path / "other")
     clean, failing = other.raise_and_accept(body=CLEAN), env.raise_and_accept(body=HELD)
     assert (failing.status, failing.reason) == (clean.status, clean.reason) == (ra.ACCEPTED, None)
-    assert [r.disposition for r in iter_rows(env.cache)] == [
-        r.disposition for r in iter_rows(other.cache)
+    assert [r.disposition for r in iter_rows(env.store)] == [
+        r.disposition for r in iter_rows(other.store)
     ]
 
 
@@ -384,7 +391,7 @@ def test_ac2_a_crash_in_the_checks_never_undoes_the_acceptance(
     assert out.status == ra.ACCEPTED
     assert out.filing is not None and out.filing.crashed
     assert env.copy_path().exists()
-    assert disposition_of(env.cache, _mid(0)).disposition == DISPOSITION_ACCEPTED  # type: ignore[union-attr]
+    assert disposition_of(env.store, _mid(0)).disposition == DISPOSITION_ACCEPTED  # type: ignore[union-attr]
     # A crash on a supersede is the same: the replacement stands.
     monkeypatch.setattr(rfc, "run_filing_checks", boom)
     rep = env.supersede(HELD.replace("Runs operations.", "Runs more."))
@@ -454,12 +461,12 @@ def test_ac4_a_failing_payload_is_not_rejected_and_is_not_an_ask(env: Env) -> No
     assert submitted.decision is not None
     out = env.accept(submitted.decision["id"])
     assert out.status == ra.ACCEPTED and out.reason is None
-    assert not is_rejected(env.cache, RID)
+    assert not is_rejected(env.store, RID)
     # The failure is a filing-check item, never a raise decision or a hold.
     assert env.pending(DECISION_KIND_RAISE) == []
     assert env.pending(DECISION_KIND_HELD) == []
     assert [r["kind"] for r in env.pending()] == [DECISION_KIND_FILING_CHECK]
-    assert all(r.reason is None for r in iter_rows(env.cache) if r.disposition != "held")
+    assert all(r.reason is None for r in iter_rows(env.store) if r.disposition != "held")
 
 
 def test_ac4_a_failing_supersede_is_applied_not_held(env: Env) -> None:

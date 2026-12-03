@@ -166,6 +166,7 @@ raise_acceptance,wb20-raise-witness
 raise_acceptance_ledger,wb20-raise-witness
 raise_filing_checks,wb20-raise-witness
 raise_ledger,wb20-raise-witness
+raise_ledgers_migrate,wb21-storage-ops
 raise_provenance,wb20-raise-witness
 raise_retract,wb20-raise-witness
 raise_supersede,wb20-raise-witness

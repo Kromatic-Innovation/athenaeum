@@ -63,6 +63,10 @@ disposition.
 Out of scope here: the ``raise:`` declaration block and acceptance without
 asking (S8).
 
+The *store* a function takes is the install's own store (``storage.facade_for`` of
+its knowledge root), whose ``ledgers`` namespace holds the acceptance ledger
+(athenaeum#3660). It is not the target store at *target_root*.
+
 Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance_ledger` (L3),
 :mod:`athenaeum.store_decisions`, :mod:`athenaeum.store_intake`,
 :mod:`athenaeum.store_rights`, :mod:`athenaeum.store_access`,
@@ -278,7 +282,7 @@ def _check_message(
     *,
     target_store_id: str,
     declaration: StoreDeclaration | StoreDeclarationInvalid | None,
-    cache_dir: Path,
+    store: Any,
 ) -> str | None:
     """The reason code of the first rule check *msg* fails, in the order of §4.4."""
     if msg.target != target_store_id:
@@ -293,7 +297,7 @@ def _check_message(
     if _payload_hash_of(msg) != msg.content_hash:
         return "hash_mismatch"
     assert msg.raise_id is not None
-    if is_rejected(cache_dir, msg.raise_id):
+    if is_rejected(store, msg.raise_id):
         return "already_rejected"
     return None
 
@@ -307,7 +311,7 @@ def run_checks(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
 ) -> tuple[RaiseMessage | None, str | None]:
     """Run the rule checks of §4.4 on one decoded record.
 
@@ -321,7 +325,7 @@ def run_checks(
         return None, "unparseable"
     declaration = load_store_declaration(target_root)
     return parsed, _check_message(
-        parsed, target_store_id=target_store_id, declaration=declaration, cache_dir=cache_dir
+        parsed, target_store_id=target_store_id, declaration=declaration, store=store
     )
 
 
@@ -393,13 +397,13 @@ def _uid_state(root: Path, uid: str, raise_id: str) -> str:
 # -- ledger and queue helpers -----------------------------------------------
 
 
-def _record(cache_dir: Path, msg: RaiseMessage, target: str, location: str, **kw: Any) -> Any:
+def _record(store: Any, msg: RaiseMessage, target: str, location: str, **kw: Any) -> Any:
     """Append a ledger row; ``None`` when the message's own ids cannot form a row
     (for example an origin that is not a store id)."""
     assert msg.raise_id is not None and msg.seq is not None
     try:
         return record_acceptance(
-            cache_dir,
+            store,
             kind=msg.kind,
             raise_id=msg.raise_id,
             message_id=msg.message_id,
@@ -487,7 +491,7 @@ def submit_raise(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     mounts: Any = None,
     asserter: Any = None,
@@ -509,7 +513,7 @@ def submit_raise(
     parsed = parse_message(record)
     if isinstance(parsed, Fallthrough) or (
         parsed.kind != KIND_RAISE
-        and not (parsed.raise_id is not None and is_rejected(cache_dir, parsed.raise_id))
+        and not (parsed.raise_id is not None and is_rejected(store, parsed.raise_id))
     ):
         # No ids to record against: it goes up the ladder as a decision alone.
         decision = _file_held(
@@ -522,34 +526,34 @@ def submit_raise(
     uid = derived_uid(target_store_id, msg.raise_id)
 
     # A re-delivery: the message was already given a disposition, or its copy exists.
-    earlier = disposition_of(cache_dir, msg.message_id)
+    earlier = disposition_of(store, msg.message_id)
     if earlier is not None or _uid_state(target_root, uid, msg.raise_id) == "same":
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason="duplicate",
         )
         return Outcome(DUPLICATE, "duplicate", None, row, uid)
 
     # The drop rule (§4.4): a later message for a rejected raise_id, any seq and
     # any kind, is recorded and dropped; no decision is raised.
-    if is_rejected(cache_dir, msg.raise_id):
+    if is_rejected(store, msg.raise_id):
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_REJECTED, reason="already_rejected",
         )
         if source is not None:
-            consume_raw_file(source, cache_dir)
+            consume_raw_file(source, store)
         return Outcome(DROPPED, "already_rejected", None, row, uid)
 
     declaration = load_store_declaration(target_root)
     reason = _check_message(
-        msg, target_store_id=target_store_id, declaration=declaration, cache_dir=cache_dir
+        msg, target_store_id=target_store_id, declaration=declaration, store=store
     )
     if reason is None and _uid_state(target_root, uid, msg.raise_id) == "taken":
         reason = "uid_taken"
     if reason is not None:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason=reason,
         )
         decision = _file_held(
@@ -573,7 +577,7 @@ def submit_raise(
         },
     )
     row = _record(
-        cache_dir, msg, target_store_id, location,
+        store, msg, target_store_id, location,
         disposition=DISPOSITION_HELD, payload_hash=msg.content_hash,
     )
     return Outcome(ASKED, None, decision, row, uid)
@@ -614,7 +618,7 @@ def accept_raise(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     decision_id: str,
     type: str | None = None,
     tags: list[str] | None = None,
@@ -655,7 +659,7 @@ def accept_raise(
     msg = parsed
     location = str(detail.get("location", ""))
     assert msg.raise_id is not None and msg.seq is not None and msg.page is not None
-    current = disposition_of(cache_dir, msg.message_id)
+    current = disposition_of(store, msg.message_id)
     if current is not None and current.disposition == DISPOSITION_ACCEPTED:
         raise RaiseAcceptRefused("already_accepted", f"{msg.message_id} is already accepted")
 
@@ -664,7 +668,7 @@ def accept_raise(
 
     # The right is read at the time the compile role acts (§4.4).
     reason = _check_message(
-        msg, target_store_id=target_store_id, declaration=declaration, cache_dir=cache_dir
+        msg, target_store_id=target_store_id, declaration=declaration, store=store
     )
     if reason is None and _uid_state(target_root, uid, msg.raise_id) == "taken":
         reason = "uid_taken"
@@ -673,7 +677,7 @@ def accept_raise(
         raise RaiseAcceptRefused(reason, f"{decision_id} cannot be accepted yet ({reason})")
     if reason is not None:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason=reason,
         )
         held = _file_held(
@@ -754,7 +758,7 @@ def accept_raise(
                     "uid_taken", f"{decision_id} cannot be accepted yet (uid_taken)"
                 ) from None
             row = _record(
-                cache_dir, msg, target_store_id, location,
+                store, msg, target_store_id, location,
                 disposition=DISPOSITION_HELD, reason="uid_taken",
             )
             held = _file_held(
@@ -773,7 +777,7 @@ def accept_raise(
             storage.remove_file(path)  # we created it a moment ago; no half-accept
             raise
     row = record_acceptance(
-        cache_dir,
+        store,
         disposition=DISPOSITION_ACCEPTED,
         kind=KIND_RAISE,
         raise_id=msg.raise_id,
@@ -793,7 +797,7 @@ def accept_raise(
     )
     # §6.2: a raw intake file goes once every message in it has its final disposition.
     if detail.get("source"):
-        consume_raw_file(detail["source"], cache_dir)
+        consume_raw_file(detail["source"], store)
     # The copy is published and its acceptance recorded; only now do the filing
     # checks run (S21). They never change this outcome.
     filing = run_after_publish(
@@ -813,7 +817,7 @@ def accept_raise(
 # -- step 2 (the other answer): reject ---------------------------------------
 
 
-def consume_raw_file(path: Path | str, cache_dir: Path) -> bool:
+def consume_raw_file(path: Path | str, store: Any) -> bool:
     """Remove a raw intake file once every message in it has its final disposition.
 
     A file is written once and never edited (§6.1), so a message cannot be taken
@@ -836,7 +840,7 @@ def consume_raw_file(path: Path | str, cache_dir: Path) -> bool:
             return False
         if isinstance(parsed, Fallthrough):
             return False
-        row = disposition_of(cache_dir, parsed.message_id)
+        row = disposition_of(store, parsed.message_id)
         if row is None or row.disposition not in (DISPOSITION_ACCEPTED, DISPOSITION_REJECTED):
             return False
     try:
@@ -858,7 +862,7 @@ def reject_raise(
     knowledge_root: Path,
     *,
     target_store_id: str,
-    cache_dir: Path,
+    store: Any,
     decision_id: str,
     reason: str = "declined",
     now: datetime | None = None,
@@ -893,13 +897,13 @@ def reject_raise(
             disposition="rejected",
         )
         return Outcome(REJECTED, reason)
-    current = disposition_of(cache_dir, msg.message_id)
+    current = disposition_of(store, msg.message_id)
     if current is not None and current.disposition == DISPOSITION_ACCEPTED:
         raise RaiseAcceptRefused("already_accepted", f"{msg.message_id} is already accepted")
     assert msg.raise_id is not None
     uid = derived_uid(target_store_id, msg.raise_id)
     row = _record(
-        cache_dir, msg, target_store_id, str(detail.get("location", "")),
+        store, msg, target_store_id, str(detail.get("location", "")),
         disposition=DISPOSITION_REJECTED, reason=reason, now=now,
     )
     resolve_decision(
@@ -915,10 +919,10 @@ def reject_raise(
         omsg, odetail = _waiting_message(other)
         if omsg is None or omsg.raise_id != msg.raise_id:
             continue
-        ocur = disposition_of(cache_dir, omsg.message_id)
+        ocur = disposition_of(store, omsg.message_id)
         if ocur is None or ocur.disposition == DISPOSITION_HELD:
             _record(
-                cache_dir, omsg, target_store_id, str(odetail.get("location", "")),
+                store, omsg, target_store_id, str(odetail.get("location", "")),
                 disposition=DISPOSITION_REJECTED, reason=reason, now=now,
             )
         resolve_decision(
@@ -927,7 +931,7 @@ def reject_raise(
         )
         sources.append(odetail.get("source"))
     for src in dict.fromkeys(x for x in sources if x):
-        consume_raw_file(src, cache_dir)
+        consume_raw_file(src, store)
     return Outcome(REJECTED, reason, rec, row, uid)
 
 
@@ -936,7 +940,7 @@ def answer_decision(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     decision_id: str,
     answer: str,
     reason: str | None = None,
@@ -961,11 +965,11 @@ def answer_decision(
         )
     if answer == ANSWER_REJECT:
         return reject_raise(
-            knowledge_root, target_store_id=target_store_id, cache_dir=cache_dir,
+            knowledge_root, target_store_id=target_store_id, store=store,
             decision_id=decision_id, reason=reason or "declined", now=now,
         )
     return accept_raise(
         knowledge_root, target_store_id=target_store_id, target_root=target_root,
-        cache_dir=cache_dir, decision_id=decision_id, type=type, tags=tags,
+        store=store, decision_id=decision_id, type=type, tags=tags,
         mounts=mounts, asserter=asserter, now=now,
     )

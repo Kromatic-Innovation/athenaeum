@@ -1,22 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Raise ledger (athenaeum#3001, raise S4): row shape, parser, readers, registry."""
+"""Raise ledger (athenaeum#3001, raise S4): row shape, parser, readers, registry.
+
+The ledger lives in the store's ``ledgers`` namespace (athenaeum#3660).
+"""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from athenaeum import raise_ledger as led
+from athenaeum import storage
+from athenaeum.init import init_knowledge_dir
 from athenaeum.raise_ledger import (
     RAISE_LEDGER_FILENAME,
     RaiseRow,
     iter_raise_rows,
     latest_raise_row,
     latest_raise_rows,
-    raise_ledger_path,
     read_raise_ledger,
     record_raise,
 )
@@ -56,6 +61,25 @@ def _kw(**over: object) -> dict:
 
 def _write(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+@pytest.fixture
+def kr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A knowledge root (its store holds the ledger); the cache dir is kept apart."""
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = tmp_path / "knowledge"
+    init_knowledge_dir(root)
+    return root
+
+
+@pytest.fixture
+def store(kr: Path) -> Any:
+    return storage.facade_for(kr)
+
+
+def _path(kr: Path) -> Path:
+    """Where the store keeps the ledger: ``wiki/_raise_ledger.jsonl``."""
+    return kr / "wiki" / RAISE_LEDGER_FILENAME
 
 
 class TestRowFields:
@@ -134,35 +158,34 @@ class TestParserValidatesEachField:
 
 
 class TestLedger:
-    def test_append_then_read(self, tmp_path: Path) -> None:
-        row = record_raise(tmp_path, now=NOW, **_kw())
+    def test_append_then_read(self, store: Any) -> None:
+        row = record_raise(store, now=NOW, **_kw())
         assert row.sent_at == "2026-11-18T09:30:00Z"
-        assert iter_raise_rows(tmp_path) == [row]
-        assert raise_ledger_path(tmp_path).name == RAISE_LEDGER_FILENAME
+        assert iter_raise_rows(store) == [row]
 
-    def test_append_only(self, tmp_path: Path) -> None:
-        record_raise(tmp_path, now=NOW, **_kw())
-        before = raise_ledger_path(tmp_path).read_text()
-        record_raise(tmp_path, now=NOW, **_kw(seq=2, state="superseded"))
-        assert raise_ledger_path(tmp_path).read_text().startswith(before)
-        assert len(iter_raise_rows(tmp_path)) == 2
+    def test_append_only(self, kr: Path, store: Any) -> None:
+        record_raise(store, now=NOW, **_kw())
+        before = _path(kr).read_text()
+        record_raise(store, now=NOW, **_kw(seq=2, state="superseded"))
+        assert _path(kr).read_text().startswith(before)
+        assert len(iter_raise_rows(store)) == 2
 
-    def test_writer_refuses_a_bad_row_and_writes_nothing(self, tmp_path: Path) -> None:
+    def test_writer_refuses_a_bad_row_and_writes_nothing(self, kr: Path, store: Any) -> None:
         with pytest.raises(ValueError):
-            record_raise(tmp_path, **_kw(route="bench"))
-        assert not raise_ledger_path(tmp_path).exists()
+            record_raise(store, **_kw(route="bench"))
+        assert not _path(kr).exists()
 
-    def test_writer_has_no_text_parameter(self, tmp_path: Path) -> None:
+    def test_writer_has_no_text_parameter(self, store: Any) -> None:
         with pytest.raises(TypeError):
-            record_raise(tmp_path, **_kw(body="page text"))  # type: ignore[arg-type]
+            record_raise(store, **_kw(body="page text"))  # type: ignore[arg-type]
 
-    def test_missing_ledger_reads_empty(self, tmp_path: Path) -> None:
-        assert read_raise_ledger(tmp_path) == ([], [])
-        assert latest_raise_rows(tmp_path) == {}
-        assert latest_raise_row(tmp_path, RID) is None
+    def test_missing_ledger_reads_empty(self, store: Any) -> None:
+        assert read_raise_ledger(store) == ([], [])
+        assert latest_raise_rows(store) == {}
+        assert latest_raise_row(store, RID) is None
 
-    def test_malformed_rows_are_reported_not_raised(self, tmp_path: Path) -> None:
-        path = raise_ledger_path(tmp_path)
+    def test_malformed_rows_are_reported_not_raised(self, kr: Path, store: Any) -> None:
+        path = _path(kr)
         path.write_text(
             json.dumps(_row()) + "\n"
             + "{torn\n"
@@ -170,12 +193,14 @@ class TestLedger:
             + "\n"
             + "[1]\n"
         )  # fmt: skip
-        rows, bad = read_raise_ledger(tmp_path)
+        rows, bad = read_raise_ledger(store)
         assert len(rows) == 1
         assert len(bad) == 3
 
-    def test_non_utf8_and_deeply_nested_lines_are_reported_not_raised(self, tmp_path: Path) -> None:
-        path = raise_ledger_path(tmp_path)
+    def test_non_utf8_and_deeply_nested_lines_are_reported_not_raised(
+        self, kr: Path, store: Any
+    ) -> None:
+        path = _path(kr)
         path.write_bytes(
             json.dumps(_row()).encode()
             + b"\n\xff\xfe not utf8\n"
@@ -184,59 +209,63 @@ class TestLedger:
             + json.dumps(_row(seq=2)).encode()
             + b"\n"
         )
-        rows, bad = read_raise_ledger(tmp_path)
+        rows, bad = read_raise_ledger(store)
         assert [r.seq for r in rows] == [1, 2]
         assert len(bad) == 2
 
-    def test_counter_example_reverse_order_resolves_to_seq_2(self, tmp_path: Path) -> None:
+    def test_counter_example_reverse_order_resolves_to_seq_2(self, kr: Path, store: Any) -> None:
         _write(
-            raise_ledger_path(tmp_path),
+            _path(kr),
             [_row(seq=2, state="retracted"), _row(seq=1)],
         )
-        latest = latest_raise_row(tmp_path, RID)
+        latest = latest_raise_row(store, RID)
         assert latest is not None
         assert latest.seq == 2 and latest.state == "retracted"
 
-    def test_latest_per_raise_id(self, tmp_path: Path) -> None:
-        record_raise(tmp_path, now=NOW, **_kw())
-        record_raise(tmp_path, now=NOW, **_kw(seq=2, state="superseded"))
-        record_raise(tmp_path, now=NOW, **_kw(raise_id=RID2))
-        latest = latest_raise_rows(tmp_path)
+    def test_latest_per_raise_id(self, store: Any) -> None:
+        record_raise(store, now=NOW, **_kw())
+        record_raise(store, now=NOW, **_kw(seq=2, state="superseded"))
+        record_raise(store, now=NOW, **_kw(raise_id=RID2))
+        latest = latest_raise_rows(store)
         assert set(latest) == {RID, RID2}
         assert latest[RID].seq == 2 and latest[RID2].seq == 1
 
-    def test_same_seq_later_row_wins(self, tmp_path: Path) -> None:
-        _write(raise_ledger_path(tmp_path), [_row(), _row(state="lapsed")])
-        latest = latest_raise_row(tmp_path, RID)
+    def test_same_seq_later_row_wins(self, kr: Path, store: Any) -> None:
+        _write(_path(kr), [_row(), _row(state="lapsed")])
+        latest = latest_raise_row(store, RID)
         assert latest is not None and latest.state == "lapsed"
 
-    def test_ledger_file_holds_only_ids_and_a_hash(self, tmp_path: Path) -> None:
-        record_raise(tmp_path, now=NOW, **_kw())
-        data = json.loads(raise_ledger_path(tmp_path).read_text())
+    def test_ledger_file_holds_only_ids_and_a_hash(self, kr: Path, store: Any) -> None:
+        record_raise(store, now=NOW, **_kw())
+        data = json.loads(_path(kr).read_text())
         assert set(data) == led._ROW_KEYS
 
 
 class TestRegistryAndState:
-    def test_registered_as_operational_store_durable_in_cache_dir(self) -> None:
+    def test_registered_as_operational_store_durable_in_the_store(self) -> None:
         (entry,) = [e for e in ARTIFACT_REGISTRY if e.name == "raise-ledger"]
         assert entry.persistence_class == "operational"
         assert entry.operational_scope == "store-durable"
-        assert entry.location == "cache dir"
+        assert (entry.face, entry.namespace) == ("store", "ledgers")
+        assert entry.target == ("knowledge-root", f"wiki/{RAISE_LEDGER_FILENAME}")
         assert RAISE_LEDGER_FILENAME in entry.source_ref
 
-    def test_never_added_to_the_recall_index(self, tmp_path: Path) -> None:
+    def test_a_write_lands_in_the_store_not_the_cache(self, kr: Path, store: Any) -> None:
+        record_raise(store, now=NOW, **_kw())
+        assert _path(kr).exists()
+        assert not (kr.parent / "cache" / RAISE_LEDGER_FILENAME).exists()
+
+    def test_never_added_to_the_recall_index(self, kr: Path, store: Any) -> None:
         from athenaeum.search import build_fts5_index, query_fts5_index
 
-        wiki = tmp_path / "wiki"
-        cache = tmp_path / "cache"
-        wiki.mkdir()
+        wiki = kr / "wiki"
+        cache = kr.parent / "cache"
         (wiki / "alpha.md").write_text(
             "---\nname: Alpha\ntype: principle\n---\nUnrelated page about gardening.\n"
         )
-        record_raise(cache, **_kw(source_uid="5e1d09c3a7b24f86"))
+        record_raise(store, **_kw(source_uid="5e1d09c3a7b24f86"))
         build_fts5_index(wiki, cache, incremental=False)
-        assert raise_ledger_path(cache).exists()
-        assert not raise_ledger_path(cache).is_relative_to(wiki)
+        assert _path(kr).exists()
         for term in ("5e1d09c3a7b24f86", RID, "proposer"):
             assert query_fts5_index(term, cache) == []
 
