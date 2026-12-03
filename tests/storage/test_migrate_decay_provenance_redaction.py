@@ -231,6 +231,20 @@ class TestRedactionMerge:
         ]
         assert not (cache / REDACTION_LEDGER_FILENAME).exists()
 
+    def test_a_torn_tail_is_left_behind_and_a_malformed_whole_line_is_kept(
+        self, legacy: Path, cache: Path
+    ) -> None:
+        (cache / REDACTION_LEDGER_FILENAME).write_text(
+            _redaction_line(0) + "\n{bad}\n" + _redaction_line(1) + "\n" + '{"v":1,"record_i'
+        )
+        assert _migrate(legacy, "--apply") == 0
+        assert _store_lines(legacy, REDACTION_LEDGER_FILENAME) == [
+            _redaction_line(0),
+            "{bad}",
+            _redaction_line(1),
+        ]
+        assert not (cache / REDACTION_LEDGER_FILENAME).exists()
+
     def test_two_erasures_that_share_a_record_id_are_both_kept(
         self, legacy: Path, cache: Path
     ) -> None:
@@ -345,8 +359,9 @@ class TestScreening:
             json.dumps({"v": 1, "page": f"wiki/{PRIVATE}.md"}) + "\n", encoding="utf-8"
         )
         ctx = MigrateContext(store=store, knowledge_root=root, config=None, cache_dir=cache)
-        with pytest.raises(ScreeningError, match="_decay_sweep_records"):
+        with pytest.raises(ScreeningError, match="_decay_sweep_records") as refused:
             layout_migrate.apply(ctx)
+        assert PRIVATE not in str(refused.value)
         assert (cache / SWEEP_LEDGER_FILENAME).exists()
         assert store.ledgers.meta(SWEEP_LEDGER_FILENAME) is None
 

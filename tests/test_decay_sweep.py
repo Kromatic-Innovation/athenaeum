@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.config import resolve_cache_dir
 from athenaeum.decay_sweep import (
     SWEEP_LEDGER_FILENAME,
     SweepLedgerRecord,
@@ -396,7 +397,7 @@ class TestSweepLedger:
         apply_sweep(knowledge_root, report)
 
         assert (wiki / SWEEP_LEDGER_FILENAME).is_file()
-        assert not (tmp_path / "cache" / SWEEP_LEDGER_FILENAME).exists()
+        assert not (resolve_cache_dir() / SWEEP_LEDGER_FILENAME).exists()
         again = build_sweep_report(wiki)
         swept = [c.path for c in again.kill] + [p for p, _ in again.retained]
         assert wiki / SWEEP_LEDGER_FILENAME not in swept
@@ -612,7 +613,7 @@ class TestSweepLedgerPrimitives:
             swept_at="2026-08-20T00:00:00Z",
             recovering_commit="deadbeef",
         )
-        with pytest.raises(Exception):  # whichever error the backend raises
+        with pytest.raises(IsADirectoryError):
             write_sweep_ledger([rec], store=facade_for(root))
 
 

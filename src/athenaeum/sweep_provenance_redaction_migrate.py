@@ -20,7 +20,10 @@ are merged into it. Each ledger is one location of the step:
   match is on the exact line, never on a row id: two redaction rows written for one
   subject in one second share a ``record_id`` and are still two erasures. The store's
   existing bytes stay first and unchanged, the cache lines keep their order, and a
-  line is copied as written. When nothing is missing it stages nothing. Before it
+  line is copied as written. The one exception is a torn tail: a last line with no
+  line end that is not JSON is a write the crash cut short, never a row, so it is
+  left behind rather than written into the store's history. When nothing is missing
+  it stages nothing. Before it
   stages any redaction row it refuses (``StorageConfigError``) a local erasure key
   inside a store location: the fingerprints must never land beside the key that
   links them.
@@ -38,6 +41,7 @@ Layering: L4 routine. Reads and deletes the old files through the ``legacy_*`` k
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from typing import Any
 
@@ -64,9 +68,17 @@ def _lines(data: bytes) -> list[bytes]:
 
 
 def _legacy(ctx: MigrateContext, kind: str) -> list[bytes] | None:
-    """The cache file's lines, or ``None`` when there is no file."""
+    """The cache file's lines without a torn tail, or ``None`` when there is no file."""
     text = local.text(kind, cache_dir=ctx.cache_dir).read()
-    return None if text is None else _lines(text.encode("utf-8"))
+    if text is None:
+        return None
+    lines = _lines(text.encode("utf-8"))
+    if lines and not text.endswith("\n"):
+        try:
+            json.loads(lines[-1])
+        except ValueError:
+            lines.pop()
+    return lines
 
 
 def _stored(store: Any, name: str) -> tuple[bytes, str | None]:

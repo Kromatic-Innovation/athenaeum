@@ -571,8 +571,7 @@ def resolve_erasure_key_path(cache_dir: Path | None = None) -> Path:
     """Resolve the erasure HMAC key path: ``<cache_dir>/_erasure_hmac_key``.
 
     Same resolver shape as every other cache-dir artifact in this codebase
-    (:func:`athenaeum.decay_sweep.sweep_ledger_path`,
-    :func:`athenaeum.push_metrics.push_records_path`): ``arg >
+    (:func:`athenaeum.push_metrics.push_records_path`): ``arg >
     ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``.
     """
     return resolve_cache_dir(cache_dir) / ERASURE_KEY_FILENAME

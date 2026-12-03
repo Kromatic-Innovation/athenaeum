@@ -3082,13 +3082,19 @@ def _apply_tier3_results(
     # fixed-field write path. The ledger is in the store of this knowledge root
     # (athenaeum#3662), opened only for a source that can have provenance.
     if raw is not None and _written_uids and raw.source in SOURCE_OBJECT_ID_KEYS:
-        record_adapter_provenance_for_pages(
-            raw.source,
-            raw.ref,
-            raw.content,
-            _written_uids,
-            store=facade_for(wiki_root.parent, config),
-        )
+        try:
+            _provenance_store = facade_for(wiki_root.parent, config)
+        except StorageConfigError as exc:
+            # Fail-open like the ledger write itself: an audit trail never breaks a compile.
+            log.warning("adapter-provenance: store not opened, nothing recorded: %s", exc)
+        else:
+            record_adapter_provenance_for_pages(
+                raw.source,
+                raw.ref,
+                raw.content,
+                _written_uids,
+                store=_provenance_store,
+            )
 
     # Issue athenaeum#2468 removed the durable per-file `raw ref -> written
     # uid(s)` compile-route ledger this call site used to write (issue

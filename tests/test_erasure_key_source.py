@@ -22,6 +22,7 @@ from athenaeum import retire_targets as rt
 from athenaeum.config import (
     IMPLEMENTED_KEY_SOURCE_TYPES,
     StorageConfigError,
+    resolve_cache_dir,
     resolve_erasure_key_source,
     resolve_redaction_ledger_location,
 )
@@ -71,6 +72,7 @@ def test_redaction_ledger_defaults_to_the_store(tmp_path: Path, owner: Any) -> N
     assert record.record_id in store.ledgers.read(LEDGER).decode()
     assert (tmp_path / "knowledge" / "wiki" / LEDGER).is_file()
     assert not (cache / LEDGER).exists()
+    assert not (resolve_cache_dir() / LEDGER).exists()
     rows = erasure.read_redaction_ledger(store=store)
     assert [r["record_id"] for r in rows] == [record.record_id]
 
@@ -102,7 +104,6 @@ def test_the_retired_machine_location_writes_the_store(
 ) -> None:
     """athenaeum#3662: ``machine`` still loads, writes the store, and is logged as retired."""
     store = facade(tmp_path)
-    cache = tmp_path / "cache"
     record = _record(b"k" * 32)
     monkeypatch.setattr(erasure, "_MACHINE_LOCATION_WARNED", False)
     with caplog.at_level("WARNING", logger="athenaeum.erasure"):
@@ -111,7 +112,7 @@ def test_the_retired_machine_location_writes_the_store(
         erasure.read_redaction_ledger(store=store, config=MACHINE)
     assert caplog.text.count("retired") == 1
     assert record.record_id in store.ledgers.read(LEDGER).decode()
-    assert not (cache / LEDGER).exists()
+    assert not (resolve_cache_dir() / LEDGER).exists()  # the suite's isolated cache dir
     rows = erasure.read_redaction_ledger(store=store, config=MACHINE)
     assert [r["record_id"] for r in rows] == [record.record_id]
 
