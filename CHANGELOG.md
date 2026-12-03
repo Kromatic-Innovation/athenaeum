@@ -66,6 +66,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Removed
 
+- Removed the ingestion gate (athenaeum#3371): the `librarian.ingestion_gate_enabled` setting and the `ATHENAEUM_INGESTION_GATE_ENABLED` environment variable, which could hold back auto-memory compilation while push-metrics precision measurement looked unhealthy. It defaulted to off and was never switched on, so a run behaves as before; a configuration that still sets the key now prints a removed-key notice.
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
 
 ### Changed

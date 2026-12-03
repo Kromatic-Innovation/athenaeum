@@ -1581,8 +1581,7 @@ record at all is exactly the gap this issue closes. Precedence:
 ``ATHENAEUM_DROP_LOG`` env > ``librarian.drop_log`` yaml > ``True``. Any
 env value other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
 case-insensitive) is truthy; a non-bool yaml value falls through to the
-default. No seed in ``_DEFAULTS`` — mirrors
-`resolve_ingestion_gate_enabled`'s shape.
+default. No seed in ``_DEFAULTS``.
 
 When this resolves ``False``, the entity loop writes NO drop rows at
 all this run, and the run summary's ``drops=`` token renders the literal
@@ -1767,27 +1766,6 @@ committed stays in history (history is not rewritten). With
 folder has no commit to wait for: the file was readable, and may have been
 copied by a sync client, between being written and being screened. Text that no
 recogniser and no declared field identifies is not screened.
-
-### `resolve_ingestion_gate_enabled`
-
-- **YAML path:** `librarian.ingestion_gate_enabled`
-- **Environment variable:** `ATHENAEUM_INGESTION_GATE_ENABLED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve whether the ingestion gate is enforced.
-
-OFF by default — this is a new, additive gate (part 3 of) that can
-BLOCK ingestion when push-metrics precision instrumentation looks
-unhealthy, so it must not change behavior for any existing operator
-until they opt in (DoD: "lands dark behind a documented config key
-defaulting to off"). Precedence: ``ATHENAEUM_INGESTION_GATE_ENABLED`` env
-> ``librarian.ingestion_gate_enabled`` yaml > ``False``. Any env value
-other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
-case-insensitive) is truthy; a non-bool yaml value falls through to the
-default. No seed in ``_DEFAULTS`` — mirrors
-`resolve_push_metrics_enabled`'s shape, inverted default.
 
 ### `resolve_intake_runtime_floor`
 
