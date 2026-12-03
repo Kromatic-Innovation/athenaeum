@@ -496,31 +496,48 @@ class TestHintFollowsTheSource:
         assert "raise it with `spend.max_usd_per_run` in athenaeum.yaml" in reason
         assert _RUN_ENV in reason and "comes from" not in reason
 
-    def test_drain_budget_stop_says_it_is_the_drains_budget(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv(_RUN_ENV, "1.5")
-        monkeypatch.setenv(spend.SPEND_DRAIN_BUDGET_ENV, "1")
-        reason = spend.ceiling_tripped(_usage(5), provider="api", config={})
+    def test_drain_budget_stop_says_it_is_the_drains_budget(self) -> None:
+        from athenaeum import run_overrides
+
+        with run_overrides.applied(
+            run_overrides.RunOverrides(
+                spend_max_usd_per_run=1.5, spend_drain_budget=True
+            )
+        ):
+            reason = spend.ceiling_tripped(_usage(5), provider="api", config={})
         assert reason is not None
         assert "drain's own budget" in reason
         assert "--max-usd" in reason
         assert "spend.max_usd_per_run" not in reason
 
-    def test_drain_marks_its_windows_and_restores_the_environment(
+    def test_a_caller_override_that_is_not_the_drain_is_named_as_the_callers(
+        self,
+    ) -> None:
+        from athenaeum import run_overrides
+
+        with run_overrides.applied(
+            run_overrides.RunOverrides(spend_max_usd_per_run=1.5)
+        ):
+            reason = spend.ceiling_tripped(_usage(5), provider="api", config={})
+        assert reason is not None
+        assert "passed to this run by its caller" in reason
+        assert "drain's own budget" not in reason
+
+    def test_drain_marks_its_windows_without_touching_the_environment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import os
 
         from athenaeum import drain
 
-        monkeypatch.delenv(spend.SPEND_DRAIN_BUDGET_ENV, raising=False)
-        seen: list[tuple[str | None, str | None]] = []
+        monkeypatch.delenv(_RUN_ENV, raising=False)
+        before = dict(os.environ)
+        seen: list[tuple[object, object]] = []
         backlog = iter([5, 5, 0, 0])
 
-        def run_fn(**_kw: object) -> int:
+        def run_fn(**kw: object) -> int:
             seen.append(
-                (os.environ.get(spend.SPEND_DRAIN_BUDGET_ENV), os.environ.get(_RUN_ENV))
+                (kw.get("spend_drain_budget"), kw.get("spend_max_usd_per_run_override"))
             )
             return 0
 
@@ -535,8 +552,8 @@ class TestHintFollowsTheSource:
             backlog_fn=lambda _root: next(backlog),
             run_fn=run_fn,
         )
-        assert seen and seen[0][0] == "1" and seen[0][1] is not None
-        assert spend.SPEND_DRAIN_BUDGET_ENV not in os.environ
+        assert seen and seen[0][0] is True and seen[0][1] is not None
+        assert dict(os.environ) == before
 
 
 class TestWarnOncePerLedger:

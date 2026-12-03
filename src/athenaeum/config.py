@@ -4756,6 +4756,7 @@ DEFAULT_SPEND_MAX_USD_PER_DAY = 20.0
 
 #: Where a resolved dollar limit came from, for ``doctor`` / ``status`` output.
 SPEND_SOURCE_ENV = "environment"
+SPEND_SOURCE_RUN = "run override"  # passed to the run by its caller (athenaeum#3379)
 SPEND_SOURCE_CONFIG = "config"
 SPEND_SOURCE_DEFAULT = "default"
 SPEND_SOURCE_NONE = "none"  # explicitly disabled, or an unusable explicit value
@@ -4809,6 +4810,14 @@ def _resolve_spend_usd_limit(
     spend ledger is off (the per-day total cannot be computed without it); an
     explicitly configured per-day value still applies.
     """
+    if env_var == "ATHENAEUM_SPEND_MAX_USD_PER_RUN":
+        # Issue athenaeum#3379: a caller's explicit per-run limit (the drain's
+        # per-window budget) beats the environment and yaml alike.
+        from athenaeum import run_overrides
+
+        held = run_overrides.active()
+        if held is not None and held.spend_max_usd_per_run is not None:
+            return SpendLimit(held.spend_max_usd_per_run, SPEND_SOURCE_RUN)
     raw_env = os.environ.get(env_var)
     if raw_env is not None and raw_env.strip().lower() in _SPEND_NO_LIMIT_WORDS:
         return SpendLimit(None, SPEND_SOURCE_NONE)
@@ -4927,11 +4936,6 @@ SPEND_NON_METERED_QUALIFIER = (
     "per-step overrides and drain"
 )
 
-#: Set (to ``1``) in the environment by ``athenaeum drain`` while a window runs,
-#: so a stop caused by the drain's own per-window budget (which the drain writes
-#: into the per-run limit variable) is not blamed on a config key.
-SPEND_DRAIN_BUDGET_ENV = "ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE"
-
 
 def format_spend_limit(
     label: str, limit: SpendLimit, *, metered: bool = True
@@ -4948,6 +4952,7 @@ def format_spend_limit(
     origin = {
         SPEND_SOURCE_DEFAULT: "default",
         SPEND_SOURCE_ENV: "set in the environment",
+        SPEND_SOURCE_RUN: "set by the caller of this run",
         SPEND_SOURCE_CONFIG: "set in athenaeum.yaml",
     }[limit.source]
     shipped = _SPEND_SHIPPED_DEFAULTS.get(label)

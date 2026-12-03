@@ -6713,7 +6713,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_FREETEXT_EDIT_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_FREETEXT_EDIT_THINKING` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py` |
+| `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py`, `src/athenaeum/run_overrides.py` |
 | `ATHENAEUM_MAX_API_CALLS` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MAX_FILES` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
@@ -6770,7 +6770,8 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
-| `ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE` | `src/athenaeum/config.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
 | `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |

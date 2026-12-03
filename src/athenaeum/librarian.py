@@ -99,6 +99,7 @@ from athenaeum import (
     pii_attribution,
     push_state,
     raw_screening,
+    run_overrides,
     spend,
     sync_integrate,
     zero_yield,
@@ -13493,6 +13494,9 @@ def run(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    provider_override: str | None = None,
+    spend_max_usd_per_run_override: float | None = None,
+    spend_drain_budget: bool = False,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -13650,7 +13654,90 @@ def run(
     raw-screen phase and its hold), the run deadline, the entity phase's own
     index rebuild and commit, and the finalize phase. Each named file's fate
     lands in ``out_run_stats["file_outcomes"]``.
+
+    ``provider_override`` and ``spend_max_usd_per_run_override`` (issue
+    athenaeum#3379) are the caller's explicit settings for THIS run only; each beats
+    configuration and the environment. ``provider_override`` replaces the global
+    provider chain (env ``ATHENAEUM_LLM_PROVIDER`` > yaml ``llm.provider``; a
+    per-step provider setting still outranks it) and
+    ``spend_max_usd_per_run_override`` replaces the per-run dollar limit chain.
+    ``spend_drain_budget`` says the per-run override is ``athenaeum drain``'s own
+    per-window budget, so a stop it causes is worded that way. All three default
+    to ``None`` / ``False``, which leaves resolution exactly as it was, and none
+    of them touches ``os.environ``.
     """
+    with run_overrides.applied(
+        run_overrides.RunOverrides(
+            provider=provider_override,
+            spend_max_usd_per_run=spend_max_usd_per_run_override,
+            spend_drain_budget=spend_drain_budget,
+        )
+    ):
+        return _run_pipeline(
+            raw_root=raw_root,
+            wiki_root=wiki_root,
+            knowledge_root=knowledge_root,
+            dry_run=dry_run,
+            max_files=max_files,
+            max_api_calls=max_api_calls,
+            max_runtime=max_runtime,
+            cluster_only=cluster_only,
+            merge_only=merge_only,
+            strict_budget=strict_budget,
+            batch_mode=batch_mode,
+            retire=retire,
+            live_session_guard=live_session_guard,
+            push_after_run=push_after_run,
+            pull_before_run=pull_before_run,
+            projects_root=projects_root,
+            install_signal_handlers=install_signal_handlers,
+            changed_paths=changed_paths,
+            entity_changed_paths=entity_changed_paths,
+            full_compile=full_compile,
+            now=now,
+            heartbeat=heartbeat,
+            out_run_stats=out_run_stats,
+            lock=lock,
+            allow_degraded=allow_degraded,
+            run_type=run_type,
+            staged_import=staged_import,
+            targeted=targeted,
+            cache_dir=cache_dir,
+        )
+
+
+def _run_pipeline(
+    raw_root: Path = DEFAULT_RAW_ROOT,
+    wiki_root: Path = DEFAULT_WIKI_ROOT,
+    knowledge_root: Path = DEFAULT_KNOWLEDGE_ROOT,
+    dry_run: bool = False,
+    max_files: int | None = None,
+    max_api_calls: int | None = None,
+    max_runtime: int | None = None,
+    cluster_only: bool = False,
+    merge_only: bool = False,
+    strict_budget: bool = False,
+    batch_mode: bool | None = None,
+    retire: bool | None = None,
+    live_session_guard: bool | None = None,
+    push_after_run: bool | None = None,
+    pull_before_run: bool | None = None,
+    projects_root: Path | None = None,
+    install_signal_handlers: bool = False,
+    changed_paths: set[Path] | None = None,
+    entity_changed_paths: set[Path] | None = None,
+    full_compile: bool = False,
+    now: datetime | None = None,
+    heartbeat: Callable[[], None] | None = None,
+    out_run_stats: dict[str, Any] | None = None,
+    lock: Any = None,
+    allow_degraded: bool = False,
+    run_type: str | None = None,
+    staged_import: bool = False,
+    targeted: bool = False,
+    cache_dir: Path | None = None,
+) -> int:
+    """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
     # Issue athenaeum#540 (M25): stamp a fresh per-run correlation id so every log line
     # this run emits carries the same id (via the logconf run-id filter) — even
     # in a long-lived process that performs several runs — making a run's lines
