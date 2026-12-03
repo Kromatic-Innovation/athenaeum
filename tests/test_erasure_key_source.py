@@ -95,15 +95,21 @@ def test_redaction_ledger_with_no_store_is_refused_not_redirected(tmp_path: Path
 
 
 def test_the_retired_machine_location_writes_the_store(
-    tmp_path: Path, owner: Any, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    owner: Any,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """athenaeum#3662: ``machine`` still loads, writes the store, and is logged as retired."""
     store = facade(tmp_path)
     cache = tmp_path / "cache"
     record = _record(b"k" * 32)
+    monkeypatch.setattr(erasure, "_MACHINE_LOCATION_WARNED", False)
     with caplog.at_level("WARNING", logger="athenaeum.erasure"):
         erasure.append_redaction_ledger([record], store=store, config=MACHINE)
-    assert "retired" in caplog.text
+        erasure.append_redaction_ledger([], store=store, config=MACHINE)
+        erasure.read_redaction_ledger(store=store, config=MACHINE)
+    assert caplog.text.count("retired") == 1
     assert record.record_id in store.ledgers.read(LEDGER).decode()
     assert not (cache / LEDGER).exists()
     rows = erasure.read_redaction_ledger(store=store, config=MACHINE)

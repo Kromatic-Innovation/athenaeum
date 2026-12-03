@@ -34,8 +34,13 @@ from athenaeum.decay_sweep import (
 )
 from athenaeum.erasure import REDACTION_LEDGER_FILENAME, build_redaction_record
 from athenaeum.init import init_knowledge_dir
+from athenaeum.layout_migrate_step import MigrateContext
 from athenaeum.storage import local
+from athenaeum.storage.screen import ScreeningError
 from athenaeum.sweep_provenance_redaction_migrate import STEP
+from tests.storage.facade_support import facade
+from tests.storage.test_screening import PRIVATE, SentinelClassifier
+from tests.storage.test_screening import config as screening_config
 
 HMAC = "a1" * 32
 
@@ -324,3 +329,36 @@ def test_the_writers_write_the_store_and_never_the_cache_dir(knowledge: Path, ca
     for _, name, _ in LEDGERS:
         assert len(_store_lines(knowledge, name)) == 1, name
         assert not (cache / name).exists(), name
+
+
+class TestScreening:
+    """The three store ledgers are ``verify``: a private value in any field is refused,
+    never stored and never rewritten (athenaeum#3662)."""
+
+    def test_a_private_value_in_a_cache_row_stops_the_move_loudly(
+        self, tmp_path: Path, cache: Path
+    ) -> None:
+        store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
+        root = tmp_path / "knowledge"
+        cache.mkdir(exist_ok=True)
+        (cache / SWEEP_LEDGER_FILENAME).write_text(
+            json.dumps({"v": 1, "page": f"wiki/{PRIVATE}.md"}) + "\n", encoding="utf-8"
+        )
+        ctx = MigrateContext(store=store, knowledge_root=root, config=None, cache_dir=cache)
+        with pytest.raises(ScreeningError, match="_decay_sweep_records"):
+            layout_migrate.apply(ctx)
+        assert (cache / SWEEP_LEDGER_FILENAME).exists()
+        assert store.ledgers.meta(SWEEP_LEDGER_FILENAME) is None
+
+    def test_a_private_provenance_value_is_refused_and_logged_not_raised(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store = facade(tmp_path, screening_config(), classifier=SentinelClassifier())
+        rec = AdapterProvenanceRecord(
+            "mural-board-summary", "raw/x.md", "uid-x", "b.1", {"room": PRIVATE}, "t"
+        )
+        with caplog.at_level("WARNING", logger="athenaeum.adapter_provenance"):
+            write_adapter_provenance([rec], store=store)
+        assert "failed to append" in caplog.text
+        assert PRIVATE not in caplog.text
+        assert store.ledgers.meta(PROVENANCE_LEDGER_FILENAME) is None

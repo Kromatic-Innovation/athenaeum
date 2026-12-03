@@ -1243,15 +1243,21 @@ def build_history_rewrite_remediation_record(
     )
 
 
+#: Whether this process has logged that ``erasure.redaction_ledger: machine`` is retired.
+_MACHINE_LOCATION_WARNED = False
+
+
 def _ledger_location(config: dict[str, Any] | None) -> None:
     """Validate ``erasure.redaction_ledger``; warn that ``machine`` now means the store.
 
     The ledger is always written to the store (athenaeum#3662). A misspelt value still
     raises :class:`athenaeum.config.StorageConfigError`, as it did when the value decided
     where erasure history lived. ``machine`` is accepted so an existing configuration keeps
-    loading, and is logged as retired.
+    loading, and is logged as retired, once per process.
     """
-    if resolve_redaction_ledger_location(config) == "machine":
+    global _MACHINE_LOCATION_WARNED
+    if resolve_redaction_ledger_location(config) == "machine" and not _MACHINE_LOCATION_WARNED:
+        _MACHINE_LOCATION_WARNED = True
         log.warning(
             "erasure.redaction_ledger: machine is retired (athenaeum#3662): the redaction "
             "ledger is written to the store. Remove the setting; `athenaeum storage "
