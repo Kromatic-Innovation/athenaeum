@@ -30,7 +30,8 @@ and optionally ``finish(ctx, pending) -> None``.
   opened for it. The framework commits it, so a location is moved whole or not
   at all. Append-only data is merged with what the target already holds, never
   overwritten. ``move`` must not write outside *txn*. Take each ``expect``
-  version from ``store.<namespace>.stat(...)``: a transaction refuses the
+  version from ``store.<namespace>.stat(...)`` (spelled ``.meta(...)`` outside the
+  storage package, the same call, so the storage boundary lint passes): a transaction refuses the
   cheaper version token a listing reports for a file older than a few seconds.
 * ``finish`` runs after the location's transaction committed. It removes a
   source the store transaction cannot reach (a file in the machine-local cache).

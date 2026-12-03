@@ -135,6 +135,7 @@ class TestFreshStore:
         assert _migrate(knowledge) == 0
         assert "nothing to do" in capsys.readouterr().out
         assert _snapshot(knowledge, cache) == before
+        assert not cache.exists()  # the check creates no cache dir either
         assert _run(knowledge) == 0
         assert len(run_calls) == 1
 

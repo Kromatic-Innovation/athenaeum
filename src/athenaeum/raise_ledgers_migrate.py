@@ -31,11 +31,11 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
 from athenaeum.raise_acceptance_ledger import ACCEPTANCE_LEDGER_FILENAME
 from athenaeum.raise_ledger import RAISE_LEDGER_FILENAME
 from athenaeum.storage import local
+from athenaeum.storage import resolve as route
 
 #: location -> (the ``storage.local`` kind of the cache file, the store ledger's name).
 _LEDGERS: dict[str, tuple[str, str]] = {
@@ -99,12 +99,9 @@ def _move(ctx: MigrateContext, txn: Any, pending: PendingMove) -> None:
     if not missing:
         return
     head = stored if not stored or stored.endswith(b"\n") else stored + b"\n"
-    txn.put(
-        ctx.store.location_for(None),
-        storage.Key("ledgers", name),
-        head + b"".join(line + b"\n" for line in missing),
-        expect=version,
-    )
+    # The location and key a ``store.ledgers`` call would use: the facade's own rule.
+    ((location, key),) = route(ctx.store.ledgers.ref(name), config=ctx.config)
+    txn.put(location, key, head + b"".join(line + b"\n" for line in missing), expect=version)
 
 
 def _finish(ctx: MigrateContext, pending: PendingMove) -> None:
