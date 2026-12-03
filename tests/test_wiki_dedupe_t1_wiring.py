@@ -24,12 +24,11 @@ from tests.test_wiki_dedupe import (
 
 _T1_ON = {
     "librarian": {
-        "comparator_enabled": True,
         "reasoning_tier_auditing_enabled": True,
         "audit_sample_rate_t1_rejects": 1.0,
     }
 }
-_T1_OFF = {"librarian": {"comparator_enabled": True}}
+_T1_OFF = {"librarian": {}}
 
 
 def _resp(text: str) -> MagicMock:

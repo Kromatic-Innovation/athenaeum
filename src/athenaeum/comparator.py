@@ -141,15 +141,10 @@ called from :mod:`athenaeum.decision_answers`, and the separate C1-C4
 auto-memory compile pipeline (:mod:`athenaeum.merge`) is UNCHANGED — its own
 intra-cluster contradiction detector still runs unconditionally, not yet
 folded into this comparator; that remains an explicit, separate, future
-step. :func:`athenaeum.config.resolve_comparator_enabled` is the documented,
-default-off knob every one of these call sites gates on, mirroring
-:func:`athenaeum.config.resolve_verdict_ledger_enabled`'s shape exactly. Its
-other live reader is ``athenaeum decisions recompare``
-(:mod:`athenaeum._cmd_merges`), the explicit opt-in command that re-runs this
-comparator over the pending merge queue. Nothing in this module reads that
-knob itself (the same way :mod:`athenaeum.verdicts` never reads
-``resolve_verdict_ledger_enabled`` -- the gate belongs to the CALLER that
-decides whether to invoke the subsystem at all, not to the subsystem).
+step. Page de-duplication, which calls this module, is always on
+(athenaeum#3367); ``athenaeum decisions recompare``
+(:mod:`athenaeum._cmd_merges`) is the explicit command that re-runs this
+comparator over the pending merge queue.
 
 **Layering:** L4 orchestrator, sitting above athenaeum#714's dimension registry
 (L1/L2, :mod:`athenaeum.dimensions`) and athenaeum#712's verdict ledger (L2,

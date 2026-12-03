@@ -191,7 +191,6 @@ from athenaeum.delta import (
     splice_cluster_report,
 )
 from athenaeum.field_constraints import guard_entity_field_constraints
-from athenaeum.ingestion_gate import check_ingestion_gate
 from athenaeum.intake import (  # noqa: F401 — AUTO_MEMORY_FILE_RE/RAW_FILE_RE re-exported for back-compat
     _AUTO_MEMORY_SKIP_NAMES,
     AUTO_MEMORY_FILE_RE,
@@ -6393,12 +6392,6 @@ class RunContext:
     # Issue athenaeum#2690: auto-memory notes bridged to the owner page this run
     # (rendered in the auto-memory run-summary entry as ``owner_bridged``).
     owner_bridged: int = 0
-    # Issue athenaeum#968: the ingestion gate's verdict for this run (``None``
-    # until ``_run_auto_memory_phase`` runs). ``blocked=True`` means
-    # auto-memory compilation was skipped this run because push-metrics
-    # precision instrumentation looked unhealthy while the gate was enabled
-    # (see ``athenaeum.ingestion_gate``).
-    ingestion_gate_status: dict[str, Any] | None = None
     # Issue athenaeum#440: absolute monotonic instant after which the entity phase stops
     # CLAIMING new files, reserving the remainder of ``run_deadline`` for the
     # phases downstream of it (auto-memory C2/C3 and the C4 contradiction
@@ -9507,10 +9500,8 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     cut-over, every candidate pair is decided and enacted by the five-verdict
     comparator subsystem — see :func:`athenaeum.wiki_dedupe.propose_wiki_page_merges`'s
     own docstring for exactly which modules that call reaches; this whole
-    pass is a no-op while ``librarian.comparator_enabled`` (default OFF)
-    stays off, same as every other comparator-subsystem consumer. This
-    module itself only checks the flag (to decide whether an LLM client is
-    even worth building) and delegates everything else to
+    pass is always on (athenaeum#3367). This
+    module itself only builds the LLM client and delegates everything else to
     ``athenaeum.wiki_dedupe`` — it does not import the comparator subsystem
     directly. Independent of the C1-C4 auto-memory
     pipeline, so it runs on every mode (full run, --cluster-only,
@@ -9529,31 +9520,19 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
         # raised. Left EMPTY by a pass that never entered its pair loop
-        # (comparator disabled — the default), which is what keeps an
+        # (no candidate pairs), which is what keeps an
         # ordinary run's rendered summary segment byte-unchanged.
         _wiki_dedup_stop: dict[str, Any] = {}
         try:
-            from athenaeum.config import resolve_comparator_enabled
             from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
-            # Issue athenaeum#715: only resolve a client when the comparator
-            # subsystem is actually enabled — with the (default-off) flag
-            # off, `propose_wiki_page_merges` no-ops immediately, so building
-            # a live LLM client here would be pure waste and could log a
-            # confusing "wiki-page dedup pass failed" for an unrelated
-            # provider misconfiguration nobody asked this phase to surface.
-            #
-            # That reasoning covered only the comparator-DISABLED case. With
-            # the flag ON and the provider misconfigured, `build_llm_client`
-            # (via `resolve_provider`) raises `ProviderConfigError`, which
-            # used to unwind to the generic `except Exception` below —
-            # aborting the WHOLE phase, including the deterministic Gate 1
-            # work that needs no LLM at all, and logging exactly the
-            # confusing "wiki-page dedup pass failed" line this comment set
-            # out to avoid. The CLI sibling
-            # (`_cmd_curate._cmd_dedupe_wiki_pages`) already has the right
-            # posture: catch the provider error, leave `client` None, and let
-            # the pass run in Gate-1-only degraded mode. Mirror it here.
+            # With the provider misconfigured, `build_llm_client`
+            # (via `resolve_provider`) raises `ProviderConfigError`. Catch it,
+            # leave the client None, and let the pass run in Gate-1-only
+            # degraded mode rather than aborting the WHOLE phase, including
+            # the deterministic Gate 1 work that needs no LLM at all (the
+            # CLI sibling `_cmd_curate._cmd_dedupe_wiki_pages` takes the same
+            # posture).
             # `client=None` is a first-class degraded mode, not a no-op:
             # `comparator.compare_pages` runs `gate1_separator_relations`
             # first and returns DISTINCT on a disjoint dimension without ever
@@ -9561,33 +9540,32 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
-            if resolve_comparator_enabled(ctx.config):
-                try:
-                    _provider = resolve_provider(
-                        ctx.config, knob="classify", default=ctx.provider
-                    )
-                    ctx.knob_providers["classify"] = _provider
-                    _client = build_llm_client(
-                        ctx.config,
-                        aspect="compile",
-                        knob="classify",
-                        api_key=ctx.api_key,
-                        max_retries=3,
-                    )
-                except ProviderConfigError as exc:
-                    log.warning(
-                        "wiki-page dedup: LLM provider misconfigured (%s); "
-                        "comparator Gate 2 unavailable — continuing in "
-                        "Gate-1-only degraded mode",
-                        exc,
-                    )
-                except Exception as exc:  # noqa: BLE001 - mirrors the CLI offline degrade
-                    log.warning(
-                        "wiki-page dedup: no LLM client (%s); comparator "
-                        "Gate 2 unavailable — continuing in Gate-1-only "
-                        "degraded mode",
-                        exc,
-                    )
+            try:
+                _provider = resolve_provider(
+                    ctx.config, knob="classify", default=ctx.provider
+                )
+                ctx.knob_providers["classify"] = _provider
+                _client = build_llm_client(
+                    ctx.config,
+                    aspect="compile",
+                    knob="classify",
+                    api_key=ctx.api_key,
+                    max_retries=3,
+                )
+            except ProviderConfigError as exc:
+                log.warning(
+                    "wiki-page dedup: LLM provider misconfigured (%s); "
+                    "comparator Gate 2 unavailable — continuing in "
+                    "Gate-1-only degraded mode",
+                    exc,
+                )
+            except Exception as exc:  # noqa: BLE001 - mirrors the CLI offline degrade
+                log.warning(
+                    "wiki-page dedup: no LLM client (%s); comparator "
+                    "Gate 2 unavailable — continuing in Gate-1-only "
+                    "degraded mode",
+                    exc,
+                )
             # Issue athenaeum#1679 (§3.10): snapshot ctx.usage.api_calls
             # before the call and diff after -- this phase is the only
             # thing touching the shared run-level TokenUsage between the two
@@ -12275,23 +12253,6 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     early return check (cluster_only never reaches merged_entries use) and
     reads it isn't needed there — retire below is the only consumer.
     """
-    # Issue athenaeum#968 part 3: the ingestion gate. Checked BEFORE discovery --
-    # when enabled (off by default) and push-metrics precision instrumentation
-    # looks unhealthy, auto-memory compilation is skipped entirely this run so
-    # intake cannot silently keep degrading push quality with no visibility.
-    # Nothing on disk is touched either way; a blocked run simply re-checks
-    # (and, if still unhealthy, re-skips) next time.
-    gate_status = check_ingestion_gate(
-        config=ctx.config, cache_dir=_resolve_cache_dir(None)
-    )
-    ctx.ingestion_gate_status = gate_status.to_dict()
-    if gate_status.blocked:
-        log.warning(
-            "ingestion gate: auto-memory phase SKIPPED this run -- %s",
-            gate_status.reason,
-        )
-        return None
-
     # C1 + C2: auto-memory discovery followed by the C2 cluster pass.
     # Clustering must run BEFORE any tier routing so that downstream C3
     # merge has a fresh grouping to consume. Scope identity is preserved

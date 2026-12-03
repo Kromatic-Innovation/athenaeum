@@ -20,17 +20,19 @@ through the CLI subcommands (``athenaeum enumerate``, ``athenaeum recall``,
 part of the stable public surface; their signatures may change between minor
 releases.
 
-``athenaeum.storage.filestore`` (issue athenaeum#983, S8 of the whole-store adapter
-design lock, ``docs/extending/whole-store-adapter-design.md`` §6/§9.2) is promoted
-here only IN PART: the ``Store`` protocol's data/error types and the shipped
-``FilesystemStore`` adapter are the published contract (see
-``docs/extending/store-contract.md``), so those names are below. They are served
-through the :mod:`athenaeum.storage` package, never by importing the submodule from
-here. The rest of ``athenaeum.storage.filestore`` (the lease-primitive internals,
-the artifact-registry catalogue and ``append_line_durable``) stays internal, same as
-the module's own docstring states. The conformance harness a third-party adapter
-author runs against their own implementation is a pytest-dependent test helper and
-is not part of the installed package.
+The storage interface (storage epic athenaeum#3221) is the published extension
+point: the byte-level :class:`~athenaeum.storage.backend.Backend` protocol with its
+:class:`~athenaeum.storage.backend.Key`, :class:`~athenaeum.storage.backend.Meta`
+and :class:`~athenaeum.storage.backend.Capabilities` types and errors, the
+conformance suite a backend author runs (``BackendConformanceTests``), the facade
+(``open_store`` returns a :class:`~athenaeum.storage.facade.StorageFacade`), the
+caller (``Caller`` and ``acting_as``), the reference type ``Ref`` and the
+corpus-policy queries. They are served through the :mod:`athenaeum.storage`
+package, never by importing a submodule from here (see
+``docs/extending/store-contract.md``). The earlier whole-store protocol
+(``Store``, ``FilesystemStore``, ``StoreKey`` and the types around them) is no
+longer part of this surface; ``athenaeum.storage`` still holds it for the
+package's own signatures, and it may change without notice.
 
 ``athenaeum.bounce_join`` (issue athenaeum#2470) is promoted here only in
 PART, same pattern as the file store above:
@@ -138,47 +140,91 @@ if TYPE_CHECKING:
         slugify,
     )
     from athenaeum.storage import (
-        FilesystemStore,
-        ObjectMeta,
-        Record,
-        Store,
-        StoreCapabilities,
-        StoreConflictError,
-        StoreKey,
-        StoreKeyError,
-        UnknownSurfaceError,
+        ANY,
+        AccessDenied,
+        Backend,
+        BackendConformanceTests,
+        BackendError,
+        BackendKeyError,
+        Caller,
+        Capabilities,
+        CapabilityError,
+        ConflictError,
+        CorpusPolicy,
+        HistoryUnavailable,
+        InvalidCursorError,
+        Key,
+        Lease,
+        LeaseHeldError,
+        LeaseLostError,
+        Meta,
+        NoCallerError,
+        NotFoundError,
+        Page,
+        Ref,
+        ScreeningError,
+        StorageFacade,
+        acting_as,
+        corpus_policy_for_class,
+        is_embedded,
+        is_excluded,
+        is_merge_eligible,
+        is_recallable,
+        is_sensitive,
+        location_for_class,
     )
-    from athenaeum.storage import StoreLease as Lease
-    from athenaeum.storage import StoreLeaseHeldError as LeaseHeldError
+    from athenaeum.storage import open_facade as open_store
 
 __all__ = [
+    "ANY",
+    "AccessDenied",
+    "Backend",
+    "BackendConformanceTests",
+    "BackendError",
+    "BackendKeyError",
+    "Caller",
+    "Capabilities",
+    "CapabilityError",
     "ClassifiedEntity",
+    "ConflictError",
+    "CorpusPolicy",
     "Deliverability",
     "EntityAction",
     "EntityIndex",
     "EscalationItem",
-    "FilesystemStore",
+    "HistoryUnavailable",
     "IngestResult",
+    "InvalidCursorError",
+    "Key",
     "Lease",
     "LeaseHeldError",
-    "ObjectMeta",
+    "LeaseLostError",
+    "Meta",
+    "NoCallerError",
+    "NotFoundError",
+    "Page",
     "ProcessingResult",
     "RawFile",
-    "Record",
+    "Ref",
+    "ScreeningError",
     "SessionEndResult",
-    "Store",
-    "StoreCapabilities",
-    "StoreConflictError",
-    "StoreKey",
-    "StoreKeyError",
-    "UnknownSurfaceError",
+    "StorageFacade",
     "WikiEntity",
+    "acting_as",
+    "corpus_policy_for_class",
     "deliverability_for_page",
     "discover_raw_files",
     "generate_uid",
     "ingest",
     "init_knowledge_dir",
+    "is_embedded",
+    "is_excluded",
+    "is_merge_eligible",
+    "is_recallable",
+    "is_sensitive",
     "join_identifier",
+    "location_for_class",
+    "open_store",
     "parse_frontmatter",
     "process_one",
     "rebuild_index",
@@ -224,21 +270,43 @@ _LAZY_EXPORTS: dict[str, str] = {
 }
 
 
-#: The file store's contract types, served through the storage package. ``Lease`` and
-#: ``LeaseHeldError`` are the file store's classes, which the package serves as
-#: ``StoreLease`` and ``StoreLeaseHeldError``.
+#: The storage interface, served through the storage package. ``open_store`` is the
+#: facade's builder, which the package serves as ``open_facade`` because its own
+#: ``open_store`` is the older store builder.
 _STORAGE_EXPORTS: dict[str, str] = {
-    "FilesystemStore": "FilesystemStore",
-    "Lease": "StoreLease",
-    "LeaseHeldError": "StoreLeaseHeldError",
-    "ObjectMeta": "ObjectMeta",
-    "Record": "Record",
-    "Store": "Store",
-    "StoreCapabilities": "StoreCapabilities",
-    "StoreConflictError": "StoreConflictError",
-    "StoreKey": "StoreKey",
-    "StoreKeyError": "StoreKeyError",
-    "UnknownSurfaceError": "UnknownSurfaceError",
+    "ANY": "ANY",
+    "AccessDenied": "AccessDenied",
+    "Backend": "Backend",
+    "BackendConformanceTests": "BackendConformanceTests",
+    "BackendError": "BackendError",
+    "BackendKeyError": "BackendKeyError",
+    "Caller": "Caller",
+    "Capabilities": "Capabilities",
+    "CapabilityError": "CapabilityError",
+    "ConflictError": "ConflictError",
+    "CorpusPolicy": "CorpusPolicy",
+    "HistoryUnavailable": "HistoryUnavailable",
+    "InvalidCursorError": "InvalidCursorError",
+    "Key": "Key",
+    "Lease": "Lease",
+    "LeaseHeldError": "LeaseHeldError",
+    "LeaseLostError": "LeaseLostError",
+    "Meta": "Meta",
+    "NoCallerError": "NoCallerError",
+    "NotFoundError": "NotFoundError",
+    "Page": "Page",
+    "Ref": "Ref",
+    "ScreeningError": "ScreeningError",
+    "StorageFacade": "StorageFacade",
+    "acting_as": "acting_as",
+    "corpus_policy_for_class": "corpus_policy_for_class",
+    "is_embedded": "is_embedded",
+    "is_excluded": "is_excluded",
+    "is_merge_eligible": "is_merge_eligible",
+    "is_recallable": "is_recallable",
+    "is_sensitive": "is_sensitive",
+    "location_for_class": "location_for_class",
+    "open_store": "open_facade",
 }
 
 

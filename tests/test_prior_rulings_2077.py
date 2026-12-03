@@ -415,7 +415,7 @@ class TestWikiDedupeHonoursRulings:
         a = _write_page(wiki, "venture-a.md", body=_BODY_A)
         b = _write_page(wiki, "venture-b.md", body=_BODY_B)
         _rule(wiki, a, b, "reject", answered_at=OLD, base_name="venture-a")
-        cfg = {"librarian": {"comparator_enabled": True, "rejected_merge_cooldown_days": 30}}
+        cfg = {"librarian": {"rejected_merge_cooldown_days": 30}}
 
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
@@ -478,7 +478,6 @@ class TestQueuedDuplicateNamesEarlierRuling:
         assert "merge_rejected_with" in a.read_text(encoding="utf-8")
         cfg = {
             "librarian": {
-                "comparator_enabled": True,
                 "rejected_merge_cooldown_days": 30,
                 "verdict_ledger_enabled": True,
                 "reversible_verdict_auto_apply_enabled": auto_apply,
@@ -559,7 +558,6 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         init_git_repo(wiki)
         cfg = {
             "librarian": {
-                "comparator_enabled": True,
                 "rejected_merge_cooldown_days": 30,
                 "verdict_ledger_enabled": True,
                 "reversible_verdict_auto_apply_enabled": True,
@@ -614,7 +612,6 @@ class TestAutoApplyActuallyFoldsOnceCooldownLapses:
         # default, kept as a sanity check that the fix is opt-in.
         cfg = {
             "librarian": {
-                "comparator_enabled": True,
                 "verdict_ledger_enabled": True,
                 "reversible_verdict_auto_apply_enabled": True,
             }
@@ -678,7 +675,7 @@ class TestStampDoesNotOutliveCooldown:
         if seed is not None:
             seed(root, a, b)
         _advance_clock(monkeypatch, days)
-        cfg = {"librarian": {"comparator_enabled": True, "rejected_merge_cooldown_days": cooldown}}
+        cfg = {"librarian": {"rejected_merge_cooldown_days": cooldown}}
         client = _fake_llm_client(_content_payload("equivalent"))
         lock = RunLock(root)
         with lock:

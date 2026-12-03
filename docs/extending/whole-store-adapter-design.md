@@ -2,6 +2,20 @@
 
 # Generalising the storage-adapter seam to the whole store
 
+> **Superseded as a contract; kept as design history.** The protocol this note
+> drafts in §6 (`Store`, `StoreKey`, `FilesystemStore`, with a `local_path_for`
+> escape hatch and `iter_records`) was published, and then replaced by the byte-level
+> backend protocol and the facade. The published extension point is
+> [`store-contract.md`](store-contract.md): five required backend methods
+> (`read`, `stat`, `list`, `put`, `delete`), optional capabilities that the facade
+> emulates, a single ambient caller, and a conformance suite
+> (`athenaeum.BackendConformanceTests`). The old names are no longer on the stable
+> surface, `local_path_for` and `store_conformance` no longer exist, and no caller is
+> handed a path for a stored object. The reasoning below (the seam inventory, the
+> performance constraints, git as one backend's capability, the honest-refusal rule)
+> still explains why the interface looks as it does; the status table and the
+> protocol text describe the earlier design and are not current.
+
 **Status:** PARTLY IMPLEMENTED. Issue athenaeum#911 (closed). The implementation
 slices this design locks are specified in §9.2 and were filed by athenaeum#945,
 the operator follow-up that also performed the athenaeum#718 re-scope in §8.
@@ -714,6 +728,9 @@ that is free, because both are inside the one git tree. On any other adapter
 it is a requirement the adapter must satisfy or explicitly refuse.
 
 ## 6. The published store contract (draft)
+
+> Historical. The protocol drafted here was replaced; see
+> [`store-contract.md`](store-contract.md) for the current contract.
 
 This is the extension point athenaeum#911 asks to have drafted. It is a
 **draft for publication**, not a published surface: like the rest of

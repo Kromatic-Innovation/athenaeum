@@ -2216,36 +2216,6 @@ class TestSectionScopedMerge:
         assert selected == body
         assert was_scoped is False
 
-    def test_kill_switch_restores_full_body_echo(self) -> None:
-        """The kill switch (``librarian.section_scoped_merge_enabled:
-        false``) restores today's whole-body echo — no scoping note — for
-        a page that would otherwise be scoped, with no code change."""
-        from athenaeum.tiers import tier3_merge_params
-
-        body = _build_multi_section_page(filler_bullets=5)
-        action = EntityAction(
-            kind="update",
-            name="Acme Corp",
-            entity_type="company",
-            tags=[],
-            access="",
-            existing_uid="a1b2c3d4",
-            observations="Contacts update: support line moved to a toll-free number.",
-        )
-        config = {"librarian": {"section_scoped_merge_enabled": False}}
-        params = tier3_merge_params(action, body, "sessions/raw.md", config=config)
-        sent = params["messages"][0]["content"]
-
-        # Every section's own filler is present — the whole body, not a
-        # scoped excerpt.
-        assert "General background accumulated fact #0" in sent
-        assert "Interaction accumulated fact #0" in sent
-        assert "Outcome accumulated fact #0" in sent
-        assert "Contact detail accumulated fact #0" in sent
-        # No scoping note — the Instructions section is byte-identical to
-        # pre-athenaeum#1181.
-        assert "is not the whole page" not in sent
-
     def test_ambiguous_anchor_across_sections_falls_back_not_misapplied(self) -> None:
         """THE correctness hazard (issue athenaeum#1181): an anchor unique
         WITHIN the section a merge is scoped to can still be ambiguous in
@@ -2316,7 +2286,7 @@ class TestSectionScopedMerge:
 
     def test_echoed_chars_drop_materially_on_oversized_cohort(self) -> None:
         """AC2: measured echoed-chars-per-merge drops materially with
-        section-scoping on vs off, on an oversized-page (20k+) fixture
+        section-scoping vs the whole-body echo, on an oversized-page (20k+) fixture
         cohort. Uses the EXISTING ``merge_echoed_chars`` /
         ``echoed_chars_per_call`` instrumentation (issue athenaeum#1184) via
         the real params-building path (``tier3_merge_params``) — not a
@@ -2343,11 +2313,12 @@ class TestSectionScopedMerge:
                 "Key Outcomes update: Q3 renewal closed above target.",
             ),
         ]
-        usage_off = TokenUsage()
+        whole_body_echo = 0
         usage_on = TokenUsage()
         for _target_heading, obs_text in cohort:
             body = _build_multi_section_page(filler_bullets=120)
             assert len(body) > _MAX_EXISTING_BODY_CHARS
+            whole_body_echo += _MAX_EXISTING_BODY_CHARS
             action = EntityAction(
                 kind="update",
                 name="Acme Corp",
@@ -2361,21 +2332,13 @@ class TestSectionScopedMerge:
                 action,
                 body,
                 "sessions/raw.md",
-                config={"librarian": {"section_scoped_merge_enabled": False}},
-                usage=usage_off,
-            )
-            tier3_merge_params(
-                action,
-                body,
-                "sessions/raw.md",
-                config={"librarian": {"section_scoped_merge_enabled": True}},
                 usage=usage_on,
             )
 
-        assert usage_off.merge_calls == usage_on.merge_calls == len(cohort)
+        assert usage_on.merge_calls == len(cohort)
         # Material drop: scoped echo stays well under half of whole-body
         # echo on every page in this cohort.
-        assert usage_on.merge_echoed_chars < usage_off.merge_echoed_chars * 0.5
+        assert usage_on.merge_echoed_chars < whole_body_echo * 0.5
 
     def test_relevant_content_beyond_20k_window_survives_scoping(self) -> None:
         """AC3: a merge on a >20,000-char page whose relevant content sits

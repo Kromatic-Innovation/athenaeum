@@ -44,7 +44,7 @@ BOB: dict[str, Any] = {
 }
 
 _AUTO_ON: dict[str, Any] = {
-    "librarian": {"comparator_enabled": True, "auto_supersession_enabled": True}
+    "librarian": {"auto_supersession_enabled": True}
 }
 
 
@@ -128,7 +128,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             loser,
             _contradiction(),
             wiki_root=tmp_path,
-            config={"librarian": {"comparator_enabled": True}},
+            config={"librarian": {}},
             now=NOW,
         )
         assert result.action == "queued"
@@ -404,56 +404,37 @@ class TestCoordinateAnswerLoopIsANarrowAuthorizedException:
         assert "from athenaeum.comparator import" in source
         assert "from athenaeum.auto_apply import" in source
 
-    def test_comparator_gate_callers_are_recompare_and_the_wiki_dedupe_cutover(self) -> None:
-        """``resolve_comparator_enabled`` has exactly SIX callers in ``src/``
-        post-athenaeum#1333: the pre-existing ``athenaeum decisions recompare``
-        command, the three call sites the wiki-dedup cut-over added --
-        ``librarian.py`` and ``_cmd_curate.py`` (each decides whether to even
-        build an LLM client / refuses to run) and ``wiki_dedupe.py`` (the
-        actual dark/live gate on the comparator pass itself) --
-        ``cluster_comparator.py`` (athenaeum#1255), and, new in athenaeum#1333,
-        ``shadow_parity.py``.
+    def test_no_source_file_reads_the_removed_comparator_switch(self) -> None:
+        """athenaeum#3367: page de-duplication is always on. No module under
+        ``src/`` may reference ``resolve_comparator_enabled``, the
+        ``comparator_enabled`` key or ``ATHENAEUM_COMPARATOR_ENABLED``, except
+        the removed-keys / removed-env-vars tables in ``config.py`` that exist
+        to print a notice. Checked with ``ast`` over every string constant,
+        name and attribute, so a docstring cannot hide a live read."""
+        import ast
 
-        athenaeum#1255 deliberately admitted a fifth caller: the cluster-domain
-        driver has no wiring caller of its own yet (nothing in
-        ``librarian.py`` calls it -- it is dark), so the gate check has to
-        live INSIDE the driver rather than at an external call site the way
-        ``wiki_dedupe.py``'s gate is read by ``librarian.py``/``_cmd_curate.py``
-        before the pass even runs.
-
-        athenaeum#1333 admits a SIXTH, for a different reason: the shadow-parity
-        harness FORCES the gate on via a yaml-key override
-        (``_with_comparator_forced_on``), but
-        :func:`athenaeum.config.resolve_comparator_enabled` reads
-        ``ATHENAEUM_COMPARATOR_ENABLED`` first and unconditionally -- an env
-        override can silently defeat the yaml override, and a comparator lane
-        that never actually ran would otherwise render as an innocuous
-        "zero calls, zero multiplier" result indistinguishable from a real
-        finding (QA review on athenaeum#1333, finding 1). ``shadow_parity.py``
-        therefore RE-RESOLVES the gate on its own effective config before
-        running anything, specifically to catch that override and abort
-        instead of silently measuring nothing. This is the drift guard the
-        athenaeum#1255 issue body calls out by name as needing a deliberate
-        update, not an incidental one -- the caller SET changed on purpose,
-        from five to six, and this is that acknowledgement.
-
-        Matches a CALL (``resolve_comparator_enabled(``), not any textual
-        mention -- ``comparator.py`` names the resolver in its docstring
-        without reading it, which is the documented gate-belongs-to-the-caller
-        split and must not register as wiring.
-        """
-        repo_root = Path(__file__).resolve().parents[1] / "src" / "athenaeum"
-        callers = sorted(
-            path.name
-            for path in repo_root.glob("*.py")
-            if path.name != "config.py"
-            and "resolve_comparator_enabled(" in path.read_text(encoding="utf-8")
-        )
-        assert callers == [
-            "_cmd_curate.py",
-            "_cmd_merges.py",
-            "cluster_comparator.py",
-            "librarian.py",
-            "shadow_parity.py",
-            "wiki_dedupe.py",
-        ]
+        src_root = Path(__file__).resolve().parents[1] / "src" / "athenaeum"
+        needles = ("comparator_enabled", "COMPARATOR_ENABLED")
+        offenders: list[str] = []
+        for path in sorted(src_root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                text = None
+                if isinstance(node, ast.Name):
+                    text = node.id
+                elif isinstance(node, ast.Attribute):
+                    text = node.attr
+                elif isinstance(node, ast.FunctionDef | ast.ImportFrom):
+                    text = getattr(node, "name", None) or " ".join(
+                        a.name for a in getattr(node, "names", [])
+                    )
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    text = node.value
+                if text and any(n in text for n in needles):
+                    if path.name == "config.py" and text in (
+                        "librarian.comparator_enabled",
+                        "ATHENAEUM_COMPARATOR_ENABLED",
+                    ):
+                        continue
+                    offenders.append(f"{path.name}:{getattr(node, 'lineno', '?')}")
+        assert offenders == []

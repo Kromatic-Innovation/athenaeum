@@ -1,303 +1,390 @@
-# The whole-store `Store` contract
+# The storage interface
 
-> **Status:** published extension point (issue athenaeum#983, S8 of the
-> whole-store adapter design lock, issue athenaeum#911). `athenaeum.store`'s
-> `Store` protocol, its data/error types, and the shipped `FilesystemStore`
-> adapter are on the stable `__all__` surface as of this contract's
-> publication — see `src/athenaeum/__init__.py`. The rest of
-> `athenaeum.store` (the lease-primitive internals, the artifact-registry
-> catalogue, `append_line_durable`) stays internal; see that module's
-> docstring for the exact split.
->
-> **Scope note.** This is the *physical* layer
-> [`docs/extending/storage-adapter-contract.md`](storage-adapter-contract.md) has never
-> had: that contract resolves an entity class to a **surface** (a root plus a
-> corpus policy) and hands back a bare `pathlib.Path`; every caller then does
-> its own filesystem arithmetic against it. `Store` generalizes the physical
-> half — a caller addresses an object by `StoreKey` (surface + POSIX-style
-> relative key, never an OS path) and reads/writes bytes through the
-> protocol, so a non-filesystem adapter is a second implementation of this
-> module, not a second front door. This contract **extends** the
-> storage-adapter seam; it does not replace it — see "Where this sits", below.
+> **Status:** published extension point. The names this page uses are on the
+> stable `athenaeum.__all__` surface: `Backend`, `Key`, `Meta`, `Page`,
+> `Capabilities`, `ANY`, `BackendConformanceTests`, `open_store`, `Ref`, `Caller`,
+> `acting_as`, the errors and the corpus-policy queries. The earlier whole-store
+> protocol (`Store`, `FilesystemStore`, `StoreKey`, `ObjectMeta`, `Record`,
+> `StoreCapabilities`) is **removed from that surface**. The code behind it still
+> sits in `athenaeum.storage` for the package's own signatures; it is not an
+> extension point and may change in any release. If you wrote a `Store`, port it
+> to a `Backend` (see "Porting from the old `Store`" below).
 
-Full design rationale: [`docs/extending/whole-store-adapter-design.md`](whole-store-adapter-design.md)
-§6 (the draft this contract publishes) and §9.2 (the implementation slices
-S1–S8 that built and published it).
+Athenaeum keeps its knowledge in a store. Everything that reads or writes the
+store goes through one object, the **facade**, and the facade reaches bytes
+through **backends**. This page is the contract for both halves: what a backend
+must do, what the facade adds on top, and how a caller identifies itself.
 
-## Design decisions
+```
+caller ──► facade ──► resolve location ──► authorize ──► audit ──► backend
+          (open_store)  (route, vault,        (per location)  (sensitive     (files, git,
+                         discard rule)                         locations)     memory, yours)
+```
 
-- **D1 — the unit is a record, not a path.** Every consumer wants frontmatter
-  plus body, and the seam hands it over in one call:
-  [`Store.iter_records`](#the-protocol) fuses list, read, and parse into one
-  iteration. Handing back a `Path` for the caller to open is what made the
-  physical layer unviable as an adapter seam in the first place (design note
-  §3.5, P1/P3).
-- **D2 — keys, not paths.** A `StoreKey` is a surface plus a POSIX-style
-  relative key. `Path` is an implementation detail of the filesystem adapter,
-  exposed only through the explicitly-nullable `local_path_for` escape hatch,
-  which every caller must be able to do without.
-- **D3 — versions are opaque tokens.** Compared for equality, never parsed,
-  never assumed to be a timestamp (design note §3.5, P2).
-  `FilesystemStore` uses `mtime_ns:size`; a non-filesystem adapter is free to
-  use anything else (a content hash, a database row version, an ETag) — a
-  caller that parses a version token instead of comparing it is not honoring
-  the contract.
-- **D4 — capabilities are declared, per surface, and checked.** An adapter
-  that omits a capability does not get a best-effort emulation; callers take
-  the declared alternative, or refuse (design note §7, the honest-refusal
-  rule).
-- **D5 — the existing seam is extended, never forked.**
-  `resolve_adapter_for_class` (in `athenaeum.storage`) keeps routing classes
-  to surfaces; the store hangs off the resolved adapter. See "Where this
-  sits", below, for exactly how.
-- **D6 — fail closed, loudly.** Inherited verbatim from the existing
-  storage-adapter layer: an omitted capability defaults to absent, and a
-  misconfiguration raises rather than falling back to a default surface.
+Machine-local data (caches, indexes, logs, secrets, scratch space, subprocesses)
+is **not** store content. It has its own face, `athenaeum.storage.local`, described
+under "The local face".
 
-## The protocol
+## Addressing: keys, not paths
 
-This is the shipped shape, in `src/athenaeum/store.py`:
+A backend holds opaque byte objects addressed by a `Key`: a **namespace** plus a
+POSIX-relative **name**. A key is never a filesystem path, and no caller receives
+a path for a stored object. The namespaces athenaeum uses are `pages`, `raw`,
+`queue`, `ledgers`, `state`, `config` and `quarantine`; a backend may be handed any
+two or more.
 
 ```python
-@dataclass(frozen=True)
-class StoreKey:
-    surface: str          # a storage-adapter surface name
-    key: str              # POSIX-style relative key; never an OS path
+from athenaeum import Key
 
-@dataclass(frozen=True)
-class ObjectMeta:
-    key: StoreKey
-    version: str          # opaque; equality only (D3)
-    size: int
-
-@dataclass(frozen=True)
-class Record:
-    meta: ObjectMeta
-    frontmatter: dict[str, Any]
-    body: str
-
-@dataclass(frozen=True)
-class Lease:
-    name: str
-    token: str            # opaque; equality only (D3)
-
-@dataclass(frozen=True)
-class StoreCapabilities:
-    # persistence class support (design note R3)
-    classes: frozenset[str]              # {"source","derived","operational","config"}
-    operational_scopes: frozenset[str]   # {"store-durable","machine-local"}
-    # recoverability (R1/R2)
-    versioned: bool                # can produce a restore point
-    purgeable: bool                # a delete is a true erasure
-    # concurrency + atomicity
-    compare_and_swap: bool
-    leases: bool
-    append: bool
-    # performance shape (P1/P3/P4)
-    bulk_list: bool
-    bulk_read: bool
-    cheap_local_scan: bool
-    # escape hatch (D2) — None on every non-filesystem adapter
-    local_path_for: Callable[[StoreKey], Path] | None = None
-
-class Store(Protocol):
-    capabilities: StoreCapabilities
-
-    # --- reads -------------------------------------------------------
-    def read(self, key: StoreKey) -> bytes: ...
-    def read_many(self, keys: Sequence[StoreKey]) -> Mapping[StoreKey, bytes]: ...
-    def iter_meta(self, surface: str, prefix: str = "") -> Iterator[ObjectMeta]: ...
-    def iter_records(self, surface: str, prefix: str = "") -> Iterator[Record]: ...
-
-    # --- writes ------------------------------------------------------
-    def put(self, key: StoreKey, data: bytes, *, expect: str | None = None) -> str: ...
-    def append(self, key: StoreKey, line: bytes) -> None: ...
-    def delete(self, key: StoreKey, *, expect: str | None = None) -> bool: ...
-    def move(self, src: StoreKey, dst: StoreKey) -> None: ...
-
-    # --- recoverability (R1) ------------------------------------------
-    def snapshot(self, label: str) -> str | None: ...
-
-    # --- concurrency ---------------------------------------------------
-    def lease(self, name: str, ttl_seconds: float) -> AbstractContextManager[Lease]: ...
-
-    # --- lifecycle -------------------------------------------------------
-    def bootstrap(self) -> None: ...
+Key("pages", "people/ada-lovelace.md")
+Key("ledgers", "access/2026-01.jsonl")
 ```
 
-Four of these earn their place against a specific finding rather than by
-symmetry with a filesystem: `iter_meta` replaces N `stat()` calls with one
-listing (P1); `read_many` replaces N reads with one batch (P3); `put(...,
-expect=...)` is the portable form of temp-plus-rename (design note §4.6); and
-`snapshot` is what a recoverability gate asks instead of "does `.git` exist"
-(R1). `iter_records` is the one convenience: `iter_meta` + `read_many` +
-`parse_frontmatter` is what nearly every caller does, and offering it as one
-call is what stops callers rebuilding a slower version themselves.
+A key with an empty or absolute name, a `.` or `..` segment, a NUL or a backslash
+raises `BackendKeyError`.
 
-`put`'s CAS semantics: `expect=None` is exclusive create — it refuses when
-the key already exists. `expect=<token>` refuses unless the object's current
-version equals `expect` exactly. `delete` mirrors this: `expect=None` deletes
-unconditionally (and returns `False`, not an error, if the object was already
-absent); `expect=<token>` is a CAS delete. Both raise `StoreConflictError` on
-a precondition mismatch — never a silent no-op.
+**Versions are opaque tokens.** A backend reports a version string for each
+object, and callers compare it for equality only. Never parse it, never assume it
+is a timestamp. The write calls take it as a precondition (`expect`):
 
-Errors this module raises, all importable from `athenaeum` alongside the
-types above: `StoreKeyError` (an invalid `StoreKey.key`, at construction),
-`StoreConflictError` (a `put`/`delete`/`move` precondition mismatch),
-`LeaseHeldError` (`lease()` contended without `force`), and
-`UnknownSurfaceError` (`FilesystemStore`-specific: a `StoreKey.surface` this
-instance's `roots` mapping doesn't know).
+| `put(..., expect=...)` | Meaning |
+|---|---|
+| `ANY` (the default) | overwrite, whatever is there |
+| `None` | create only; `ConflictError` if the object exists |
+| a version string | compare-and-swap; `ConflictError` unless the object still has that version |
 
-## What the contract deliberately does not have
+`delete` takes `ANY` or a version; `delete(expect=None)` is a `TypeError`.
+`delete(expect=ANY)` returns `False` for a missing object and `True` otherwise.
 
-- **No transactions across keys.** Nothing in the design's seam inventory
-  needs one, and requiring it would exclude object stores as adapters.
-  Multi-object consistency is achieved with `snapshot` plus the
-  restore-together rule (design note R3), not a distributed transaction.
-- **No directory concept.** Prefixes only (`iter_meta`'s `prefix=`
-  parameter). The tree shape is a filesystem detail — quarantine's "move it
-  so the walk stops finding it" is rewritten as a key change via `move`, not
-  a directory move.
-- **No search or query.** Indexes are derived (design note §5.1); a store
-  that answered queries would be a second read seam.
-- **No `exists()`.** `iter_meta` and a missing-key error from `read` answer
-  it; a standalone existence check is the round trip callers most easily
-  scatter.
+**Listing order is the byte order of the UTF-8 name**, across directories: `a-b`,
+`a.b`, `a/b`, `ab`. Every backend lists in that order, so a cursor (`after=`)
+means the same thing everywhere.
 
-## Where this sits
+## What a backend implements
 
-**Scope: `knowledge_root`, not the cache dir.** The `Store` contract governs
-the knowledge root and nothing else. Cache-dir artifacts (the FTS5 database,
-the vector-store collection, index manifests, ingest/auto-memory manifests,
-the vector generation stamp) stay on the local filesystem whatever adapter
-backs the store — they are `derived` or `operational`/`machine-local`
-(design note R3), per-machine by construction, and requiring an adapter to
-serve them would drag every backend into the local index libraries' own
-file-handle assumptions for no benefit.
+Five methods are required. Everything else is optional and declared.
 
-**Layering: `athenaeum.store` is L0/L1**, and it inherits none of
-`athenaeum.storage`'s upward reach. The whole-store design note's own §6.4
-originally described the opposite arrangement; that was a staleness in the
-note, not a divergence in the shipped code, and issue athenaeum#1087 corrected
-§6.4 to match what is recorded here. The account is repeated in this section
-because it is the published contract's own layering claim, not only the
-design note's:
+| Method | Contract |
+|---|---|
+| `read(key, *, max_bytes=None) -> bytes` | the object's bytes (at most `max_bytes` of them); `NotFoundError` when missing |
+| `stat(key) -> Meta \| None` | `Meta(key, version, size, modified)`, or `None` when missing |
+| `list(namespace, prefix="", *, after=None, limit=1000) -> Page` | one page of `Meta` in byte order; `Page.next` is the last name when more remain, else `None` |
+| `put(key, data, *, expect=ANY) -> str` | write the bytes; return the new version |
+| `delete(key, *, expect=ANY) -> bool` | remove; return whether something was removed |
 
-- Design note §6.4 originally described `resolve_store_for_class` as living
-  IN `athenaeum.store`, reaching up to `athenaeum.storage` (L2) for adapter
-  and mapping resolution — the same upward exception `storage.py` documents
-  for itself. (Corrected by issue athenaeum#1087; see below for what actually
-  shipped.)
-- **What actually shipped (S1, issue athenaeum#976) is the reverse.**
-  `resolve_store_for_class` lives in **`athenaeum.storage`**, which imports
-  `athenaeum.store` (one direction only) to build a `FilesystemStore`.
-  `athenaeum.store` itself imports only `athenaeum.atomic_io` (L0) and
-  `athenaeum.models` (L1) — it has **no** import of `athenaeum.storage`, not
-  even a function-local/deferred one.
-- **Why:** the note's original split would create a real edge back INTO
-  `athenaeum.store` from `athenaeum.storage` (which independently needs
-  `FilesystemStore` to implement its own side of the wrapper) — a
-  two-module strongly-connected component. This repo's import-graph guard
-  (`tests/test_import_graph_acyclic.py`, pinned to an empty baseline since
-  issue athenaeum#640) counts function-local/deferred imports as graph edges too,
-  so not even a call-time-deferred import would have escaped it. Putting
-  `resolve_store_for_class` on the `storage.py` side of the edge keeps the
-  dependency one-directional and avoids the cycle, while still satisfying
-  D5 ("the existing seam is extended, never forked" — `resolve_store_for_class`
-  sits beside `surface_root_for_class` in the same module, doing the
-  equivalent resolution for the store).
-- This is checked mechanically, twice: the repo-wide guard above, and a
-  narrower, store-specific Tarjan check in `tests/test_store_layering.py`.
+A backend also carries a `capabilities` attribute, a `Capabilities` value. A
+backend that implements only the five methods declares `Capabilities()`: every
+flag `False`.
 
-A caller building a `FilesystemStore` from real config uses
-`athenaeum.storage.resolve_store_for_class(cls, config, knowledge_root)`,
-the store-returning sibling of `storage.surface_root_for_class`. `Store`
-itself is otherwise adapter-agnostic: `FilesystemStore` takes an explicit
-`roots: Mapping[str, Path]` (surface name → resolved root) at construction,
-so surface → root resolution is supplied by the caller rather than looked up
-inside `athenaeum.store`.
+### What the facade emulates
 
-**Not to be confused with the storage-adapter layer.** `Store` is the
-physical read/write seam; [`docs/extending/storage-adapter-contract.md`](storage-adapter-contract.md)
-is the routing seam (entity class → surface + corpus policy) one level above
-it. They compose: `resolve_store_for_class` resolves BOTH — the surface an
-entity class maps to (storage-adapter layer) and the `Store` instance that
-can actually read and write it (this contract).
+Callers never call an optional method on a backend directly. They call the helper
+of the same name in `athenaeum.storage.backend`, which uses the backend's native
+method when the capability is declared and otherwise emulates it over the five
+required methods. A backend that declares nothing therefore works everywhere.
 
-## Registering your implementation
+| Capability | Native method | Emulation over the five |
+|---|---|---|
+| `read_many` | `read_many(keys)` | one `read` per key; a missing key is left out |
+| `read_stream` | `read_stream(key, chunk_size)` | `read`, then cut into chunks |
+| `append` | `append(key, data)` | each append creates one segment object `name/<12 digits>` by create-only `put`, retrying on a clash; `read_appended` joins them |
+| `move` | `move(src, dst)` | create `dst` (create-only), then delete `src` by version; a crash leaves the object under both names, never neither |
+| `lease` | `acquire_lease`, `renew_lease`, `release_lease` | a lease object written by create-only `put` and compare-and-swap, with an expiry |
+| `fenced_writes` | `put_fenced(...)` | check the lease, then write; a stale fence is refused |
+| `changes` | `changes(cursor)` | diff of two listings |
+| `size` | `size(key)` | `stat(key).size`, which may read the whole object |
+| `directories` | `ensure_dir`, `remove_empty_dir` | none: a backend without it has no addressable empty directory |
 
-An adapter's `backing_store` names a registered store implementation. Two names
-are built in and resolve to the filesystem implementation: `markdown` and
-`wiki-markdown`. Any other value raises `StorageConfigError` listing the known
-values, so a value that selects nothing is refused rather than silently built
-as files.
+Declare a capability only when your native method is faster or stronger than the
+emulation. The conformance suite runs every helper against your backend twice,
+once with your fast paths and once through `RequiredOnly`, which hides them, so
+both routes must give the same observable result.
 
-Register your own with `athenaeum.storage.register_store_backend(name, factory)`
-before the configuration is read:
+### A worked minimal backend
+
+This backend holds objects in a dictionary behind a lock and implements only the
+five required methods. It imports nothing but names from the package root.
+`tests/test_store_contract_doc.py` extracts this block from this page and runs it
+through `BackendConformanceTests`, so the example cannot drift from the code.
+
+<!-- worked-backend -->
+```python
+import threading
+from datetime import datetime, timezone
+
+from athenaeum import ANY, Capabilities, ConflictError, Key, Meta, NotFoundError, Page
+
+
+class ShelfBackend:
+    """Objects in a dict: the five required methods and nothing else."""
+
+    def __init__(self) -> None:
+        self.capabilities = Capabilities()  # no optional capability is declared
+        self._lock = threading.RLock()
+        self._objects: dict[tuple[str, str], tuple[bytes, str, datetime]] = {}
+        self._counter = 0  # every write gets a fresh version, even of identical bytes
+
+    def _meta(self, key: Key) -> Meta | None:
+        found = self._objects.get((key.namespace, key.name))
+        if found is None:
+            return None
+        data, version, modified = found
+        return Meta(key=key, version=version, size=len(data), modified=modified)
+
+    def read(self, key: Key, *, max_bytes: int | None = None) -> bytes:
+        if max_bytes is not None and (
+            isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0
+        ):
+            raise ValueError(f"max_bytes must be None or a non-negative int, not {max_bytes!r}")
+        with self._lock:
+            found = self._objects.get((key.namespace, key.name))
+            if found is None:
+                raise NotFoundError(f"{key} does not exist")
+            return found[0] if max_bytes is None else found[0][:max_bytes]
+
+    def stat(self, key: Key) -> Meta | None:
+        with self._lock:
+            return self._meta(key)
+
+    def list(
+        self, namespace: str, prefix: str = "", *, after: str | None = None, limit: int = 1000
+    ) -> Page:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError(f"limit must be a positive integer, not {limit!r}")
+        with self._lock:
+            names = [n for (ns, n) in self._objects if ns == namespace and n.startswith(prefix)]
+            names.sort(key=lambda n: n.encode("utf-8", "surrogateescape"))  # byte order
+            if after is not None:
+                floor = after.encode("utf-8", "surrogateescape")
+                names = [n for n in names if n.encode("utf-8", "surrogateescape") > floor]
+            page, more = names[:limit], len(names) > limit
+            items = tuple(self._meta(Key(namespace, n)) for n in page)
+            return Page(items=items, next=page[-1] if more else None)  # type: ignore[arg-type]
+
+    def put(self, key: Key, data: bytes, *, expect: str | None | object = ANY) -> str:
+        if expect is not ANY and expect is not None and not isinstance(expect, str):
+            raise TypeError(f"expect must be ANY, None or a version string, not {expect!r}")
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError(f"data must be bytes, not {type(data).__name__}")
+        with self._lock:
+            current = self._objects.get((key.namespace, key.name))
+            if expect is None and current is not None:
+                raise ConflictError(f"{key} already exists")
+            if isinstance(expect, str) and (current is None or current[1] != expect):
+                raise ConflictError(f"{key} is not at version {expect!r}")
+            self._counter += 1
+            version = f"v{self._counter}"
+            self._objects[(key.namespace, key.name)] = (
+                bytes(data),
+                version,
+                datetime.now(timezone.utc),
+            )
+            return version
+
+    def delete(self, key: Key, *, expect: str | object = ANY) -> bool:
+        if expect is not ANY and not isinstance(expect, str):
+            raise TypeError(f"delete expect must be ANY or a version string, not {expect!r}")
+        with self._lock:
+            current = self._objects.get((key.namespace, key.name))
+            if isinstance(expect, str) and (current is None or current[1] != expect):
+                raise ConflictError(f"{key} is not at version {expect!r}")
+            if current is None:
+                return False
+            del self._objects[(key.namespace, key.name)]
+            return True
+```
+
+### Proving a backend: the conformance suite
+
+`BackendConformanceTests` is the contract as tests. It imports no pytest (the
+checks are plain `assert` statements), so any runner collects it. Subclass it and
+supply `make_backend`:
 
 ```python
-from athenaeum.storage import StoreBuildSpec, register_store_backend
+from athenaeum import BackendConformanceTests
+from athenaeum.storage.conformance import RequiredOnly
 
-def build_my_store(spec: StoreBuildSpec) -> Store:
-    return MyStore(spec.knowledge_root, spec.roots, history=spec.history)
 
-register_store_backend("my-store", build_my_store)
+class TestShelfBackend(BackendConformanceTests):
+    def make_backend(self):
+        return ShelfBackend()
+
+
+class TestShelfBackendRequiredOnly(BackendConformanceTests):
+    def make_backend(self):
+        return RequiredOnly(ShelfBackend())
 ```
 
-```yaml
-storage:
-  adapters:
-    team-notes:
-      backing_store: my-store
-      surface_root: team-notes
-```
+The second class runs every helper through its emulation. If your backend takes
+only certain names in a namespace, set `vocab` (a `(prefix, suffix)` per
+namespace) so the suite builds names the backend accepts; if it addresses
+`namespaces` other than `("pages", "raw")`, override that tuple. The suite needs
+at least two namespaces.
 
-`factory` receives one `StoreBuildSpec` (the knowledge root, the resolved root
-of every location, the read-only and non-purgeable sets, the declared history
-setting and the write gate) and returns a `Store`. `storage.open_store` stays
-the only place a store is constructed: it calls the factory once and the one
-instance addresses every location. Locations that share an implementation share
-that instance. A built-in name cannot be shadowed and a name cannot be
-registered twice. One store cannot mix two registered implementations; a
-configuration naming two is refused.
+## Where a backend plugs in
 
-## Running the conformance harness against your own implementation
+Athenaeum ships three backends: `MemoryBackend` (nothing on disk), `FilesBackend`
+(plain files, in today's on-disk layout byte for byte) and the git backend (the
+files backend plus history and sync). Configuration chooses among them per
+location: `storage.backend: memory` for the whole store, or
+`storage.adapters.<name>.backend: files | git | memory` for one location. Files,
+git and memory locations mix freely in one store; the facade holds one backend
+per location.
 
-The S1 conformance suite ships as a runnable, importable harness —
-`athenaeum.store_conformance` — so a third-party adapter author can prove
-their own `Store` implementation is conformant without editing any athenaeum
-source or test file:
+A third-party backend is run against the conformance suite and used through the
+`athenaeum.storage.backend` helpers. **Selecting a third-party backend for a
+location from configuration is not a published option yet**: the facade builds
+only the three backends above.
+
+## The facade
+
+`open_store(config, knowledge_root, ...)` returns a `StorageFacade`:
 
 ```python
-# test_my_adapter.py — lives in YOUR project, not athenaeum's
-import pytest
-from athenaeum.store import Store
-from athenaeum.store_conformance import StoreConformanceTests
+from athenaeum import Caller, acting_as, open_store
 
-class TestMyAdapterConformance(StoreConformanceTests):
-    @pytest.fixture
-    def store(self) -> Store:
-        return MyStore(...)  # your Store implementation
+with acting_as(Caller.system("cli")):
+    store = open_store({"storage": {"history": "none"}}, "/path/to/knowledge", create=True)
+    store.pages.put("people/ada-lovelace.md", b"# Ada Lovelace\n", expect=None)  # create only
+    data = store.pages.read("people/ada-lovelace.md")
 ```
 
-```bash
-pip install athenaeum[dev]   # StoreConformanceTests needs pytest
-pytest test_my_adapter.py -v
-```
+Each namespace has a typed helper with `read`, `stat`, `list`, `put(data,
+expect=...)`, `delete`, and (for ledgers) `append`: `store.pages`, `store.raw`,
+`store.queue`, `store.ledgers`, `store.state`, `store.config`, `store.quarantine`.
+A `Ref(namespace, name, page_type=None, location=None)` names one object when a
+call takes a reference instead of a helper.
 
-Every inherited `test_*` method then runs against `MyStore`, exercising
-`put`/`read`/`read_many`/`iter_meta`/`iter_records`/`append`/`delete`/`move`/
-`snapshot`/`lease`/`bootstrap` and the declared-capabilities shape — a
-pass/fail conformance report, the same run that gates athenaeum's own two
-shipped implementations (`FilesystemStore` and the in-memory test fixture,
-see `tests/test_store_conformance.py`). `athenaeum.store_conformance`'s
-module docstring documents exactly which parts of the S1 suite are portable
-this way versus athenaeum-internal-only (fixture-specific capability values,
-`athenaeum.storage.resolve_store_for_class`, and the in-memory fixture's
-genuinely-TTL-expiring lease semantics). `tests/test_store_conformance_harness.py`
-in the athenaeum repo is a complete worked example: a from-scratch, minimal
-dict-backed `Store` built using nothing but the public harness and protocol
-types, run through the same suite.
+The facade adds what a bare backend does not have:
 
-The bundled [`adapter-authoring`](../../skills/adapter-authoring/SKILL.md) skill
-references this harness alongside its intake-adapter counterpart.
+- **Routing.** A page type resolves to a location through the storage
+  configuration (see [the storage-adapter layer](storage-adapter-contract.md)).
+  A pinned `location` never overrides routing, vault routing or a discard rule.
+- **Emulation.** The optional capabilities above, through the helpers.
+- **Corpus policy.** `corpus_policy_for_class`, `is_embedded`, `is_recallable`,
+  `is_merge_eligible`, `is_excluded`, `is_sensitive` and `location_for_class`
+  answer, from configuration, whether a class joins the index, recall and merge
+  proposals, whether a location is a vault, and where a class lives.
+- **`recall`.** Runs a registered engine over the locations the caller may read,
+  and drops any hit whose location the caller may not read, even if the engine
+  ignored the list it was given.
+
+### Authorization order and the ambient caller
+
+The caller is **ambient**: `with acting_as(caller):` sets it for the work inside
+the block, and every facade call reads it. A call with no caller set is refused
+with `NoCallerError`. There is no unattributed fallback.
+
+A facade call runs in a fixed order:
+
+1. **resolve** every `(operation, location, key)` the call touches (routing,
+   vault routing, discard rules);
+2. **authorize** each one with the injected `Authorizer`;
+3. **audit**: for a sensitive location, append the decision to the local
+   `access_audit` ledger first (a failed audit write fails the call);
+4. **only then** call a backend.
+
+A denied call reaches no backend and raises `AccessDenied`. An `Authorizer` is
+injected (`open_store(..., authorizer=...)`); the default decides a read of a
+vault by who is asking. The entry points set the caller: the command line, each
+hook and each served MCP request (as that request's principal).
+
+**What is not covered.** A write made through a directory view over a path that no
+open store owns is accepted without screening. Do not rely on every write needing
+an open store.
+
+### Screening
+
+Before a value is written to a raw, queue, quarantine or page object, a
+`Classifier` finds the spans a rule acts on. A span whose class has no vault is
+replaced in memory by a fixed marker, so the value reaches no backend, journal,
+history commit, snapshot or push. A span with a vault is written to the vault
+first and stood in for by a pointer. A class no rule places raises
+`ScreeningError`; it is never silently discarded and never stored. A raw file an
+outside program dropped into `raw/` is *unadopted*: the facade hides it from
+listings and keeps it out of commits, snapshots and pushes until it is screened.
+
+### Transactions and the hand-edit guarantee
+
+A backend has no multi-key atomic write, so `store.transaction()` writes several
+objects crash-safely over compare-and-swap. Each step is a `put` or `delete`
+with the version it expects. The transaction writes a journal first, then applies
+the steps in a fixed order (vault versions, then pages, then page deletions), so
+a page never points at a version that does not exist.
+
+A transaction holds only for the length of its commit. If a holder loses its
+lease midway (`LeaseLostError`), the outcome is **unknown, not rolled back**:
+re-read before deciding. A replay applies a step by compare-and-swap, counts it as
+done when the object already holds the bytes the step writes, and **skips it when
+the object changed since the journal was written**.
+
+That is the hand-edit guarantee. Pages, queue files and config are files an
+operator may edit by hand, and the files backend keeps today's layout and keeps no
+index of its own. So an edit made between a read and a write changes the version
+and the write is refused; an edit made between a journal and its replay is kept,
+never overwritten.
+
+### History and sync
+
+History and sync are optional capabilities of a location, reached only through
+the facade: `store.history(location)` and `store.sync(location)`. Each call passes
+the authorizer first.
+
+- `history`: `snapshot`, `commit`, `head`, `restore`, `read_at`, `list_at`,
+  `changed`, `content_id`, `uncommitted` and the rest.
+- `sync`: `remote`, `fetch`, `pull`, `integrate`, `push`.
+
+History is declared by configuration (`storage.history: git | none`, with a
+per-location override), not probed. A location declared `none` has no repository
+by choice, and a pipeline run proceeds on it without a restore point and without
+a `git` process. No code outside the storage package may probe for a `.git`
+directory; ask the facade for the capability. A call to a capability a location
+does not have raises `CapabilityError`; a missing `git` raises `HistoryUnavailable`.
+
+## The local face
+
+Machine-local files are reached by registered **kind**, never by path, through
+`athenaeum.storage.local`: `state`, `ledger`, `log`, `secret`, `sqlite`, `temp`,
+`export`, `resource` and `run` (the one way to start a subprocess; it refuses
+`shell=True`). A kind is registered for the accessors it may be used through, and
+a private kind's files are `0600` and its directories `0700`. A kind's location
+may not fall inside a store location.
+
+**The handoff.** The single place a path reaches code is
+`handoff(kind).call(target, ...)`: it replaces the `HANDOFF_PATH` sentinel in the
+arguments with the kind's directory, for an imported third-party callable that
+insists on a path (a vector client, for instance).
+
+## Errors
+
+| Error | Raised when |
+|---|---|
+| `BackendKeyError` | a key, namespace or name the backend cannot address |
+| `NotFoundError` | `read` or `move` of a missing key (also an `OSError` and a `KeyError`) |
+| `ConflictError` | a `put` or `delete` precondition did not hold |
+| `LeaseHeldError`, `LeaseLostError` | a lease is held by someone else; the caller no longer holds it |
+| `InvalidCursorError` | a `changes` cursor the backend did not issue |
+| `AccessDenied` | the authorizer refused an operation |
+| `NoCallerError` | a facade call with no ambient caller |
+| `ScreeningError` | a value no rule places |
+| `CapabilityError`, `HistoryUnavailable` | the location lacks a capability; git is missing |
+
+All backend errors derive from `BackendError`.
+
+## Porting from the old `Store`
+
+| Old | Now |
+|---|---|
+| `StoreKey(surface, key)` | `Key(namespace, name)`; the location is the facade's concern |
+| `Store.iter_meta`, `iter_records` | `list` (paged, byte order) and one `read` per object |
+| `delete(expect=None)` deleted unconditionally | `delete(expect=ANY)` is unconditional; `delete(expect=None)` is a `TypeError`; `put(expect=None)` is create-only, as before |
+| `StoreConflictError`, `StoreKeyError` | `ConflictError`, `BackendKeyError` |
+| `snapshot`, `bootstrap` | `store.history(location).snapshot(...)`; none (a backend needs no bootstrap) |
+| `lease(name, ttl)` | the `lease` capability, or the emulation over the five methods |
+| `local_path_for` | removed: no caller is handed a path; use a kind in `athenaeum.storage.local` |
+| `athenaeum.store_conformance.StoreConformanceTests` | `athenaeum.BackendConformanceTests` |
+
+Full design history of the whole-store seam, including the decisions that led here:
+[`whole-store-adapter-design.md`](whole-store-adapter-design.md). The routing seam
+above the store, which maps an entity class to a location and a corpus policy:
+[`storage-adapter-contract.md`](storage-adapter-contract.md).
