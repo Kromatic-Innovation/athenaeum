@@ -179,6 +179,7 @@ wb07-decisions-verdicts,tests/test_auto_apply_threshold.py
 wb18-relevance-rules,tests/test_auto_memory_class_gate_3560.py
 wb14-intake,tests/test_auto_memory_frontmatter_type.py
 wa2-models,tests/test_auto_resolve.py
+wb07-decisions-verdicts,tests/test_auto_supersession_wiring.py
 wb27-cli-ledgers,tests/test_axiom_governance.py
 wx-shared,tests/test_backfill_github_releases.py
 wb08-corrections,tests/test_backfill_sources.py
