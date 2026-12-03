@@ -171,7 +171,6 @@ identity_provider 3 access
 identity_resolution 5 recall
 index_rebuild_marker 2 policy
 inference_blocks 0 foundation
-ingestion_gate 6 routines
 init 6 routines
 intake 6 routines
 intake_audit 7 orchestration

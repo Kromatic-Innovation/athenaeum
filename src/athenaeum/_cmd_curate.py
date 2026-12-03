@@ -279,11 +279,8 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     ``duplicate`` verdict writes fold EVIDENCE — never a merged body, never
     ``wiki/_pending_merges.md``; see ``athenaeum.verdict_effects``). Since
     athenaeum#715's cut-over this command's own OLD confidence/suppression-gate
-    algorithm no longer exists, so it refuses to run (rather than silently
-    doing nothing) when the comparator subsystem is disabled — the same
-    posture ``athenaeum decisions recompare`` already takes.
+    algorithm no longer exists, so it needs no switch (athenaeum#3367).
     """
-    from athenaeum.config import resolve_comparator_enabled
     from athenaeum.storage import load_config
     from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
@@ -294,15 +291,6 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         return 1
 
     config = load_config(knowledge_root)
-    if not resolve_comparator_enabled(config):
-        print(
-            "The five-verdict comparator is disabled. Enable it with "
-            "ATHENAEUM_COMPARATOR_ENABLED=1 or librarian.comparator_enabled: true "
-            "before running this command (issue athenaeum#715) — the old "
-            "detection algorithm this command used to run has been retired.",
-            file=sys.stderr,
-        )
-        return 2
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client

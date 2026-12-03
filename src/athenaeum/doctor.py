@@ -1165,13 +1165,16 @@ def check_removed_config_keys(config: dict) -> CheckResult:
     from athenaeum.config import (
         find_refusing_removed_config_keys,
         find_removed_config_keys,
+        find_removed_env_vars,
         find_unknown_config_keys,
+        format_removed_env_notice,
         format_removed_key_notice,
     )
 
     found = find_removed_config_keys(config)
     unknown = find_unknown_config_keys(config)
-    if not found and not unknown:
+    removed_env = find_removed_env_vars()
+    if not found and not unknown and not removed_env:
         return CheckResult("removed_config_keys", "ok", "no removed or unknown config keys set")
     refusing = dict(find_refusing_removed_config_keys(config))
     parts: list[str] = []
@@ -1180,6 +1183,8 @@ def check_removed_config_keys(config: dict) -> CheckResult:
         if key in refusing:
             notice += f" While set, {refusing[key]}."
         parts.append(notice)
+    for name, reason in removed_env:
+        parts.append(format_removed_env_notice(name, reason))
     if unknown:
         parts.append(
             "unknown top-level config key(s) "
@@ -1192,6 +1197,8 @@ def check_removed_config_keys(config: dict) -> CheckResult:
     fixes: list[str] = []
     if found:
         fixes.append("delete the listed key(s) from athenaeum.yaml")
+    if removed_env:
+        fixes.append("unset the listed environment variable(s)")
     if "librarian.corrections.sensitive_fields" in refusing:
         fixes.append(
             "`athenaeum corrections-trust-dryrun` prints the replacement "
@@ -1200,6 +1207,21 @@ def check_removed_config_keys(config: dict) -> CheckResult:
     if unknown:
         fixes.append("fix or delete the unknown key(s)")
     return CheckResult("removed_config_keys", status, detail, fix="; ".join(fixes))
+
+
+def check_page_dedup() -> CheckResult:
+    """Report that page de-duplication runs (athenaeum#3367).
+
+    There is no switch: every librarian run compares near-duplicate wiki pages
+    and queues merge proposals. The run-level call limit, the run deadline and
+    the spend ceilings (see the ``spend_limits`` check) bound its cost.
+    """
+    return CheckResult(
+        "page_dedup",
+        "ok",
+        "page de-duplication runs on every librarian run (always on; bounded by "
+        "the run-level call limit, run deadline and spend limits)",
+    )
 
 
 def check_spend_limits(config: dict) -> CheckResult:
@@ -1666,6 +1688,7 @@ def run_checks(
         check_page_relations(knowledge_root / "wiki"),
         check_merge_rejected_with_targets(knowledge_root / "wiki"),
         check_removed_config_keys(config),
+        check_page_dedup(),
         check_spend_limits(config),
         check_unmarked_vault_locations(config),
         check_undeclared_vault_data(config, knowledge_root),

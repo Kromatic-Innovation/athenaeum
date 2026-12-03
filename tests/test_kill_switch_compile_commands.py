@@ -32,7 +32,6 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("ATHENAEUM_DISABLED", raising=False)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
-    monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", "1")
 
 
 @pytest.fixture

@@ -398,7 +398,6 @@ wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
-wa1-config,tests/test_ingestion_gate.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
 wa1-config,tests/test_init_templates.py
@@ -631,6 +630,7 @@ wb18-relevance-rules,tests/test_relevance_policy.py
 wb18-relevance-rules,tests/test_relevance_policy_edit.py
 wb09-retire-erasure,tests/test_relevance_removal_protection.py
 wa1-config,tests/test_remote_audit_log.py
+wa1-config,tests/test_removed_ingestion_gate_key.py
 wa1-config,tests/test_removed_routing_keys.py
 wb11-fold-repair,tests/test_repair.py
 wa2-models,tests/test_reresolve_open_questions.py
@@ -725,6 +725,7 @@ wx-shared,tests/test_store_backend_registry.py
 wb19-sync-federation,tests/test_store_boundary.py
 wx-shared,tests/test_store_conformance.py
 wa2-models,tests/test_store_conformance_harness.py
+wx-shared,tests/test_store_contract_doc.py
 wb07-decisions-verdicts,tests/test_store_decisions.py
 wb19-sync-federation,tests/test_store_intake.py
 wb19-sync-federation,tests/test_store_intake_dispatch.py
