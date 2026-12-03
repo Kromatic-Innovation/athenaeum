@@ -6708,7 +6708,6 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
-| `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES` | `src/athenaeum/config.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_MODEL` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |

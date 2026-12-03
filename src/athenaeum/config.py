@@ -319,8 +319,8 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
     ),
     "librarian.page_recompile.merge_near_duplicates": (
         "removed in athenaeum#3377; the applier now always merges the "
-        "near-duplicate sections a plan proposes, so the key (and the "
-        "`ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES` env var) is no "
+        "near-duplicate sections a plan proposes, so the key (and its "
+        "environment-variable override) is no "
         "longer read and merging can no longer be turned off"
     ),
 }
