@@ -3423,10 +3423,9 @@ def resolve_merge(
         merges_path: Path to ``_pending_merges.md``.
         merge_id: Id returned by :func:`list_pending_merges`.
         auto_applied: Issue athenaeum#602. When ``True``, this ``"approve"`` is being
-            finalized by the T2 reasoning tier's auto-finalize path, NOT by
-            a human — the caller
-            (:func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`)
-            is the ONLY production caller that ever passes ``True``. This
+            finalized by an automatic path, NOT by a human — callers such as
+            :func:`athenaeum.name_collisions.resolve_name_collisions` pass
+            ``True``. This
             reuses the existing approve-time fold/write mechanics byte for
             byte (no second write path); the only effect is two durable
             markers: a ``**Auto-applied**: true`` line in the resolved block

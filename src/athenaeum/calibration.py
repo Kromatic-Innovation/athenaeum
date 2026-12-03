@@ -288,8 +288,7 @@ def sample_tier_decision(
 
     ``applied`` (issue athenaeum#602, extended by athenaeum#2219): ``True``
     iff the sampled decision was ALREADY live — a T2 ``approve`` that was
-    auto-finalized (see
-    :func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`), or an
+    auto-finalized, or an
     attribution placement actually FILED (:data:`athenaeum.pii.
     PLACEMENT_FILED`, i.e. ``apply=True`) rather than merely proposed
     (:data:`athenaeum.pii.PLACEMENT_PROPOSED`, observe mode) — as opposed to

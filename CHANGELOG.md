@@ -66,6 +66,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Removed
 
+- Internal code left behind by commands removed in 0.24.0, and code two stale notes called temporary (athenaeum#3381): `collapse_oversize_escalation_duplicates`, `prune_shape_rule_dispositions_to_positive` (with its report class and helper), `RUN_TYPE_PASTE_CLEANUP`, the unloaded `paste_cleanup_propose.md` / `paste_cleanup_verify.md` prompts, and `reasoning_screens.t2_screen_merge_proposal` had no caller outside tests and are gone, with their tests. None was reachable from the CLI, an MCP tool or the public API; existing ledgers and pending-question files read as before.
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
 
 ### Changed

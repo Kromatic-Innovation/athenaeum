@@ -590,10 +590,8 @@ def resolve_name_collisions(
     - **Unambiguous** collisions, only when *auto_merge* is true and not
       *dry_run*, are resolved immediately via
       :func:`~athenaeum.pending_merges.resolve_merge` with
-      ``auto_applied=True`` — the same non-human-approve marker
-      (issue athenaeum#602)
-      :func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`
-      already uses for its own auto-finalize path. This dispatches to
+      ``auto_applied=True`` — the non-human-approve marker
+      (issue athenaeum#602). This dispatches to
       ``resolve_merge``'s ``fold-into-existing`` write path, which performs
       the provenance-snapshot commit then the fold commit (AC4, git-
       reversible by construction), unions the absorbed slugs into the

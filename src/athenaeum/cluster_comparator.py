@@ -47,16 +47,13 @@ explicit :class:`ClusterScreenContext` AND its own default-OFF knob
 ``reasoning_tier_auditing_enabled``, so with either absent (today: both)
 nothing changes.
 
-Its sibling :func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`
-is **deliberately NOT called from this module.** T2's auto-finalize path
-requires a ``confidence`` scalar and a ``draft_merged_body``, and this
-lane produces neither: :func:`run_cluster_comparator` emits
+No T2 screen is called from this module: T2's auto-finalize path would
+need a ``confidence`` scalar and a ``draft_merged_body``, and this lane
+produces neither (:func:`run_cluster_comparator` emits
 :class:`~athenaeum.comparator.CompareOutcome` objects and never calls
-:func:`athenaeum.pending_merges.write_pending_merge`. Fabricating those
-two fields here to make T2 fire is the anti-pattern athenaeum#658
-finding D2 recorded and athenaeum#715 banned, so T2 keeps only its
-existing C4 call site until athenaeum#1256 retires that lane.
-``tests/test_cluster_comparator_t1_screen.py`` pins the absence.
+:func:`athenaeum.pending_merges.write_pending_merge`). Fabricating those
+two fields is the anti-pattern athenaeum#658 finding D2 recorded and
+athenaeum#715 banned.
 
 **Live T1 caller (issue athenaeum#2093).** :mod:`athenaeum.wiki_dedupe`
 builds a :class:`ClusterScreenContext` once per run and screens each
@@ -598,10 +595,8 @@ def t1_rejects_pair_paths(
     approves or applies anything.
 
     T1 needs neither a ``confidence`` scalar nor a ``draft_merged_body``,
-    which is precisely why it — and not
-    :func:`~athenaeum.reasoning_screens.t2_screen_merge_proposal` — is the
-    screen this lane can carry; see this module's own docstring and
-    :mod:`athenaeum.reasoning_screens`.
+    which is precisely why it is the screen this lane can carry; see this
+    module's own docstring and :mod:`athenaeum.reasoning_screens`.
 
     Public since athenaeum#2093: :mod:`athenaeum.wiki_dedupe` (wiki pages,
     not ``AutoMemoryFile`` members) is the live caller, via a
