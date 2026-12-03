@@ -145,8 +145,16 @@ storage:
   else, or replacing the folder with another one at the same path, closes it
   until the store is reopened with the list corrected. `raw/auto-memory` itself
   may be the link.
-- **Read only.** The store reads and lists files under a listed folder. It never
-  writes, moves or deletes there.
+- **Read only, except one delete.** The store reads and lists files under a listed
+  folder. It never creates, replaces or moves anything there. The one exception is
+  `athenaeum retire`: when a raw file there has been compiled into a wiki page, the
+  retire pass deletes that file. The delete is addressed to the folder's own
+  location at its real path, never through the symlink under `raw/`, and only while
+  the symlink still leads to the listed folder. Without `--apply` it only reports.
+  The files in that folder are not in your knowledge directory's git history, so the
+  restore point is the folder's own medium (a backup, a snapshot, the sync service's
+  trash). The `MEMORY.md` beside a retired file is left as it is, so it can keep a
+  pointer to a file that is gone.
 - **Never followed:** a symlinked folder that is not listed, any symlink stored
   inside a listed folder (it cannot be listed either: link that folder from
   `raw/` directly), a symlinked file that leads into a listed folder, and a
@@ -156,6 +164,24 @@ storage:
   the machine-local cache, the knowledge directory or another storage location.
 - **`athenaeum doctor`** also names a listed entry that no link leads to, and a
   link stored inside a listed folder.
+
+### Folders named in `recall.extra_intake_roots` by absolute path
+
+An entry of `recall.extra_intake_roots` that is an absolute path (a `~` is
+expanded) names a folder with no link under `raw/`. It is declared by being
+configured: you add nothing to `storage.intake_roots`, and a configuration that
+already names one keeps working after an upgrade. The store reads it exactly as
+it reads a listed link, read only and with the same one delete for `athenaeum
+retire`, and it is judged by device and inode, so replacing the folder with
+another one at the same path closes it.
+
+An absolute entry that is missing, or is not a folder, stops the configuration
+load with a message naming the path, so a typo or an unmounted drive is not read
+as an empty intake. A relative entry that does not exist yet is still only
+warned about. An entry inside the knowledge directory is ordinary store content
+and is not declared. The same refusals as for a listed target apply (your home
+directory, the cache, the knowledge directory). `athenaeum doctor` names any
+configured entry that is not used and why.
 - A symlinked *file* is followed only to a file of the same kind in the same
   directory tree (a raw file to a raw file, a page to a page), and nothing is
   appended through one.

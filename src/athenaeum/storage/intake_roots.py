@@ -29,12 +29,26 @@ open directory. Its ``(st_dev, st_ino)`` is what the backend is given: the
 target's path is never opened again, so a directory swapped in at that path
 later is a different object and the link stops being followed.
 
+Absolute ``recall.extra_intake_roots`` entries (athenaeum#3544) are declared the same way,
+by their entry: no symlink under ``raw/`` leads to such a folder, so each is given a
+place of its own under :data:`EXTRA_PLACE` that names it in the store (``IntakeRoot.extra``
+is true), and is read, never written, through that place. They need no recording step, so
+a configuration that already names one keeps working. A configured absolute entry that
+is missing or is not a directory is an error when the configuration is loaded
+(:func:`athenaeum.config.check_extra_intake_roots`). An entry inside the knowledge
+directory is ordinary store content and is not declared.
+
+The retire pass is the one thing that may delete in a declared root, and it does so
+through the root's own directory at its real path (:func:`intake_root_containing` names the root and
+the name below it), never through the symlink under ``raw/``.
+
 Layering: imports :mod:`athenaeum.storage.paths`, ``local`` and ``routing``;
 :mod:`athenaeum.config` only inside functions.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from collections.abc import Sequence
@@ -46,9 +60,13 @@ from athenaeum.storage import local, paths
 from athenaeum.storage.routing import available_adapters
 
 __all__ = [
+    "EXTRA_PLACE",
     "IntakeRoot",
     "IntakeStatus",
     "Recorded",
+    "intake_root_containing",
+    "intake_root_leads_to",
+    "intake_roots_in_use",
     "intake_roots_status",
     "linked_folders",
     "record_intake_roots",
@@ -59,6 +77,9 @@ _log = logging.getLogger(__name__)
 
 #: Unusable declared roots already logged by this process (a store is opened often).
 _WARNED: set[tuple[IntakeRoot, str]] = set()
+
+#: Where the declared roots of absolute ``recall.extra_intake_roots`` entries are named.
+EXTRA_PLACE = "raw/_extra-intake"
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
 
@@ -73,6 +94,9 @@ class IntakeRoot:
     target: str
     #: ``(st_dev, st_ino)`` of the target as it was when validated (:func:`usable`).
     identity: tuple[int, int] | None = field(default=None, compare=False)
+    #: ``True`` for the root of an absolute ``recall.extra_intake_roots`` entry: *link* is
+    #: then only its name in the store, and no symlink there leads to *target*.
+    extra: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +130,42 @@ def _declared(config: dict[str, Any] | None) -> list[IntakeRoot] | None:
 
     pairs = resolve_storage_intake_roots(config)
     return None if pairs is None else [IntakeRoot(link, target) for link, target in pairs]
+
+
+def _extra_place(target: str) -> str:
+    """The name in the store of the absolute extra intake root *target*."""
+    digest = hashlib.sha256(target.encode("utf-8", "surrogateescape")).hexdigest()[:10]
+    base = os.path.basename(target.rstrip(os.sep)) or "root"
+    return f"{EXTRA_PLACE}/{base}-{digest}"
+
+
+def _extras(config: dict[str, Any] | None, knowledge_root: Path) -> list[IntakeRoot]:
+    """The absolute ``recall.extra_intake_roots`` entries that lie outside the store."""
+    recall = config.get("recall") if isinstance(config, dict) else None
+    entries = recall.get("extra_intake_roots") if isinstance(recall, dict) else None
+    found: dict[str, IntakeRoot] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        expanded = os.path.expanduser(entry.strip())
+        if not os.path.isabs(expanded):
+            continue
+        target = os.path.abspath(expanded)
+        if target not in found and not _in_store(target, config, knowledge_root):
+            found[target] = IntakeRoot(_extra_place(target), target, extra=True)
+    return list(found.values())
+
+
+def _in_store(target: str, config: dict[str, Any] | None, knowledge_root: Path) -> bool:
+    """Whether *target* is, or is inside, the knowledge directory or another store location."""
+    try:
+        fd = os.open(target, _DIR)
+    except OSError:
+        return False
+    try:
+        return any(_inside(fd, os.fspath(r)) for r in _location_roots(config, knowledge_root))
+    finally:
+        os.close(fd)
 
 
 def _location_roots(config: dict[str, Any] | None, knowledge_root: Path) -> list[Path]:
@@ -170,12 +230,12 @@ def _checked(
 ) -> tuple[list[IntakeRoot], list[tuple[IntakeRoot, str]]]:
     good: list[IntakeRoot] = []
     bad: list[tuple[IntakeRoot, str]] = []
-    for declared in _declared(config) or []:
+    for declared in [*(_declared(config) or []), *_extras(config, knowledge_root)]:
         pinned, problem = _pin(declared.target, config, knowledge_root, cache_dir)
         if pinned is None:
             bad.append((declared, problem or "it cannot be resolved"))
         else:
-            good.append(IntakeRoot(declared.link, declared.target, pinned))
+            good.append(IntakeRoot(declared.link, declared.target, pinned, declared.extra))
     return good, bad
 
 
@@ -200,15 +260,68 @@ def usable(
 
 
 def leads_to(knowledge_root: Path | str, root: IntakeRoot) -> bool:
-    """Whether the symlink at *root*'s place leads, right now, to its pinned directory."""
-    place = Path(knowledge_root) / root.link
+    """Whether *root*'s directory is, right now, the one it was pinned to.
+
+    For a linked root, that the symlink at its place leads to it; for the root of an
+    absolute extra entry, that the directory at its path is it.
+    """
+    place = root.target if root.extra else Path(knowledge_root) / root.link
     try:
-        if not os.path.islink(place):
+        if not root.extra and not os.path.islink(place):
             return False
         st = os.stat(place)
     except OSError:
         return False
     return root.identity == (st.st_dev, st.st_ino)
+
+
+def intake_root_containing(
+    roots: Sequence[IntakeRoot], path: str | os.PathLike[str]
+) -> tuple[IntakeRoot, str] | None:
+    """``(root, name below it)`` for the file *path* inside one of *roots*, or ``None``.
+
+    Decided by identity: the file's directory is opened and its names are found by inode
+    up to the root's pinned directory (:func:`athenaeum.storage.paths.names_beneath`),
+    so the name returned is the one the directories store, and a delete addressed by
+    it, from the root's own directory, never passes a link under ``raw/``. A root counts
+    only while it still is the directory it was pinned to; the caller asks
+    :func:`leads_to` for the knowledge directory's view of that.
+    """
+    try:
+        parent_fd = os.open(os.path.dirname(os.fspath(path)), _DIR)
+    except OSError:
+        return None
+    try:
+        for root in roots:
+            try:
+                root_fd = paths.open_declared_dir(root.target, root.identity or (-1, -1))
+            except (OSError, paths.PathRefused):
+                continue
+            try:
+                names = paths.names_beneath(parent_fd, root_fd)
+            except (OSError, paths.PathRefused):
+                names = None
+            finally:
+                os.close(root_fd)
+            if names is not None:
+                return root, "/".join([*names, os.path.basename(os.fspath(path))])
+        return None
+    finally:
+        os.close(parent_fd)
+
+
+def intake_roots_in_use(
+    config: dict[str, Any] | None,
+    knowledge_root: Path | str,
+    cache_dir: Path | str | None = None,
+) -> list[IntakeRoot]:
+    """The :func:`usable` roots that are, right now, the directories they were pinned to."""
+    return [r for r in usable(config, knowledge_root, cache_dir) if leads_to(knowledge_root, r)]
+
+
+def intake_root_leads_to(knowledge_root: Path | str, root: IntakeRoot) -> bool:
+    """:func:`leads_to`, under the name the storage package exports."""
+    return leads_to(knowledge_root, root)
 
 
 def _intake_positions(config: dict[str, Any] | None) -> list[str]:

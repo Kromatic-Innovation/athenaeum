@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Container
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
@@ -98,9 +99,13 @@ from athenaeum.session_recovery import SessionRecoverer
 from athenaeum.storage import (
     ConflictError,
     HistoryError,
+    IntakeRoot,
     Repository,
     Store,
     dir_view,
+    intake_root_containing,
+    intake_root_leads_to,
+    intake_roots_in_use,
     load_config,
     local,
     note_no_restore_point,
@@ -773,6 +778,51 @@ def _sweep_one_index(scope_dir: Path, retired_names: set[str]) -> list[str] | No
     raise ConflictError(f"{scope_dir / INDEX_FILENAME} kept changing under the retire sweep")
 
 
+def _repo_members(
+    retiring: list[tuple[MergedWikiEntry, list[Path]]], outside: Container[Path]
+) -> list[tuple[MergedWikiEntry, list[Path]]]:
+    """*retiring* without the members that live in a declared intake root (not in the repo)."""
+    return [(e, [m for m in ms if m not in outside]) for e, ms in retiring]
+
+
+def _delete_in_intake_root(
+    knowledge_root: Path, root: IntakeRoot, name: str
+) -> None:
+    """Delete *name* from the declared intake root *root*, through the root's own directory.
+
+    Operator ruling (athenaeum#3544): retire's delete is the one write a declared root
+    allows. It is addressed to the directory at the root's real path, never to the
+    symlink under ``raw/`` (the store's leaf-symlink rule stays whole), and only while
+    that directory still is the one the root was pinned to. A link stored in the root is
+    removed itself, never followed.
+    """
+    if not intake_root_leads_to(knowledge_root, root):
+        raise HistoryError(
+            f"refusing to retire {name!r}: {root.target} is no longer the directory "
+            f"declared for {root.link}"
+        )
+    dir_view(local.probe(root.target).resolved).files.delete(name)
+
+
+def _keep_after_failed_delete(
+    report: RetireReport, entry: MergedWikiEntry, member: Path, exc: Exception
+) -> None:
+    """Report *member* as kept: its delete in a declared intake root failed (athenaeum#3544)."""
+    path = str(member)
+    reason = (
+        f"kept: the delete in its declared intake root failed ({type(exc).__name__}: {exc}); "
+        "the next pass merges it again"
+    )
+    log.warning("retire: %s %s", path, reason)
+    report.moved = [m for m in report.moved if m != path]
+    for disposition in report.dispositions:
+        if disposition.path == path:
+            disposition.disposition = SKIP
+            disposition.reason = reason
+            return
+    report.dispositions.append(FileDisposition(path, SKIP, entry.cluster_id, reason))
+
+
 def run_retire_pass(
     entries: list[MergedWikiEntry],
     knowledge_root: Path,
@@ -835,6 +885,11 @@ def run_retire_pass(
     indexed_roots = resolve_extra_intake_roots(knowledge_root, config=resolved_config)
     wiki_root = knowledge_root / "wiki"
     kr = local.probe(knowledge_root).resolved
+    # Declared intake roots outside the knowledge directory (athenaeum#3544): a member there
+    # may be retired, by deleting it in the root's own directory. It is not in this
+    # repository, so no commit holds it and no index beside it is rewritten.
+    declared_roots = intake_roots_in_use(resolved_config, kr)
+    outside: dict[Path, tuple[IntakeRoot, str]] = {}
     pending_text = _unresolved_pending_text(wiki_root)
 
     # Issue athenaeum#1728: resolve the live-session guard (explicit arg > yaml
@@ -924,15 +979,18 @@ def run_retire_pass(
             try:
                 local.probe(m).resolved.relative_to(kr)
             except ValueError:
-                report.dispositions.append(
-                    FileDisposition(
-                        str(m),
-                        SKIP,
-                        entry.cluster_id,
-                        "member outside knowledge_root — raw retained",
+                held_in = intake_root_containing(declared_roots, local.probe(m).resolved)
+                if held_in is None:
+                    report.dispositions.append(
+                        FileDisposition(
+                            str(m),
+                            SKIP,
+                            entry.cluster_id,
+                            "member outside knowledge_root — raw retained",
+                        )
                     )
-                )
-                continue
+                    continue
+                outside[m] = held_in  # retired below, by a delete in its own root
 
             # Issue athenaeum#1728: a delete must never race a live session either —
             # the same "if in doubt, keep it" rule the contradiction/pending
@@ -980,7 +1038,7 @@ def run_retire_pass(
         # sweep because a dry run deletes nothing, so on-disk absence (the real
         # run's athenaeum#682 fail-closed guard) cannot yet be observed.
         for index_path, (_new_text, dropped) in _plan_index_sweep(
-            retiring, require_absent=False
+            _repo_members(retiring, outside), require_absent=False
         ).items():
             report.index_pruned.extend(
                 f"{index_path.parent.name}/{t}" for t in dropped
@@ -1040,7 +1098,7 @@ def run_retire_pass(
     # index is hardlinked to the operator's live ``~/.claude/projects/<scope>/
     # memory/MEMORY.md`` — is a live Claude Code runtime file with no staging.
     index_backup_rel: list[str] = []
-    for _e, members in retiring:
+    for _e, members in _repo_members(retiring, outside):
         for m in members:
             idx = m.parent / INDEX_FILENAME
             idx_probe = local.probe(idx)
@@ -1049,7 +1107,9 @@ def run_retire_pass(
                 if rel not in index_backup_rel:
                     index_backup_rel.append(rel)
     snapshot_rel = [
-        str(local.probe(m).resolved.relative_to(kr)) for _e, members in retiring for m in members
+        str(local.probe(m).resolved.relative_to(kr))
+        for _e, members in _repo_members(retiring, outside)
+        for m in members
     ]
     if not no_history:
         _commit_paths_if_staged(
@@ -1094,13 +1154,28 @@ def run_retire_pass(
     # absence check (below) observes the post-deletion disk state — a member
     # whose file genuinely went away is pruned; one that survived is kept.
     del_rel = [
-        str(local.probe(m).resolved.relative_to(kr)) for _e, members in retiring for m in members
+        str(local.probe(m).resolved.relative_to(kr))
+        for _e, members in _repo_members(retiring, outside)
+        for m in members
     ]
     # A delete never follows a symlink: a link is removed itself, and the view refuses a
     # member reached through a linked directory. Under history the removal is staged
     # by the one commit below (``git rm`` and the commit were two calls before).
     for rel in del_rel:
         dir_view(kr).files.delete(rel)
+    # A member in a declared intake root is deleted in that root's own directory. Its
+    # sibling ``MEMORY.md`` is not rewritten (that would be a second write there).
+    # Its failure never aborts the pass: the pages and in-repository deletions above are
+    # already written, and stopping before the commit below would leave them half
+    # applied. The member stays where it is, reported as SKIP, and the next pass merges
+    # it against the page as it now is.
+    for entry, members in retiring:
+        for member in (m for m in members if m in outside):
+            root, name = outside[member]
+            try:
+                _delete_in_intake_root(kr, root, name)
+            except Exception as exc:  # noqa: BLE001 - one failed delete must not abort the pass
+                _keep_after_failed_delete(report, entry, member, exc)
     if not no_history:
         # ``git rm`` pruned every directory it left empty, and so does this.
         _prune_empty_dirs(kr, del_rel)
@@ -1120,7 +1195,7 @@ def run_retire_pass(
     # keeps its pointer, and every drop is logged BY NAME, not merely counted.
     index_rel: list[str] = []
     retired_by_scope: dict[Path, set[str]] = {}
-    for _entry, members in retiring:
+    for _entry, members in _repo_members(retiring, outside):
         for m in members:
             retired_by_scope.setdefault(m.parent, set()).add(m.name)
     for scope_dir, retired_names in retired_by_scope.items():

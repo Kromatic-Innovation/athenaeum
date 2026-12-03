@@ -142,6 +142,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
+from typing import Any
 
 try:  # pragma: no cover - non-POSIX
     import fcntl
@@ -482,7 +483,7 @@ class FilesBackend:
         hand_edited: Collection[str] = DEFAULT_HAND_EDITED,
         redirects: Mapping[str, str | os.PathLike[str]] | None = None,
         external_roots: Sequence[str | os.PathLike[str]] = (),
-        read_only_roots: Sequence[tuple[str, tuple[int, int]]] | None = None,
+        read_only_roots: Sequence[tuple[Any, ...]] | None = None,
     ) -> None:
         self._root = os.fspath(root)
         # Directories a symlinked directory component may lead into (athenaeum#3517):
@@ -492,7 +493,14 @@ class FilesBackend:
         # identity of the directory it leads to)``, longest place first. ``None`` means
         # the location has no such notion; an empty list means it has, and none is
         # declared (the refusal then says what would have to be declared).
-        self._links = sorted(read_only_roots or (), key=lambda item: len(item[0]), reverse=True)
+        # An entry may carry a third item, the absolute directory of a declared root that no
+        # symlink leads to (athenaeum#3544): its place is virtual, and the directory is opened
+        # by that path and judged by identity all the same.
+        self._links: list[tuple[str, tuple[int, int], str | None]] = sorted(
+            ((e[0], e[1], e[2] if len(e) > 2 else None) for e in read_only_roots or ()),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
         self._declares_intake = read_only_roots is not None
         self._layout = dict(layout)
         # Mount directories that live at an absolute directory outside the
@@ -706,7 +714,9 @@ class FilesBackend:
             )
         return f"{key} resolves outside the location"
 
-    def _enter_link(self, base: str, base_fd: int, relative: str) -> tuple[int, str] | None:
+    def _enter_link(
+        self, base: str, base_fd: int, relative: str, *, virtual: bool = False
+    ) -> tuple[int, str] | None:
         """``(descriptor of a declared link's directory, the rest of *relative*)``, or ``None``.
 
         *relative* is entered only when it starts with the exact place of a declared
@@ -714,17 +724,26 @@ class FilesBackend:
         other link, and the link leads to exactly the directory recorded for it
         (:func:`paths.open_link_dir`). The place is root-relative, so a name of another
         namespace (``wiki/...``) never matches a link declared under ``raw/``. The
-        caller closes the descriptor.
+        caller closes the descriptor. With *virtual* only the declared roots that no symlink
+        leads to are tried (athenaeum#3544): their place is not on disk, so the walk cannot
+        be asked to refuse it first.
         """
         if base != self._root:
             return None
-        for place, want in self._links:
+        for place, want, directory in self._links:
             if relative == place:
                 rest = ""
             elif relative.startswith(place + "/"):
                 rest = relative[len(place) + 1 :]
             else:
                 continue
+            if virtual and directory is None:
+                continue
+            if directory is not None:
+                try:
+                    return paths.open_declared_dir(directory, want), rest
+                except (OSError, paths.PathRefused):
+                    continue
             try:
                 parent_fd, leaf = paths.resolve_beneath(base_fd, place, stored_name=False)
             except (OSError, paths.PathRefused):
@@ -755,7 +774,10 @@ class FilesBackend:
         and nothing is created. A *write* that would pass through one raises
         :class:`_ReadOnlyRoot`.
         """
+        entered = self._enter_link(base, base_fd, relative, virtual=True) if self._links else None
         try:
+            if entered is not None:
+                raise paths.SymlinkRefused("a declared root that no symlink leads to")
             return paths.resolve_beneath(
                 base_fd,
                 relative,
@@ -765,7 +787,8 @@ class FilesBackend:
                 stored_name=stored_name,
             )
         except paths.SymlinkRefused:
-            entered = self._enter_link(base, base_fd, relative)
+            if entered is None:
+                entered = self._enter_link(base, base_fd, relative)
             if entered is None:
                 raise
             link_fd, rest = entered
@@ -782,10 +805,14 @@ class FilesBackend:
         self, base: str, base_fd: int, relative: str, external: Sequence[int]
     ) -> int:
         """:func:`paths.open_dir_beneath` for a listing, entering a declared intake link."""
+        entered = self._enter_link(base, base_fd, relative, virtual=True) if self._links else None
         try:
+            if entered is not None:
+                raise paths.SymlinkRefused("a declared root that no symlink leads to")
             return paths.open_dir_beneath(base_fd, relative, external_roots=external)
         except paths.SymlinkRefused:
-            entered = self._enter_link(base, base_fd, relative)
+            if entered is None:
+                entered = self._enter_link(base, base_fd, relative)
             if entered is None:
                 raise
             link_fd, rest = entered

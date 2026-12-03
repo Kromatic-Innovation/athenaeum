@@ -95,6 +95,12 @@ def _module_name(rel: Path) -> str:
 # -- the no-disk, no-subprocess guard ----------------------------------------
 
 
+def _is_tracer_frame(filename: str) -> bool:
+    """Whether *filename* is the coverage measurement tool's own code."""
+    parts = Path(filename).parts
+    return "coverage" in parts and "site-packages" in parts
+
+
 class Guard:
     """Records file, directory and process calls made by code outside ``athenaeum.storage``.
 
@@ -143,6 +149,11 @@ class Guard:
         frame = sys._getframe(2)
         while frame is not None:
             name = frame.f_code.co_filename
+            if _is_tracer_frame(name):
+                # The coverage tracer resolves a file's path the first time a function in
+                # it runs; that I/O is the measuring tool's, not the code's (athenaeum#3225:
+                # these tests run under ``--cov`` in CI since they joined the default run).
+                return None
             if name.startswith(str(SRC) + os.sep):
                 if name.startswith(str(STORAGE_DIR) + os.sep):
                     return None

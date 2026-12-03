@@ -374,12 +374,15 @@ def test_config_env_is_written_from_athenaeum_yaml(kroot: Path, cache: Path) -> 
 def test_config_env_defaults_when_the_config_cannot_be_read(
     kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import athenaeum.storage as storage
+    import athenaeum.storage.loading as loading
 
     def boom(*_a: Any) -> Any:
         raise ValueError("bad yaml")
 
-    monkeypatch.setattr(storage, "load_config", boom)
+    # Patch the defining module, not the package's lazy name: undoing a patch of the
+    # lazy name leaves a real attribute behind, which hides every later patch of
+    # ``athenaeum.storage.loading.load_config`` from code that imports the package name.
+    monkeypatch.setattr(loading, "load_config", boom)
     assert lc._config_lines(kroot) == [
         "AUTO_RECALL=true",
         "SEARCH_BACKEND=fts5",
