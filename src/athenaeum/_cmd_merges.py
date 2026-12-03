@@ -58,6 +58,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root, exit_when_compile_disabled
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
@@ -1058,6 +1059,88 @@ def _cmd_provenance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_unfold(args: argparse.Namespace) -> int:
+    """``athenaeum decisions unfold PAGE`` -- reverse a fold or a supersession.
+
+    A folded page (``status: folded``) goes through
+    :func:`athenaeum.unfold.unfold_page` (restored directly when the canonical
+    is untouched since the fold, otherwise a queued proposal); a page retired by
+    automatic supersession (``superseded_by``) goes through
+    :func:`athenaeum.unfold.unsupersede_page`. Dry-run by default: reports what
+    would happen and writes nothing; ``--apply`` performs it. Exit 2 when the
+    page is neither folded nor superseded.
+    """
+    from athenaeum import unfold
+    from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+
+    wiki_root = _resolve_wiki_root(args)
+
+    def _emit(payload: dict[str, Any], text: str, code: int = 0) -> int:
+        if args.json:
+            sys.stdout.write(json.dumps(payload) + "\n")
+        else:
+            print(text, file=sys.stderr if code else sys.stdout)
+        return code
+
+    path = _resolve_wiki_page(wiki_root, args.page)
+    if path is None:
+        by_uid = _resolve_page_by_uid(wiki_root, args.page)
+        path = by_uid[0] if len(by_uid) == 1 else None
+    if path is None:
+        msg = f"{args.page!r} is not an existing wiki page under {wiki_root}"
+        return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+
+    try:
+        meta, _body = parse_frontmatter(_read_text(path))
+    except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError) as exc:
+        msg = f"cannot read {path.name}: {exc}"
+        return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+    meta = meta if isinstance(meta, dict) else {}
+    apply = bool(getattr(args, "apply", False))
+
+    if is_tombstone(meta):
+        kind = "fold"
+        canonical = tombstone_target(meta)
+        if not apply:
+            record = unfold.find_fold_record(wiki_root, path, canonical) if canonical else None
+            canonical_path = unfold._path_for_slug(wiki_root, canonical) if canonical else None
+            direct, reason = unfold.can_unfold_directly(record, canonical_path)
+            plan = "restore directly" if direct else f"queue a proposal ({reason})"
+            return _emit(
+                {"ok": True, "kind": kind, "page": path.name, "applied": False, "plan": plan},
+                f"Dry-run -- would {plan}: {path.name} (folded into {canonical}). "
+                "Re-run with --apply to do it.",
+            )
+        result = unfold.unfold_page(path, wiki_root=wiki_root)
+        return _emit(
+            {
+                "ok": True,
+                "kind": kind,
+                "page": path.name,
+                "applied": True,
+                "action": result.action,
+                "details": result.details,
+            },
+            f"{result.action}: {path.name} ({result.details})",
+        )
+    if meta.get("superseded_by"):
+        kind = "supersession"
+        if not apply:
+            return _emit(
+                {"ok": True, "kind": kind, "page": path.name, "applied": False},
+                f"Dry-run -- would clear superseded_by/superseded_claim/superseded_at "
+                f"on {path.name} (superseded by {meta['superseded_by']}). "
+                "Re-run with --apply to do it.",
+            )
+        result = unfold.unsupersede_page(path, wiki_root=wiki_root)
+        return _emit(
+            {"ok": True, "kind": kind, "page": path.name, "applied": True, "action": result.action},
+            f"{result.action}: {path.name} is live again",
+        )
+    msg = f"{path.name} is neither a folded page nor a superseded page; nothing to reverse"
+    return _emit({"ok": False, "error": msg}, f"error: {msg}", 2)
+
+
 def _add_merges_common_args(parser: argparse.ArgumentParser) -> None:
     """Shared ``--path``/``--json`` flags for every ``decisions`` merge verb."""
     parser.add_argument(
@@ -1261,6 +1344,29 @@ def _add_revoke_merge_rejection_subparser(
         help="Write the removal. Default: dry-run — print the plan, write nothing.",
     )
     return revoke_p
+
+
+def _add_unfold_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
+    unfold_p = sub.add_parser(
+        "unfold",
+        help=(
+            "Reverse a fold or an automatic supersession: restore a folded page, "
+            "or clear a page's superseded marking. Dry-run by default; --apply "
+            "to write."
+        ),
+    )
+    _add_merges_common_args(unfold_p)
+    unfold_p.add_argument(
+        "page",
+        metavar="PAGE",
+        help="The folded or superseded page (a slug, a `<slug>.md` filename, or a path).",
+    )
+    unfold_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Perform the reversal. Default: dry-run -- print the plan, write nothing.",
+    )
+    return unfold_p
 
 
 def _add_provenance_subparser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:

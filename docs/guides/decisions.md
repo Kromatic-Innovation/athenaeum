@@ -152,6 +152,10 @@ athenaeum decisions provenance [--canonical-slug S] [--merge-id ID] [--json]
 athenaeum decisions revoke-merge-rejection --a PAGE --b PAGE [--apply]
                                                     # reverse a previous reject verdict between two
                                                     # pages. Dry-run by default.
+athenaeum decisions unfold PAGE [--apply] [--json]
+                                                    # reverse a fold (restore a folded page) or an
+                                                    # automatic supersession (clear a page's
+                                                    # superseded marking). Dry-run by default.
 ```
 
 **`revalidate` is the first move for "is the merge queue healthy?"** It
@@ -164,6 +168,21 @@ archive the stale ones to `wiki/_pending_merges_archive.md`
 (non-destructive — moved, never deleted). `provenance` is the read side
 for merges that already executed: which source pages a completed merge
 relied on.
+
+**Automatic supersession and `unfold`.** With
+`librarian.auto_supersession_enabled` on (default off), a contradiction verdict
+that the supersession rules accept retires the superseded page: its
+frontmatter gains `superseded_by`, `superseded_claim` and `superseded_at`, an
+`applied` record goes to `wiki/_supersessions.jsonl`, and the contradiction is
+not queued. If the page cannot be retired (no on-disk path, a write failure),
+the contradiction is queued exactly as with the switch off and the failure is
+logged. With the switch off, nothing is retired and the contradiction is
+queued. `athenaeum decisions unfold PAGE` reverses either kind of change: for a
+page retired this way it removes the three keys and appends a `reversed` record
+to the ledger; for a folded page it restores it when the canonical page is
+unchanged since the fold, and otherwise queues a proposal for a human to
+decide. It is a dry-run unless you pass `--apply`, and exits 2 for a page that
+is neither folded nor superseded.
 
 **Never hand-parse `wiki/_pending_merges.md`.** It's a hand-rolled
 markdown sidecar with nested code fences and multi-line fields —

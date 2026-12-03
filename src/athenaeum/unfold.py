@@ -803,6 +803,67 @@ def unfold_page(
     )
 
 
+#: ``unsupersede_page`` result action.
+UNSUPERSEDE_RESTORED = "restored"
+
+_SUPERSEDED_KEYS = ("superseded_by", "superseded_claim", "superseded_at")
+
+
+def unsupersede_page(
+    page_path: Path,
+    *,
+    wiki_root: Path,
+    now: datetime | None = None,
+) -> UnfoldResult:
+    """Reverse :func:`athenaeum.supersession.enact_supersession` for *page_path*.
+
+    Clears the three keys enactment stamped on the retired page
+    (``superseded_by`` / ``superseded_claim`` / ``superseded_at``), leaving
+    every other key and the body untouched, and appends an ``action="reversed"``
+    record to the supersession ledger so the audit trail shows the undo.
+    Raises :class:`ValueError` when the page carries no ``superseded_by``.
+    """
+    from athenaeum import supersession
+
+    page_path = Path(page_path)
+    pages = dir_view(page_path.parent).pages
+    for attempt in range(_MAX_RETRIES):
+        text, version = _read_text_versioned(page_path)
+        meta, body = parse_frontmatter(text)
+        if not meta or not meta.get("superseded_by"):
+            raise ValueError(f"{page_path} is not superseded; nothing to restore")
+        winner_id = str(meta["superseded_by"])
+        passages = meta.get("superseded_claim")
+        restored_meta = {k: v for k, v in meta.items() if k not in _SUPERSEDED_KEYS}
+        try:
+            pages.put(
+                page_path.name,
+                (render_frontmatter(restored_meta) + body).encode("utf-8"),
+                expect=version,
+            )
+            break
+        except ConflictError:
+            if attempt == _MAX_RETRIES - 1:
+                raise
+    stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    supersession.append_supersession_record(
+        wiki_root,
+        {
+            "action": "reversed",
+            "winner_id": winner_id,
+            "loser_id": _page_slug(page_path),
+            "located_passages": list(passages) if isinstance(passages, list) else [],
+            "at": stamped_at,
+        },
+    )
+    return UnfoldResult(
+        action=UNSUPERSEDE_RESTORED,
+        tombstone_path=str(page_path),
+        canonical_slug=winner_id,
+        details={},
+    )
+
+
 __all__ = [
     "UNFOLD_DIRECT",
     "UNFOLD_QUEUED",

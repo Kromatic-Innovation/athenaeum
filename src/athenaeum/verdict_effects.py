@@ -80,9 +80,12 @@ by a parallel lane and does not exist in every checkout of this branch. The
 ``try/except ImportError`` — never at module scope — so this module loads
 and this module's own test suite runs whether or not that sibling module
 has landed yet. When it is present and returns ``"applied"``, this module
-only RECORDS that fact in ``EffectResult.details``; it never enacts the
-supersession itself (that decision — and its own read/write of the
-corpus — belongs entirely to :mod:`athenaeum.supersession`).
+RECORDS that fact in ``EffectResult.details``; and, only when
+``librarian.auto_supersession_enabled`` is on, it also calls
+:func:`athenaeum.supersession.enact_supersession` (the guarded page write plus
+the audit-ledger record that ``athenaeum decisions unfold`` reverses). If that
+enactment fails for any reason the verdict is queued exactly as with the switch
+off, and the failure is logged and recorded in ``details``.
 
 **Queue routing.** The queue child of epic athenaeum#709 has not landed yet,
 so every branch that needs a human decision routes through the EXISTING
@@ -142,6 +145,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -160,7 +164,10 @@ from athenaeum.comparator import (
     ComparatorPage,
     CompareOutcome,
 )
-from athenaeum.config import resolve_reversible_verdict_auto_apply_enabled
+from athenaeum.config import (
+    resolve_auto_supersession_enabled,
+    resolve_reversible_verdict_auto_apply_enabled,
+)
 from athenaeum.dimensions import DEFAULT_REGISTRY, coordinate_value
 from athenaeum.models import (
     TOMBSTONE_STATUS,
@@ -173,6 +180,8 @@ from athenaeum.models import (
 )
 from athenaeum.tiers import tier4_escalate
 from athenaeum.verdicts import can_authorize_auto_operation, lookup_pair, make_pair_key
+
+_LOG = logging.getLogger(__name__)
 
 #: Sub-directory of ``wiki_root`` where fold-adjudication evidence files are
 #: written (issue athenaeum#715 / athenaeum#658 D2).
@@ -1216,6 +1225,49 @@ def _queue_contradiction(
     )
 
 
+def _enact_applied_supersession(
+    decision: Any,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    path_a: Path | None,
+    path_b: Path | None,
+    *,
+    wiki_root: Path,
+    now: datetime | None,
+) -> tuple[Path | None, str | None]:
+    """Enact an applied *decision*. Returns ``(loser_path, None)`` on success or
+    ``(None, reason)`` when it could not be enacted -- never raises, so the
+    caller can queue the verdict instead. A failure is logged, never silent.
+    """
+    loser_path: Path | None = None
+    winner_meta: dict[str, Any] | None = None
+    for page, path in ((page_a, path_a), (page_b, path_b)):
+        if page.id == decision.loser_id:
+            loser_path = path
+        elif page.id == decision.winner_id:
+            winner_meta = page.meta
+    if loser_path is None:
+        reason = "no_on_disk_path_known_for_superseded_page"
+        _LOG.warning("supersession not enacted (%s); queueing: loser=%s", reason, decision.loser_id)
+        return None, reason
+    try:
+        from athenaeum.supersession import enact_supersession
+
+        enacted = enact_supersession(
+            decision,
+            loser_path=Path(loser_path),
+            winner_id=str(decision.winner_id),
+            wiki_root=wiki_root,
+            now=now,
+            winner_meta=winner_meta,
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure must fall back to the queue
+        reason = f"{type(exc).__name__}: {exc}"
+        _LOG.warning("supersession enactment failed; queueing instead: %s", reason)
+        return None, reason
+    return enacted, None
+
+
 def _apply_contradiction(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
@@ -1254,22 +1306,52 @@ def _apply_contradiction(
         page_a, page_b, outcome, wiki_root=wiki_root, config=config, now=now
     )
     if decision.action == SUPERSESSION_APPLIED:
-        # Record only -- enactment belongs to athenaeum.supersession, never
-        # here, and the contested-page flag is deliberately NOT written on
-        # this branch: a resolved (superseded) pair is no longer an open
-        # conflict, so flagging it "contested" would misrepresent a decided
-        # pair as still pending.
+        # The contested-page flag is deliberately NOT written on this branch:
+        # a resolved (superseded) pair is no longer an open conflict, so
+        # flagging it "contested" would misrepresent a decided pair as still
+        # pending.
+        details: dict[str, Any] = {
+            "supersession_available": True,
+            "winner_id": decision.winner_id,
+            "loser_id": decision.loser_id,
+            "located_passages": list(decision.located_passages or []),
+            "conditions": list(decision.conditions or []),
+            "reason": decision.reason,
+        }
+        artifacts: list[str] = []
+        if resolve_auto_supersession_enabled(config):
+            # The switch is armed: retire the loser through
+            # supersession.enact_supersession (a guarded page write plus an
+            # audit-ledger record, which is what the `decisions unfold`
+            # command reads to reverse it). Anything that stops it from
+            # being enacted sends the verdict to the queue instead.
+            enacted, failure = _enact_applied_supersession(
+                decision, page_a, page_b, path_a, path_b, wiki_root=wiki_root, now=now
+            )
+            if failure is not None:
+                return _queue_contradiction(
+                    page_a,
+                    page_b,
+                    outcome,
+                    wiki_root=wiki_root,
+                    path_a=path_a,
+                    path_b=path_b,
+                    config=config,
+                    details={
+                        "supersession_available": True,
+                        "reason": decision.reason,
+                        "supersession_enact_failed": failure,
+                    },
+                )
+            assert enacted is not None
+            artifacts.append(str(enacted))
+            details["enacted"] = True
+            details["loser_path"] = str(enacted)
         return EffectResult(
             verdict=VERDICT_CONTRADICTION,
             action="superseded",
-            details={
-                "supersession_available": True,
-                "winner_id": decision.winner_id,
-                "loser_id": decision.loser_id,
-                "located_passages": list(decision.located_passages or []),
-                "conditions": list(decision.conditions or []),
-                "reason": decision.reason,
-            },
+            artifacts=artifacts,
+            details=details,
         )
     return _queue_contradiction(
         page_a,
