@@ -450,6 +450,22 @@ during the nightly run, the nearest equivalent to what the old `split`
 action and `--auto` flag did together. `librarian.oversize_page_action:
 log_demote` is unaffected and keeps its current meaning.
 
+## I want to know about the removed read-flag spellings and `retire-pages`
+
+The old spellings that the 0.31.0 notes promised to remove are gone. Each one now fails
+with a message naming its replacement; nothing is silently ignored.
+
+| Removed | Use instead |
+|---|---|
+| `athenaeum retire-pages` | `athenaeum retire` (same flags) |
+| `--with-pii` on `recall` and `enumerate`; `--include-excluded` on `entity` | `--include-sensitive` |
+| `athenaeum serve --excluded-fields` | `--sensitive-reads` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `ATHENAEUM_SERVE_SENSITIVE_READS` (`athenaeum serve` refuses to start while it is set) |
+| MCP arguments `with_pii` and `include_excluded` | `include_sensitive` (the call returns an error naming it) |
+
+`athenaeum status` also no longer prints the `Oversized pages (warn/flag)` line or the
+`pages_warn` and `pages_flag` keys of `--json`; read the page-recompile backlog block instead.
+
 ## See also
 
 - Guides — [Daily operation](daily-operation.md) · [Troubleshooting](troubleshooting.md)

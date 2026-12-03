@@ -123,14 +123,6 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "same name, as `recall --include-sensitive`.",
     )
     entity_parser.add_argument(
-        "--include-excluded",
-        dest="include_excluded",
-        action="store_true",
-        help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and "
-        "will be removed in a future minor release.",
-    )
-    entity_parser.add_argument(
         "--usage-class",
         action="append",
         choices=list(USAGE_CLASSES),
@@ -172,7 +164,7 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "always a clean no-op (exit 0), whether or not the page was already "
         "renamed by an earlier call. Takes the run lock (issue athenaeum#309) "
         "on --apply only.\n\n"
-        "Exit codes (mirroring athenaeum repair/decay-sweep/retire-pages): 0 - "
+        "Exit codes (mirroring athenaeum repair/decay-sweep/retire): 0 - "
         "clean (uid unknown is NOT this — see below; a no-op rename, or "
         "--apply succeeded with no errors). 1 - error (unknown uid, empty "
         "--name, unparseable page, a --reslug target colliding with a "
@@ -328,14 +320,6 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "Exercises the identical filter path as `serve --audience`.",
     )
     recall_parser.add_argument(
-        "--with-pii",
-        dest="with_pii",
-        action="store_true",
-        help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and "
-        "will be removed in a future minor release.",
-    )
-    recall_parser.add_argument(
         "--include-sensitive",
         dest="include_sensitive",
         action="store_true",
@@ -464,7 +448,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # points (this one and the MCP tool) call the SAME resolver.
     from athenaeum import identity_resolution, pii
 
-    include_sensitive = pii.cli_sensitive_flag(args, {"--with-pii": "with_pii"})
+    include_sensitive = bool(getattr(args, "include_sensitive", False))
     handle_resolution = identity_resolution.resolve_handle_query(
         knowledge_root,
         wiki_root,
@@ -835,13 +819,12 @@ def cmd_entity(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    from athenaeum.pii import cli_sensitive_flag
 
     return _read_entity_to_stdout(
         args.path,
         args.uid,
         page_class=args.entity_class,
-        include_excluded=cli_sensitive_flag(args, {"--include-excluded": "include_excluded"}),
+        include_excluded=bool(getattr(args, "include_sensitive", False)),
         usage_classes=args.usage_class or None,
         not_found_label="entity",
     )

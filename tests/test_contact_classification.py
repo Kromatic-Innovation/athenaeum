@@ -768,7 +768,7 @@ class TestMcpAndCliSurfaces:
             argparse.Namespace(
                 uid="alex",
                 entity_class="person",
-                include_excluded=True,
+                include_sensitive=True,
                 usage_class=[USAGE_CLASS_OBSERVED],
                 path=knowledge,
             )
@@ -792,7 +792,7 @@ class TestMcpAndCliSurfaces:
             argparse.Namespace(
                 uid="alex",
                 entity_class="person",
-                include_excluded=True,
+                include_sensitive=True,
                 usage_class=[],
                 path=knowledge,
             )

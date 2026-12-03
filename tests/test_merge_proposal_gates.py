@@ -16,7 +16,6 @@ import pytest
 from athenaeum.config import (
     resolve_max_merge_sources,
     resolve_min_merge_confidence,
-    resolve_min_merge_mean_similarity,
 )
 from athenaeum.merge_type_gate import _merge_proposal_suppression_reason
 from athenaeum.pending_merges import classify_write_kind
@@ -142,57 +141,6 @@ class TestSuppressionReason:
             n_sources=1700, confidence=0.1, config=cfg
         )
         assert reason is not None and "sources" in reason
-
-
-class TestResolveMinMergeMeanSimilarity:
-    """Issue athenaeum#421 — the ACTIVE-by-default mean-pairwise-cohesion floor."""
-
-    def test_default_active(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", raising=False)
-        assert resolve_min_merge_mean_similarity(None) == 0.6
-        assert resolve_min_merge_mean_similarity({}) == 0.6
-
-    def test_yaml_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", raising=False)
-        assert (
-            resolve_min_merge_mean_similarity(
-                {"librarian": {"min_merge_mean_similarity": 0.75}}
-            )
-            == 0.75
-        )
-
-    def test_env_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", "0.9")
-        assert (
-            resolve_min_merge_mean_similarity(
-                {"librarian": {"min_merge_mean_similarity": 0.75}}
-            )
-            == 0.9
-        )
-
-    def test_zero_disables(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", raising=False)
-        assert (
-            resolve_min_merge_mean_similarity(
-                {"librarian": {"min_merge_mean_similarity": 0.0}}
-            )
-            == 0.0
-        )
-
-    def test_bool_falls_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", raising=False)
-        assert (
-            resolve_min_merge_mean_similarity(
-                {"librarian": {"min_merge_mean_similarity": True}}
-            )
-            == 0.6
-        )
-
-    def test_non_numeric_env_falls_through(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY", "high")
-        assert resolve_min_merge_mean_similarity(None) == 0.6
 
 
 class TestSuppressionReasonPrecision:

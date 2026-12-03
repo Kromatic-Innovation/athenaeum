@@ -989,46 +989,6 @@ fall through to the default. A value ``<= 0`` disables leasing entirely
 ``max_runtime`` escape-hatch convention and mirroring
 `resolve_lock_break_stale_after`'s shape exactly.
 
-### `resolve_compatible_recheck_days`
-
-- **YAML path:** `librarian.compatible_recheck_days`
-- **Environment variable:** `ATHENAEUM_COMPATIBLE_RECHECK_DAYS`
-- **CLI flag:** —
-- **Default:** `183`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the ``compatible`` TTL re-check age, in days.
-
-A ``compatible`` content relation is the one verdict that says "these two
-coexist" WITHOUT a coordinate separating them, so it is the one most
-likely to be falsified by later writes: the subject drifts and the two
-pages start answering the same question. asks for a TTL
-re-check "for high-write subjects -- default: re-compare after 6 months
-or 20 content-adjacent writes"; this is the 6 months, as ``183`` days.
-Either trigger firing is enough (see
-`resolve_compatible_recheck_writes`).
-
-Env ``ATHENAEUM_COMPATIBLE_RECHECK_DAYS`` > yaml
-``librarian.compatible_recheck_days`` > ``183``.
-
-### `resolve_compatible_recheck_writes`
-
-- **YAML path:** `librarian.compatible_recheck_writes`
-- **Environment variable:** `ATHENAEUM_COMPATIBLE_RECHECK_WRITES`
-- **CLI flag:** —
-- **Default:** `20`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the ``compatible`` TTL re-check write count.
-
-The "or 20 content-adjacent writes" half of the TTL above: once either
-side of a ``compatible`` pair has accumulated this many content-changing
-writes since the verdict was recorded, the pair is re-compared even if
-`resolve_compatible_recheck_days` has not elapsed.
-
-Env ``ATHENAEUM_COMPATIBLE_RECHECK_WRITES`` > yaml
-``librarian.compatible_recheck_writes`` > ``20``.
-
 ### `resolve_corrections_fields`
 
 - **YAML path:** `librarian.corrections.fields`
@@ -1448,44 +1408,6 @@ phase. Mirrors `resolve_signal_mining_enabled`'s shape exactly:
 env ``ATHENAEUM_DIMENSION_PROPOSALS_ENABLED``
 (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
 ``librarian.dimension_proposals.enabled`` > default ``False``.
-
-### `resolve_dimension_registry_epoch`
-
-- **YAML path:** `librarian.dimensions_registry_epoch`
-- **Environment variable:** `ATHENAEUM_DIMENSION_REGISTRY_EPOCH`
-- **CLI flag:** —
-- **Default:** `1`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the dimension-registry epoch, for the verdict-ledger basis.
-
-Bump ``librarian.dimensions_registry_epoch`` in ``athenaeum.yaml``
-whenever a dimension's definition changes in a way that should
-invalidate verdicts justified by the old definition (AC:
-"Both must appear in the ledger basis of any verdict written after this
-issue" — see `athenaeum.verdicts.Basis`). Namespaced under
-``librarian.*`` alongside its sibling knobs
-(``verdict_ledger_enabled``, ``verdict_epoch_batch_interval_days``), same
-helper/coercion contract. Precedence:
-``ATHENAEUM_DIMENSION_REGISTRY_EPOCH`` env > yaml
-``librarian.dimensions_registry_epoch`` > ``1``. No seed in ``_DEFAULTS``
-
-### `resolve_dimension_tree_epoch`
-
-- **YAML path:** `librarian.dimensions_tree_epoch`
-- **Environment variable:** `ATHENAEUM_DIMENSION_TREE_EPOCH`
-- **CLI flag:** —
-- **Default:** `1`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the scope-tree epoch, for the verdict-ledger basis.
-
-Bump ``librarian.dimensions_tree_epoch`` in ``athenaeum.yaml`` on a
-scope-tree reorg (renamed subtree) so this's targeted stale-marking
-(`athenaeum.verdicts.select_stale_for_tree_epoch_bump`) can
-invalidate exactly the verdicts whose basis coordinates touch the
-renamed subtree. Precedence: ``ATHENAEUM_DIMENSION_TREE_EPOCH`` env >
-yaml ``librarian.dimensions_tree_epoch`` > ``1``. No seed in ``_DEFAULTS``
 
 ### `resolve_drain_warn_days`
 
@@ -2094,35 +2016,6 @@ malformed env value logs a WARNING (M2, via `_env_number`) and falls
 back to yaml. A ``bool`` / non-numeric / ``<= 0`` yaml value falls through
 to 0.0 (off).
 
-### `resolve_min_merge_mean_similarity`
-
-- **YAML path:** `librarian.min_merge_mean_similarity`
-- **Environment variable:** `ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY`
-- **CLI flag:** —
-- **Default:** `0.6`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the merge-proposal mean-pairwise-similarity floor.
-
-A merge proposal whose cluster mean pairwise cosine
-(``cluster_centroid_score``) is strictly below this floor is suppressed
-before it reaches ``_pending_merges.md``. This is the ACTIVE-by-default
-cohesion gate the settled design calls for: unlike the corpus-specific
-`resolve_min_cluster_cohesion` (which suppresses durable wiki pages
-and so ships OFF), the merge-PROPOSAL path is a human review queue — a
-low-mean-similarity fold is noise there regardless of corpus, so a modest
-floor ships on.
-
-DEFAULT 0.6 (ACTIVE) — a genuine small merge's members are mutually
-similar; 0.6 sits below tight near-duplicate clusters (~0.7+) while
-excluding the vague ~0.33-mean over-clusters. Complements the complete-
-linkage MIN-pairwise gate (a chain can have high mean but a sub-threshold
-min) and the size cap. Env ``ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY`` > yaml
-``librarian.min_merge_mean_similarity`` > this default; ``0`` (or negative)
-disables the floor. No seed in ``_DEFAULTS`` so the code default
-stays reachable. ``bool`` and non-numeric yaml values fall through to the
-default.
-
 ### `resolve_name_collision_automerge_enabled`
 
 - **YAML path:** `librarian.name_collision_automerge`
@@ -2237,13 +2130,15 @@ yaml > ``16384``. A page over this is flagged more loudly (and logged during
 Kept comfortably below the tier-3 merge body cap so flagging precedes any
 hard merge-budget pressure. See `_resolve_positive_int_knob`.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_page_recompile_auto_apply_class`
 
@@ -2477,36 +2372,15 @@ is surfaced in ``status`` as a warn-level oversized page — a nudge to split,
 never a block. See `_resolve_positive_int_knob` for the coercion
 contract.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
-
-### `resolve_policy_pack_edit_proposals_enabled`
-
-- **YAML path:** `librarian.policy_pack_edit_proposals_enabled`
-- **Environment variable:** `ATHENAEUM_POLICY_PACK_EDIT_PROPOSALS_ENABLED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the policy-pack-edit proposal drafter's opt-in. DEFAULT OFF.
-
-Gates
-`athenaeum.policy_pack_edit_proposals.run_policy_pack_edit_proposal_drafting`
-entirely — with this off, that function does no I/O at all. There is no
-detector for this trigger yet (see that module's own docstring); this
-key still exists and defaults off so the drafting entry point itself is
-never reachable in a default install, matching 's DoD for
-every other self-tuning trigger in this issue.
-
-Precedence: ``ATHENAEUM_POLICY_PACK_EDIT_PROPOSALS_ENABLED`` env
-(``1``/``true``/``yes``/``on``, case-insensitive) > yaml
-``librarian.policy_pack_edit_proposals_enabled`` > default ``False``.
-No seed in ``_DEFAULTS``.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_preserved_log_adapter`
 
@@ -3111,26 +2985,6 @@ ALWAYS present in the returned list: appended if the operator's own
 list omitted it, kept in its given position otherwise. Duplicate
 entries collapse to one. yaml only, no env override.
 
-### `resolve_receipt_anchor_anchor_interval_minutes`
-
-- **YAML path:** `librarian.receipt_anchor.anchor_interval_minutes`
-- **Environment variable:** —
-- **CLI flag:** —
-- **Default:** `15`
-- **Precedence:** `athenaeum.yaml` > code default
-
-Resolve the anchoring interval, in minutes, for the nightly
-anchoring path. DEFAULT ``15``; ``0`` disables
-periodic anchoring for whichever caller reads this knob.
-
-``librarian.receipt_anchor.anchor_interval_minutes``. yaml only, no env
-override — the ``UserPromptSubmit`` hook's own cadence is a SEPARATE,
-env-only knob read directly by
-``athenaeum.claude_code_adapter._witness_anchor_interval_minutes``
-(see that function's docstring for its env var name), because the
-hook never loads athenaeum.yaml at all; this yaml resolver is this
-knob's home for every OTHER caller (the nightly anchoring path).
-
 ### `resolve_receipt_anchor_ots_block_source`
 
 - **YAML path:** `librarian.receipt_anchor.ots_block_source`
@@ -3688,73 +3542,6 @@ value nested there, or a non-string / empty
 half-applying a malformed value -- the same fail-to-off posture every
 other knob in this module takes.
 
-### `resolve_sibling_widening_budget`
-
-- **YAML path:** `librarian.sibling_widening_budget`
-- **Environment variable:** `ATHENAEUM_SIBLING_WIDENING_BUDGET`
-- **CLI flag:** —
-- **Default:** `25`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the per-run budget for sibling-scope widening probes.
-
-The sibling-widening instrument deliberately spends Gate-2 calls on pairs
-Gate 1 ALREADY settled as DISTINCT, to catch convergent local practice
-that would otherwise stay permanently fragmented across sibling scopes.
-That is unbounded LLM cost by construction, so this requires it be
-"bounded by a documented budget" -- this is that budget, counted in
-``content_relation`` calls per run. Set it to ``0``... you cannot: a
-``<= 0`` value falls through to the default per
-`_resolve_positive_int_knob`. Set the budget to ``1`` to
-keep the instrument from spending beyond a single call.
-
-Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
-``librarian.sibling_widening_budget`` > ``25``.
-
-### `resolve_sibling_widening_classes`
-
-- **YAML path:** `librarian.sibling_widening_classes`
-- **Environment variable:** `ATHENAEUM_SIBLING_WIDENING_CLASSES`
-- **CLI flag:** —
-- **Default:** `['axiom', 'guideline', 'procedure']`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the "guideline-like" memory classes for sibling widening.
-
-Scope-separated DISTINCTs are only probed for convergence in classes
-where two sibling scopes independently arriving at the same rule is a
-real, recurring pattern worth unifying -- ``guideline``, ``procedure``,
-``axiom``. A scope-separated pair of ``entity`` pages is two different
-entities and probing it is pure cost.
-
-Env ``ATHENAEUM_SIBLING_WIDENING_CLASSES`` (comma-separated) > yaml
-``librarian.sibling_widening_classes`` (a list) > the default set.
-Values outside `athenaeum.memory_class.MEMORY_CLASSES` are dropped;
-an empty result falls through to the default.
-
-### `resolve_sibling_widening_min_similarity`
-
-- **YAML path:** `librarian.sibling_widening_min_similarity`
-- **Environment variable:** `ATHENAEUM_SIBLING_WIDENING_MIN_SIMILARITY`
-- **CLI flag:** —
-- **Default:** `0.85`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the "top band" similarity floor for sibling widening.
-
-Only TOP-BAND-similarity, scope-separated DISTINCTs get the extra
-memoized ``content_relation`` call. Similarity's only job here is
-PROPOSING which pairs to spend the budget on -- exactly as it proposes
-merge candidates elsewhere -- and it never reaches a verdict, so this is
-a candidate-generation knob and NOT one of the confidence thresholds
- bans (those attach a scalar to a VERDICT; see
-``docs/reference/configuration.md``).
-
-Env ``ATHENAEUM_SIBLING_WIDENING_MIN_SIMILARITY`` > yaml
-``librarian.sibling_widening_min_similarity`` > ``0.85``. A parsed env
-value is authoritative over yaml (M1); a ``bool`` /
-non-numeric / out-of-``(0, 1]`` yaml value falls through to the default.
-
 ### `resolve_signal_mining_dry_run`
 
 - **YAML path:** `librarian.signal_mining.dry_run`
@@ -4206,23 +3993,6 @@ Env ``ATHENAEUM_UNMARKED_SENTENCE_MAX_RATIO`` > yaml
 off switch. The default is deliberately loose: most of the corpus predates
 inline markers, and a guardrail that flags every page on the day it ships
 is one an operator learns to ignore.
-
-### `resolve_verdict_epoch_batch_interval_days`
-
-- **YAML path:** `librarian.verdict_epoch_batch_interval_days`
-- **Environment variable:** `ATHENAEUM_VERDICT_EPOCH_BATCH_INTERVAL_DAYS`
-- **CLI flag:** —
-- **Default:** `30`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the comparator-epoch batching interval in days.
-
-"Epoch bumps are batched (default monthly) and the batching interval is
-a documented config key" — this is that key. Precedence:
-``ATHENAEUM_VERDICT_EPOCH_BATCH_INTERVAL_DAYS`` env > yaml
-``librarian.verdict_epoch_batch_interval_days`` > ``30``. See
-`_resolve_positive_int_knob` for the coercion contract (``bool`` /
-non-int / ``<= 0`` values fall through to the default).
 
 ### `resolve_verdict_ledger_enabled`
 
@@ -5889,13 +5659,11 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.sensitive_reads`` — yaml string.
 - ``None`` — not set.
 
-The names this setting had before its rename are deprecated aliases for one minor
-release: ``legacy_cli_value`` (``--excluded-fields``) and the
-``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` env var resolve identically, and a
-notice naming the replacement goes to stderr. The old yaml key
-``serve.excluded_fields`` is NOT an alias: it is refused, with the
-replacement printed (see ``_REMOVED_CONFIG_KEYS``). Setting a deprecated
-and a current name to different values raises.
+The names this setting had before its rename are removed and each is
+refused with the replacement named: the ``ATHENAEUM_SERVE_EXCLUDED_FIELDS``
+env var and the ``serve.excluded_fields`` yaml key (see
+``_REMOVED_CONFIG_KEYS``). The ``--excluded-fields`` flag is refused by
+``cli.main`` before any parser runs.
 
 The vocabulary is the words ``off`` / ``on``
 (`athenaeum.remote_policy.VALID_SENSITIVE_READS_VALUES`), not a
@@ -6648,10 +6416,10 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_ENTITY_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_FREETEXT_EDIT_MAX_TOKENS` | `src/athenaeum/resolutions.py` |
 | `ATHENAEUM_FREETEXT_EDIT_THINKING` | `src/athenaeum/resolutions.py` |
-| `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py` |
+| `ATHENAEUM_LLM_PROVIDER` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py`, `src/athenaeum/provider.py`, `src/athenaeum/run_overrides.py` |
 | `ATHENAEUM_MAX_API_CALLS` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MAX_FILES` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/librarian.py` |
-| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
+| `ATHENAEUM_MAX_RUNTIME` | `src/athenaeum/_cmd_run.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/librarian.py` |
 | `ATHENAEUM_MERGE_CREATE_MAX_TOKENS` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_CREATE_THINKING` | `src/athenaeum/tiers.py` |
 | `ATHENAEUM_MERGE_FULL_MAX_TOKENS` | `src/athenaeum/tiers.py` |
@@ -6702,10 +6470,11 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
-| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
-| `ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE` | `src/athenaeum/config.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
+| `ATHENAEUM_SPEND_MAX_USD_PER_RUN` | `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |
 | `ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_STUCK_FILE_THRESHOLD` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_TOPIC_LLM_PROVIDER` | `src/athenaeum/_cmd_lifecycle.py`, `src/athenaeum/query_topics.py` |

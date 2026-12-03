@@ -81,19 +81,18 @@ resolver cannot silently join the exclusion set without this file changing):
   malformed ones warn and are dropped) — the same "excluded from generic,
   covered by a direct test" treatment ``resolve_model`` gets above.
 
-- ``resolve_standing_state_claim_kinds`` / ``resolve_sibling_widening_classes``
-  (issue athenaeum#715): both return a ``frozenset`` filtered against a CLOSED
-  vocabulary (``models.CLAIM_KINDS`` and ``memory_class.MEMORY_CLASSES``
-  respectively), and both fall through to their default when the filtered
-  result is empty. That is deliberate and load-bearing — a typo in
-  ``standing_state_claim_kinds`` must not silently widen the set of claims
-  auto-supersession may retire — but it means EVERY sentinel this prober can
-  construct is, by design, dropped as out-of-vocabulary and returns the
-  default, which looks identical to "never read the key". Same shape gap as
-  ``resolve_model_rates`` above, same treatment: excluded from the generic
-  probe, covered directly by ``TestClosedVocabularyResolversDirect`` at the
-  bottom of this file, which sets REAL in-vocabulary values and asserts both
-  the yaml key and the env var are read.
+- ``resolve_standing_state_claim_kinds`` (issue athenaeum#715): returns a
+  ``frozenset`` filtered against a CLOSED vocabulary (``models.CLAIM_KINDS``),
+  and falls through to its default when the filtered result is empty. That is
+  deliberate and load-bearing — a typo in ``standing_state_claim_kinds`` must
+  not silently widen the set of claims auto-supersession may retire — but it
+  means EVERY sentinel this prober can construct is, by design, dropped as
+  out-of-vocabulary and returns the default, which looks identical to "never
+  read the key". Same shape gap as ``resolve_model_rates`` above, same
+  treatment: excluded from the generic probe, covered directly by
+  ``TestClosedVocabularyResolversDirect`` at the bottom of this file, which
+  sets REAL in-vocabulary values and asserts both the yaml key and the env var
+  are read.
 
 - ``resolve_recall_relevance_floor`` (issue athenaeum#1492): its first two
   parameters are ``(config, backend_name)`` — a REQUIRED, caller-supplied
@@ -228,7 +227,6 @@ _STRUCTURED_CONTAINER_VALUE = frozenset(
 _CLOSED_VOCABULARY_VALUE = frozenset(
     {
         "resolve_standing_state_claim_kinds",
-        "resolve_sibling_widening_classes",
         # Issue athenaeum#1667: only "constrained"/"off" are valid; every generic
         # sentinel is out-of-vocabulary and correctly returns the default,
         # reading identically to "never read the key". Covered directly by
@@ -950,28 +948,3 @@ class TestClosedVocabularyResolversDirect:
         # itself already treats as safe.
         monkeypatch.setenv("ATHENAEUM_PAGE_RECOMPILE_AUTO_APPLY_CLASS", "anything")
         assert config_mod.resolve_page_recompile_auto_apply_class(None) == "structure-only"
-
-    def test_sibling_widening_classes_reads_its_yaml_key(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("ATHENAEUM_SIBLING_WIDENING_CLASSES", raising=False)
-        resolved = config_mod.resolve_sibling_widening_classes(
-            {"librarian": {"sibling_widening_classes": ["guideline"]}}
-        )
-        assert resolved == frozenset({"guideline"})
-
-    def test_sibling_widening_classes_reads_its_env_var(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("ATHENAEUM_SIBLING_WIDENING_CLASSES", "entity,reference")
-        assert config_mod.resolve_sibling_widening_classes(None) == frozenset(
-            {"entity", "reference"}
-        )
-
-    def test_sibling_widening_classes_drops_out_of_vocabulary_values(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("ATHENAEUM_SIBLING_WIDENING_CLASSES", "guidelines,nope")
-        assert config_mod.resolve_sibling_widening_classes(None) == frozenset(
-            {"guideline", "procedure", "axiom"}
-        )

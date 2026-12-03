@@ -19,8 +19,8 @@ such guard -- and at the merge ref of the failing run that module and the
 athenaeum#2367 module were assigned to the SAME shard (shard 2, the job that
 failed), while the guarded ``test_drain.py`` was on shard 1.
 
-The fix is in ``run_drain`` itself (``drain._env_restored``); its unit coverage,
-including both error paths, lives in ``tests/test_drain.py``. This module holds
+The fix (``run_drain`` restoring its writes, later removing them: athenaeum#3379)
+is unit-covered in ``tests/test_drain.py``. This module holds
 the end-to-end regression proof: replay the leaker and the two victims in ONE
 process, in a fixed order.
 """
@@ -31,8 +31,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 #: Node-ids below are repo-root-relative, so the replay subprocess is pinned to
 #: the repo root rather than inheriting whatever cwd the outer run has.
@@ -110,19 +108,13 @@ class TestOrderedReplayOfTheFailingShard:
         assert "4 passed" in completed.stdout, completed.stdout
 
 
-class TestTheLeakerIsStillTheOnlyUnguardedCaller:
-    def test_run_drain_restores_the_forced_provider(self) -> None:
-        """Belt and braces at the module boundary: the fix is a property of
-        ``run_drain``, so it holds for ANY caller, guarded or not -- which is
-        what makes the guard in ``tests/test_drain.py`` redundant rather than
-        load-bearing, and what keeps the next unguarded caller harmless.
+class TestTheLeakerNoLongerWritesTheEnvironment:
+    def test_run_drain_does_not_write_the_provider_env(self) -> None:
+        """Since athenaeum#3379 the fix is structural: ``run_drain`` passes the
+        forced provider to the run as an argument, so there is nothing to
+        restore. The env-restore helper is gone with the writes it guarded.
         """
         from athenaeum import drain
 
-        assert hasattr(drain, "_env_restored")
+        assert not hasattr(drain, "_env_restored")
         assert drain.PROVIDER_ENV == "ATHENAEUM_LLM_PROVIDER"
-        with pytest.raises(RuntimeError, match="boom"):
-            with drain._env_restored(drain.PROVIDER_ENV):
-                os.environ[drain.PROVIDER_ENV] = "api"
-                raise RuntimeError("boom")
-        assert drain.PROVIDER_ENV not in os.environ

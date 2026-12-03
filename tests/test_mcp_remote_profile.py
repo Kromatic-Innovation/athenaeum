@@ -99,6 +99,7 @@ PRE_PIN_TOOL_INPUT_SCHEMAS: dict[str, dict[str, list[str]]] = {
     "entity_schema": {"properties": [], "required": []},
     "relevance_policy": {"properties": [], "required": []},
     "enumerate_entities": {
+        # `with_pii` dropped (athenaeum#3378; `include_sensitive` replaces it).
         # Re-pinned for athenaeum#2538 AC7: `include_split` is the flag that
         # includes a split-created sub-page, excluded from this tool's
         # listing by default. Confirmed the ONLY delta against the prior
@@ -115,7 +116,6 @@ PRE_PIN_TOOL_INPUT_SCHEMAS: dict[str, dict[str, list[str]]] = {
             "limit",
             "predicates",
             "sort_key",
-            "with_pii",
         ],
         "required": ["entity_type"],
     },
@@ -145,7 +145,6 @@ PRE_PIN_TOOL_INPUT_SCHEMAS: dict[str, dict[str, list[str]]] = {
     "read_entity": {
         "properties": [
             "entity_class",
-            "include_excluded",
             "include_sensitive",
             "uid",
             "usage_classes",
@@ -153,7 +152,7 @@ PRE_PIN_TOOL_INPUT_SCHEMAS: dict[str, dict[str, list[str]]] = {
         "required": ["entity_class", "uid"],
     },
     "recall": {
-        "properties": ["history", "include_sensitive", "query", "top_k", "type", "with_pii"],
+        "properties": ["history", "include_sensitive", "query", "top_k", "type"],
         "required": ["query"],
     },
     "remember": {

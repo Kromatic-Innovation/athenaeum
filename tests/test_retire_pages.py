@@ -195,7 +195,7 @@ class TestUnknownUidAbortsBeforeCommit:
 
         exit_code = cli.main(
             [
-                "retire-pages",
+                "retire",
                 "--path",
                 str(wiki_repo),
                 "--uids",
@@ -320,7 +320,7 @@ class TestRecallIndexRebuildWiring:
         cache_dir = wiki_repo.parent / "cache"
         exit_code = cli.main(
             [
-                "retire-pages",
+                "retire",
                 "--path",
                 str(wiki_repo),
                 "--uids",
@@ -348,7 +348,7 @@ class TestRecallIndexRebuildWiring:
         cache_dir = wiki_repo.parent / "cache"
         exit_code = cli.main(
             [
-                "retire-pages",
+                "retire",
                 "--path",
                 str(wiki_repo),
                 "--uids",
@@ -378,7 +378,7 @@ class TestRecallIndexRebuildWiring:
 
 class TestRecallIndexRebuildFts5OptOut:
     """Issue athenaeum#1825: an explicit ``search_backend: fts5`` in
-    ``athenaeum.yaml`` still opts ``retire-pages --apply``'s rebuild wiring
+    ``athenaeum.yaml`` still opts ``retire --apply``'s rebuild wiring
     out of the shipped ``vector`` default, dispatching to
     ``build_fts5_index`` exactly as it always did."""
 
@@ -399,7 +399,7 @@ class TestRecallIndexRebuildFts5OptOut:
         cache_dir = wiki_repo.parent / "cache"
         exit_code = cli.main(
             [
-                "retire-pages",
+                "retire",
                 "--path",
                 str(wiki_repo),
                 "--uids",

@@ -42,7 +42,6 @@ from athenaeum.run_summary_log import (
 from athenaeum.status import (
     PAGE_RECOMPILE_NOT_AVAILABLE,
     PAGE_RECOMPILE_PENDING_FIELDS,
-    PAGE_SIZE_BYTES_REMOVAL_RELEASE,
     format_status,
     scan_page_backlog,
     status,
@@ -267,48 +266,41 @@ class TestOneWalkNotTwo:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The attribution the read-count above cannot give on its own:
-        ``status()`` reaches the page-size walk exactly ONCE, and never also
-        calls the superseded ``scan_page_sizes`` (which would be the second
-        walk AC3 forbids). ``status`` does read each page again for the
+        ``status()`` reaches the page-size walk exactly ONCE (a second walk is
+        what AC3 forbids). ``status`` does read each page again for the
         athenaeum#1730 uncited-sentence scan -- a different measurement, out
         of this AC's scope -- so the claim is pinned at the page-size seam
         rather than over raw file reads of a whole ``status()`` call.
         """
         from athenaeum import status as status_mod
 
-        calls = {"walk": 0, "legacy": 0}
+        calls = {"walk": 0}
         real_walk = status_mod.scan_page_backlog
-        real_legacy = status_mod.scan_page_sizes
 
         def counting_walk(*args: object, **kwargs: object) -> object:
             calls["walk"] += 1
             return real_walk(*args, **kwargs)  # type: ignore[arg-type]
 
-        def counting_legacy(*args: object, **kwargs: object) -> object:
-            calls["legacy"] += 1
-            return real_legacy(*args, **kwargs)  # type: ignore[arg-type]
-
         monkeypatch.setattr(status_mod, "scan_page_backlog", counting_walk)
-        monkeypatch.setattr(status_mod, "scan_page_sizes", counting_legacy)
 
         status_mod.status(_seed(tmp_path))
 
-        assert calls == {"walk": 1, "legacy": 0}
+        assert calls == {"walk": 1}
 
-    def test_the_byte_based_line_is_marked_deprecated(self, tmp_path: Path) -> None:
-        """AC3's other half: the superseded ``Oversized pages (warn/flag)``
-        line says so in the OUTPUT, and names the removing release."""
-        out = format_status(status(_seed(tmp_path)))
+    def test_the_byte_based_line_and_keys_are_gone(self, tmp_path: Path) -> None:
+        """The byte-based ``Oversized pages (warn/flag)`` line was marked for
+        removal in 0.25.0; status no longer prints it or carries its keys
+        (athenaeum#3378)."""
+        info = status(_seed(tmp_path))
+        out = format_status(info)
 
-        line = next(
-            ln for ln in out.splitlines() if ln.startswith("Oversized pages (warn/flag)")
-        )
-        assert "DEPRECATED" in line
-        assert PAGE_SIZE_BYTES_REMOVAL_RELEASE in line
+        assert "pages_warn" not in info and "pages_flag" not in info
+        assert "Oversized pages (warn/flag)" not in out
+        assert "removed in" not in out
 
-    def test_the_deprecation_release_is_documented(self) -> None:
-        """...and in the docs: the generated configuration reference carries
-        the same removing release for both byte knobs."""
+    def test_the_byte_knobs_are_documented_as_deprecated(self) -> None:
+        """The generated configuration reference still marks both byte knobs
+        deprecated, without a removal release they no longer have."""
         reference = (
             Path(__file__).resolve().parent.parent
             / "docs"
@@ -319,7 +311,7 @@ class TestOneWalkNotTwo:
         for knob in ("page_warn_bytes", "page_flag_bytes"):
             section = reference.split(f"### `resolve_{knob}`")[1].split("### ")[0]
             assert "DEPRECATED" in section
-            assert PAGE_SIZE_BYTES_REMOVAL_RELEASE in section
+            assert "removed in" not in section
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +330,9 @@ class TestNotAvailableNeverZero:
 
     def test_they_render_as_not_available(self, tmp_path: Path) -> None:
         out = format_status(status(_seed(tmp_path)))
-        block = out.split("Page recompile backlog")[1].split("Oversized pages")[0]
+        block = out.split("Page recompile backlog")[1].split(
+            "Pages over the uncited-sentence ratio"
+        )[0]
 
         for label in (
             "plans awaiting approval",
@@ -483,7 +477,7 @@ class TestPageNamesAreVerboseOnly:
     def test_default_block_prints_no_page_name(self, tmp_path: Path) -> None:
         info = status(_seed(tmp_path))
         block = format_status(info).split("Page recompile backlog")[1].split(
-            "Oversized pages"
+            "Pages over the uncited-sentence ratio"
         )[0]
 
         for name in self._NAMES:
@@ -493,7 +487,7 @@ class TestPageNamesAreVerboseOnly:
         info = status(_seed(tmp_path))
         block = format_status(info, verbose=True).split("Page recompile backlog")[
             1
-        ].split("Oversized pages")[0]
+        ].split("Pages over the uncited-sentence ratio")[0]
 
         for name in self._NAMES:
             assert name in block, name
@@ -509,7 +503,8 @@ class TestPageNamesAreVerboseOnly:
         assert main(["status", "--path", str(root), "--verbose"]) == 0
         loud = capsys.readouterr().out
 
-        assert "bbbb2222-flagged-huge.md" not in quiet.split("Oversized pages")[0]
+        before_uncited = quiet.split("Pages over the uncited-sentence ratio")[0]
+        assert "bbbb2222-flagged-huge.md" not in before_uncited
         assert "bbbb2222-flagged-huge.md" in loud
 
 
@@ -530,4 +525,4 @@ class TestChangelog:
 
         assert "athenaeum#2536" in unreleased
         assert "page-recompile backlog" in unreleased
-        assert PAGE_SIZE_BYTES_REMOVAL_RELEASE in unreleased
+        assert "0.25.0" in unreleased
