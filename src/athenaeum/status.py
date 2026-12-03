@@ -988,12 +988,13 @@ def status(knowledge_root: Path) -> StatusInfo:
     recent_drop_count: int | None = None
     try:
         from athenaeum.drops import count_for_run, latest_run_id
+        from athenaeum.storage import facade_for
 
         drop_log_enabled = resolve_drop_log(config)
-        _drop_cache_dir = resolve_cache_dir()
-        _latest_run = latest_run_id(_drop_cache_dir)
+        _drop_store = facade_for(knowledge_root, config)
+        _latest_run = latest_run_id(_drop_store)
         if _latest_run is not None:
-            recent_drop_count = count_for_run(_drop_cache_dir, _latest_run)
+            recent_drop_count = count_for_run(_drop_store, _latest_run)
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug("status: drop-ledger read skipped (%s): %s", type(exc).__name__, exc)
 

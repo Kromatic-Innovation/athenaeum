@@ -12,8 +12,6 @@ config_env,private,baseline
 contact_index,private,baseline
 context_seen,umask,baseline
 decision_notify_state,umask,baseline
-drop_ledger,umask,baseline
-drop_quarantine,private,baseline
 entity_index,private,baseline
 erasure_key,private,baseline
 fts5_manifest,umask,baseline
@@ -27,6 +25,8 @@ ingest_manifest,umask,baseline
 kill_switch,umask,baseline
 legacy_adapter_provenance,umask,baseline
 legacy_decay_sweep_records,umask,baseline
+legacy_drop_ledger,umask,baseline
+legacy_drop_quarantine,private,baseline
 legacy_raise_acceptance_ledger,umask,baseline
 legacy_raise_ledger,umask,baseline
 legacy_redaction_ledger,umask,baseline

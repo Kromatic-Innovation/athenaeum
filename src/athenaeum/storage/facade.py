@@ -1873,6 +1873,21 @@ class StorageFacade:
             fields=fields,
         )
 
+    def rewrites(self, ref: Ref, data: bytes) -> bool:
+        """Whether a ``put`` of *data* at *ref* would store it rewritten by screening.
+
+        Pure: it classifies as the write would, and stores, authorizes and audits
+        nothing. It lets a mover tell a copy the store screened from a different object
+        (athenaeum#3661). A ledger's rows (screened by :meth:`_screen_ledger`) and a raw
+        object's stamp are not covered. Bytes the screen cannot read raise as the write
+        would.
+        """
+        targets = self._resolve(ref, None)
+        if isinstance(targets, Discard):
+            return False
+        job = self._screen_job(ref, data, [loc for loc, _ in targets])
+        return job is not None and job.changed
+
     def _screen_ledger(
         self, caller: RequestContext, namespace: str, name: str, data: bytes
     ) -> bytes:
