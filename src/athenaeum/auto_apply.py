@@ -56,9 +56,8 @@ scalar as a decision input.
 the provenance-snapshot commit, alias accumulation, inbound-link rewrite,
 tombstone stamping, vector purge, coordinate-widening check, and the
 fold-graph invariant checks. ``auto_applied=True`` is the SAME marker
-(issue athenaeum#602) :func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`
-and :func:`athenaeum.name_collisions.resolve_name_collisions` already use
-for their own non-human-approved applies — reused here rather than a second
+(issue athenaeum#602) :func:`athenaeum.name_collisions.resolve_name_collisions`
+already uses for its own non-human-approved applies — reused here rather than a second
 marker invented for this call site, per this issue's own instruction.
 :func:`athenaeum.verdict_effects.apply_verdict_effect` and
 :func:`athenaeum.verdict_effects._canonical_side` /

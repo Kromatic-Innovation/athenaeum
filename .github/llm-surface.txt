@@ -188,8 +188,6 @@ src/athenaeum/librarian.py::_run_reresolve_pass
 src/athenaeum/reasoning_screens.py::_t1_pretier_skip_reason
 # the T1 screen's reject decision
 src/athenaeum/reasoning_screens.py::t1_screen_rejects_merge_proposal
-# the T2 screen's request and verdict
-src/athenaeum/reasoning_screens.py::t2_screen_merge_proposal
 # re-asks the comparator about pending merges
 src/athenaeum/recompare.py::recompare_pending_merges
 # runs a second model path for comparison

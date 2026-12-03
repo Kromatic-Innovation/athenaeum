@@ -181,7 +181,6 @@ class TestScreenSiting:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         assert "t1_screen_rejects_merge_proposal" not in defined
-        assert "t2_screen_merge_proposal" not in defined
 
     def test_cluster_comparator_does_not_import_merge(self) -> None:
         """AC1: the screens are reachable from ``cluster_comparator`` WITHOUT
@@ -196,30 +195,6 @@ class TestScreenSiting:
                 imported.add(node.module)
         assert "athenaeum.merge" not in imported
         assert not any(m.startswith("athenaeum.merge.") for m in imported)
-
-    def test_t2_has_no_call_site_in_cluster_comparator(self) -> None:
-        """AC3: T2 is relocated with T1 but is NOT called from the comparator
-        lane, because that lane produces no ``confidence`` and no
-        ``draft_merged_body`` and must not invent them (athenaeum#658 D2,
-        athenaeum#715).
-
-        Checked two ways: the name is absent from the module's namespace at
-        all (so no import path can reach it), and the AST carries no call to
-        it (so no deferred/function-local import could smuggle one in).
-        """
-        assert not hasattr(cc_mod, "t2_screen_merge_proposal")
-
-        tree = ast.parse(_SRC.read_text(encoding="utf-8"))
-        called: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Name):
-                    called.add(func.id)
-                elif isinstance(func, ast.Attribute):
-                    called.add(func.attr)
-        assert "t2_screen_merge_proposal" not in called
-        assert "t1_screen_rejects_merge_proposal" in called  # positive control
 
 
 # ---------------------------------------------------------------------------

@@ -755,7 +755,6 @@ wb19-sync-federation,tests/test_sync_lease.py
 wb19-sync-federation,tests/test_sync_machine_local.py
 wb19-sync-federation,tests/test_sync_uid_collision.py
 wb23-spend-batch,tests/test_t1_screen_census.py
-wb04-pending-merges,tests/test_t2_merge_wiring.py
 wb27-cli-ledgers,tests/test_t2_reasoning_tier.py
 wa2-models,tests/test_telemetry_ledger_corpus_containment.py
 wb10-merge-dedupe,tests/test_temporal_validity.py
