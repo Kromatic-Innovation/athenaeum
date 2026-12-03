@@ -739,3 +739,26 @@ class TestEntityLoopIntegration:
         target_ref = "sessions/20260410T120000Z-aabbccdd.md"
         rows = [r for r in iter_drops(facade_for(root)) if r.raw_ref == target_ref]
         assert rows == []
+
+    def test_a_refused_drop_row_keeps_the_deleted_raw(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3661: under the default delete disposition the raw is unlinked
+        only after its drop row is written, so a row the store refuses (screening)
+        never leaves the drop with neither the file nor a record."""
+        import athenaeum.drops as drops_module
+
+        def _refused(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("simulated: the store refused the row")
+
+        monkeypatch.setattr(drops_module, "record_drop", _refused)
+        with pytest.raises(RuntimeError, match="simulated"):
+            self._run_with_classify_response(
+                tmp_path,
+                monkeypatch,
+                "Nothing worth keeping here.\n",
+                classify_entities=[],
+                cache_dir=tmp_path / "cache",
+            )
+        raw_path = tmp_path / "knowledge" / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
+        assert raw_path.read_text(encoding="utf-8") == "Nothing worth keeping here.\n"
