@@ -14,17 +14,20 @@ the ``content_hash`` (a payload hash, not a hash of the source page), the
 treats a row with any other key (``body``, ``title``, ``path`` ...) as
 malformed.
 
-The ledger is the install's own operational state, in the cache dir beside the
-acceptance ledger (see ``store.ARTIFACT_REGISTRY``, ``raise-ledger``). It is
-outside the wiki and raw roots, so it is never a page of any store and never
-enters the recall index. Keeping it on a bench is a later slice (S14).
+The ledger is the install's own operational state, in the ``ledgers`` namespace
+of the install's store (``wiki/_raise_ledger.jsonl``, see
+``store.ARTIFACT_REGISTRY``, ``raise-ledger``), so it travels with the store. It
+moved there from the cache dir in athenaeum#3660; ``athenaeum storage migrate``
+moves an older install's file. A ledger file is never a page and never enters
+the recall index. Keeping it on a bench is a later slice (S14).
 
 Append-only JSONL keyed by ``raise_id`` and ``seq``. A raise's later states
 (superseded, retracted) are new rows with a higher ``seq``; the latest row per
 ``raise_id``, by ``seq``, is its current record.
 
-Layering: L3 (service). Imports :mod:`athenaeum.storage.filestore` (L1),
-:mod:`athenaeum.raise_projection` (L2) and :mod:`athenaeum.store_access` (L2).
+Layering: L3 (service). Imports :mod:`athenaeum.raise_projection` (L2) and
+:mod:`athenaeum.store_access` (L2); every byte goes through the store facade the
+caller passes.
 """
 
 from __future__ import annotations
@@ -33,12 +36,10 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
 from athenaeum.raise_projection import is_raise_id
-from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
 
 __all__ = [
@@ -50,12 +51,11 @@ __all__ = [
     "iter_raise_rows",
     "latest_raise_row",
     "latest_raise_rows",
-    "raise_ledger_path",
     "read_raise_ledger",
     "record_raise",
 ]
 
-#: The ledger file, in the install's cache dir (the install's own state).
+#: The ledger's name in the store's ``ledgers`` namespace (the install's own state).
 RAISE_LEDGER_FILENAME = "_raise_ledger.jsonl"
 
 #: The row schema version.
@@ -165,13 +165,8 @@ class RaiseRow:
             return None
 
 
-def raise_ledger_path(cache_dir: Path) -> Path:
-    """The raise ledger's path under *cache_dir*."""
-    return Path(cache_dir) / RAISE_LEDGER_FILENAME
-
-
 def record_raise(
-    cache_dir: Path,
+    store: Any,
     *,
     raise_id: str,
     seq: int,
@@ -183,7 +178,10 @@ def record_raise(
     state: str = "sent",
     now: datetime | None = None,
 ) -> RaiseRow:
-    """Append one row and return it. Raises ``ValueError`` on a bad row."""
+    """Append one row to *store*'s raise ledger and return it.
+
+    Raises ``ValueError`` on a bad row.
+    """
     row = RaiseRow(
         raise_id=raise_id,
         seq=seq,
@@ -199,19 +197,19 @@ def record_raise(
     if problem is not None:
         raise ValueError(f"not a valid raise row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    local.ledger("raise_ledger", cache_dir=cache_dir).append_line(line + "\n")
+    store.ledgers.append(RAISE_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
     return row
 
 
-def read_raise_ledger(cache_dir: Path) -> tuple[list[RaiseRow], list[str]]:
-    """Every well-formed row, oldest first, and the malformed lines.
+def read_raise_ledger(store: Any) -> tuple[list[RaiseRow], list[str]]:
+    """Every well-formed row of *store*'s raise ledger, oldest first, and the malformed lines.
 
-    A torn or malformed line is reported (returned as its text), never raised.
+    A torn or malformed line is reported (returned as its text), never raised. A
+    store with no ledger yet has no rows.
     """
-    try:
-        text = local.ledger("raise_ledger", cache_dir=cache_dir).read_all()
-    except (OSError, local.LocalRefusal):
+    if store.ledgers.meta(RAISE_LEDGER_FILENAME) is None:
         return [], []
+    text = store.ledgers.read(RAISE_LEDGER_FILENAME).decode("utf-8", errors="replace")
     rows: list[RaiseRow] = []
     malformed: list[str] = []
     # The text has undecodable bytes replaced by U+FFFD, which the writer never emits (its
@@ -236,24 +234,24 @@ def read_raise_ledger(cache_dir: Path) -> tuple[list[RaiseRow], list[str]]:
     return rows, malformed
 
 
-def iter_raise_rows(cache_dir: Path) -> list[RaiseRow]:
+def iter_raise_rows(store: Any) -> list[RaiseRow]:
     """Every well-formed row, oldest first. A malformed line is skipped."""
-    return read_raise_ledger(cache_dir)[0]
+    return read_raise_ledger(store)[0]
 
 
-def latest_raise_rows(cache_dir: Path) -> dict[str, RaiseRow]:
+def latest_raise_rows(store: Any) -> dict[str, RaiseRow]:
     """The latest row per ``raise_id``: the highest ``seq``, whatever the file order.
 
     Two rows with the same ``seq`` resolve to the one written later.
     """
     latest: dict[str, RaiseRow] = {}
-    for row in iter_raise_rows(cache_dir):
+    for row in iter_raise_rows(store):
         cur = latest.get(row.raise_id)
         if cur is None or row.seq >= cur.seq:
             latest[row.raise_id] = row
     return latest
 
 
-def latest_raise_row(cache_dir: Path, raise_id: str) -> RaiseRow | None:
+def latest_raise_row(store: Any, raise_id: str) -> RaiseRow | None:
     """The current record for *raise_id*, or ``None`` when it was never raised."""
-    return latest_raise_rows(cache_dir).get(raise_id)
+    return latest_raise_rows(store).get(raise_id)

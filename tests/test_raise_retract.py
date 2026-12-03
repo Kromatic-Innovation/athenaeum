@@ -48,7 +48,7 @@ class RetractEnv(Env):
     def apply_retract(self, record: object, location: str = "install_raw") -> Outcome:
         return rr.apply_retract(
             self.kr, record, target_store_id=TARGET, target_root=self.root,
-            cache_dir=self.cache, location=location,
+            store=self.store, location=location,
         )
 
     def gone(self, raise_id: str = RID) -> bool:
@@ -72,7 +72,7 @@ def env(tmp_path: Path) -> RetractEnv:
 def waiting(tmp_path: Path) -> RetractEnv:
     e = RetractEnv(tmp_path)
     out = submit_raise(
-        e.kr, e.msg(), target_store_id=TARGET, target_root=e.root, cache_dir=e.cache,
+        e.kr, e.msg(), target_store_id=TARGET, target_root=e.root, store=e.store,
         location="install_raw",
     )
     assert out.status == "asked"
@@ -118,7 +118,7 @@ def test_ac2_nothing_at_the_uid_after_an_accepted_raise_is_recorded_and_stops(
     env.copy_path().unlink()
     out = env.retract()
     assert out.status == rr.IGNORED and out.reason == "copy_removed"
-    assert disposition_of(env.cache, _mid(3)).reason == "copy_removed"  # type: ignore[union-attr]
+    assert disposition_of(env.store, _mid(3)).reason == "copy_removed"  # type: ignore[union-attr]
     assert load_queue(env.kr, TARGET) == [] or env.kinds() == []
 
 
@@ -128,11 +128,11 @@ def test_ac2_a_waiting_raise_is_withdrawn_and_both_messages_are_consumed(
     assert waiting.kinds() == ["raise"]
     out = waiting.retract()
     assert out.status == rr.WITHDRAWN
-    assert disposition_of(waiting.cache, _mid(0)).reason == "withdrawn"  # type: ignore[union-attr]
-    assert disposition_of(waiting.cache, _mid(3)).reason == "withdrawn"  # type: ignore[union-attr]
+    assert disposition_of(waiting.store, _mid(0)).reason == "withdrawn"  # type: ignore[union-attr]
+    assert disposition_of(waiting.store, _mid(3)).reason == "withdrawn"  # type: ignore[union-attr]
     assert waiting.kinds() == []  # the raise's pending decision is settled
     assert [r["disposition"] for r in load_queue(waiting.kr, TARGET)] == ["withdrawn"]
-    assert is_rejected(waiting.cache, RID)  # later messages for it are dropped
+    assert is_rejected(waiting.store, RID)  # later messages for it are dropped
     assert waiting.gone()
 
 
@@ -226,7 +226,7 @@ def test_ac4_untouched_copy_is_removed_with_snapshot_then_removal_and_the_commit
         capture_output=True, text=True, check=True,
     ).stdout
     assert f"\nAthenaeum-Raise: {RID} seq=2 retract\n" in "\n" + msg
-    assert disposition_of(env.cache, _mid(3)).disposition == "accepted"  # type: ignore[union-attr]
+    assert disposition_of(env.store, _mid(3)).disposition == "accepted"  # type: ignore[union-attr]
     assert not (env.root / "wiki").exists()  # a store root gets no index of its own
 
 
@@ -258,7 +258,7 @@ def test_ac4_a_failed_removal_records_nothing_so_it_is_retried(
     monkeypatch.setattr(rr, "apply_retirement", lambda *a, **k: Report())
     with pytest.raises(RuntimeError):
         env.retract()
-    assert disposition_of(env.cache, _mid(3)) is None
+    assert disposition_of(env.store, _mid(3)) is None
     assert not env.gone()
 
 
@@ -284,7 +284,7 @@ def test_ac5_keeping_ends_the_watch_and_later_messages_are_recorded_and_ignored(
     _edit_projected(env)
     out = env.retract()
     done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=out.decision["id"], keep=True,  # type: ignore[index]
     )
     assert done.reason == "copy_kept"
@@ -299,7 +299,7 @@ def test_ac5_keeping_ends_the_watch_and_later_messages_are_recorded_and_ignored(
     ] == ["kept"]
     later = env.retract(seq=3, mid=4)
     assert later.status == rr.IGNORED and later.reason == "copy_ended"
-    assert disposition_of(env.cache, _mid(4)).reason == "copy_ended"  # type: ignore[union-attr]
+    assert disposition_of(env.store, _mid(4)).reason == "copy_ended"  # type: ignore[union-attr]
     sup = env.supersede(seq=4, mid=5)
     assert sup.status == rr.IGNORED and sup.reason == "copy_ended"
     assert not env.gone()
@@ -311,7 +311,7 @@ def test_ac5_removing_an_edited_copy_on_the_answer_carries_the_commit_line(
     _edit_projected(env)
     out = env.retract()
     done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=out.decision["id"], keep=False,  # type: ignore[index]
     )
     assert done.status == rr.APPLIED and env.gone()
@@ -381,7 +381,7 @@ def test_retract_answered_remove_overrides_protection_and_records_it(env: Retrac
     _protect_copies(env)
     out = env.retract()
     done = rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=out.decision["id"], keep=False,  # type: ignore[index]
     )
     assert done.status == rr.APPLIED and env.gone()
@@ -397,12 +397,12 @@ def test_ac5_an_answer_needs_a_pending_retract_decision(env: RetractEnv) -> None
     _edit_projected(env)
     out = env.retract()
     rr.answer_retract(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=out.decision["id"], keep=True,  # type: ignore[index]
     )
     with pytest.raises(RaiseAcceptRefused):
         rr.answer_retract(
-            env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+            env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
             decision_id=out.decision["id"], keep=True,  # type: ignore[index]
         )
 
@@ -438,16 +438,16 @@ def test_a_retract_for_a_rejected_successor_is_applied_through_apply_supersede(
     _reject(env, RID2)
     out = apply_supersede(
         env.kr, env.msg(KIND_SUPERSEDE, seq=2, message_id=_mid(1), successor=RID2),
-        target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        target_store_id=TARGET, target_root=env.root, store=env.store,
         location="install_raw",
         apply_retract=lambda m: rr.apply_retract(
             env.kr, m, target_store_id=TARGET, target_root=env.root,
-            cache_dir=env.cache, location="install_raw",
+            store=env.store, location="install_raw",
         ),
     )
     assert out.status == rr.APPLIED
     assert env.gone()
-    assert [r.kind for r in iter_rows(env.cache)][-1] == KIND_RETRACT
+    assert [r.kind for r in iter_rows(env.store)][-1] == KIND_RETRACT
 
 
 # the store raw-intake handler -----------------------------------------------------

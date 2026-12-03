@@ -629,13 +629,21 @@ _LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (
     ("redaction_ledger", "_redaction_ledger.jsonl", False),
     ("drop_ledger", "_drops.jsonl", False),
     ("store_intake_dispatch", "_store_intake_dispatch.jsonl", False),
-    ("raise_ledger", "_raise_ledger.jsonl", False),
-    ("raise_acceptance_ledger", "_raise_acceptance.jsonl", False),
     ("subject_population_reports", "1944/subject-population-{key}.jsonl", False),
 )
 for _name, _relpath, _private in _LEDGER_KINDS:
     register_kind(_name, private=_private, relpath=_relpath, apis=("ledger",))
 del _name, _relpath, _private
+# Where a ledger that moved into the store sat in the cache before its move
+# (athenaeum#3227). Only ``athenaeum storage migrate`` reaches these: it reads the old
+# file, appends what the store lacks, then deletes it. No writer uses them.
+_LEGACY_LEDGER_KINDS: tuple[tuple[str, str], ...] = (
+    ("legacy_raise_ledger", "_raise_ledger.jsonl"),
+    ("legacy_raise_acceptance_ledger", "_raise_acceptance.jsonl"),
+)
+for _name, _relpath in _LEGACY_LEDGER_KINDS:
+    register_kind(_name, private=False, relpath=_relpath, apis=("text",))
+del _name, _relpath
 # Directories of named objects.
 register_kind(
     "hook_notice_shown", private=False, relpath="hook_notice_shown", shape="dir", apis=("area",)

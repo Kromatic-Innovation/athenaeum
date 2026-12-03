@@ -50,6 +50,10 @@ the message ``held`` with reason ``superseded_at_source`` and raises a decision.
 it names is itself still waiting for a person, or the successor's is: the caller
 leaves it where it is and offers it again.
 
+The *store* a function takes is the install's own store (``storage.facade_for`` of
+its knowledge root), whose ``ledgers`` namespace holds the acceptance ledger
+(athenaeum#3660). It is not the target store at *target_root*.
+
 Layering: L3 (service). Imports :mod:`athenaeum.raise_acceptance` (L3),
 :mod:`athenaeum.raise_acceptance_ledger` (L3), :mod:`athenaeum.page_merge` (L2),
 :mod:`athenaeum.raise_messages`, :mod:`athenaeum.raise_projection`,
@@ -193,7 +197,7 @@ def _locate(root: Path, uid: str, raise_id: str) -> _Copy | str | None:
 
 
 def _record(
-    cache_dir: Path,
+    store: Any,
     msg: RaiseMessage,
     target: str,
     location: str,
@@ -202,7 +206,7 @@ def _record(
     assert msg.raise_id is not None and msg.seq is not None
     try:
         return record_acceptance(
-            cache_dir,
+            store,
             kind=KIND_SUPERSEDE,
             raise_id=msg.raise_id,
             message_id=msg.message_id,
@@ -217,24 +221,24 @@ def _record(
         return None
 
 
-def _accepted_rows(cache_dir: Path, raise_id: str) -> list[AcceptanceRow]:
+def _accepted_rows(store: Any, raise_id: str) -> list[AcceptanceRow]:
     return [
         r
-        for r in iter_rows(cache_dir)
+        for r in iter_rows(store)
         if r.raise_id == raise_id
         and r.disposition == DISPOSITION_ACCEPTED
         and r.kind in (KIND_RAISE, KIND_SUPERSEDE)
     ]
 
 
-def _has_waiting_raise(cache_dir: Path, raise_id: str) -> bool:
+def _has_waiting_raise(store: Any, raise_id: str) -> bool:
     """The raise was seen and is waiting for a person: held, never accepted or rejected."""
     seen = False
-    for r in iter_rows(cache_dir):
+    for r in iter_rows(store):
         if r.raise_id != raise_id or r.kind != KIND_RAISE or r.reason == "duplicate":
             continue
         seen = True
-    return seen and not _accepted_rows(cache_dir, raise_id) and not is_rejected(cache_dir, raise_id)
+    return seen and not _accepted_rows(store, raise_id) and not is_rejected(store, raise_id)
 
 
 def _hold(
@@ -243,7 +247,7 @@ def _hold(
     *,
     reason: str,
     target_store_id: str,
-    cache_dir: Path,
+    store: Any,
     location: str,
     uid: str,
     question: str,
@@ -253,7 +257,7 @@ def _hold(
 ) -> Outcome:
     """Record the message ``held`` and raise one decision about it."""
     row = _record(
-        cache_dir, msg, target_store_id, location, disposition=DISPOSITION_HELD, reason=reason
+        store, msg, target_store_id, location, disposition=DISPOSITION_HELD, reason=reason
     )
     detail: dict[str, Any] = {
         "reason": reason,
@@ -278,11 +282,11 @@ def _hold(
 
 
 def _record_and_stop(
-    msg: RaiseMessage, *, reason: str, status: str, target_store_id: str, cache_dir: Path,
+    msg: RaiseMessage, *, reason: str, status: str, target_store_id: str, store: Any,
     location: str, uid: str,
 ) -> Outcome:
     row = _record(
-        cache_dir, msg, target_store_id, location, disposition=DISPOSITION_HELD, reason=reason
+        store, msg, target_store_id, location, disposition=DISPOSITION_HELD, reason=reason
     )
     return Outcome(status, reason, None, row, uid)
 
@@ -294,11 +298,11 @@ def _visibility(page: Mapping[str, Any]) -> tuple[Any, Any]:
     return page.get("access"), page.get("audience")
 
 
-def _final_page(msg: RaiseMessage, cache_dir: Path) -> dict[str, Any]:
+def _final_page(msg: RaiseMessage, store: Any) -> dict[str, Any]:
     """The payload's page with the recorded adjustment of ``type`` and ``tags`` applied again."""
     assert msg.page is not None and msg.raise_id is not None
     page = dict(msg.page)
-    adj = find_adjustment(cache_dir, msg.raise_id)
+    adj = find_adjustment(store, msg.raise_id)
     if adj is not None:
         if adj.type is not None:
             page["type"] = adj.type
@@ -357,7 +361,7 @@ def apply_supersede(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     specs: Mapping[str, StructuredUpsertSpec] | None = None,
     apply_retract: Callable[[RaiseMessage], Outcome] | None = None,
@@ -384,7 +388,7 @@ def apply_supersede(
     """
     outcome = _apply_supersede(
         knowledge_root, record, target_store_id=target_store_id, target_root=target_root,
-        cache_dir=cache_dir, location=location, specs=specs, apply_retract=apply_retract,
+        store=store, location=location, specs=specs, apply_retract=apply_retract,
         mounts=mounts, asserter=asserter, now=now,
     )
     if outcome.status != APPLIED or outcome.uid is None:
@@ -413,7 +417,7 @@ def _apply_supersede(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     specs: Mapping[str, StructuredUpsertSpec] | None = None,
     apply_retract: Callable[[RaiseMessage], Outcome] | None = None,
@@ -436,19 +440,19 @@ def _apply_supersede(
     def hold(reason: str, question: str, units: tuple[str, ...] = ()) -> Outcome:
         return _hold(
             knowledge_root, msg, reason=reason, target_store_id=target_store_id,
-            cache_dir=cache_dir, location=location, uid=uid, question=question,
+            store=store, location=location, uid=uid, question=question,
             units=units, mounts=mounts, asserter=asserter,
         )
 
     def stop(reason: str, status: str = IGNORED) -> Outcome:
         return _record_and_stop(
             msg, reason=reason, status=status, target_store_id=target_store_id,
-            cache_dir=cache_dir, location=location, uid=uid,
+            store=store, location=location, uid=uid,
         )
 
-    if disposition_of(cache_dir, msg.message_id) is not None:
+    if disposition_of(store, msg.message_id) is not None:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason="duplicate",
         )
         return Outcome(DUPLICATE, "duplicate", None, row, uid)
@@ -458,14 +462,14 @@ def _apply_supersede(
     declaration = load_store_declaration(target_root)
     if msg.successor is None:
         reason = _check_message(
-            msg, target_store_id=target_store_id, declaration=declaration, cache_dir=cache_dir
+            msg, target_store_id=target_store_id, declaration=declaration, store=store
         )
     elif msg.target != target_store_id:
         reason = "target_mismatch"
     elif not set(_proposer_rights(declaration, msg.proposer)) & set(_RIGHTS_TO_RAISE):
         reason = "proposer_lacks_right"
     else:
-        reason = "already_rejected" if is_rejected(cache_dir, msg.raise_id) else None
+        reason = "already_rejected" if is_rejected(store, msg.raise_id) else None
     if reason == "already_rejected":
         return stop(reason)  # §7.2: rejected -- record the message and stop
     if reason is not None:
@@ -473,9 +477,9 @@ def _apply_supersede(
 
     found = _locate(target_root, uid, msg.raise_id)
     if found is None:
-        if _accepted_rows(cache_dir, msg.raise_id):
+        if _accepted_rows(store, msg.raise_id):
             return stop("copy_removed")  # the target removed the copy itself
-        if _has_waiting_raise(cache_dir, msg.raise_id):
+        if _has_waiting_raise(store, msg.raise_id):
             return Outcome(WAITING, None, None, None, uid)
         return stop("raise_unknown")
     if found == "folded":
@@ -492,7 +496,7 @@ def _apply_supersede(
     copy = found
 
     # §7.3: by rule only from the same proposer, through the same location.
-    accepted = _accepted_rows(cache_dir, msg.raise_id)
+    accepted = _accepted_rows(store, msg.raise_id)
     first = next((r for r in accepted if r.kind == KIND_RAISE), None)
     if first is None or first.proposer != msg.proposer or first.location != location:
         return hold(
@@ -510,12 +514,12 @@ def _apply_supersede(
     if msg.successor is not None:
         return _apply_successor(
             msg, copy, uid, target_store_id=target_store_id, target_root=Path(target_root),
-            cache_dir=cache_dir, location=location, hold=hold, stop=stop,
+            store=store, location=location, hold=hold, stop=stop,
             apply_retract=apply_retract, now=now,
         )
 
     assert msg.page is not None and msg.body is not None
-    page = _final_page(msg, cache_dir)
+    page = _final_page(msg, store)
     if not isinstance(declaration, StoreDeclaration):
         return hold("proposer_lacks_right", "The store's declaration no longer allows this.")
     verdict = intake_accepts(declaration, page.get("type"), tuple(page.get("tags") or ()))
@@ -558,7 +562,7 @@ def _apply_supersede(
         new_text = render_frontmatter(_ordered(meta, copy.meta)) + msg.body
         return _finish(
             copy, new_text, msg, uid, target_store_id=target_store_id,
-            target_root=Path(target_root), cache_dir=cache_dir, location=location, now=now,
+            target_root=Path(target_root), store=store, location=location, now=now,
             accepted_text=ancestor_text, pin_stored=True,
         )
 
@@ -600,7 +604,7 @@ def _apply_supersede(
     new_text = _with_raised_from(result.text, new_block)
     return _finish(
         copy, new_text, msg, uid, target_store_id=target_store_id,
-        target_root=Path(target_root), cache_dir=cache_dir, location=location, now=now,
+        target_root=Path(target_root), store=store, location=location, now=now,
         accepted_text=ancestor_text,
     )
 
@@ -620,7 +624,7 @@ def _finish(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     now: datetime | None,
     accepted_text: str | None = None,
@@ -657,7 +661,7 @@ def _finish(
             accepted_blob = repo.pin(stored_text.encode("utf-8"), ref=ref)
     assert accepted_blob is not None
     row = _record(
-        cache_dir, msg, target_store_id, location,
+        store, msg, target_store_id, location,
         disposition=DISPOSITION_ACCEPTED, payload_hash=msg.content_hash,
         blob_id=accepted_blob, now=now,
     )
@@ -691,7 +695,7 @@ def _apply_successor(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     hold: Callable[..., Outcome],
     stop: Callable[..., Outcome],
@@ -702,7 +706,7 @@ def _apply_successor(
     successor_uid = derived_uid(target_store_id, msg.successor)
     other = _locate(target_root, successor_uid, msg.successor)
     if other is None:
-        if is_rejected(cache_dir, msg.successor):
+        if is_rejected(store, msg.successor):
             retract = retract_for_rejected_successor(msg)
             if apply_retract is not None:
                 return apply_retract(retract)
@@ -712,7 +716,7 @@ def _apply_successor(
                 "the supersede is a retract (superseded at source). Applying a retract "
                 "is not automatic yet; the copy stays as it is until a person decides.",
             )
-        if _accepted_rows(cache_dir, msg.successor):
+        if _accepted_rows(store, msg.successor):
             return stop("copy_removed")  # the successor copy was removed here
         return Outcome(WAITING, None, None, None, uid)  # it waits with the successor's raise
     if other == "folded":
@@ -726,9 +730,9 @@ def _apply_successor(
     meta["superseded_by"] = slug
     meta["raised_from"] = _raised_from_after(copy, msg.seq, None)
     new_text = render_frontmatter(_ordered(meta, copy.meta)) + copy.body
-    latest = max(_accepted_rows(cache_dir, msg.raise_id or ""), key=lambda r: (r.seq, r.ts))
+    latest = max(_accepted_rows(store, msg.raise_id or ""), key=lambda r: (r.seq, r.ts))
     return _finish(
         copy, new_text, msg, uid, target_store_id=target_store_id,
-        target_root=Path(target_root), cache_dir=cache_dir, location=location, now=now,
+        target_root=Path(target_root), store=store, location=location, now=now,
         accepted_blob=latest.blob_id,
     )

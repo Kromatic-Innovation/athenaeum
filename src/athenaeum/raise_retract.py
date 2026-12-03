@@ -49,6 +49,10 @@ the copy are not listed (raise S12).
 ``retract`` kind on the store raw-intake dispatcher
 (:mod:`athenaeum.store_intake_dispatch`).
 
+The *store* a function takes is the install's own store (``storage.facade_for`` of
+its knowledge root), whose ``ledgers`` namespace holds the acceptance ledger
+(athenaeum#3660). It is not the target store at *target_root*.
+
 Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.retire_pages` (L4),
 :mod:`athenaeum.raise_supersede`, :mod:`athenaeum.raise_acceptance` and
 :mod:`athenaeum.store_intake_dispatch` (L3), :mod:`athenaeum.raise_acceptance_ledger`,
@@ -200,12 +204,12 @@ def _locate(root: Path, uid: str, raise_id: str) -> _Found | str | None:
 
 
 def _record(
-    cache_dir: Path, msg: RaiseMessage, target: str, location: str, **kw: Any
+    store: Any, msg: RaiseMessage, target: str, location: str, **kw: Any
 ) -> AcceptanceRow | None:
     assert msg.raise_id is not None and msg.seq is not None
     try:
         return record_acceptance(
-            cache_dir,
+            store,
             kind=KIND_RETRACT,
             raise_id=msg.raise_id,
             message_id=msg.message_id,
@@ -220,24 +224,24 @@ def _record(
         return None
 
 
-def _first_raise_row(cache_dir: Path, raise_id: str, *, accepted: bool) -> AcceptanceRow | None:
+def _first_raise_row(store: Any, raise_id: str, *, accepted: bool) -> AcceptanceRow | None:
     """The row that records where the raise arrived and who proposed it."""
     if accepted:
-        return next((r for r in _accepted_rows(cache_dir, raise_id) if r.kind == KIND_RAISE), None)
+        return next((r for r in _accepted_rows(store, raise_id) if r.kind == KIND_RAISE), None)
     return next(
         (
             r
-            for r in iter_rows(cache_dir)
+            for r in iter_rows(store)
             if r.raise_id == raise_id and r.kind == KIND_RAISE and r.reason != "duplicate"
         ),
         None,
     )
 
 
-def _kept(cache_dir: Path, raise_id: str) -> bool:
+def _kept(store: Any, raise_id: str) -> bool:
     return any(
         r.raise_id == raise_id and r.kind == KIND_RETRACT and r.reason == _REASON_KEPT
-        for r in iter_rows(cache_dir)
+        for r in iter_rows(store)
     )
 
 
@@ -250,7 +254,7 @@ def apply_retract(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     location: str,
     mounts: Any = None,
     asserter: Any = None,
@@ -285,7 +289,7 @@ def apply_retract(
 
     def stop(reason: str, status: str = IGNORED) -> Outcome:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason=reason, now=now,
         )
         return Outcome(status, reason, None, row, uid)
@@ -304,30 +308,30 @@ def apply_retract(
             },
         )
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason=reason, now=now,
         )
         return Outcome(HELD, reason, decision, row, uid)
 
-    if disposition_of(cache_dir, msg.message_id) is not None:
+    if disposition_of(store, msg.message_id) is not None:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason="duplicate", now=now,
         )
         return Outcome(DUPLICATE, "duplicate", None, row, uid)
     if msg.target != target_store_id:
         return hold("target_mismatch", "A retract names another store than the one it reached.")
-    if is_rejected(cache_dir, msg.raise_id):
+    if is_rejected(store, msg.raise_id):
         return stop("already_rejected")  # §7.2: rejected -- record the message and stop
 
     found = _locate(root, uid, msg.raise_id)
     if found is None:
-        accepted = _first_raise_row(cache_dir, msg.raise_id, accepted=True)
+        accepted = _first_raise_row(store, msg.raise_id, accepted=True)
         if accepted is not None:
             return stop("copy_removed")  # the target removed the copy itself
-        if _has_waiting_raise(cache_dir, msg.raise_id):
+        if _has_waiting_raise(store, msg.raise_id):
             return _withdraw(
-                knowledge_root, msg, uid, target_store_id=target_store_id, cache_dir=cache_dir,
+                knowledge_root, msg, uid, target_store_id=target_store_id, store=store,
                 location=location, hold=hold, now=now,
             )
         return stop("raise_unknown")
@@ -338,7 +342,7 @@ def apply_retract(
         )
 
     # §7.3: by rule only from the same proposer, through the same location.
-    first = _first_raise_row(cache_dir, msg.raise_id, accepted=True)
+    first = _first_raise_row(store, msg.raise_id, accepted=True)
     if first is None or first.proposer != msg.proposer or first.location != location:
         return hold(
             "sender_mismatch",
@@ -346,7 +350,7 @@ def apply_retract(
             "of the raise it names; it is not applied by rule.",
         )
     if (found.block is not None and found.block.watch == "ended") or _kept(
-        cache_dir, msg.raise_id
+        store, msg.raise_id
     ):
         return stop("copy_ended")
 
@@ -359,7 +363,7 @@ def apply_retract(
     if untouched and protection is None:
         commit = _remove(root, found, uid, msg, knowledge_root=knowledge_root)
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_ACCEPTED, now=now,
         )
         return Outcome(APPLIED, None, None, row, uid, commit)
@@ -402,7 +406,7 @@ def apply_retract(
         },
     )
     row = _record(
-        cache_dir, msg, target_store_id, location, disposition=DISPOSITION_HELD, now=now
+        store, msg, target_store_id, location, disposition=DISPOSITION_HELD, now=now
     )
     return Outcome(ASKED, None, decision, row, uid)
 
@@ -471,14 +475,14 @@ def _withdraw(
     uid: str,
     *,
     target_store_id: str,
-    cache_dir: Path,
+    store: Any,
     location: str,
     hold: Any,
     now: datetime | None,
 ) -> Outcome:
     """A retract for a raise still waiting for a person: both messages are consumed."""
     assert msg.raise_id is not None
-    raised = _first_raise_row(cache_dir, msg.raise_id, accepted=False)
+    raised = _first_raise_row(store, msg.raise_id, accepted=False)
     assert raised is not None  # _has_waiting_raise saw one
     if raised.proposer != msg.proposer or raised.location != location:
         return hold(
@@ -486,16 +490,16 @@ def _withdraw(
             "This retract did not arrive from the proposer and through the location "
             "of the raise it names; the waiting raise is not withdrawn by rule.",
         )
-    for r in iter_rows(cache_dir):
+    for r in iter_rows(store):
         if r.raise_id == msg.raise_id and r.kind == KIND_RAISE and r.reason != "duplicate":
             record_acceptance(
-                cache_dir, disposition=DISPOSITION_REJECTED, kind=KIND_RAISE,
+                store, disposition=DISPOSITION_REJECTED, kind=KIND_RAISE,
                 raise_id=r.raise_id, message_id=r.message_id, seq=r.seq, origin=r.origin,
                 target=r.target, proposer=r.proposer, location=r.location,
                 reason=_REASON_WITHDRAWN, now=now,
             )
     row = _record(
-        cache_dir, msg, target_store_id, location,
+        store, msg, target_store_id, location,
         disposition=DISPOSITION_REJECTED, reason=_REASON_WITHDRAWN, now=now,
     )
     for rec in load_queue(knowledge_root, target_store_id):
@@ -520,7 +524,7 @@ def answer_retract(
     *,
     target_store_id: str,
     target_root: Path,
-    cache_dir: Path,
+    store: Any,
     decision_id: str,
     keep: bool,
     now: datetime | None = None,
@@ -560,7 +564,7 @@ def answer_retract(
         )
     if found is None:
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_ACCEPTED, now=now,
         )
         resolve_decision(
@@ -587,7 +591,7 @@ def answer_retract(
                 _write_text(found.path, found.text)
                 raise
         row = _record(
-            cache_dir, msg, target_store_id, location,
+            store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason=_REASON_KEPT, now=now,
         )
         resolve_decision(
@@ -599,7 +603,7 @@ def answer_retract(
     # (the counterpart of ``retire-pages --force-retire``): it is recorded in the commit.
     commit = _remove(root, found, uid, msg, knowledge_root=knowledge_root, forced=True)
     row = _record(
-        cache_dir, msg, target_store_id, location, disposition=DISPOSITION_ACCEPTED, now=now
+        store, msg, target_store_id, location, disposition=DISPOSITION_ACCEPTED, now=now
     )
     resolve_decision(
         knowledge_root, store_id=target_store_id, decision_id=decision_id, disposition="removed"
@@ -618,7 +622,7 @@ def handle_retract(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any
         record,
         target_store_id=ctx.store_id,
         target_root=ctx.target_root,
-        cache_dir=ctx.cache_dir,
+        store=ctx.store,
         location=ctx.location,
         mounts=dict(ctx.mounts),
         asserter=ctx.asserter,

@@ -411,7 +411,12 @@ class TestRunGuard:
 
         monkeypatch.setattr(librarian_mod, "run", fake_run)
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+        # The knowledge root is a sibling of the cache, not its parent: a run that gets
+        # past the switch opens the store, and a cache dir inside a store location is
+        # refused (athenaeum#3660).
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
 
-        rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
+        rc = main(["run", "--knowledge-root", str(knowledge), "--dry-run"])
         assert rc == 0
         assert called.get("hit") is True

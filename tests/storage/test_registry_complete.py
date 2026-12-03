@@ -46,8 +46,6 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 #: erasure happened; the adapter provenance join is gone once its raw record is unlinked), so
 #: leaving them on the local face would strand them when athenaeum#3227 migrates the store.
 MOVES_WITH_3227 = {
-    "raise-ledger",
-    "raise-acceptance-ledger",
     "decay-sweep-records-ledger",
     "drop-ledger",
     "drop-quarantine",
@@ -198,8 +196,8 @@ def test_redaction_and_adapter_provenance_ledgers_are_store_rows_that_wait_for_3
 def test_target_defaults_to_the_current_location() -> None:
     entry = _row("quarantine-ledger")
     assert entry.target == (entry.anchor, entry.path)
-    moved = _row("raise-ledger")
-    assert moved.target == ("knowledge-root", "wiki/_raise_ledger.jsonl")
+    moved = _row("drop-ledger")
+    assert moved.target == ("knowledge-root", "wiki/_drops.jsonl")
     assert moved.target != (moved.anchor, moved.path)
 
 
@@ -336,23 +334,25 @@ class TestArtifactRegistryClassMembership:
 
     def test_cache_dir_durable_ledgers_are_operational_store_durable(self) -> None:
         """The §5.2 table's cache-dir 'no' (not reconstructible) rows, all eight, are
-        declared 'operational'/'store-durable' and still sit in the cache dir."""
-        eight = (
+        declared 'operational'/'store-durable'. Six still sit in the cache dir; the raise
+        ledgers moved into the store (athenaeum#3660)."""
+        in_cache = (
             "spend-ledger",
             "push-records-ledger",
             "push-references-ledger",
-            "raise-acceptance-ledger",
-            "raise-ledger",
             "drop-ledger",
             "drop-quarantine",
             "decay-sweep-records-ledger",
         )
-        for name in eight:
+        moved = ("raise-acceptance-ledger", "raise-ledger")
+        for name in in_cache + moved:
             entry = _row(name)
             assert entry.persistence_class == "operational"
             assert entry.operational_scope == "store-durable"
-            assert entry.location == "cache dir"
-            assert entry.anchor == "cache"
+            if name in moved:
+                assert (entry.location, entry.anchor) == ("knowledge root", "knowledge-root")
+            else:
+                assert (entry.location, entry.anchor) == ("cache dir", "cache")
 
     def test_registry_json_and_compiled_exempt_are_operational_not_config(self) -> None:
         for name in ("corrections-entity-registry", "compiled-exempt-manifest"):
@@ -498,9 +498,9 @@ def test_an_interim_kind_belongs_to_a_row_that_waits_for_3227() -> None:
     "bad",
     [
         {"face": "local", "interim_kind": "audit_log", "kind": "audit_log"},
-        {"anchor": "knowledge-root", "interim_kind": "raise_ledger"},
+        {"anchor": "knowledge-root", "interim_kind": "drop_ledger"},
         {"interim_kind": "config"},
-        {"interim_kind": "raise_ledger", "target_anchor": "", "target_path": ""},
+        {"interim_kind": "drop_ledger", "target_anchor": "", "target_path": ""},
     ],
 )
 def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
@@ -519,7 +519,7 @@ def test_an_interim_kind_is_refused_off_a_waiting_store_row(bad: dict) -> None:
     }
     with pytest.raises(ValueError):
         ArtifactDeclaration(**{**base, **bad})
-    assert ArtifactDeclaration(**{**base, "interim_kind": "raise_ledger"}).interim_kind
+    assert ArtifactDeclaration(**{**base, "interim_kind": "drop_ledger"}).interim_kind
 
 
 def test_every_registered_kind_has_a_row() -> None:
@@ -615,8 +615,8 @@ _TABLE_FILES = {
     "redaction_ledger": "_redaction_ledger.jsonl",
     "drop_ledger": "_drops.jsonl",
     "store_intake_dispatch": "_store_intake_dispatch.jsonl",
-    "raise_ledger": "_raise_ledger.jsonl",
-    "raise_acceptance_ledger": "_raise_acceptance.jsonl",
+    "legacy_raise_ledger": "_raise_ledger.jsonl",
+    "legacy_raise_acceptance_ledger": "_raise_acceptance.jsonl",
     "pii_hazard_shadow": "pii_hazard_shadow/{key}.jsonl",
     "subject_population_reports": "1944/subject-population-{key}.jsonl",
     "hook_notice_shown": "hook_notice_shown",

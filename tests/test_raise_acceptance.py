@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from athenaeum import raise_acceptance as ra
+from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.raise_acceptance import (
     RaiseAcceptRefused,
@@ -92,6 +93,12 @@ class Env:
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "seed"], check=True)
 
+    @property
+    def store(self) -> Any:
+        """The install's store: its ledgers hold the acceptance ledger (athenaeum#3660)."""
+        return storage.facade_for(self.kr)
+
+
     def msg(self, **over: Any) -> dict[str, Any]:
         page = dict(over.pop("page", PAGE))
         body = over.pop("body", BODY)
@@ -118,7 +125,7 @@ class Env:
             record,
             target_store_id=TARGET,
             target_root=self.root,
-            cache_dir=self.cache,
+            store=self.store,
             location=location,
         )
 
@@ -127,7 +134,7 @@ class Env:
             self.kr,
             target_store_id=TARGET,
             target_root=self.root,
-            cache_dir=self.cache,
+            store=self.store,
             decision_id=decision_id,
             **kw,
         )
@@ -144,7 +151,7 @@ def env(tmp_path: Path) -> Env:
 
 
 def _reasons(env: Env) -> list[str | None]:
-    return [r.reason for r in iter_rows(env.cache)]
+    return [r.reason for r in iter_rows(env.store)]
 
 
 def _kinds(env: Env) -> list[str]:
@@ -156,7 +163,7 @@ def _kinds(env: Env) -> list[str]:
 
 def test_ac1_passing_message_runs_every_check_and_asks(env: Env) -> None:
     msg, reason = run_checks(
-        env.msg(), target_store_id=TARGET, target_root=env.root, cache_dir=env.cache
+        env.msg(), target_store_id=TARGET, target_root=env.root, store=env.store
     )
     assert msg is not None and reason is None
     out = env.submit(env.msg())
@@ -239,7 +246,7 @@ def test_ac1_content_hash_must_match(env: Env) -> None:
 
 def test_ac1_rejected_raise_id_fails(env: Env) -> None:
     record_acceptance(
-        env.cache,
+        env.store,
         disposition="rejected",
         reason="declined",
         kind=KIND_RAISE,
@@ -263,7 +270,7 @@ def test_ac1_duplicate_is_recorded_and_not_raised(env: Env) -> None:
     assert _kinds(env) == ["raise"]  # no second decision
     assert _reasons(env)[-1] == "duplicate"
     # the duplicate row does not replace the first delivery's disposition
-    current = disposition_of(env.cache, MID)
+    current = disposition_of(env.store, MID)
     assert current is not None and current.reason is None
     assert first.status == "asked"
 
@@ -330,7 +337,7 @@ def test_ac2_person_may_adjust_type_and_tags_to_what_intake_accepts(env: Env) ->
     assert (meta["type"], meta["tags"]) == ("policy", ["hr"])
     assert body == BODY
     # the adjustment is recorded in the acceptance ledger
-    row = disposition_of(env.cache, MID)
+    row = disposition_of(env.store, MID)
     assert row is not None and row.disposition == DISPOSITION_ACCEPTED
     assert row.adjustment == Adjustment(type="policy", tags=("hr",))
 
@@ -343,7 +350,7 @@ def test_ac2_intake_rules_accepting_as_sent_need_no_adjustment(env: Env) -> None
     out = env.submit(env.msg())
     assert "accept the type and tags as sent" in load_queue(env.kr, TARGET)[0]["question"]
     env.accept(out.decision["id"])  # type: ignore[index]
-    row = disposition_of(env.cache, MID)
+    row = disposition_of(env.store, MID)
     assert row is not None and row.adjustment is None
 
 
@@ -396,7 +403,7 @@ def test_ac3_hash_after_adjustment_is_of_the_adjusted_copy(env: Env) -> None:
     assert block is not None
     assert block.content_hash == payload_hash(path.read_text(encoding="utf-8"))
     assert block.content_hash != env.msg()["content_hash"]
-    row = disposition_of(env.cache, MID)
+    row = disposition_of(env.store, MID)
     assert row is not None
     assert row.payload_hash == env.msg()["content_hash"]  # as it arrived
     assert row.adjustment == Adjustment(type="policy", tags=("hr", "pto"))
@@ -405,7 +412,7 @@ def test_ac3_hash_after_adjustment_is_of_the_adjusted_copy(env: Env) -> None:
 def test_ac3_ledger_row_has_ids_identity_location_time_and_blob(env: Env) -> None:
     out = env.submit(env.msg(), location="bench")
     env.accept(out.decision["id"])  # type: ignore[index]
-    row = disposition_of(env.cache, MID)
+    row = disposition_of(env.store, MID)
     assert row is not None
     assert (row.raise_id, row.seq, row.origin, row.target) == (RID, 1, ORIGIN, TARGET)
     assert row.proposer == PROPOSER and row.location == "bench" and row.ts
@@ -431,7 +438,7 @@ def test_ac3_copy_names_a_group_when_the_access_list_names_groups(env: Env) -> N
     block = parse_raised_from(meta)
     assert block is not None and block.proposer == "group:department-heads"
     # the individual is kept in the ledger
-    row = disposition_of(env.cache, MID)
+    row = disposition_of(env.store, MID)
     assert row is not None and row.proposer == PROPOSER
 
 
@@ -460,7 +467,7 @@ def test_ac3_a_crash_before_the_ledger_row_reconciles_without_rewriting(env: Env
     env.accept(did)
     before = env.copy_path().read_bytes()
     # simulate: copy committed, ledger row and queue resolution lost
-    (env.cache / "_raise_acceptance.jsonl").unlink()
+    (env.kr / "wiki" / "_raise_acceptance.jsonl").unlink()
     env.submit(env.msg(message_id="rm_cccccccccccccccccccc"))  # a re-delivery: a duplicate
     assert env.copy_path().read_bytes() == before
 
@@ -674,13 +681,13 @@ def _supersede(env: Env, mid: str, seq: int) -> dict[str, Any]:
 def _submit_src(env: Env, record: dict[str, Any], source: Path) -> ra.Outcome:
     return submit_raise(
         env.kr, record, target_store_id=TARGET, target_root=env.root,
-        cache_dir=env.cache, location="install_raw", source=source,
+        store=env.store, location="install_raw", source=source,
     )
 
 
 def _reject(env: Env, decision_id: str, reason: str = "declined") -> ra.Outcome:
     return reject_raise(
-        env.kr, target_store_id=TARGET, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, store=env.store,
         decision_id=decision_id, reason=reason,
     )
 
@@ -692,9 +699,9 @@ def test_s7b_ac1_reject_records_reason_and_removes_message_from_raw_intake(env: 
     assert src.exists()
     done = _reject(env, out.decision["id"], "store_refuses")  # type: ignore[index]
     assert done.status == "rejected"
-    row = find_rejection(env.cache, RID)
+    row = find_rejection(env.store, RID)
     assert row is not None and row.reason == "store_refuses" and row.message_id == MID
-    assert is_rejected(env.cache, RID)
+    assert is_rejected(env.store, RID)
     assert not src.exists()
     assert load_queue(env.kr, TARGET)[0]["disposition"] == "rejected"
     assert not list(env.root.glob(f"{derived_uid(TARGET, RID)}*.md"))
@@ -705,7 +712,7 @@ def test_s7b_ac1_reason_must_come_from_the_fixed_list(env: Env) -> None:
     with pytest.raises(RaiseAcceptRefused) as exc:
         _reject(env, out.decision["id"], "because I said so")  # type: ignore[index]
     assert exc.value.reason == "bad_reason"
-    assert disposition_of(env.cache, MID).disposition == "held"  # type: ignore[union-attr]
+    assert disposition_of(env.store, MID).disposition == "held"  # type: ignore[union-attr]
     assert "declined" in REJECT_REASONS
 
 
@@ -716,7 +723,7 @@ def test_s7b_ac1_a_file_with_an_unsettled_message_stays(env: Env) -> None:
     out = _submit_src(env, a, src)
     _reject(env, out.decision["id"])  # type: ignore[index]
     assert src.exists()  # the second message has no final disposition yet
-    assert consume_raw_file(src, env.cache) is False
+    assert consume_raw_file(src, env.store) is False
 
 
 def test_s7b_ac2_later_message_for_a_rejected_raise_is_dropped_and_recorded(env: Env) -> None:
@@ -728,7 +735,7 @@ def test_s7b_ac2_later_message_for_a_rejected_raise_is_dropped_and_recorded(env:
     dropped = _submit_src(env, later, src)
     assert (dropped.status, dropped.reason) == ("dropped", "already_rejected")
     assert len(load_queue(env.kr, TARGET)) == before  # no decision raised
-    row = disposition_of(env.cache, RID2_MID)
+    row = disposition_of(env.store, RID2_MID)
     assert row is not None and row.disposition == "rejected" and row.reason == "already_rejected"
     assert not src.exists()
 
@@ -750,7 +757,7 @@ def test_s7b_ac2_any_kind_is_dropped(env: Env) -> None:
     )
     dropped = env.submit(retract)
     assert dropped.status == "dropped"
-    row = disposition_of(env.cache, RID2_MID)
+    row = disposition_of(env.store, RID2_MID)
     assert row is not None and row.kind == "retract" and row.reason == "already_rejected"
     assert len(load_queue(env.kr, TARGET)) == 1
 
@@ -777,10 +784,10 @@ def test_s7b_ac3_taken_uid_answer_reject(env: Env) -> None:
     )
     out = env.submit(env.msg())
     done = answer_decision(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=out.decision["id"], answer="reject", reason="uid_taken",  # type: ignore[index]
     )
-    assert done.status == "rejected" and is_rejected(env.cache, RID)
+    assert done.status == "rejected" and is_rejected(env.store, RID)
 
 
 def test_s7b_ac3_taken_uid_accept_only_once_the_uid_is_free(env: Env) -> None:
@@ -790,7 +797,7 @@ def test_s7b_ac3_taken_uid_accept_only_once_the_uid_is_free(env: Env) -> None:
     out = env.submit(env.msg())
     did = out.decision["id"]  # type: ignore[index]
     kw: dict[str, Any] = dict(
-        target_store_id=TARGET, target_root=env.root, cache_dir=env.cache, decision_id=did
+        target_store_id=TARGET, target_root=env.root, store=env.store, decision_id=did
     )
     with pytest.raises(RaiseAcceptRefused) as exc:
         answer_decision(env.kr, answer="accept", **kw)
@@ -800,7 +807,7 @@ def test_s7b_ac3_taken_uid_accept_only_once_the_uid_is_free(env: Env) -> None:
     blocker.unlink()
     done = answer_decision(env.kr, answer="accept", **kw)
     assert done.status == "accepted"
-    assert disposition_of(env.cache, MID).disposition == "accepted"  # type: ignore[union-attr]
+    assert disposition_of(env.store, MID).disposition == "accepted"  # type: ignore[union-attr]
     assert load_queue(env.kr, TARGET)[0]["disposition"] == "accepted"
 
 
@@ -812,16 +819,16 @@ def test_s7b_ac4_failed_check_is_held_with_reason_and_decision_answered_reject(e
     assert answers_for(rec) == ("reject",)
     with pytest.raises(RaiseAcceptRefused) as exc:
         answer_decision(
-            env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+            env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
             decision_id=rec["id"], answer="accept",
         )
     assert exc.value.reason == "unknown_answer"
     done = answer_decision(
-        env.kr, target_store_id=TARGET, target_root=env.root, cache_dir=env.cache,
+        env.kr, target_store_id=TARGET, target_root=env.root, store=env.store,
         decision_id=rec["id"], answer="reject", reason="hash_mismatch",
     )
     assert done.status == "rejected"
-    row = find_rejection(env.cache, RID)
+    row = find_rejection(env.store, RID)
     assert row is not None and row.reason == "hash_mismatch"
 
 
@@ -834,11 +841,11 @@ def test_s7b_ac4_duplicate_is_recorded_only(env: Env) -> None:
 
 def test_s7b_ac5_held_not_rejected_raise_is_not_dropped(env: Env) -> None:
     first = env.submit(env.msg(content_hash="sha256:" + "0" * 64))
-    assert first.status == "held" and not is_rejected(env.cache, RID)
+    assert first.status == "held" and not is_rejected(env.store, RID)
     later = env.msg(message_id=RID2_MID)  # a raise is always seq 1
     out = env.submit(later)
     assert out.status == "asked"  # processed, not dropped
-    assert disposition_of(env.cache, RID2_MID).disposition == "held"  # type: ignore[union-attr]
+    assert disposition_of(env.store, RID2_MID).disposition == "held"  # type: ignore[union-attr]
 
 
 def test_s7b_ac6_each_message_ends_in_exactly_one_disposition(env: Env) -> None:
@@ -847,7 +854,7 @@ def test_s7b_ac6_each_message_ends_in_exactly_one_disposition(env: Env) -> None:
     _reject(env, a.decision["id"])  # type: ignore[index]
     env.submit(_supersede(env, MID3, 3))  # dropped
     for mid in (MID, RID2_MID, MID3):
-        row = disposition_of(env.cache, mid)
+        row = disposition_of(env.store, mid)
         assert row is not None and row.disposition == "rejected", mid
     assert {r["disposition"] for r in load_queue(env.kr, TARGET)} == {"rejected"}
 

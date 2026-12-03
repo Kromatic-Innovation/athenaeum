@@ -4,6 +4,7 @@ _cmd_storage
 compile_routing
 contact_surface_lint
 layout_migrate
+raise_ledgers_migrate
 sensitivity_lint
 sensitivity_routing
 storage_migrate

@@ -89,6 +89,12 @@ class Env:
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "seed"], check=True)
 
+    @property
+    def store(self) -> Any:
+        """The install's store: its ledgers hold the acceptance ledger (athenaeum#3660)."""
+        return storage.facade_for(self.kr)
+
+
     def msg(self, kind: str = KIND_RAISE, **over: Any) -> dict[str, Any]:
         page = dict(over.pop("page", PAGE))
         body = over.pop("body", BODY)
@@ -121,11 +127,11 @@ class Env:
         over.update(kw.pop("msg_over", {}))
         out = submit_raise(
             self.kr, self.msg(**over), target_store_id=TARGET, target_root=self.root,
-            cache_dir=self.cache, location="install_raw",
+            store=self.store, location="install_raw",
         )
         assert out.status == "asked", out
         done = accept_raise(
-            self.kr, target_store_id=TARGET, target_root=self.root, cache_dir=self.cache,
+            self.kr, target_store_id=TARGET, target_root=self.root, store=self.store,
             decision_id=out.decision["id"], **kw,  # type: ignore[index]
         )
         assert done.status == "accepted"
@@ -136,7 +142,7 @@ class Env:
     def apply(self, record: object, location: str = "install_raw", **kw: Any) -> Outcome:
         return apply_supersede(
             self.kr, record, target_store_id=TARGET, target_root=self.root,
-            cache_dir=self.cache, location=location, **kw,
+            store=self.store, location=location, **kw,
         )
 
     def copy_path(self, raise_id: str = RID) -> Path:
@@ -164,7 +170,7 @@ class Env:
         ).stdout
 
     def reasons(self) -> list[str | None]:
-        return [r.reason for r in iter_rows(self.cache)]
+        return [r.reason for r in iter_rows(self.store)]
 
     def kinds(self) -> list[str]:
         return [r["kind"] for r in load_queue(self.kr, TARGET) if r["disposition"] == "pending"]
@@ -216,7 +222,7 @@ def test_ac2_untouched_copy_is_replaced_and_hash_and_seq_are_updated(env: Env) -
     assert block.content_hash == payload_hash(render(Projection(meta=new_page, body=NEW_BODY)))
     assert payload_hash(env.copy_path().read_text(encoding="utf-8")) == block.content_hash
     assert f"Athenaeum-Raise: {RID} seq=2 supersede" in env.log()
-    row = disposition_of(env.cache, _mid(1))
+    row = disposition_of(env.store, _mid(1))
     assert row is not None and row.disposition == DISPOSITION_ACCEPTED
     assert row.kind == KIND_SUPERSEDE and row.blob_id is not None
     status = subprocess.run(
@@ -228,7 +234,7 @@ def test_ac2_untouched_copy_is_replaced_and_hash_and_seq_are_updated(env: Env) -
 def test_ac2_recorded_type_and_tags_adjustment_is_applied_again(tmp_path: Path) -> None:
     e = Env(tmp_path)
     e.raise_and_accept(type="policy", tags=["hr"])
-    row = next(r for r in iter_rows(e.cache) if r.adjustment)
+    row = next(r for r in iter_rows(e.store) if r.adjustment)
     assert row.adjustment == Adjustment(type="policy", tags=("hr",))
     out = e.supersede(body=NEW_BODY)  # the payload still says principle / policy
     assert out.status == rs.APPLIED
@@ -262,7 +268,7 @@ def test_ac2_redelivery_of_the_same_message_is_a_duplicate(env: Env) -> None:
 
 
 def test_ac3_ancestor_is_the_accepted_blob_read_through_the_store(env: Env) -> None:
-    accepted = next(r for r in iter_rows(env.cache) if r.blob_id)
+    accepted = next(r for r in iter_rows(env.store) if r.blob_id)
     data = read_blob(env.root, accepted.blob_id)  # type: ignore[arg-type]
     assert data is not None and b"31 December" in data
     assert read_blob(env.root, "0" * 40) is None
@@ -310,7 +316,7 @@ def test_ac3_an_untouched_replace_does_not_make_target_keys_the_ancestor(env: En
 def test_ac3_the_accepted_payload_survives_gc(env: Env) -> None:
     env.edit(lambda m, b: (m, b.replace("First.", "Ours.")))
     assert env.supersede(body=NEW_BODY).status == rs.APPLIED
-    row = disposition_of(env.cache, _mid(1))
+    row = disposition_of(env.store, _mid(1))
     assert row is not None and row.blob_id is not None
     subprocess.run(["git", "-C", str(env.root), "gc", "-q", "--prune=now"], check=True)
     data = read_blob(env.root, row.blob_id)
@@ -327,7 +333,7 @@ def test_ac3_contested_unit_holds_the_page_and_raises_a_decision(env: Env) -> No
     pending = [r for r in load_queue(env.kr, TARGET) if r["disposition"] == "pending"]
     assert [r["kind"] for r in pending] == ["raise_held"]
     assert pending[0]["detail"]["units"] == ["section:rule"]
-    row = disposition_of(env.cache, _mid(1))
+    row = disposition_of(env.store, _mid(1))
     assert row is not None and row.disposition == "held" and row.reason == "edit_contested"
     # the held supersede is not "applied": a later one is still above the copy's seq
     assert parse_raised_from(env.copy()[0]).seq == 1  # type: ignore[union-attr]
@@ -336,7 +342,7 @@ def test_ac3_contested_unit_holds_the_page_and_raises_a_decision(env: Env) -> No
 def test_ac3_an_unreadable_ancestor_holds_rather_than_guessing(env: Env) -> None:
     env.edit(lambda m, b: (m, b.replace("First.", "Ours.")))
     # point the ledger's only accepted row at a blob that is not in the repository
-    ledger = env.cache / "_raise_acceptance.jsonl"
+    ledger = env.kr / "wiki" / "_raise_acceptance.jsonl"
     row = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
     assert row["disposition"] == "accepted"
     row["blob_id"] = "1" * 40
@@ -395,19 +401,19 @@ def test_ac5_successor_form_stamps_superseded_by_with_the_successor_slug(env: En
 def test_ac5_successor_whose_raise_is_waiting_keeps_the_message_waiting(env: Env) -> None:
     out = submit_raise(
         env.kr, env.msg(raise_id=RID2, message_id=_mid(5)), target_store_id=TARGET,
-        target_root=env.root, cache_dir=env.cache, location="install_raw",
+        target_root=env.root, store=env.store, location="install_raw",
     )
     assert out.status == "asked"
-    rows_before = len(iter_rows(env.cache))
+    rows_before = len(iter_rows(env.store))
     res = env.apply(env.msg(KIND_SUPERSEDE, seq=2, message_id=_mid(1), successor=RID2))
     assert res.status == rs.WAITING
-    assert len(iter_rows(env.cache)) == rows_before  # nothing recorded: it waits
+    assert len(iter_rows(env.store)) == rows_before  # nothing recorded: it waits
     assert "superseded_by" not in env.copy()[0]
 
 
 def _reject(env: Env, raise_id: str) -> None:
     record_acceptance(
-        env.cache, disposition="rejected", reason="declined", kind=KIND_RAISE,
+        env.store, disposition="rejected", reason="declined", kind=KIND_RAISE,
         raise_id=raise_id, message_id=_mid(6), seq=1, origin=ORIGIN, target=TARGET,
         proposer=PROPOSER, location="install_raw",
     )
@@ -467,12 +473,12 @@ def test_unknown_raise_is_recorded_and_stops(tmp_path: Path) -> None:
 def test_a_supersede_for_a_raise_still_waiting_waits(tmp_path: Path) -> None:
     e = Env(tmp_path)
     submit_raise(
-        e.kr, e.msg(), target_store_id=TARGET, target_root=e.root, cache_dir=e.cache,
+        e.kr, e.msg(), target_store_id=TARGET, target_root=e.root, store=e.store,
         location="install_raw",
     )
-    rows = len(iter_rows(e.cache))
+    rows = len(iter_rows(e.store))
     assert e.supersede(body=NEW_BODY).status == rs.WAITING
-    assert len(iter_rows(e.cache)) == rows
+    assert len(iter_rows(e.store)) == rows
 
 
 def test_a_rejected_raise_is_recorded_and_stops(tmp_path: Path) -> None:
@@ -532,7 +538,7 @@ def test_a_failed_commit_restores_the_copy(env: Env, monkeypatch: pytest.MonkeyP
     with pytest.raises(storage.HistoryError):
         env.supersede(body=NEW_BODY)
     assert env.copy_path().read_text(encoding="utf-8") == before
-    assert disposition_of(env.cache, _mid(1)) is None
+    assert disposition_of(env.store, _mid(1)) is None
 
 
 def test_a_copy_in_a_subdirectory_is_committed_from_the_store_root(env: Env) -> None:
@@ -560,7 +566,7 @@ def test_the_pinned_accepted_blob_is_the_copy_as_stored(
     assert out.status == rs.APPLIED, out
     stored = env.copy_path().read_text(encoding="utf-8")
     assert "[[vault:date-1]]" in stored
-    row = disposition_of(env.cache, _mid(1))
+    row = disposition_of(env.store, _mid(1))
     assert row is not None and row.blob_id is not None
     pinned = read_blob(env.root, row.blob_id)
     assert pinned is not None

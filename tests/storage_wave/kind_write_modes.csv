@@ -27,6 +27,8 @@ hook_notice_shown,umask,baseline
 import_memory_state,private,baseline
 ingest_manifest,umask,baseline
 kill_switch,umask,baseline
+legacy_raise_acceptance_ledger,umask,baseline
+legacy_raise_ledger,umask,baseline
 live_session_markers,private,baseline
 notify_config,umask,baseline
 pending_batches,umask,baseline
@@ -35,8 +37,6 @@ push_failure_state,private,baseline
 push_records,umask,baseline
 push_references,umask,baseline
 quiesce_marker,umask,baseline
-raise_acceptance_ledger,umask,baseline
-raise_ledger,umask,baseline
 raw_screened,private,baseline
 reasoning_trigger_stamp,umask,baseline
 rebuild_lock,umask,baseline
