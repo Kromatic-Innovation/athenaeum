@@ -11310,10 +11310,20 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # (``parse_frontmatter(raw.content)``), so
                             # reading it after the file is moved/deleted
                             # never touches disk.
+                            #
+                            # athenaeum#3661: a DELETED drop is the reverse. The
+                            # ledger now lives in the store, which can refuse a
+                            # row (screening), and once the raw is unlinked the
+                            # row is the only record it existed. So a dropped
+                            # raw under ``drop_action: delete`` is unlinked only
+                            # after its rows are written (below); a refused row
+                            # leaves the raw in place for the next run.
+                            _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             if _is_drop and ctx.drop_action == "quarantine":
                                 drops_mod.quarantine_raw_file(_drops_store, raw)
                                 log.info("  Quarantined (dropped): %s", raw.path)
-                            else:
+                                _delete_after_rows = False
+                            elif not _delete_after_rows:
                                 _remove_path(raw.path)
                                 log.info("  Deleted: %s", raw.path)
                             # Issue athenaeum#2644: the covered items of a MIXED
@@ -11364,6 +11374,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     now=ctx.now,
                                 )
                                 ctx.total_drops += 1
+                            if _delete_after_rows:
+                                _remove_path(raw.path)
+                                log.info("  Deleted: %s", raw.path)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened
                             # without being processed is released by it.
