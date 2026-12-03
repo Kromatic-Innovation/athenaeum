@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Policy-pack-edit proposal drafter tests (issue athenaeum#2019, athenaeum#719 Plan step 6)."""
+"""Policy-pack-edit proposal ledger-reader and decision-queue tests (athenaeum#719 Plan step 6)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,8 @@ from pathlib import Path
 from athenaeum.decision_answers import VALID_DECISION_TYPES
 from athenaeum.decision_framing import ANSWERABLE_AS, answerable_as
 from athenaeum.policy_pack_edit_proposals import (
-    REJECT_KIND,
     default_policy_pack_edit_proposals_ledger_path,
-    draft_policy_pack_edit_proposal,
-    list_pending_policy_pack_edit_proposals,
-    proposal_item_id,
     read_policy_pack_edit_proposals_ledger,
-    run_policy_pack_edit_proposal_drafting,
 )
 from athenaeum.verdict_effects import AUTO_APPLY_OPERATIONS
 
@@ -30,20 +25,20 @@ def _diff() -> dict:
     }
 
 
-class TestDraft:
-    def test_draft_is_deterministic(self) -> None:
-        diff = _diff()
-        d1 = draft_policy_pack_edit_proposal("us-default", diff, rationale="tighten gate")
-        d2 = draft_policy_pack_edit_proposal("us-default", diff, rationale="tighten gate")
-        assert d1.id == d2.id
-        assert d1.proposed_diff == d2.proposed_diff
-
-    def test_id_differs_for_different_pack_or_diff(self) -> None:
-        diff = _diff()
-        a = proposal_item_id("us-default", diff)
-        b = proposal_item_id("eu-gdpr", diff)
-        c = proposal_item_id("us-default", {**diff, "new_action": "demote-cold"})
-        assert len({a, b, c}) == 3
+def _write_proposal(wiki_root: Path) -> None:
+    """Seed the ledger directly: nothing in src/ writes it any more."""
+    record = {
+        "v": 1,
+        "kind": "proposal",
+        "id": "abc123",
+        "created_at": "2026-10-08T00:00:00Z",
+        "pack_name": "us-default",
+        "proposed_diff": _diff(),
+        "rationale": "tighten gate",
+    }
+    default_policy_pack_edit_proposals_ledger_path(wiki_root).write_text(
+        json.dumps(record) + "\n", encoding="utf-8"
+    )
 
 
 class TestMisrouteGuard:
@@ -65,79 +60,6 @@ class TestMisrouteGuard:
         the invariant is not just structural but tested.
         """
         assert "policy-pack-edit" not in AUTO_APPLY_OPERATIONS
-
-
-class TestRunDrafting:
-    def test_disabled_by_default_does_no_io(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        summary = run_policy_pack_edit_proposal_drafting(
-            [("us-default", _diff(), "tighten gate")],
-            wiki_root=wiki_root,
-            config=None,
-        )
-        assert summary.candidates_seen == 0
-        assert not default_policy_pack_edit_proposals_ledger_path(wiki_root).exists()
-
-    def test_enabled_drafts_and_ledgers(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        summary = run_policy_pack_edit_proposal_drafting(
-            [("us-default", _diff(), "tighten gate")],
-            wiki_root=wiki_root,
-            config=config,
-        )
-        assert summary.proposed == 1
-        pending = list_pending_policy_pack_edit_proposals(wiki_root)
-        assert len(pending) == 1
-        assert pending[0]["pack_name"] == "us-default"
-
-    def test_idempotent_on_second_pass(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        candidates = [("us-default", _diff(), "tighten gate")]
-        run_policy_pack_edit_proposal_drafting(candidates, wiki_root=wiki_root, config=config)
-        summary2 = run_policy_pack_edit_proposal_drafting(
-            candidates, wiki_root=wiki_root, config=config
-        )
-        assert summary2.proposed == 0
-        assert summary2.skipped_pending == 1
-
-    def test_rejected_proposal_stays_suppressed(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        diff = _diff()
-        run_policy_pack_edit_proposal_drafting(
-            [("us-default", diff, "tighten gate")], wiki_root=wiki_root, config=config
-        )
-        item_id = proposal_item_id("us-default", diff)
-        ledger_path = default_policy_pack_edit_proposals_ledger_path(wiki_root)
-        with ledger_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"v": 1, "kind": REJECT_KIND, "id": item_id}) + "\n")
-
-        summary2 = run_policy_pack_edit_proposal_drafting(
-            [("us-default", diff, "tighten gate")], wiki_root=wiki_root, config=config
-        )
-        assert summary2.proposed == 0
-        assert summary2.skipped_suppressed == 1
-        assert list_pending_policy_pack_edit_proposals(wiki_root) == []
-
-    def test_dry_run_computes_but_does_not_ledger(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        summary = run_policy_pack_edit_proposal_drafting(
-            [("us-default", _diff(), "tighten gate")],
-            wiki_root=wiki_root,
-            config=config,
-            dry_run=True,
-        )
-        assert summary.proposed == 0
-        assert len(summary.drafts) == 1
-        assert not default_policy_pack_edit_proposals_ledger_path(wiki_root).exists()
 
 
 class TestLedgerTolerance:
@@ -175,10 +97,7 @@ class TestQueueVisibility:
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        run_policy_pack_edit_proposal_drafting(
-            [("us-default", _diff(), "tighten gate")], wiki_root=wiki_root, config=config
-        )
+        _write_proposal(wiki_root)
 
         items = list_pending_decisions(wiki_root)
         pp_items = [i for i in items if i["type"] == "policy-pack-edit"]
@@ -190,10 +109,7 @@ class TestQueueVisibility:
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        config = {"librarian": {"policy_pack_edit_proposals_enabled": True}}
-        run_policy_pack_edit_proposal_drafting(
-            [("us-default", _diff(), "tighten gate")], wiki_root=wiki_root, config=config
-        )
+        _write_proposal(wiki_root)
 
         items = list_pending_decisions(wiki_root, caller_audience=set())
         assert not [i for i in items if i["type"] == "policy-pack-edit"]

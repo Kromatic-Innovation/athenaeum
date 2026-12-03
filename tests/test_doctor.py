@@ -189,6 +189,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "schedule",
         "page_relations",
         "merge_rejected_with_targets",
+        "page_dedup",
         "removed_config_keys",
         "unmarked_vault_locations",
         "undeclared_vault_data",
@@ -1134,6 +1135,23 @@ def test_removed_and_unknown_keys_together_fail_naming_both(healthy_install: dic
     )
     assert row.status == "fail"
     assert "serve.excluded_fields" in row.detail and "`libarian`" in row.detail
+
+
+def test_page_dedup_is_reported_as_always_on(healthy_install: dict) -> None:
+    """athenaeum#3367: doctor says page de-duplication runs, with no switch to check."""
+    row = next(r for r in _run_healthy(healthy_install) if r.name == "page_dedup")
+    assert row.status == "ok"
+    assert "page de-duplication runs" in row.detail
+
+
+def test_removed_comparator_env_var_warns_in_doctor(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", "0")
+    row = next(r for r in _run_healthy(healthy_install) if r.name == "removed_config_keys")
+    assert row.status == "warn"
+    assert "ATHENAEUM_COMPARATOR_ENABLED" in row.detail
+    assert "unset the listed environment variable" in row.fix
 
 
 def test_no_removed_config_keys_is_ok(healthy_install: dict) -> None:

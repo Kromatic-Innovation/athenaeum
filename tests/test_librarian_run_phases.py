@@ -954,7 +954,7 @@ class TestRunWikiDedupPhase:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
-        ctx.config = {"librarian": {"comparator_enabled": True}}
+        ctx.config = {"librarian": {}}
         with (
             patch(
                 "athenaeum.librarian.build_llm_client",

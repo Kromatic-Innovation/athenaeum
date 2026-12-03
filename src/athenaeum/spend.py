@@ -122,16 +122,16 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from athenaeum import run_overrides
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     DEFAULT_SPEND_MAX_USD_PER_DAY,
-    SPEND_DRAIN_BUDGET_ENV,
     SPEND_SOURCE_ENV,
+    SPEND_SOURCE_RUN,
     SPEND_SOURCE_SKIPPED,
     SpendLimit,
     resolve_cache_dir,
@@ -237,12 +237,6 @@ RUN_TYPE_LIBRARIAN_NIGHTLY = "librarian-nightly"
 RUN_TYPE_LIBRARIAN_TRIGGERED = "librarian-triggered"
 RUN_TYPE_ANSWERS = "answers"
 RUN_TYPE_QUERY_TOPICS = "query-topics"
-#: Historical label for the tier-0 attributed-paste cleanup proposer/verifier
-#: pass (issue athenaeum#1717). The ``paste-cleanup`` command itself was removed
-#: (athenaeum#2466, its underlying defect fixed); this constant is kept only so
-#: pre-removal ledger rows carrying ``run_type: "paste-cleanup"`` still have a
-#: named source of truth to compare against.
-RUN_TYPE_PASTE_CLEANUP = "paste-cleanup"
 RUN_TYPE_MEMORY_CLASS_BACKFILL = "memory-class-backfill"
 RUN_TYPE_DESCRIPTION_BACKFILL = "description-backfill"
 RUN_TYPE_AUDIT = "audit"
@@ -2149,15 +2143,22 @@ def _default_limit_hint(limit: SpendLimit, key: str, env_var: str) -> str:
         "set it to null (the word none or null in the environment variable) "
         "for no limit"
     )
+    held = run_overrides.active()
     if (
-        limit.source == SPEND_SOURCE_ENV
+        limit.source == SPEND_SOURCE_RUN
         and env_var == _PER_RUN_ENV
-        and os.environ.get(SPEND_DRAIN_BUDGET_ENV)
+        and held is not None
+        and held.spend_drain_budget
     ):
         return (
             "; this limit is the drain's own budget for this window (the "
             "`athenaeum drain --max-usd` figure minus what earlier windows "
             "spent), not a config key. Raise --max-usd to give the drain more"
+        )
+    if limit.source == SPEND_SOURCE_RUN:
+        return (
+            "; this limit was passed to this run by its caller, so it "
+            f"overrides `spend.{key}` in athenaeum.yaml and {env_var}"
         )
     if limit.source == SPEND_SOURCE_ENV:
         return (

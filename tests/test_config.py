@@ -943,6 +943,50 @@ class TestLoadConfig:
             for r in caplog.records
         ), caplog.text
 
+    @pytest.mark.parametrize("value", ["true", "false"])
+    def test_removed_comparator_enabled_key_notices_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+    ) -> None:
+        """athenaeum#3367: page de-duplication is always on. A config that
+        still sets the old key, to either value, loads and gets ONE notice."""
+        (tmp_path / "athenaeum.yaml").write_text(
+            f"librarian:\n  comparator_enabled: {value}\n"
+        )
+        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
+            cfg = load_config(tmp_path)
+        assert "comparator_enabled" in cfg["librarian"]
+        notices = [r for r in caplog.records if "librarian.comparator_enabled" in r.message]
+        assert len(notices) == 1, caplog.text
+        assert "athenaeum#3367" in notices[0].message
+
+    @pytest.mark.parametrize("value", ["1", "0", ""])
+    def test_removed_comparator_env_var_notices_once(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        value: str,
+    ) -> None:
+        """The removed-keys table covers the config file; a removed
+        environment variable gets the same one-line notice (athenaeum#3367)."""
+        monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", value)
+        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
+            load_config(tmp_path)
+        notices = [r for r in caplog.records if "ATHENAEUM_COMPARATOR_ENABLED" in r.message]
+        assert len(notices) == 1, caplog.text
+        assert "no longer has any effect" in notices[0].message
+
+    def test_no_removed_env_var_no_notice(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("ATHENAEUM_COMPARATOR_ENABLED", raising=False)
+        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
+            load_config(tmp_path)
+        assert not [r for r in caplog.records if "ATHENAEUM_COMPARATOR_ENABLED" in r.message]
+
     def test_removed_deprecated_cli_surfaces_key_warns_loudly(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1125,20 +1169,13 @@ class TestLoadConfig:
             r for r in caplog.records if "merge_worthiness_gate_enabled" in r.message
         ]
 
-    def test_oversize_page_action_split_warns_loudly_once_per_load(
+    def test_oversize_page_action_split_prints_removed_value_notice(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Issue athenaeum#2550 AC4: unlike ``_REMOVED_CONFIG_KEYS`` above,
-        ``librarian.oversize_page_action`` is NOT a removed key -- it is
-        still read (``resolve_oversize_page_action``) -- only the ``split``
-        VALUE is deprecated. A stale ``athenaeum.yaml`` setting it loads
-        fine (the raw value passes through unchanged, same convention as
-        every removed key) and gets one loud, specific WARNING naming the
-        replacement knob. ``load_config`` itself is the once-per-run
-        checkpoint: calling it a second time (simulating a second run)
-        warns again, not zero times -- the warning is NOT deduplicated
-        process-wide, only naturally once-per-run because load_config
-        itself runs once per run."""
+        """athenaeum#3377: ``librarian.oversize_page_action`` is still read,
+        but its ``split`` VALUE is removed. A stale ``athenaeum.yaml``
+        setting it loads (the raw value passes through) and gets one
+        specific WARNING per load, naming that it is read as ``review``."""
         (tmp_path / "athenaeum.yaml").write_text(
             "librarian:\n  oversize_page_action: split\n"
         )
@@ -1150,10 +1187,34 @@ class TestLoadConfig:
         matches = [
             r
             for r in caplog.records
-            if "oversize_page_action" in r.message and "athenaeum#2550" in r.message
+            if "oversize_page_action" in r.message and "athenaeum#3377" in r.message
         ]
         assert len(matches) == 2, caplog.text
+        assert "'review'" in matches[0].message
         assert "librarian.page_recompile.mode" in matches[0].message
+
+    @pytest.mark.parametrize(
+        ("yaml_text", "key"),
+        [
+            (
+                "librarian:\n  section_scoped_merge_enabled: false\n",
+                "librarian.section_scoped_merge_enabled",
+            ),
+            (
+                "librarian:\n  page_recompile:\n    merge_near_duplicates: false\n",
+                "librarian.page_recompile.merge_near_duplicates",
+            ),
+        ],
+    )
+    def test_removed_switches_load_and_print_notice(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, yaml_text: str, key: str
+    ) -> None:
+        """athenaeum#3377: the two retired on/off switches load and warn."""
+        (tmp_path / "athenaeum.yaml").write_text(yaml_text)
+        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
+            load_config(tmp_path)
+        matches = [r for r in caplog.records if key in r.message and "athenaeum#3377" in r.message]
+        assert len(matches) == 1, caplog.text
 
     def test_oversize_page_action_review_does_not_warn(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

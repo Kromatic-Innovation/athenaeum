@@ -111,6 +111,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from athenaeum import run_overrides
 from athenaeum._retry import TransientAPIError, TransientError
 from athenaeum.cli_tool_bridge import ToolBridgeHost
 from athenaeum.killswitch import Aspect, require_enabled
@@ -239,8 +240,15 @@ def _resolve_global_provider(config: dict[str, Any] | None) -> str:
     Extracted so :func:`resolve_provider`'s per-knob chain can fall through to
     EXACTLY this logic rather than a second, potentially-drifting copy of it.
     """
-    raw = os.environ.get("ATHENAEUM_LLM_PROVIDER")
-    source = "env ATHENAEUM_LLM_PROVIDER"
+    held = run_overrides.active()
+    if held is not None and held.provider is not None:
+        # Issue athenaeum#3379: the run's caller (the drain) named the provider
+        # explicitly; that beats the environment and yaml.
+        raw: str | None = held.provider
+        source = "run override"
+    else:
+        raw = os.environ.get("ATHENAEUM_LLM_PROVIDER")
+        source = "env ATHENAEUM_LLM_PROVIDER"
     if raw is None or not raw.strip():
         raw = None
         if isinstance(config, dict):

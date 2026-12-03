@@ -41,7 +41,6 @@ from athenaeum.comparator import (
     page_from_text,
     record_comparison,
 )
-from athenaeum.config import resolve_comparator_enabled
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
@@ -151,35 +150,16 @@ def _content_payload(
 
 
 # ---------------------------------------------------------------------------
-# AC1 — one comparator entry point, landed dark behind comparator_enabled
+# AC1 — one comparator entry point, always on
 # ---------------------------------------------------------------------------
 
 
 class TestAC1LandedDark:
-    def test_resolve_comparator_enabled_defaults_false(self) -> None:
-        assert resolve_comparator_enabled(None) is False
+    def test_comparator_switch_is_gone(self) -> None:
+        """Page de-duplication is always on (athenaeum#3367): no resolver remains."""
+        import athenaeum.config as config_module
 
-    def test_resolve_comparator_enabled_yaml_true(self) -> None:
-        config = {"librarian": {"comparator_enabled": True}}
-        assert resolve_comparator_enabled(config) is True
-
-    def test_resolve_comparator_enabled_env_overrides_yaml(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", "0")
-        config = {"librarian": {"comparator_enabled": True}}
-        assert resolve_comparator_enabled(config) is False
-
-    def test_resolve_comparator_enabled_env_truthy_variants(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for value in ("1", "true", "YES", "On"):
-            monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", value)
-            assert resolve_comparator_enabled(None) is True
-
-    def test_non_bool_yaml_falls_through_to_default(self) -> None:
-        config = {"librarian": {"comparator_enabled": "yes"}}
-        assert resolve_comparator_enabled(config) is False
+        assert not hasattr(config_module, "resolve_comparator_enabled")
 
     def test_comparator_module_not_imported_by_pipeline_entry_points(self) -> None:
         """``librarian.py`` never imports this module, DIRECTLY or
@@ -203,7 +183,7 @@ class TestAC1LandedDark:
         module, but ONLY to mechanically re-compare a pair a human just
         answered a coordinate request for — a path that can only ever run
         if the comparator pipeline already produced that coordinate
-        request in the first place (``comparator_enabled`` was already on).
+        request in the first place (page de-duplication is always on).
         Asserted structurally via ``ast`` rather than a substring check: no
         MODULE-LEVEL (top-of-file) import of ``athenaeum.comparator`` may
         exist — every reference must be a function-local, deferred import,

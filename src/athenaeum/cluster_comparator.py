@@ -24,51 +24,42 @@ Two pieces:
 - :func:`run_cluster_comparator` — the driver. Given one auto-memory
   cluster's resolved members, it forms the same candidate-pair set
   :mod:`athenaeum.wiki_dedupe` forms over wiki-page clusters
-  (:func:`itertools.combinations`, complete pairwise) and, ONLY when
-  :func:`athenaeum.config.resolve_comparator_enabled` is on, runs
+  (:func:`itertools.combinations`, complete pairwise) and runs
   :func:`athenaeum.comparator.record_comparison` over every pair (issue
   athenaeum#1678 — memoized via the verdict ledger, the SAME call
   :mod:`athenaeum.recompare` and :mod:`athenaeum.wiki_dedupe` already
   use, rather than a direct, never-recorded
   :func:`~athenaeum.comparator.compare_pages` call). The pair count
   itself — the N-ary-to-pairwise multiplier issue D needs to size — is
-  pure combinatorics (:func:`planned_pair_count`) and is always computed
-  and recorded, gate on or off: sizing the multiplier never requires the
-  gate to be on, let alone an LLM call.
+  pure combinatorics (:func:`planned_pair_count`) and never requires an
+  LLM call.
 
 **The T1 reasoning screen lives on this lane (issue athenaeum#1257).**
 :func:`athenaeum.reasoning_screens.t1_screen_rejects_merge_proposal` — a
 pure boolean gate over ``member_paths`` + ``merge_target_name``, needing
 neither a ``confidence`` scalar nor a ``draft_merged_body`` — is called
-over every candidate pair inside the ``resolve_comparator_enabled``
-branch below, before the pair's content is read and before any
+over every candidate pair below, before the pair's content is read and before any
 :func:`~athenaeum.comparator.compare_pages` call. It is armed only by an
 explicit :class:`ClusterScreenContext` AND its own default-OFF knob
 ``reasoning_tier_auditing_enabled``, so with either absent (today: both)
 nothing changes.
 
-Its sibling :func:`athenaeum.reasoning_screens.t2_screen_merge_proposal`
-is **deliberately NOT called from this module.** T2's auto-finalize path
-requires a ``confidence`` scalar and a ``draft_merged_body``, and this
-lane produces neither: :func:`run_cluster_comparator` emits
+No T2 screen is called from this module: T2's auto-finalize path would
+need a ``confidence`` scalar and a ``draft_merged_body``, and this lane
+produces neither (:func:`run_cluster_comparator` emits
 :class:`~athenaeum.comparator.CompareOutcome` objects and never calls
-:func:`athenaeum.pending_merges.write_pending_merge`. Fabricating those
-two fields here to make T2 fire is the anti-pattern athenaeum#658
-finding D2 recorded and athenaeum#715 banned, so T2 keeps only its
-existing C4 call site until athenaeum#1256 retires that lane.
-``tests/test_cluster_comparator_t1_screen.py`` pins the absence.
+:func:`athenaeum.pending_merges.write_pending_merge`). Fabricating those
+two fields is the anti-pattern athenaeum#658 finding D2 recorded and
+athenaeum#715 banned.
 
 **Live T1 caller (issue athenaeum#2093).** :mod:`athenaeum.wiki_dedupe`
 builds a :class:`ClusterScreenContext` once per run and screens each
 surviving ``duplicate`` pair through :func:`t1_rejects_pair_paths`, after the
 prior-ruling check and the confidence floor.
 
-**Dark by design.** Nothing in :mod:`athenaeum.librarian` calls
+**Not wired into the run.** Nothing in :mod:`athenaeum.librarian` calls
 :func:`run_cluster_comparator` yet — this issue only builds the call site
-that makes the cluster domain reachable at all. ``athenaeum run`` behaviour
-is therefore byte-identical whether or not ``resolve_comparator_enabled``
-is on: with the driver unwired, the flag controls nothing this module does
-that any existing pipeline phase observes. ``src/athenaeum/merge.py`` is
+that makes the cluster domain reachable at all. ``src/athenaeum/merge.py`` is
 untouched by this module — the C4 detector it drives keeps running exactly
 as before until a later step (gated on the athenaeum#715 issue-D
 go/no-go) decides otherwise.
@@ -83,7 +74,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.comparator import ComparatorPage, CompareOutcome, page_from_text, record_comparison
-from athenaeum.config import resolve_comparator_enabled, resolve_reasoning_tier_auditing_enabled
+from athenaeum.config import resolve_reasoning_tier_auditing_enabled
 from athenaeum.models import AutoMemoryFile, TokenUsage
 from athenaeum.pending_merges import _make_id
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
@@ -204,12 +195,11 @@ def candidate_pairs(
 
 
 def planned_pair_count(members: list[AutoMemoryFile]) -> int:
-    """The number of comparator calls one cluster WOULD issue, gate on or off.
+    """The number of comparator calls one cluster WOULD issue.
 
     Pure combinatorics — ``len(candidate_pairs(members))`` — so this can be
     computed (and, via :meth:`ClusterComparatorResult.to_row`, recorded)
-    with zero model spend and independently of
-    :func:`athenaeum.config.resolve_comparator_enabled`. This is the number
+    with zero model spend. This is the number
     a later issue (athenaeum#715 issue D) needs to size the N-ary
     (:func:`athenaeum.contradictions.detect_contradictions`, one call per
     cluster) to pairwise (:func:`athenaeum.comparator.compare_pages`, this
@@ -258,11 +248,8 @@ class ClusterScreenContext:
 class ClusterComparatorResult:
     """Outcome of running (or dry-sizing) the comparator over one cluster.
 
-    ``pair_count`` is always populated, whether or not the gate was on —
-    see :func:`planned_pair_count`. ``gate_enabled`` records which branch
-    produced ``outcomes``: when ``False``, ``outcomes`` is always empty and
-    no :func:`~athenaeum.comparator.record_comparison` call was made for
-    this cluster at all.
+    ``pair_count`` is the number of candidate pairs — see
+    :func:`planned_pair_count`.
 
     ``screened_out`` (issue athenaeum#1257) names the pairs T1 confidently
     rejected before any comparison was attempted. It is always empty unless
@@ -271,7 +258,7 @@ class ClusterComparatorResult:
     pair that was never formed: ``len(outcomes) < pair_count`` alone does
     not say WHICH pairs were dropped, or why.
 
-    Issue athenaeum#1678 wires the gate-on branch to
+    Issue athenaeum#1678 wires the comparison to
     :func:`~athenaeum.comparator.record_comparison` instead of calling
     :func:`~athenaeum.comparator.compare_pages` directly, which splits what
     used to be a single ``outcomes`` bucket into three, keyed on
@@ -302,7 +289,6 @@ class ClusterComparatorResult:
 
     cluster_id: str
     pair_count: int
-    gate_enabled: bool
     outcomes: list[tuple[str, str, CompareOutcome]] = field(default_factory=list)
     screened_out: list[tuple[str, str]] = field(default_factory=list)
     memoised: list[tuple[str, str, str]] = field(default_factory=list)
@@ -317,7 +303,6 @@ class ClusterComparatorResult:
         return {
             "cluster_id": self.cluster_id,
             "pair_count": self.pair_count,
-            "gate_enabled": self.gate_enabled,
             "outcomes": [
                 {"a": id_a, "b": id_b, "verdict": outcome.verdict}
                 for id_a, id_b, outcome in self.outcomes
@@ -345,21 +330,15 @@ def run_cluster_comparator(
     wiki_root: Path | None = None,
     lock: "RunLock | None" = None,
 ) -> ClusterComparatorResult:
-    """Run (or dry-size) the comparator over one auto-memory cluster's members.
+    """Run the comparator over one auto-memory cluster's members.
 
-    Gated on :func:`athenaeum.config.resolve_comparator_enabled` — DEFAULT
-    OFF, the SAME master switch the rest of the comparator subsystem
-    already ships behind (mirrors :mod:`athenaeum.wiki_dedupe`'s posture:
-    "not a new flag"). With it off, this returns immediately after
-    computing ``pair_count`` — no adapter call, no
-    :func:`~athenaeum.comparator.record_comparison` call, no LLM spend of
-    any kind, and neither *wiki_root* nor *lock* is required. This function
-    has no caller in :mod:`athenaeum.librarian` yet (issue athenaeum#1255
-    is dark); a live caller is future work.
+    There is no off switch. This function has no caller in
+    :mod:`athenaeum.librarian` yet (issue athenaeum#1255 is dark); a live
+    caller is future work.
 
-    **Single-appender contract (issue athenaeum#1678).** Once the gate is
-    on and a candidate pair reaches :func:`~athenaeum.comparator.record_comparison`
-    (i.e. it was not dropped by the T1 screen), this function requires an
+    **Single-appender contract (issue athenaeum#1678).** Once a candidate pair reaches
+    :func:`~athenaeum.comparator.record_comparison` (i.e. it was not
+    dropped by the T1 screen), this function requires an
     ALREADY-ACQUIRED *lock* — it never acquires one itself. This mirrors
     every other :func:`~athenaeum.comparator.record_comparison` caller in
     this codebase (:func:`athenaeum.recompare.recompare_pending_merges`,
@@ -379,7 +358,7 @@ def run_cluster_comparator(
             :attr:`athenaeum.merge.MergedWikiEntry.resolved_members`, or
             any other resolved :class:`~athenaeum.models.AutoMemoryFile`
             list for one cluster). Fewer than two members yields
-            ``pair_count=0`` and, when the gate is on, an empty
+            ``pair_count=0`` and an empty
             ``outcomes`` list — not an error, and neither *wiki_root* nor
             *lock* is required in that case either (there is no pair to
             record).
@@ -416,8 +395,8 @@ def run_cluster_comparator(
             for the SAME members always agree. ``None`` (the default)
             falls back to each member's own best-effort
             :func:`auto_memory_root` for id purposes — unchanged from
-            athenaeum#1677 — but is only viable at all while the gate is
-            off or every pair in the cluster is screened out; the first
+            athenaeum#1677 — but is only viable at all while every pair
+            in the cluster is screened out; the first
             pair that actually reaches ``record_comparison`` with
             *wiki_root* still ``None`` raises :class:`ValueError`.
         lock: Issue athenaeum#1678. The caller's already-acquired
@@ -434,11 +413,6 @@ def run_cluster_comparator(
             while *wiki_root* or *lock* was still ``None``.
     """
     pair_count = planned_pair_count(members)
-
-    if not resolve_comparator_enabled(config):
-        return ClusterComparatorResult(
-            cluster_id=cluster_id, pair_count=pair_count, gate_enabled=False
-        )
 
     # Issue athenaeum#1257: T1's own knob, read ONCE per cluster rather than
     # per pair, mirroring merge.py's single ``reasoning_t1_enabled`` read.
@@ -535,7 +509,6 @@ def run_cluster_comparator(
     return ClusterComparatorResult(
         cluster_id=cluster_id,
         pair_count=pair_count,
-        gate_enabled=True,
         outcomes=outcomes,
         screened_out=screened_out,
         memoised=memoised,
@@ -598,10 +571,8 @@ def t1_rejects_pair_paths(
     approves or applies anything.
 
     T1 needs neither a ``confidence`` scalar nor a ``draft_merged_body``,
-    which is precisely why it — and not
-    :func:`~athenaeum.reasoning_screens.t2_screen_merge_proposal` — is the
-    screen this lane can carry; see this module's own docstring and
-    :mod:`athenaeum.reasoning_screens`.
+    which is precisely why it is the screen this lane can carry; see this
+    module's own docstring and :mod:`athenaeum.reasoning_screens`.
 
     Public since athenaeum#2093: :mod:`athenaeum.wiki_dedupe` (wiki pages,
     not ``AutoMemoryFile`` members) is the live caller, via a

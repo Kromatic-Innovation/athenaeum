@@ -1198,7 +1198,7 @@ class TestAC10AllOrNothing:
         assert not orphan.exists()
 
 
-class TestAC11MergeNearDuplicatesKnob:
+class TestAC11MergeNearDuplicates:
     def _merge_body(self) -> str:
         return (
             _LEAD + "\n\n"
@@ -1231,37 +1231,6 @@ class TestAC11MergeNearDuplicatesKnob:
         assert client.call_count == 1
         sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
         assert merged_text in sub_path.read_text(encoding="utf-8")
-
-    def test_off_re_plans_without_the_merge(self, wiki: Path) -> None:
-        body = self._merge_body()
-        _write_page(wiki, uid="page0001", name="Acme", body=body)
-        ids = _unit_ids(body)
-        merged_text = "Widgets cost ten pounds and twelve euros.[^src-2][^src-3]"
-        _record_plan(
-            wiki,
-            uid="page0001",
-            body=body,
-            assignments=[
-                {"unit": ids[0], "disposition": "parent"},
-                {"unit": ids[1], "disposition": "merge:g1"},
-                {"unit": ids[2], "disposition": "merge:g1"},
-            ],
-            groups=[{"key": "g1", "name": "Pricing", "description": "d", "confidence": 0.9}],
-            merges=[{"group": "g1", "text": merged_text}],
-        )
-        # No client at all -- if merging were still attempted, this would
-        # refuse with merge-verify-unavailable. It does not, because the
-        # knob being off converts every `merge:g1` into `child:g1` before
-        # merge validation is even reached.
-        config = {"librarian": {"page_recompile": {"merge_near_duplicates": False}}}
-        outcome = write_apply(wiki, uid="page0001", client=None, config=config)
-        assert outcome.ok, outcome.issues
-        sub_path = next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
-        sub_body = sub_path.read_text(encoding="utf-8")
-        assert merged_text not in sub_body
-        units = {u.unit_id: u for u in segment_page(body).units}
-        assert units[ids[1]].text in sub_body
-        assert units[ids[2]].text in sub_body
 
 
 # ---------------------------------------------------------------------------

@@ -44,12 +44,11 @@ _SRC = Path(cc_mod.__file__)
 _MERGE_SRC = _SRC.parent / "merge.py"
 
 # comparator gate on; T1's OWN knob is a SEPARATE key and stays off here.
-_COMPARATOR_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}
+_COMPARATOR_ON: dict[str, object] = {"librarian": {}}
 # comparator gate on AND T1's own opt-in on, with a sample rate high enough
 # that a reject always reaches the calibration ledger.
 _COMPARATOR_ON_T1_ON: dict[str, object] = {
     "librarian": {
-        "comparator_enabled": True,
         "reasoning_tier_auditing_enabled": True,
         "audit_sample_rate_t1_rejects": 1.0,
     }
@@ -182,7 +181,6 @@ class TestScreenSiting:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         assert "t1_screen_rejects_merge_proposal" not in defined
-        assert "t2_screen_merge_proposal" not in defined
 
     def test_cluster_comparator_does_not_import_merge(self) -> None:
         """AC1: the screens are reachable from ``cluster_comparator`` WITHOUT
@@ -197,30 +195,6 @@ class TestScreenSiting:
                 imported.add(node.module)
         assert "athenaeum.merge" not in imported
         assert not any(m.startswith("athenaeum.merge.") for m in imported)
-
-    def test_t2_has_no_call_site_in_cluster_comparator(self) -> None:
-        """AC3: T2 is relocated with T1 but is NOT called from the comparator
-        lane, because that lane produces no ``confidence`` and no
-        ``draft_merged_body`` and must not invent them (athenaeum#658 D2,
-        athenaeum#715).
-
-        Checked two ways: the name is absent from the module's namespace at
-        all (so no import path can reach it), and the AST carries no call to
-        it (so no deferred/function-local import could smuggle one in).
-        """
-        assert not hasattr(cc_mod, "t2_screen_merge_proposal")
-
-        tree = ast.parse(_SRC.read_text(encoding="utf-8"))
-        called: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Name):
-                    called.add(func.id)
-                elif isinstance(func, ast.Attribute):
-                    called.add(func.attr)
-        assert "t2_screen_merge_proposal" not in called
-        assert "t1_screen_rejects_merge_proposal" in called  # positive control
 
 
 # ---------------------------------------------------------------------------
@@ -281,35 +255,6 @@ class TestT1NotArmed:
         assert result.screened_out == []
         assert len(result.outcomes) == 1
 
-    def test_comparator_gate_off_runs_no_screen_even_when_armed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
-    ) -> None:
-        """AC2's byte-identical clause. With ``resolve_comparator_enabled``
-        off, the driver returns before the pair loop — so a fully armed screen
-        context still produces no T1 call, no content read, and no model
-        call."""
-        calls: list[object] = []
-        monkeypatch.setattr(
-            cc_mod, "t1_screen_rejects_merge_proposal", lambda **kw: calls.append(kw)
-        )
-        client = _comparator_client()
-        members = _cross_class_pair(tmp_path, content_reader=content_reader)
-
-        result = run_cluster_comparator(
-            members,
-            client,
-            config=None,  # default: comparator OFF
-            cluster_id="c1",
-            screen=_screen_ctx(tmp_path),
-        )
-
-        assert calls == []
-        assert result.gate_enabled is False
-        assert result.pair_count == 1
-        assert result.outcomes == []
-        assert result.screened_out == []
-        client.messages.create.assert_not_called()
-
 
 class TestT1Armed:
     def test_confident_reject_drops_the_pair_before_any_comparison(
@@ -328,7 +273,6 @@ class TestT1Armed:
             screen=_screen_ctx(tmp_path, client=MagicMock()),
         )
 
-        assert result.gate_enabled is True
         assert result.pair_count == 1
         assert result.outcomes == []  # never compared
         assert result.screened_out == [
@@ -507,7 +451,5 @@ class TestScreenedOutRow:
         ]
 
     def test_to_row_screened_out_is_empty_when_nothing_was_screened(self) -> None:
-        row = ClusterComparatorResult(
-            cluster_id="c0", pair_count=3, gate_enabled=False
-        ).to_row()
+        row = ClusterComparatorResult(cluster_id="c0", pair_count=3).to_row()
         assert row["screened_out"] == []

@@ -4757,33 +4757,6 @@ def existing_body_needs_full_echo(existing_body: str) -> bool:
 # term the entire existing body, regardless of how small the actual edit
 # was; this retrieves only the section(s) a merge is actually about.
 #
-# Ship enabled, config-gated with a kill switch (see
-# :func:`resolve_section_scoped_merge_enabled`) — a behavioral change to a
-# durable-data path must be revertible without a code change, mirroring the
-# ``librarian.mention_density_*`` / ``librarian.delta.enabled`` idiom.
-
-DEFAULT_SECTION_SCOPED_MERGE_ENABLED = True
-
-
-def resolve_section_scoped_merge_enabled(config: dict[str, Any] | None = None) -> bool:
-    """Resolve ``librarian.section_scoped_merge_enabled`` (issue athenaeum#1181).
-
-    Defaults to ``True`` — section-scoped merging ships on. Set
-    ``librarian.section_scoped_merge_enabled: false`` in ``athenaeum.yaml`` to
-    restore the exact pre-athenaeum#1181 behavior of fencing the whole
-    (``_MAX_EXISTING_BODY_CHARS``-capped) existing body into every patch-mode
-    merge prompt, with no code change — a kill switch for a behavioral
-    change to a durable-data path. ``bool`` yaml values are honored;
-    anything else (missing key, non-bool) falls through to the ``True``
-    default.
-    """
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("section_scoped_merge_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return DEFAULT_SECTION_SCOPED_MERGE_ENABLED
 
 
 # A markdown heading line at any level (``#`` through ``######``) — the
@@ -5077,14 +5050,12 @@ def _narrow_headingless_body(body: str, obs_tokens: set[str], budget: int) -> st
 def _select_merge_section(
     existing_body: str,
     action: EntityAction,
-    config: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """Return ``(body_text_to_fence, was_scoped)`` for a patch-mode merge prompt.
 
     Issue athenaeum#1181. Returns ``(existing_body, False)`` — a pure no-op,
     byte-identical to pre-athenaeum#1181 behavior — when:
 
-    - section-scoping is disabled (:func:`resolve_section_scoped_merge_enabled`);
     - *existing_body* has exactly one markdown-heading section
       (:func:`_split_into_sections`) — nothing to scope BY, since the single
       section already IS the whole body. This covers every typical
@@ -5137,8 +5108,6 @@ def _select_merge_section(
     exactly like any other unappliable patch response — this function only
     decides what the model SEES, never what code is willing to APPLY.
     """
-    if not resolve_section_scoped_merge_enabled(config):
-        return existing_body, False
     sections = _split_into_sections(existing_body)
 
     if not sections:
@@ -5273,7 +5242,7 @@ def tier3_merge_params(
       submitted synchronously or as a batch item (batch assembly calls this
       directly, never through :func:`tier3_merge`).
     """
-    scoped_body, was_scoped = _select_merge_section(existing_body, action, config=config)
+    scoped_body, was_scoped = _select_merge_section(existing_body, action)
     # Computed once and reused below for both the log line's section count
     # and (issue athenaeum#1282) which scoping note applies -- an empty list
     # means _select_merge_section, when it scoped at all, took the
@@ -7249,28 +7218,13 @@ OVERSIZE_ESCALATION_CONFLICT_TYPES = frozenset(
 VALID_OVERSIZE_PAGE_ACTIONS = ("review", "log_demote")
 DEFAULT_OVERSIZE_PAGE_ACTION = "review"
 
-#: Issue athenaeum#2550: the retired reactive-split value. Still recognized
-#: by name here (rather than falling through the generic unknown-value
-#: path below) so a stale ``librarian.oversize_page_action: split`` keeps
-#: resolving to exactly what it already resolved to before this
-#: retirement -- "review" -- for the honest reason (the disposition is
-#: gone) rather than the dishonest one (the value looks like a typo). The
-#: one-per-run deprecation warning naming ``librarian.page_recompile.mode``
-#: fires in :func:`athenaeum.storage.load_config`, not here -- this
-#: function is called once per oversized page, ``load_config`` once per
-#: run.
-_RETIRED_OVERSIZE_PAGE_ACTION_SPLIT = "split"
-
-
 def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
     """Resolve ``librarian.oversize_page_action`` (issue athenaeum#1182).
 
-    One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`, or the retired ``"split"``
-    value (issue athenaeum#2550), which resolves to ``"review"`` exactly
-    like every other unknown value -- but by name, not by falling through
-    the generic case, so the mapping survives even if this function's
-    fallback behaviour ever changes. Any other value (unknown string,
-    wrong type, missing key/section) falls back to
+    One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`. Any other value (unknown
+    string, wrong type, missing key/section -- including the retired
+    ``"split"`` value, which :func:`athenaeum.config.parse_config` reports
+    with a notice at load) falls back to
     :data:`DEFAULT_OVERSIZE_PAGE_ACTION` (``"review"``) -- the only action
     that is safe to run unattended; see :func:`check_page_size_gate`.
     """
@@ -7278,8 +7232,6 @@ def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
             raw = cfg.get("oversize_page_action")
-            if raw == _RETIRED_OVERSIZE_PAGE_ACTION_SPLIT:
-                return "review"
             if isinstance(raw, str) and raw in VALID_OVERSIZE_PAGE_ACTIONS:
                 return raw
     return DEFAULT_OVERSIZE_PAGE_ACTION
@@ -8903,156 +8855,6 @@ def tier4_escalate(
         )
 
     return suppressed_count
-
-
-# ---------------------------------------------------------------------------
-# Issue athenaeum#1430 — migration: collapse EXISTING oversize-page-family
-# escalation duplicates
-# ---------------------------------------------------------------------------
-#
-# tier4_escalate's dedup above only stops the bleeding for NEW escalations
-# going forward. It does nothing for duplicates already on disk from every
-# run before this fix shipped -- on the live corpus, 8,502 of them. This is
-# the one-shot cleanup pass (issue athenaeum#1430 AC5): collapse every affected
-# entity's pile of unanswered oversize-page-family blocks down to the single
-# NEWEST one, archiving the rest via _render_archive_block -- the exact
-# rendering function athenaeum.answers.ingest_answers uses for a genuinely
-# ANSWERED block -- so a collapsed duplicate is never silently deleted, only
-# ever moved to _pending_questions_archive.md with a note explaining why.
-#
-# Deliberately does NOT route through ingest_answers itself: that function's
-# job is human-ADJUDICATED answers -- it writes raw intake files, attempts to
-# write the verdict back to source memory files, and (for a free-text answer
-# it cannot parse as a recognized verdict token) can invoke the LLM-backed
-# resolver. None of that applies to a duplicate that was never answered at
-# all; flipping its checkbox to route it through that pipeline would risk an
-# unwanted network call and would persist a bogus fingerprint-cache entry
-# (issue athenaeum#198) for a "resolution" nobody made. This pass is pure,
-# deterministic file rewriting -- no LLM, no network, no writeback.
-#
-# CAUTION: exercise ONLY against a tmp_path fixture -- never point pending_path
-# at a real ~/knowledge/wiki/_pending_questions.md from an automated context.
-
-
-def collapse_oversize_escalation_duplicates(pending_path: Path) -> int:
-    """One-shot cleanup: collapse duplicate oversize-page-family blocks.
-
-    For every entity with more than one UNANSWERED
-    :data:`OVERSIZE_ESCALATION_CONFLICT_TYPES` block in *pending_path*, keeps
-    the single NEWEST one (latest ``created_at`` date; ties broken by
-    position in the file, later wins) open and archives every other one for
-    that entity into ``<pending_path.parent>/_pending_questions_archive.md``
-    -- never deletes. Answered (``[x]``) blocks and non-oversize blocks are
-    left completely untouched, in their original position, whether or not
-    they parse cleanly (a malformed block that :func:`athenaeum.answers._parse_block`
-    cannot parse is preserved VERBATIM, exactly like
-    :func:`athenaeum.answers.ingest_answers` already guarantees -- this
-    function uses the same lower-level ``_split_blocks``/``_parse_block``
-    primitives directly, rather than :func:`athenaeum.answers.parse_pending_questions`
-    (which silently DROPS unparseable blocks from its returned list), so a
-    corrupt block already on disk is never lost by this rewrite).
-
-    Idempotent: a second run over an already-collapsed file finds at most
-    one unanswered oversize block per entity and archives nothing (returns
-    ``0``).
-
-    Returns the number of blocks archived (``0`` when there was nothing to
-    collapse, including when *pending_path* does not exist).
-    """
-    from athenaeum.answers import _parse_block, _render_archive_block, _split_blocks
-    from athenaeum.clock import now_iso
-
-    archived_pqs: list[PendingQuestion] = []
-    by_entity: dict[str, list[PendingQuestion]] = {}
-
-    def collapse(text: str | None) -> str | None:
-        archived_pqs.clear()
-        by_entity.clear()
-        if text is None:
-            return None
-        raw_blocks = _split_blocks(text)
-        if not raw_blocks:
-            return None
-
-        # Parse once; keep raw block text alongside (None for unparseable ones,
-        # preserved verbatim below exactly like ingest_answers's own fallback).
-        parsed: list[tuple[str, PendingQuestion | None]] = [
-            (b, _parse_block(b)) for b in raw_blocks
-        ]
-
-        for _raw, pq in parsed:
-            if pq is None or pq.answered:
-                continue
-            if pq.conflict_type not in OVERSIZE_ESCALATION_CONFLICT_TYPES:
-                continue
-            by_entity.setdefault(pq.entity, []).append(pq)
-
-        to_archive_ids: set[str] = set()
-        for group in by_entity.values():
-            if len(group) <= 1:
-                continue
-            # Newest = latest created_at date; ties broken by position in the
-            # group (later occurrence in the file = appended more recently).
-            newest_idx = max(range(len(group)), key=lambda i: (group[i].created_at, i))
-            for i, pq in enumerate(group):
-                if i != newest_idx:
-                    to_archive_ids.add(pq.id)
-
-        if not to_archive_ids:
-            return None
-
-        kept_raw_blocks: list[str] = []
-        for raw, pq in parsed:
-            if pq is not None and pq.id in to_archive_ids:
-                archived_pqs.append(pq)
-                continue
-            kept_raw_blocks.append(raw)
-
-        return (
-            "# Pending Questions\n\n" + "\n\n---\n\n".join(kept_raw_blocks) + "\n"
-            if kept_raw_blocks
-            else "# Pending Questions\n"
-        )
-
-    if not _rewrite_text(pending_path, collapse):
-        return 0
-
-    archived_at = now_iso()
-    rendered: list[str] = []
-    for pq in archived_pqs:
-        block = _render_archive_block(pq, archived_at)
-        block += (
-            "**Archived reason**: duplicate oversize-page-family escalation, "
-            "superseded by a newer unanswered escalation already open for "
-            "this entity (issue athenaeum#1430 collapse-oversize-escalation-"
-            "duplicates migration)\n"
-        )
-        rendered.append(block)
-
-    archive_path = pending_path.parent / "_pending_questions_archive.md"
-    new_section = "\n\n---\n\n".join(rendered)
-
-    def prepend_archive(existing_text: str | None) -> str:
-        existing_archive = existing_text if existing_text is not None else ""
-        if existing_archive.strip():
-            if existing_archive.startswith("# Answered Questions"):
-                _, _, rest = existing_archive.partition("\n")
-                return "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + rest.lstrip()
-            return (
-                "# Answered Questions\n\n" + new_section + "\n\n---\n\n" + existing_archive.lstrip()
-            )
-        return "# Answered Questions\n\n" + new_section + "\n"
-
-    _rewrite_text(archive_path, prepend_archive)
-
-    log.info(
-        "oversize-page-gate dedup migration (issue athenaeum#1430): archived %d "
-        "duplicate block(s) across %d affected entit(y/ies), collapsing to one "
-        "unanswered oversize-page-family block per entity",
-        len(archived_pqs),
-        sum(1 for g in by_entity.values() if len(g) > 1),
-    )
-    return len(archived_pqs)
 
 
 # ---------------------------------------------------------------------------

@@ -41,12 +41,9 @@ not ``ENFORCED``, so Gate 1 does not yet consult it — until it does, this is
 the only live defense against clustering a policy page with the records it
 governs (the PII-hazard shape athenaeum#715's own comments call out).
 
-The whole pass is gated on :func:`athenaeum.config.resolve_comparator_enabled`
-— the SAME pre-existing comparator master switch (default OFF), not a new
-flag. With it off, this function returns ``[]`` immediately: no proposals,
-old-style or new, are produced. This is not a half-cut-over: there is
-exactly one implementation (the comparator's), currently dark by the same
-knob the rest of the comparator subsystem already ships behind.
+The pass is always on (athenaeum#3367): there is no switch. There is
+exactly one implementation (the comparator's), bounded by the run-level
+call limit, the run deadline and the spend ceilings.
 
 The C1-C4 auto-memory pipeline (:mod:`athenaeum.clusters`,
 :mod:`athenaeum.merge`) only ever clusters ``raw/auto-memory/*.md`` intake
@@ -179,7 +176,6 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.config import (
-    resolve_comparator_enabled,
     resolve_heartbeat_interval,
     resolve_reasoning_tier_auditing_enabled,
     resolve_wiki_dedupe_min_body_chars,
@@ -260,12 +256,6 @@ _WIKI_FALLBACK_WARNED = False
 # see that module's docstring for the archaeology. This pass no longer writes
 # or reads an attribution snapshot of any kind.
 #
-# ``comparator_enabled`` remains OFF by default and this commit does not flip
-# it. The observability gate is satisfied; the separate PRECONDITION under it
-# is not — athenaeum#1244 (coordinate backfill for ``subject`` /
-# ``claimed_scope``), without which Gate 1 settles zero of 22,040 pairs and
-# enabling the comparator is a full-cost no-op. See athenaeum#1243's
-# measurement comment.
 # Issue athenaeum#1140 (AC1): chromadb's default ONNX MiniLM embedding function
 # hard-codes ``tokenizer.enable_truncation(max_length=256)`` — content past
 # that window is invisible to the embedder, and the corpus writes
@@ -1127,11 +1117,6 @@ def propose_wiki_page_merges(
     really executes; see that module's docstring, and
     :mod:`athenaeum.verdict_effects`'s for the other four branches).
 
-    Dark by default: returns ``[]`` immediately unless
-    :func:`athenaeum.config.resolve_comparator_enabled` is true — the SAME
-    knob the rest of the comparator subsystem gates on (issue athenaeum#715's
-    cut-over deliberately does not introduce a second flag).
-
     Args:
         knowledge_root: Root of the knowledge directory (``wiki/`` lives
             at ``knowledge_root / "wiki"``).
@@ -1217,9 +1202,6 @@ def propose_wiki_page_merges(
     resolved_config = config if config is not None else load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
     if not local.probe(wiki_root).is_dir:
-        return []
-
-    if not resolve_comparator_enabled(resolved_config):
         return []
 
     resolved_threshold = (

@@ -35,6 +35,21 @@ venv) only warns; it never blocks a deploy. Override the command with
 `ATHENAEUM_GUARD_CONFIG_CHECK_CMD`; run the check by hand with
 `python -m athenaeum.deploy_check --config-check`.
 
+## I want to know why page de-duplication now runs on my install
+
+Page de-duplication has no switch any more. Every librarian run compares
+near-duplicate wiki pages and queues merge proposals for you to review. Earlier
+versions did this only when `librarian.comparator_enabled` (or the environment
+variable `ATHENAEUM_COMPARATOR_ENABLED`) was on, so an install that never set it
+merged pages only on an exact or qualified name collision.
+
+The comparison makes model calls. The run-level call limit, the run deadline and
+the spending limits bound them; `athenaeum doctor` reports the limits in force in
+its `spend_limits` row and confirms de-duplication runs in its `page_dedup` row.
+If either old setting is still present, the next run, `athenaeum doctor` and
+`load_config` print a one-line notice that it no longer has any effect. Delete
+the key from `athenaeum.yaml` or unset the variable to clear it.
+
 ## I want to check before the first scheduled run whether an upgrade left vault data undeclared
 
 After upgrading to 0.32.0, an unattended `athenaeum run` refuses to start when
@@ -434,6 +449,22 @@ instead if you want pages restructured automatically: `mode: auto` with
 during the nightly run, the nearest equivalent to what the old `split`
 action and `--auto` flag did together. `librarian.oversize_page_action:
 log_demote` is unaffected and keeps its current meaning.
+
+## I want to know about the removed read-flag spellings and `retire-pages`
+
+The old spellings that the 0.31.0 notes promised to remove are gone. Each one now fails
+with a message naming its replacement; nothing is silently ignored.
+
+| Removed | Use instead |
+|---|---|
+| `athenaeum retire-pages` | `athenaeum retire` (same flags) |
+| `--with-pii` on `recall` and `enumerate`; `--include-excluded` on `entity` | `--include-sensitive` |
+| `athenaeum serve --excluded-fields` | `--sensitive-reads` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `ATHENAEUM_SERVE_SENSITIVE_READS` (`athenaeum serve` refuses to start while it is set) |
+| MCP arguments `with_pii` and `include_excluded` | `include_sensitive` (the call returns an error naming it) |
+
+`athenaeum status` also no longer prints the `Oversized pages (warn/flag)` line or the
+`pages_warn` and `pages_flag` keys of `--json`; read the page-recompile backlog block instead.
 
 ## See also
 

@@ -133,7 +133,7 @@ class TestDiscoverCandidates:
         assert names == {"real.md"}
 
 
-_COMPARATOR_CONFIG = {"librarian": {"comparator_enabled": True}}
+_COMPARATOR_CONFIG = {"librarian": {}}
 
 
 def _fake_llm_client(payload_json: str):
@@ -170,22 +170,33 @@ class TestProposeWikiPageMerges:
     confidence/suppression-gate/``write_pending_merge`` algorithm.
     """
 
-    def test_flag_off_is_a_noop(self, duplicate_topic_wiki: Path) -> None:
-        """Dark by default: with ``comparator_enabled`` unset (the default),
-        NOTHING is compared, ledgered, or written — old or new."""
+    def test_default_config_proposes_a_merge_for_near_duplicate_pages(
+        self, duplicate_topic_wiki: Path
+    ) -> None:
+        """athenaeum#3367: there is no switch. An EMPTY config (every default)
+        de-duplicates near-duplicate pages: the model call is stubbed to say
+        ``equivalent`` and a ``duplicate`` verdict is decided and enacted."""
+        from athenaeum.storage.runlock import RunLock
+        from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
-        def _boom(texts: list[str]):  # must not be called — short-circuits first
-            raise AssertionError("embedder should not run while the flag is off")
+        client = _fake_llm_client(_content_payload("equivalent"))
+        lock = RunLock(duplicate_topic_wiki)
+        with lock:
+            results = propose_wiki_page_merges(
+                duplicate_topic_wiki,
+                config={},
+                threshold=0.8,
+                embedding_provider=_fake_embed,
+                client=client,
+                lock=lock,
+            )
 
-        results = propose_wiki_page_merges(
-            duplicate_topic_wiki,
-            config={},
-            threshold=0.8,
-            embedding_provider=_boom,
-        )
-        assert results == []
-        assert not (duplicate_topic_wiki / "wiki" / "_verdicts").exists()
+        assert results, "default config must propose merges for the near-duplicate pages"
+        assert all(r["verdict"] == "duplicate" for r in results)
+        assert all(r["action"] != "noop" for r in results)
+        assert client.messages.create.called
+        assert (duplicate_topic_wiki / "wiki" / FOLD_EVIDENCE_DIRNAME).is_dir()
 
     def test_duplicate_cluster_writes_fold_evidence_not_a_merge_proposal(
         self, duplicate_topic_wiki: Path
@@ -1450,14 +1461,14 @@ class TestAthenaeum2080ConfidenceFloor:
         from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME
 
         knowledge_root = _seed_low_cosine_pair(tmp_path)
-        config = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0}}
+        config = {"librarian": {"wiki_dedupe_min_confidence": 0}}
         results = self._run(knowledge_root, config=config)
         assert results[0]["action"] != "archived-below-confidence-floor"
         assert (knowledge_root / "wiki" / FOLD_EVIDENCE_DIRNAME).is_dir()
 
     def test_floor_lowered_below_cosine_queues(self, tmp_path: Path) -> None:
         knowledge_root = _seed_low_cosine_pair(tmp_path)
-        config = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.5}}
+        config = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
         results = self._run(knowledge_root, config=config)
         assert results[0]["action"] != "archived-below-confidence-floor"
         assert results[0]["confidence"] == pytest.approx(0.6)
@@ -1470,8 +1481,8 @@ class TestAthenaeum2080ConfidenceFloor:
 
         knowledge_root = _seed_low_cosine_pair(tmp_path)
         wiki_root = knowledge_root / "wiki"
-        high = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.9}}
-        low = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.5}}
+        high = {"librarian": {"wiki_dedupe_min_confidence": 0.9}}
+        low = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
 
         first = self._run(knowledge_root, config=high)
         assert first[0]["action"] == "archived-below-confidence-floor"
@@ -1500,8 +1511,8 @@ class TestAthenaeum2080ConfidenceFloor:
 
         knowledge_root = _seed_low_cosine_pair(tmp_path)
         wiki_root = knowledge_root / "wiki"
-        high = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.9}}
-        low = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.5}}
+        high = {"librarian": {"wiki_dedupe_min_confidence": 0.9}}
+        low = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
 
         # Run 0 archives a ``duplicate`` under the high floor.
         first = self._run(knowledge_root, config=high)
@@ -1535,8 +1546,8 @@ class TestAthenaeum2080ConfidenceFloor:
 
         knowledge_root = _seed_low_cosine_pair(tmp_path)
         wiki_root = knowledge_root / "wiki"
-        high = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.9}}
-        low = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.5}}
+        high = {"librarian": {"wiki_dedupe_min_confidence": 0.9}}
+        low = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
         self._run(knowledge_root, config=high)
         page = next(wiki_root.glob("low-x*.md"))
         text = page.read_text()
@@ -1558,8 +1569,8 @@ class TestAthenaeum2080ConfidenceFloor:
 
         knowledge_root = _seed_low_cosine_pair(tmp_path)
         wiki_root = knowledge_root / "wiki"
-        high = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.9}}
-        low = {"librarian": {"comparator_enabled": True, "wiki_dedupe_min_confidence": 0.5}}
+        high = {"librarian": {"wiki_dedupe_min_confidence": 0.9}}
+        low = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
         self._run(knowledge_root, config=high)
         ledger_before = lookup_pair(wiki_root, "low-x+low-y")
         assert ledger_before is not None and ledger_before.verdict == "duplicate"

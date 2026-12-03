@@ -58,46 +58,35 @@ Out of scope here (see the issue body for the re-scope rationale):
 
 - The calibration sampler that watches T1/T2 accuracy over time (athenaeum#438).
 - Wiring ANY tier into ``wiki_dedupe.py``'s call sites — those still write
-  straight to ``_pending_merges.md`` unscreened. (T2 IS wired into
-  ``merge.py``'s merge path as of athenaeum#602 — see below.)
+  straight to ``_pending_merges.md`` unscreened.
 
 Production status (current, do not let this go stale again — athenaeum#525
 corrected a prior overclaim in the docs, this restates it against the
 code): :data:`DEFAULT_TIER_CHAIN` is genuinely the empty tuple — nothing
 calls :func:`run_reasoning_pipeline` with tiers configured by default.
-BUT this module IS reached in production, through exactly TWO callers in
-``merge.py``, gated behind two INDEPENDENT flags (issue athenaeum#1200 — before
-it, one shared ``resolve_reasoning_tier_auditing_enabled`` flag armed both):
-T1 by ``resolve_reasoning_tier_auditing_enabled``, T2's auto-apply by its
-own ``resolve_reasoning_tier_t2_auto_apply_enabled`` (both in
-:mod:`athenaeum.config`). Both default OFF, so an unconfigured install still
+BUT T1 IS reached in production, through
+:func:`athenaeum.reasoning_screens.t1_screen_rejects_merge_proposal`, gated
+behind ``resolve_reasoning_tier_auditing_enabled`` (in
+:mod:`athenaeum.config`). It defaults OFF, so an unconfigured install still
 sees every proposal pass straight to the human queue exactly as if this
-module did not exist:
+module did not exist. T2 has no production caller: the screen that used to
+consult it was removed (athenaeum#3381), leaving :func:`run_t2_tier` reachable
+only from tests.
 
-- ``t1_screen_rejects_merge_proposal`` (athenaeum#518) builds an explicit
-  ``tier_chain=(functools.partial(run_t1_tier, ...),)`` and calls
-  :func:`run_reasoning_pipeline` with it directly — bypassing the empty
-  default. A confident T1 reject drops the proposal before T2 is ever
-  consulted (no Opus spend on an already-rejected proposal).
-- ``t2_screen_merge_proposal`` (athenaeum#602) calls :func:`run_t2_tier` directly
-  (NOT through :func:`run_reasoning_pipeline` — T2's decision type,
-  :class:`ReasoningTierT2Decision`, is a different shape than the
-  reject/pass_up-only :class:`ReasoningTierDecision` the pipeline skeleton
-  above is built around) on a T1 pass-up. A safe-class ``approve`` auto-
-  finalizes the merge via :func:`athenaeum.pending_merges.resolve_merge`
-  (``auto_applied=True``); every other verdict — including every
-  safe-class-violation downgrade — falls through to the human queue.
+``t1_screen_rejects_merge_proposal`` (athenaeum#518) builds an explicit
+``tier_chain=(functools.partial(run_t1_tier, ...),)`` and calls
+:func:`run_reasoning_pipeline` with it directly — bypassing the empty
+default.
 
 Do not describe this module as having "no production caller" (stale as of
-athenaeum#518) and do not describe T2 as "unwired" (stale as of athenaeum#602) — both
-tiers are wired, each opt-in behind its OWN flag (athenaeum#1200), each
-defaulting to the identical unscreened behavior when it is off.
+athenaeum#518): T1 is wired, opt-in behind its own flag, defaulting to the
+identical unscreened behavior when it is off.
 
 **Diagnosing "armed but shows nothing" (issue athenaeum#1487).** The flag path is
 :func:`athenaeum.config.resolve_reasoning_tier_auditing_enabled` (T1) /
-:func:`athenaeum.config.resolve_reasoning_tier_t2_auto_apply_enabled` (T2) ->
-:mod:`athenaeum.reasoning_screens`'s two screen functions (the sole
-consumers) -> :func:`run_reasoning_pipeline` in this module, which calls
+:func:`athenaeum.config.resolve_reasoning_tier_t2_auto_apply_enabled` (T2,
+which no screen reads any more) -> :mod:`athenaeum.reasoning_screens`'s T1
+screen (the sole consumer) -> :func:`run_reasoning_pipeline` in this module, which calls
 :func:`record_reasoning_tier_decision` for EVERY decision (reject or
 pass-up) it produces, unconditionally. Do not mistake ``athenaeum
 calibration summary`` reading all-zero for "the tier never ran": that
@@ -268,12 +257,10 @@ def _warn_if_tier_model_knob_inert(
     is armed, but only matter once it is — see ``docs/reference/configuration.md``'s
     "Reasoning-tier screening" section. With the tier's screen off (the
     default), setting its model knob silently does nothing. This is NOT a
-    claim that the tiers are dead: both have real production callers in
-    ``reasoning_screens.py`` (``t1_screen_rejects_merge_proposal``, athenaeum#518;
-    ``t2_screen_merge_proposal``, athenaeum#602 — sited there by athenaeum#1257,
-    formerly in ``merge.py``) that run whenever an operator
-    opts in — see this module's "Production status" note above. The knob is
-    opt-in-only, not inert-by-design.
+    claim that the tiers are dead: T1 has a real production caller in
+    ``reasoning_screens.py`` (``t1_screen_rejects_merge_proposal``, athenaeum#518)
+    that runs whenever an operator opts in — see this module's "Production
+    status" note above. The knob is opt-in-only, not inert-by-design.
 
     *enabled* is the CALLER's own tier-specific resolved flag (issue
     athenaeum#1200: T1 and T2 are independently armed, so this function no
@@ -1611,9 +1598,9 @@ def run_t2_tier(
 #: this signature, no rework of the skeleton required.
 TierHandler = Callable[[ReasoningProposal], ReasoningTierDecision]
 
-#: The default tier chain: T1 only, until athenaeum#432 adds a T2 handler here (or a
-#: caller passes an explicit chain). An empty/absent T2 is not a special
-#: case the skeleton has to know about — it is simply a chain of length 1.
+#: The default tier chain: empty — a caller passes an explicit chain (T1 does,
+#: via ``t1_screen_rejects_merge_proposal``). An absent T2 is not a special
+#: case the skeleton has to know about — it is simply a shorter chain.
 DEFAULT_TIER_CHAIN: tuple[TierHandler, ...] = ()
 
 
@@ -1625,7 +1612,7 @@ class ReasoningPipelineResult:
     in that case ``rejecting_decision`` names which one and why, and the
     proposal must NOT reach the human queue. When no tier rejects,
     ``rejected`` is false and the proposal is a pass-up: with T2 absent
-    (the default, until athenaeum#432 lands) it should be handed to the existing
+    (the default) it should be handed to the existing
     human queue unchanged, exactly as if this pipeline did not run at all.
     """
 

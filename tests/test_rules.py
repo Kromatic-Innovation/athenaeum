@@ -1490,7 +1490,7 @@ class TestPhaseWiring:
 
         import athenaeum.librarian as librarian_mod
 
-        source = inspect.getsource(librarian_mod.run)
+        source = inspect.getsource(librarian_mod._run_pipeline)
         shape_idx = source.index('_timed_phase(ctx, "shape_rule"')
         corrections_idx = source.index('_timed_phase(ctx, "correction"')
         assert shape_idx < corrections_idx

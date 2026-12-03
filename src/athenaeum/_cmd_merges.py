@@ -882,12 +882,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
     archives a proposal, and this command never opens ``_pending_merges.md``
     for writing — see :mod:`athenaeum.recompare`'s docstring for why that is
     a structural guarantee rather than a policy.
-
-    Requires the comparator to be enabled
-    (:func:`athenaeum.config.resolve_comparator_enabled`); refuses otherwise
-    rather than silently doing nothing.
     """
-    from athenaeum.config import resolve_comparator_enabled
     from athenaeum.recompare import recompare_pending_merges
 
     knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
@@ -895,15 +890,6 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
     limit = getattr(args, "limit", 0) or None
-
-    if not resolve_comparator_enabled(config):
-        print(
-            "The five-verdict comparator is disabled. Enable it with "
-            "ATHENAEUM_COMPARATOR_ENABLED=1 or librarian.comparator_enabled: true "
-            "before running this re-run (issue athenaeum#715).",
-            file=sys.stderr,
-        )
-        return 2
 
     from athenaeum.killswitch import DisabledError
     from athenaeum.provider import ProviderConfigError, build_llm_client

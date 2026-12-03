@@ -1,17 +1,20 @@
 # Storage-adapter layer (entity class → surface + corpus policy)
 
-> **Status:** internal seam (issue athenaeum#429). The Python API
-> (`athenaeum.storage`) is importable but not part of the stable `__all__`
-> surface; signatures may change between minor releases until this contract is
-> promoted to a stable extension point.
+> **Status:** the routing seam is importable from `athenaeum.storage` and is not
+> on the stable `__all__` surface; signatures may change between minor releases.
+> The corpus-policy queries (`CorpusPolicy`, `corpus_policy_for_class`,
+> `is_embedded`, `is_recallable`, `is_merge_eligible`, `is_excluded`, `is_sensitive`,
+> `location_for_class`) are on the stable surface, as `athenaeum.CorpusPolicy` and
+> the rest.
 >
-> **Scope note.** This page covers the seam that exists today: an entity class
-> resolves to a *surface* (a root plus a corpus policy). It does not mediate
-> how bytes are read and written — `surface_root_for_class` hands back a
-> `pathlib.Path` and callers do ordinary filesystem work against it.
-> Generalising the physical layer to the whole store is designed in
-> [`docs/extending/whole-store-adapter-design.md`](whole-store-adapter-design.md)
-> (athenaeum#911), which extends this seam rather than replacing it.
+> **Scope note.** This page covers the *routing* layer: an entity class resolves
+> to a *surface* (a root plus a corpus policy). It does not say how bytes are read
+> and written. That is the storage interface, published in
+> [`docs/extending/store-contract.md`](store-contract.md): a caller opens a store
+> with `open_store`, reads and writes by key through the facade, and a backend
+> implements five methods. This layer decides *which location* an object lives in;
+> the facade and its backend do the reading and writing. Do not do filesystem
+> arithmetic against a surface root.
 
 Athenaeum persists every compiled entity as a markdown page in a flat `wiki/`
 tree, and every corpus consumer — the embedder, `recall`, and the wiki-dedup
@@ -217,7 +220,7 @@ consumer needs:
 | Function | Returns |
 |---|---|
 | `resolve_adapter_for_class(cls, config)` | the resolved `StorageAdapter` |
-| `surface_root_for_class(cls, config, knowledge_root)` | absolute on-disk root where the class lives (the writer entry point athenaeum#427 consumes instead of a hardcoded path) |
+| `location_for_class(cls, config)` | the name of the location the class is held in; the facade resolves it to a backend |
 | `is_embedded / is_recallable / is_merge_eligible(cls, config)` | the individual policy bits |
 | `is_excluded(cls, config)` | `True` when the class joins no corpus capability |
 
@@ -264,13 +267,15 @@ the file changed since.
 
 ## Extension point: supported (with a contract test)
 
-The in-process extension point — `register_adapter`, `resolve_adapter_for_class`,
-`available_adapters`, and the `StorageAdapter` / `CorpusPolicy` dataclasses — is
-**intentional, supported public API of this internal seam** (issue athenaeum#532, M34).
-It is importable from `athenaeum.storage`; like the rest of this module it is
-not yet on the stable `__all__` surface (signatures may change between minor
-releases until the seam is promoted), but it is exercised end to end by a
-contract test — `tests/test_storage_enforcement.py::TestAdapterExtensionPointContract`
-drives a code-registered custom adapter through resolve → index → recall — so it
-is a live, guarded seam rather than untested rot. A downstream consumer (e.g.
-athenaeum#426's deferred skill-file-sync surface) can rely on it.
+The in-process extension point (`register_adapter`, `resolve_adapter_for_class`,
+`available_adapters`, and the `StorageAdapter` / `CorpusPolicy` dataclasses) is
+**intentional, supported API of this routing seam**. It is importable from
+`athenaeum.storage`. It is not on the stable `__all__` surface, so signatures may
+change between minor releases, but a contract test,
+`tests/test_storage_enforcement.py::TestAdapterExtensionPointContract`, drives a
+code-registered custom adapter through resolve, index and recall.
+
+What the seam does **not** let you do is supply your own bytes-level backend from
+configuration. A location's backend is `files`, `git` or `memory`
+(`storage.adapters.<name>.backend`); the backend protocol, and the suite that
+proves an implementation of it, are in [`store-contract.md`](store-contract.md).

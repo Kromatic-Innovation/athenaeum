@@ -344,3 +344,57 @@ def test_constant_only_reads_are_not_listed_for_review(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert check_env_docs.scan_dynamic_env_reads(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# Removed-settings tables in config.py name retired variables; they are not live
+# (athenaeum#3367). Both scans must ignore them, but keep a name used elsewhere.
+# ---------------------------------------------------------------------------
+
+_GEN_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "gen_config_reference.py"
+_gen_spec = importlib.util.spec_from_file_location("gen_config_reference_envscan", _GEN_SCRIPT)
+assert _gen_spec and _gen_spec.loader
+gen_config_reference = importlib.util.module_from_spec(_gen_spec)
+_gen_spec.loader.exec_module(gen_config_reference)
+
+_CONFIG_SRC = '''\
+_REMOVED_ENV_VARS: dict[str, str] = {
+    "ATHENAEUM_ONLY_IN_TABLE": "gone",
+    "ATHENAEUM_ALSO_READ": "gone",
+}
+_REMOVED_CONFIG_KEYS = {"a.b": "ATHENAEUM_ONLY_IN_KEYS_TABLE"}
+
+
+def live():
+    return "ATHENAEUM_LIVE_VAR"
+'''
+
+
+def _tree(tmp_path: Path) -> Path:
+    (tmp_path / "config.py").write_text(_CONFIG_SRC, encoding="utf-8")
+    (tmp_path / "other.py").write_text('X = "ATHENAEUM_ALSO_READ"\n', encoding="utf-8")
+    return tmp_path
+
+
+def test_check_env_docs_ignores_names_only_in_removed_tables(tmp_path: Path) -> None:
+    found = check_env_docs.scan_tree(_tree(tmp_path))
+    assert "ATHENAEUM_LIVE_VAR" in found
+    assert "ATHENAEUM_ALSO_READ" in found  # referenced elsewhere: stays listed
+    assert "ATHENAEUM_ONLY_IN_TABLE" not in found
+    assert "ATHENAEUM_ONLY_IN_KEYS_TABLE" not in found
+
+
+def test_config_reference_scan_ignores_names_only_in_removed_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gen_config_reference, "REPO_ROOT", tmp_path)
+    found = gen_config_reference._scan_env_vars_in_tree(_tree(tmp_path))
+    assert "ATHENAEUM_LIVE_VAR" in found
+    assert found["ATHENAEUM_ALSO_READ"] == ["other.py"]
+    assert "ATHENAEUM_ONLY_IN_TABLE" not in found
+    assert "ATHENAEUM_ONLY_IN_KEYS_TABLE" not in found
+
+
+def test_real_config_reference_does_not_list_removed_comparator_env_var() -> None:
+    found = gen_config_reference._scan_env_vars_in_tree(gen_config_reference.SRC_DIR)
+    assert "ATHENAEUM_COMPARATOR_ENABLED" not in found

@@ -79,7 +79,6 @@ from athenaeum.tiers import (
     VALID_OVERSIZE_PAGE_ACTIONS,
     _perform_oversize_log_demote,
     check_page_size_gate,
-    collapse_oversize_escalation_duplicates,
     resolve_oversize_page_action,
     resolve_page_size_threshold_chars,
     tier3_derive_actions,
@@ -266,9 +265,8 @@ class TestResolveOversizePageAction:
         """Issue athenaeum#2550: the reactive ``split`` disposition is
         retired -- a stale ``librarian.oversize_page_action: split`` now
         resolves to ``"review"``, the same value an unrecognized action
-        falls back to, but via the dedicated, by-name mapping (see
-        ``_RETIRED_OVERSIZE_PAGE_ACTION_SPLIT``) rather than the generic
-        unknown-value path. The one-per-run deprecation warning this value
+        falls back to (athenaeum#3377 dropped the by-name special case).
+        The one-per-run deprecation warning this value
         also triggers is covered in ``tests/test_config.py`` against
         ``load_config``, not here -- this function is called once per
         oversized page, not once per run."""
@@ -1009,8 +1007,7 @@ def _oversize_page_item(entity_name: str, ref: str) -> EscalationItem:
     instead of escalating) -- this mirrors the construction
     :class:`TestOversizeSuppressedCounter` already uses to exercise the
     ``oversize_page`` FAMILY value (:data:`OVERSIZE_ESCALATION_CONFLICT_TYPES`)
-    still carried by :func:`tier4_escalate`'s dedup and by
-    :func:`collapse_oversize_escalation_duplicates`'s migration path, without
+    still carried by :func:`tier4_escalate`'s dedup, without
     pretending the now-dead escalation path still fires.
     """
     return EscalationItem(
@@ -1169,224 +1166,6 @@ class TestOversizeEscalationDedup:
         assert suppressed == 1
         content = pending.read_text()
         assert content.count("**Conflict type**: oversize_page") == 1
-
-
-# ---------------------------------------------------------------------------
-# Issue athenaeum#1430 AC5: collapse_oversize_escalation_duplicates (migration)
-# ---------------------------------------------------------------------------
-
-
-def _oversize_block(entity: str, ref: str, *, date: str = "2026-09-01") -> str:
-    return (
-        f'## [{date}] Entity: "{entity}" (from {ref})\n'
-        "- [ ] some question?\n\n"
-        "**Conflict type**: oversize_page\n"
-        f"**Description**: over threshold, ref={ref}\n"
-    )
-
-
-def _answered_block(entity: str, ref: str, *, date: str = "2026-09-01") -> str:
-    return (
-        f'## [{date}] Entity: "{entity}" (from {ref})\n'
-        "- [x] some question?\n\nAlready answered.\n\n"
-        "**Conflict type**: oversize_page\n"
-        f"**Description**: over threshold, ref={ref}\n"
-    )
-
-
-def _write_pending(wiki: Path, blocks: list[str]) -> Path:
-    pending = wiki / "_pending_questions.md"
-    pending.write_text("# Pending Questions\n\n" + "\n\n---\n\n".join(blocks) + "\n")
-    return pending
-
-
-class TestCollapseOversizeEscalationDuplicates:
-    def test_no_file_returns_zero(self, tmp_path: Path) -> None:
-        assert collapse_oversize_escalation_duplicates(tmp_path / "missing.md") == 0
-
-    def test_no_duplicates_is_a_noop(self, wiki_dir: Path) -> None:
-        pending = _write_pending(
-            wiki_dir,
-            [_oversize_block("Alpha", "sessions/a.md"), _oversize_block("Beta", "sessions/b.md")],
-        )
-        before = pending.read_text()
-        archived = collapse_oversize_escalation_duplicates(pending)
-        assert archived == 0
-        assert pending.read_text() == before
-        assert not (wiki_dir / "_pending_questions_archive.md").exists()
-
-    def test_collapses_duplicates_keeping_the_newest(self, wiki_dir: Path) -> None:
-        pending = _write_pending(
-            wiki_dir,
-            [
-                _oversize_block("Kromatic", "sessions/0.md", date="2026-08-01"),
-                _oversize_block("Kromatic", "sessions/1.md", date="2026-08-15"),
-                _oversize_block("Kromatic", "sessions/2.md", date="2026-09-01"),  # newest
-            ],
-        )
-        before_count = pending.read_text().count("**Conflict type**: oversize_page")
-        assert before_count == 3
-
-        archived = collapse_oversize_escalation_duplicates(pending)
-
-        after_text = pending.read_text()
-        after_count = after_text.count("**Conflict type**: oversize_page")
-        assert archived == 2
-        assert after_count == 1
-        assert "sessions/2.md" in after_text  # newest kept
-        assert "sessions/0.md" not in after_text
-        assert "sessions/1.md" not in after_text
-
-        # Never deleted -- archived instead.
-        archive_text = (wiki_dir / "_pending_questions_archive.md").read_text()
-        assert "sessions/0.md" in archive_text
-        assert "sessions/1.md" in archive_text
-        assert archive_text.count("**Archived reason**") == 2
-        assert "athenaeum#1430" in archive_text
-
-    def test_is_idempotent(self, wiki_dir: Path) -> None:
-        pending = _write_pending(
-            wiki_dir,
-            [
-                _oversize_block("Kromatic", "sessions/0.md"),
-                _oversize_block("Kromatic", "sessions/1.md"),
-            ],
-        )
-        first = collapse_oversize_escalation_duplicates(pending)
-        second = collapse_oversize_escalation_duplicates(pending)
-        assert first == 1
-        assert second == 0
-        assert pending.read_text().count("**Conflict type**: oversize_page") == 1
-
-    def test_distinct_entities_are_independent(self, wiki_dir: Path) -> None:
-        pending = _write_pending(
-            wiki_dir,
-            [
-                _oversize_block("Alpha", "sessions/a1.md"),
-                _oversize_block("Alpha", "sessions/a2.md"),
-                _oversize_block("Beta", "sessions/b1.md"),
-            ],
-        )
-        archived = collapse_oversize_escalation_duplicates(pending)
-        assert archived == 1
-        content = pending.read_text()
-        assert content.count('Entity: "Alpha"') == 1
-        assert content.count('Entity: "Beta"') == 1
-
-    def test_answered_blocks_are_never_touched(self, wiki_dir: Path) -> None:
-        """Only UNANSWERED oversize blocks are collapsed -- an already
-        answered ``[x]`` block (even a duplicate-looking one) is left
-        exactly where it is; that's ``ingest_answers``'s job, not this
-        migration's."""
-        pending = _write_pending(
-            wiki_dir,
-            [
-                _answered_block("Kromatic", "sessions/0.md"),
-                _oversize_block("Kromatic", "sessions/1.md"),
-                _oversize_block("Kromatic", "sessions/2.md"),
-            ],
-        )
-        archived = collapse_oversize_escalation_duplicates(pending)
-        # Only ONE unanswered duplicate collapsed; the answered block is not
-        # part of the unanswered group at all.
-        assert archived == 1
-        content = pending.read_text()
-        assert "sessions/0.md" in content  # answered block untouched, kept
-        assert content.count("- [x]") == 1
-
-    def test_non_oversize_blocks_are_untouched(self, wiki_dir: Path) -> None:
-        principled_block = (
-            '## [2026-09-01] Entity: "Gamma" (from sessions/g.md)\n'
-            "- [ ] unrelated question?\n\n"
-            "**Conflict type**: principled\n"
-            "**Description**: not an oversize escalation at all\n"
-        )
-        pending = _write_pending(
-            wiki_dir,
-            [
-                principled_block,
-                _oversize_block("Kromatic", "sessions/0.md"),
-                _oversize_block("Kromatic", "sessions/1.md"),
-            ],
-        )
-        archived = collapse_oversize_escalation_duplicates(pending)
-        assert archived == 1
-        content = pending.read_text()
-        assert 'Entity: "Gamma"' in content
-        assert "principled" in content
-
-    def test_malformed_block_is_preserved_verbatim_not_dropped(
-        self, wiki_dir: Path
-    ) -> None:
-        """Safety property: this migration uses ``_split_blocks``/``_parse_block``
-        directly (not ``parse_pending_questions``, which silently DROPS
-        unparseable blocks from its returned list) specifically so a
-        corrupt block already on disk is never lost by this rewrite.
-
-        A block with no header at all is preamble/leader text that
-        ``_split_blocks`` itself discards (matching ``ingest_answers``'s own
-        behavior -- not something this migration changes). The interesting
-        case is a block that STARTS with a valid header (so the splitter
-        keeps it as its own block) but has neither a checkbox line nor a
-        ``**Description**:`` line, so ``_parse_block`` genuinely cannot
-        recover a question from it and returns ``None``."""
-        malformed = (
-            '## [2026-09-01] Entity: "Broken" (from sessions/broken.md)\n'
-            "Stray text with no checkbox line and no Description field.\n"
-        )
-        pending = _write_pending(
-            wiki_dir,
-            [
-                malformed.rstrip("\n"),
-                _oversize_block("Kromatic", "sessions/0.md"),
-                _oversize_block("Kromatic", "sessions/1.md"),
-            ],
-        )
-        archived = collapse_oversize_escalation_duplicates(pending)
-        assert archived == 1
-        content = pending.read_text()
-        assert "Broken" in content
-        assert "Stray text with no checkbox line" in content
-
-    def test_cross_conflict_type_family_collapses_together(self, wiki_dir: Path) -> None:
-        """The "family" dedup: an unanswered oversize_page block and an
-        unanswered oversize_split block for the SAME entity count as
-        duplicates of each other, not two independent groups."""
-        split_block = (
-            '## [2026-09-01] Entity: "Kromatic" (from sessions/1.md)\n'
-            "- [ ] split question?\n\n"
-            "**Conflict type**: oversize_split\n"
-            "**Description**: page was split\n"
-        )
-        pending = _write_pending(
-            wiki_dir,
-            [_oversize_block("Kromatic", "sessions/0.md"), split_block],
-        )
-        archived = collapse_oversize_escalation_duplicates(pending)
-        assert archived == 1
-        content = pending.read_text()
-        assert content.count("## [") == 1
-
-    def test_re_appending_to_an_existing_archive_prepends_newest_first(
-        self, wiki_dir: Path
-    ) -> None:
-        archive_path = wiki_dir / "_pending_questions_archive.md"
-        archive_path.write_text("# Answered Questions\n\nSOME OLDER ARCHIVED ENTRY\n")
-        pending = _write_pending(
-            wiki_dir,
-            [
-                _oversize_block("Kromatic", "sessions/0.md"),
-                _oversize_block("Kromatic", "sessions/1.md"),
-            ],
-        )
-        collapse_oversize_escalation_duplicates(pending)
-        archive_text = archive_path.read_text()
-        assert "sessions/0.md" in archive_text
-        assert "SOME OLDER ARCHIVED ENTRY" in archive_text
-        # newest-first: the new archive entry comes before the old one.
-        assert archive_text.index("sessions/0.md") < archive_text.index(
-            "SOME OLDER ARCHIVED ENTRY"
-        )
 
 
 # ---------------------------------------------------------------------------

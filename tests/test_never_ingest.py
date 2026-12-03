@@ -343,7 +343,7 @@ class TestNoDeletionStaticScan:
     """
 
     _FORBIDDEN_ATTRS = {"unlink", "rmtree", "remove", "rmdir"}
-    _MODULES = ("never_ingest", "usage_report", "ingestion_gate")
+    _MODULES = ("never_ingest", "usage_report")
 
     @pytest.mark.parametrize("modname", _MODULES)
     def test_module_contains_no_deletion_call(self, modname: str) -> None:

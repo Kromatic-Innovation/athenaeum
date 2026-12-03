@@ -111,17 +111,6 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "athenaeum.yaml.",
     )
     serve_parser.add_argument(
-        "--excluded-fields",
-        type=str,
-        default=None,
-        choices=["off", "on"],
-        help="Deprecated name for --sensitive-reads (and "
-        "ATHENAEUM_SERVE_EXCLUDED_FIELDS for ATHENAEUM_SERVE_SENSITIVE_READS): "
-        "behaves the same, prints a notice, and will be removed in a "
-        "future minor release. The yaml key serve.excluded_fields is refused; use "
-        "serve.sensitive_reads.",
-    )
-    serve_parser.add_argument(
         "--cache-dir",
         type=Path,
         default=None,
@@ -578,7 +567,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
             sensitive_reads=resolve_serve_sensitive_reads(
                 cfg,
                 getattr(args, "sensitive_reads", None),
-                getattr(args, "excluded_fields", None),
             ),
         )
     except RemotePolicyError as exc:
