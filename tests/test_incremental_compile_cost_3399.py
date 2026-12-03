@@ -274,7 +274,7 @@ class TestWikiEmbeddingCache:
             _write_page(wiki, i)
         cache = tmp_path / "cache"
         provider = CountingProvider()
-        cfg = {"librarian": {"comparator_enabled": True}}
+        cfg = {"librarian": {}}
         wiki_dedupe.propose_wiki_page_merges(
             root, config=cfg, embedding_provider=provider, dry_run=True, cache_dir=cache
         )
@@ -314,7 +314,7 @@ class TestWikiEmbeddingCache:
             _write_page(wiki, i)
         cache = tmp_path / "cache"
         provider = CountingProvider()
-        cfg = {"librarian": {"comparator_enabled": True}}
+        cfg = {"librarian": {}}
         wiki_dedupe.propose_wiki_page_merges(
             root, config=cfg, embedding_provider=provider, dry_run=False, cache_dir=cache
         )

@@ -2387,8 +2387,7 @@ def _page_recompile_verify_client(
     ``merge`` group's model-written text against the units that feed it, and
     with no client it records a ``merge-verify-unavailable`` issue and
     refuses the whole plan. Without this, approving ANY plan carrying a
-    merge group -- the planner's default behaviour
-    (``librarian.page_recompile.merge_near_duplicates``) -- would always be
+    merge group -- the planner's default behaviour -- would always be
     refused, which would make athenaeum#2547's "approve applies the plan
     through the applier" true only for the subset of plans that happen to
     merge nothing.

@@ -65,8 +65,7 @@ import logging
 import math
 import os
 import re
-import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
@@ -306,12 +305,94 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "refuses to start while this key is set, because ignoring it would "
         "silently change what a served process returns"
     ),
+    "librarian.comparator_enabled": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to, and is "
+        "bounded by the run-level call limit, run deadline and spend ceilings"
+    ),
+    "librarian.ingestion_gate_enabled": (
+        "removed in athenaeum#3371; the ingestion gate was built switched off "
+        "and never switched on, so the key is no longer read and has no "
+        "effect"
+    ),
     "librarian.page_split_proposals.heterogeneity_threshold": (
         "removed in athenaeum#2465; the page-split proposal decision type "
         "and its drafter had no producer that ever called it, so the "
         "key is no longer read and has no effect"
     ),
+    "librarian.section_scoped_merge_enabled": (
+        "removed in athenaeum#3377; section-scoped merging (fencing only the "
+        "relevant section of a page into a merge prompt) is now always on, "
+        "so the key is no longer read and the whole-page fallback it "
+        "selected is gone"
+    ),
+    "librarian.page_recompile.merge_near_duplicates": (
+        "removed in athenaeum#3377; the applier now always merges the "
+        "near-duplicate sections a plan proposes, so the key (and its "
+        "environment-variable override) is no "
+        "longer read and merging can no longer be turned off"
+    ),
 }
+
+# Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
+# path of the key that still IS read. ``(dotted_key, value)`` -> notice.
+# The value loads (unchanged) and the key's resolver falls back to its
+# default, so the notice says what it is read as now.
+_REMOVED_CONFIG_VALUES: dict[tuple[str, str], str] = {
+    ("librarian.oversize_page_action", "split"): (
+        "removed in athenaeum#3377 (the reactive split disposition was "
+        "retired in athenaeum#2550); it is read as 'review', the default -- "
+        "an over-threshold page is flagged `needs_split` and the merge "
+        "proceeds; the unattended librarian.page_recompile pipeline "
+        "(see librarian.page_recompile.mode) replaces it"
+    ),
+}
+
+
+def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return ``(dotted_key, value, reason)`` for each removed VALUE set in *config*.
+
+    The value-level sibling of :func:`find_removed_config_keys`. Reads
+    nothing and logs nothing.
+    """
+    found: list[tuple[str, str, str]] = []
+    for (dotted_key, value), reason in _REMOVED_CONFIG_VALUES.items():
+        section, _, subkey = dotted_key.partition(".")
+        section_cfg = config.get(section)
+        if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
+            found.append((dotted_key, value, reason))
+    return found
+
+
+# Environment variables that USED TO be read and no longer are, mapped to why.
+# The config-file table above cannot see them, so an operator who set one in a
+# service unit or shell profile would otherwise be silently ignored. Set to
+# ANY value (including empty), the variable earns one notice, the same way a
+# removed yaml key does (athenaeum#3367).
+_REMOVED_ENV_VARS: dict[str, str] = {
+    "ATHENAEUM_COMPARATOR_ENABLED": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to"
+    ),
+}
+
+
+def find_removed_env_vars(environ: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """Return ``(variable, reason)`` for each removed env var present in *environ*.
+
+    *environ* defaults to ``os.environ``. Presence is the test, whatever the
+    value. Reads nothing else and logs nothing.
+    """
+    env = os.environ if environ is None else environ
+    return [(name, reason) for name, reason in _REMOVED_ENV_VARS.items() if name in env]
+
+
+def format_removed_env_notice(name: str, reason: str) -> str:
+    """One plain-English line naming a removed environment variable."""
+    return (
+        f"environment variable `{name}` is set but no longer has any effect: {reason}. "
+        "Unset it."
+    )
 
 
 # The subset of :data:`_REMOVED_CONFIG_KEYS` whose presence makes a STAGE
@@ -496,6 +577,9 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             reason,
         )
 
+    for env_name, env_reason in find_removed_env_vars():
+        logger.warning("%s", format_removed_env_notice(env_name, env_reason))
+
     # athenaeum#3460: a top-level key nothing reads is almost always a typo.
     # ONE warning naming them all, then carry on -- never raises. Computed
     # from the user's own keys (defaults are all known sections).
@@ -509,24 +593,13 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             config_path,
         )
 
-    # Issue athenaeum#2550: `librarian.oversize_page_action: split` is
-    # deprecated, not removed outright like `_REMOVED_CONFIG_KEYS` above --
-    # the KEY is still read (`resolve_oversize_page_action`), only this one
-    # VALUE is retired, mapped to "review" there. Warned exactly once per
-    # run, here, because `load_config` itself runs exactly once per run;
-    # `resolve_oversize_page_action` is called once per oversized page and
-    # would warn once per page if it warned at all.
-    librarian_cfg = result.get("librarian")
-    if (
-        isinstance(librarian_cfg, dict)
-        and librarian_cfg.get("oversize_page_action") == "split"
-    ):
+    for dotted_key, value, reason in find_removed_config_values(result):
         logger.warning(
-            "librarian.oversize_page_action: split in %s is deprecated (issue "
-            "athenaeum#2550) and is read as 'review' -- the reactive split "
-            "disposition is retired in favour of the unattended "
-            "librarian.page_recompile pipeline; see librarian.page_recompile.mode.",
+            "Ignoring removed config value %s: %s in %s: %s.",
+            dotted_key,
+            value,
             config_path,
+            reason,
         )
 
     return result
@@ -3121,13 +3194,15 @@ def resolve_page_warn_bytes(config: dict[str, Any] | None) -> int:
     never a block. See :func:`_resolve_positive_int_knob` for the coercion
     contract.
 
-    DEPRECATED (issue athenaeum#2536), removed in ``0.25.0``: the byte
-    vocabulary disagrees with the split machinery, which measures BODY
-    chars against ``librarian.page_size_threshold_chars`` /
+    DEPRECATED (issue athenaeum#2536): the byte vocabulary disagrees with
+    the split machinery, which measures BODY chars against
+    ``librarian.page_size_threshold_chars`` /
     ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
     Read ``athenaeum status``'s chars-based page-recompile backlog block
-    (``page_recompile`` in ``--json``) instead; this knob and its
-    ``Oversized pages (warn/flag)`` status line go away in that release.
+    (``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+    longer prints the ``Oversized pages (warn/flag)`` line or the
+    ``pages_warn`` / ``pages_flag`` keys (athenaeum#3378); the nightly run's
+    log warning and ``correct-notes`` still read this knob.
     """
     return _resolve_positive_int_knob(config, "page_warn_bytes", "ATHENAEUM_PAGE_WARN_BYTES", 8192)
 
@@ -3141,13 +3216,15 @@ def resolve_page_flag_bytes(config: dict[str, Any] | None) -> int:
     Kept comfortably below the tier-3 merge body cap so flagging precedes any
     hard merge-budget pressure. See :func:`_resolve_positive_int_knob`.
 
-    DEPRECATED (issue athenaeum#2536), removed in ``0.25.0``: the byte
-    vocabulary disagrees with the split machinery, which measures BODY
-    chars against ``librarian.page_size_threshold_chars`` /
+    DEPRECATED (issue athenaeum#2536): the byte vocabulary disagrees with
+    the split machinery, which measures BODY chars against
+    ``librarian.page_size_threshold_chars`` /
     ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
     Read ``athenaeum status``'s chars-based page-recompile backlog block
-    (``page_recompile`` in ``--json``) instead; this knob and its
-    ``Oversized pages (warn/flag)`` status line go away in that release.
+    (``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+    longer prints the ``Oversized pages (warn/flag)`` line or the
+    ``pages_warn`` / ``pages_flag`` keys (athenaeum#3378); the nightly run's
+    log warning and ``correct-notes`` still read this knob.
     """
     return _resolve_positive_int_knob(config, "page_flag_bytes", "ATHENAEUM_PAGE_FLAG_BYTES", 16384)
 
@@ -3712,7 +3789,10 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     every run reports its own cost but nothing bounds the running total
     across runs. The only legitimate reason to turn it off is a deployment
     that tracks spend some other way (for example a provider-side budget
-    alert) and does not want a second, redundant on-disk ledger.
+    alert) and does not want a second, redundant on-disk ledger. Every per-day
+    limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+    ``spend.max_pct_per_day``) needs the ledger: setting one while this is
+    ``false`` is a configuration error at load (athenaeum#3373).
     """
     env = os.environ.get("ATHENAEUM_SPEND_LEDGER_ENABLED")
     if env is not None:
@@ -3785,32 +3865,6 @@ def resolve_push_record_query_terms(config: dict[str, Any] | None) -> bool:
     return True
 
 
-def resolve_ingestion_gate_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve whether the ingestion gate is enforced (issue athenaeum#968).
-
-    OFF by default — this is a new, additive gate (part 3 of athenaeum#968) that can
-    BLOCK ingestion when push-metrics precision instrumentation looks
-    unhealthy, so it must not change behavior for any existing operator
-    until they opt in (DoD: "lands dark behind a documented config key
-    defaulting to off"). Precedence: ``ATHENAEUM_INGESTION_GATE_ENABLED`` env
-    > ``librarian.ingestion_gate_enabled`` yaml > ``False``. Any env value
-    other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
-    case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_push_metrics_enabled`'s shape, inverted default.
-    """
-    env = os.environ.get("ATHENAEUM_INGESTION_GATE_ENABLED")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("ingestion_gate_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
-
-
 #: Values :func:`resolve_drop_action` accepts for ``librarian.drop_action``
 #: (issue athenaeum#2609).
 VALID_DROP_ACTIONS = ("delete", "quarantine")
@@ -3828,8 +3882,7 @@ def resolve_drop_log(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_DROP_LOG`` env > ``librarian.drop_log`` yaml > ``True``. Any
     env value other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
     case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_ingestion_gate_enabled`'s shape.
+    default. No seed in ``_DEFAULTS`` (issue athenaeum#231).
 
     When this resolves ``False``, the entity loop writes NO drop rows at
     all this run, and the run summary's ``drops=`` token renders the literal
@@ -4735,7 +4788,9 @@ def resolve_spend_max_tokens_per_day(config: dict[str, Any] | None) -> int | Non
     :func:`resolve_spend_accounting_timezone`; UTC by default only when the
     operator's own local timezone is UTC), plus the current run's accrued
     tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -4995,7 +5050,9 @@ def resolve_spend_max_usd_per_day(config: dict[str, Any] | None) -> float | None
     while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
     environment variable means no limit. Precedence:
     ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-    ``20.0`` (ledger on) or ``None`` (ledger off).
+    ``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+    explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373); only the default is skipped.
     """
     return _resolve_spend_usd_limit(
         config,
@@ -5039,7 +5096,9 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
     denominator to apply a percentage to, so setting only one of the two knobs
     leaves behavior unchanged, exactly like every other ceiling's opt-in
     contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+    configuration is refused at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5048,6 +5107,64 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
         "ATHENAEUM_SPEND_MAX_PCT_PER_DAY",
         cast=float,
     )
+
+
+def spend_per_day_limits_without_ledger(config: dict[str, Any] | None) -> list[str]:
+    """Per-day limits the operator SET while the spend ledger is off (athenaeum#3373).
+
+    A per-day limit adds earlier spend from the spend ledger. With the ledger
+    off there is none, so the limit would count only the current run and read
+    stronger than it is. Returns one label per such limit, empty when the ledger
+    is on or no per-day limit was set.
+
+    "Set" means chosen by the operator, in ``athenaeum.yaml`` or in the
+    environment (both beat the default, as in every resolver): a usable
+    ``max_usd_per_day`` or ``max_tokens_per_day``, or a ``max_pct_per_day``
+    together with a ``weekly_token_limit`` (the pair that makes the percentage a
+    ceiling; one alone limits nothing). A limit that is only the shipped default
+    is not listed: it is skipped with a notice instead (athenaeum#3372). An
+    explicit ``null`` / ``none`` or an unusable value sets no limit and is not
+    listed. The ledger's own state is read through
+    :func:`resolve_spend_ledger_enabled`, so the environment counts there too.
+    """
+    if resolve_spend_ledger_enabled(config):
+        return []
+    found: list[str] = []
+    day_usd = spend_usd_per_day_limit(config)
+    if day_usd.value is not None and day_usd.source in (SPEND_SOURCE_ENV, SPEND_SOURCE_CONFIG):
+        found.append(f"spend.{SPEND_KEY_MAX_USD_PER_DAY}")
+    if resolve_spend_max_tokens_per_day(config) is not None:
+        found.append(f"spend.{SPEND_KEY_MAX_TOKENS_PER_DAY}")
+    if (
+        resolve_spend_max_pct_per_day(config) is not None
+        and resolve_spend_weekly_token_limit(config) is not None
+    ):
+        found.append("spend.max_pct_per_day")
+    return found
+
+
+def spend_per_day_ledger_message(limits: list[str]) -> str:
+    """The configuration error for *limits* from :func:`spend_per_day_limits_without_ledger`."""
+    return (
+        f"{', '.join(limits)} set while spend.ledger_enabled is false: a per-day limit "
+        "adds up earlier spend from the spend ledger, so with the ledger off it would "
+        "count only the current run. Turn the ledger back on (spend.ledger_enabled: true, "
+        "or unset ATHENAEUM_SPEND_LEDGER_ENABLED), or remove the per-day limit"
+    )
+
+
+def check_spend_per_day_needs_ledger(config: dict[str, Any] | None) -> None:
+    """Refuse a per-day spending limit set while the spend ledger is off (athenaeum#3373).
+
+    Raises :class:`StorageConfigError` naming the limit key(s) and
+    ``spend.ledger_enabled``, so a limit that reads as a daily cap but counts only
+    one run stops at configuration load. A per-day default is not refused: it is
+    skipped (:func:`spend_usd_per_day_limit`). See
+    :func:`spend_per_day_limits_without_ledger` for what counts as set.
+    """
+    limits = spend_per_day_limits_without_ledger(config)
+    if limits:
+        raise StorageConfigError(spend_per_day_ledger_message(limits))
 
 
 #: Default headroom-warning threshold (issue athenaeum#926): a run that ends at
@@ -5519,43 +5636,6 @@ def resolve_page_recompile_min_parent_chars(config: dict[str, Any] | None = None
                 if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
                     return raw
     return DEFAULT_PAGE_RECOMPILE_MIN_PARENT_CHARS
-
-
-#: Issue athenaeum#2540 AC11: default ON — the applier merges near-duplicate
-#: sections it validates (every citation and footnote from the merged
-#: originals carried forward, each original reachable via the apply's own
-#: snapshot commit per AC9) rather than keeping every originally-proposed
-#: group separate.
-DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES = True
-
-
-def resolve_page_recompile_merge_near_duplicates(config: dict[str, Any] | None = None) -> bool:
-    """Resolve ``librarian.page_recompile.merge_near_duplicates`` (issue athenaeum#2540 AC11).
-
-    Default ``True``. With this ``False``, the applier re-plans away any
-    ``merge`` group a plan carries (each merge group's units fall back to
-    separate ``child`` placement) rather than writing the merged text — a
-    kill switch for the merge guarantee, mirroring
-    :func:`resolve_section_scoped_merge_enabled`'s own "behavioral change
-    needs an off switch" shape.
-
-    Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-    ``yes``/``on``, case-insensitive) > yaml
-    ``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-    Non-bool yaml values and unrecognized env strings fall through to on.
-    """
-    env = os.environ.get("ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        librarian_cfg = config.get("librarian")
-        if isinstance(librarian_cfg, dict):
-            section = librarian_cfg.get("page_recompile")
-            if isinstance(section, dict):
-                raw = section.get("merge_near_duplicates")
-                if isinstance(raw, bool):
-                    return raw
-    return DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES
 
 
 #: Issue athenaeum#2540 AC12: the fraction of ``page_size_threshold_chars``
@@ -6763,19 +6843,19 @@ search_backend: vector
 #   cosine is below it is archived (`below_confidence_floor` in the dedupe
 #   attribution snapshot) instead of queued. 0 disables. env
 #   ATHENAEUM_WIKI_DEDUPE_MIN_CONFIDENCE > this key > default.
-# page_warn_bytes: DEPRECATED (athenaeum#2536), removed in 0.25.0. Soft byte
-#   threshold above which a wiki entity page is reported as a WARN-level
-#   oversized page in `athenaeum status` (athenaeum#310). Warn-only -- nothing is
-#   blocked or modified. Precedence: ATHENAEUM_PAGE_WARN_BYTES env, then this
+# page_warn_bytes: DEPRECATED (athenaeum#2536). Soft byte threshold for the
+#   oversized-page bucketing the nightly run logs (athenaeum#310). Warn-only --
+#   nothing is blocked or modified. `athenaeum status` no longer reports it
+#   (athenaeum#3378). Precedence: ATHENAEUM_PAGE_WARN_BYTES env, then this
 #   key, then 8192. Superseded by page_size_threshold_chars, which the split
 #   machinery itself acts on; read the page-recompile backlog block in
 #   `athenaeum status` instead.
-# page_flag_bytes: DEPRECATED (athenaeum#2536), removed in 0.25.0. Louder byte
-#   threshold above which a page is FLAGGED for splitting -- surfaced in
-#   `status` and logged as a non-fatal WARNING during `athenaeum run`
-#   (athenaeum#310). Still warn-only (the tier-3 merge body cap is separate and
-#   unchanged). Precedence: ATHENAEUM_PAGE_FLAG_BYTES env, then this key, then
-#   16384. Superseded by oversize_hard_ceiling_chars; see page_warn_bytes.
+# page_flag_bytes: DEPRECATED (athenaeum#2536). Louder byte threshold above
+#   which a page is logged as a non-fatal WARNING during `athenaeum run`
+#   (athenaeum#310) and reported by `athenaeum correct-notes`. Still warn-only
+#   (the tier-3 merge body cap is separate and unchanged). Precedence:
+#   ATHENAEUM_PAGE_FLAG_BYTES env, then this key, then 16384. Superseded by
+#   oversize_hard_ceiling_chars; see page_warn_bytes.
 # drain_warn_days: backlog-drain ETA threshold in days (issue athenaeum#470). At the
 #   end of any run that leaves raw intake undrained (and in `athenaeum
 #   status`), the advisor projects time-to-drain from OBSERVED throughput
@@ -8885,7 +8965,7 @@ def resolve_signal_mining_enabled(config: dict[str, Any] | None) -> bool:
     ratification -> convergence reporting): with this off, the nightly
     librarian's mining phase is not invoked at all and nothing about an
     existing deployment's behavior changes. Mirrors
-    :func:`resolve_comparator_enabled`'s shape exactly: env
+    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
     ``ATHENAEUM_SIGNAL_MINING_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.signal_mining.enabled`` > default
     ``False``. An operator enables this deliberately, after seeing what the
@@ -8978,39 +9058,6 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
                 if isinstance(raw, bool):
                     return raw
     return True
-
-
-def resolve_comparator_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve the five-verdict comparator opt-in (issue athenaeum#715). DEFAULT OFF.
-
-    Gates the comparator subsystem (:mod:`athenaeum.comparator`): with this
-    off, nothing changes for any existing operator. As of athenaeum#715's
-    cut-over, this IS a live pipeline gate:
-    :func:`athenaeum.wiki_dedupe.propose_wiki_page_merges` (called from
-    :func:`athenaeum.librarian._run_wiki_dedup_phase` every run) checks this
-    first and returns immediately when it is off — the wiki-page dedup pass
-    is otherwise a no-op, old algorithm and new both, since the old
-    confidence/suppression-gate algorithm that pass used to run
-    unconditionally was DELETED (not merely branched around) as part of the
-    cut-over; there is exactly one implementation, gated by this one knob.
-    ``athenaeum decisions recompare`` (:mod:`athenaeum._cmd_merges`) remains
-    the other live reader, unchanged. Mirrors
-    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
-    ``ATHENAEUM_COMPARATOR_ENABLED`` (``1``/``true``/``yes``/``on``,
-    case-insensitive) > yaml ``librarian.comparator_enabled`` > default
-    ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231). Non-bool yaml
-    values and unrecognized env strings fall through to off.
-    """
-    env = os.environ.get("ATHENAEUM_COMPARATOR_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("comparator_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
 
 
 def resolve_rejected_merge_cooldown_days(config: dict[str, Any] | None) -> int:
@@ -9420,8 +9467,7 @@ def erasure_key_source_ref(config: dict[str, Any] | None) -> str:
 # ---------------------------------------------------------------------------
 # Five-verdict comparator, phase 2 (issue athenaeum#715) -- auto-supersession,
 # its rate limits, and the two instruments. Every knob here is inert unless
-# :func:`resolve_comparator_enabled` is on: the comparator subsystem is the
-# only caller, and it is itself gated. See ``docs/reference/configuration.md``.
+# the comparator subsystem is the only caller. See ``docs/reference/configuration.md``.
 # ---------------------------------------------------------------------------
 
 
@@ -9430,9 +9476,8 @@ def resolve_auto_supersession_enabled(config: dict[str, Any] | None) -> bool:
 
     Auto-supersession RETIRES a claim -- the one genuinely destructive effect
     in the comparator's verdict set -- so it ships behind its own switch
-    *inside* the already-off :func:`resolve_comparator_enabled` gate rather
-    than riding on it. An operator who wants the comparator's verdicts
-    without any automatic retirement turns this off and every contradiction
+    *inside* the always-on comparator rather than riding on it. An operator who wants the
+    comparator's verdicts without any automatic retirement turns this off and every contradiction
     routes to the decision queue instead.
 
     Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
@@ -9646,8 +9691,8 @@ def resolve_sibling_widening_budget(config: dict[str, Any] | None) -> int:
     "bounded by a documented budget" -- this is that budget, counted in
     ``content_relation`` calls per run. Set it to ``0``... you cannot: a
     ``<= 0`` value falls through to the default per
-    :func:`_resolve_positive_int_knob`. Disable the instrument by leaving
-    :func:`resolve_comparator_enabled` off, or set the budget to ``1``.
+    :func:`_resolve_positive_int_knob`. Set the budget to ``1`` to
+    keep the instrument from spending beyond a single call.
 
     Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
     ``librarian.sibling_widening_budget`` > ``25``.
@@ -10957,7 +11002,6 @@ def resolve_serve_tools(
 def resolve_serve_sensitive_reads(
     config: dict[str, Any] | None,
     cli_value: str | None = None,
-    legacy_cli_value: str | None = None,
 ) -> bool | None:
     """Resolve the serve-time sensitive-reads pin (issues athenaeum#2383, athenaeum#3163).
 
@@ -10975,13 +11019,11 @@ def resolve_serve_sensitive_reads(
     - ``serve.sensitive_reads`` — yaml string.
     - ``None`` — not set.
 
-    The names this setting had before its rename are deprecated aliases for one minor
-    release: ``legacy_cli_value`` (``--excluded-fields``) and the
-    ``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` env var resolve identically, and a
-    notice naming the replacement goes to stderr. The old yaml key
-    ``serve.excluded_fields`` is NOT an alias: it is refused, with the
-    replacement printed (see ``_REMOVED_CONFIG_KEYS``). Setting a deprecated
-    and a current name to different values raises.
+    The names this setting had before its rename are removed and each is
+    refused with the replacement named: the ``ATHENAEUM_SERVE_EXCLUDED_FIELDS``
+    env var and the ``serve.excluded_fields`` yaml key (see
+    ``_REMOVED_CONFIG_KEYS``). The ``--excluded-fields`` flag is refused by
+    ``cli.main`` before any parser runs (athenaeum#3378).
 
     The vocabulary is the words ``off`` / ``on``
     (:data:`athenaeum.remote_policy.VALID_SENSITIVE_READS_VALUES`), not a
@@ -11003,46 +11045,23 @@ def resolve_serve_sensitive_reads(
                 _REMOVED_CONFIG_KEYS["serve.excluded_fields"]
             )
 
-    def _deprecated(old: str, new: str) -> None:
-        print(
-            f"athenaeum serve: {old} is deprecated: use {new} instead. The old "
-            "name still works and will be removed in a future minor release; "
-            "see athenaeum#3378.",
-            file=sys.stderr,
+    legacy_env = os.environ.get("ATHENAEUM_SERVE_EXCLUDED_FIELDS")
+    if legacy_env is not None:
+        raise RemotePolicyError(
+            "ATHENAEUM_SERVE_EXCLUDED_FIELDS was removed in 0.33.0; use "
+            "ATHENAEUM_SERVE_SENSITIVE_READS (same values)."
         )
 
     raw: str | None = None
     source = "serve.sensitive_reads"
-    legacy_env = os.environ.get("ATHENAEUM_SERVE_EXCLUDED_FIELDS")
-    new_env = os.environ.get("ATHENAEUM_SERVE_SENSITIVE_READS")
-    if legacy_cli_value is not None:
-        _deprecated("--excluded-fields", "--sensitive-reads")
-        if cli_value is not None and cli_value.strip().lower() != legacy_cli_value.strip().lower():
-            raise RemotePolicyError(
-                "--excluded-fields and --sensitive-reads were passed different "
-                "values; pass --sensitive-reads alone."
-            )
-        cli_value = cli_value if cli_value is not None else legacy_cli_value
     if cli_value is not None:
         raw = cli_value
         source = "--sensitive-reads"
     else:
-        if legacy_env is not None:
-            _deprecated("ATHENAEUM_SERVE_EXCLUDED_FIELDS", "ATHENAEUM_SERVE_SENSITIVE_READS")
-            if new_env is not None and new_env.strip().lower() != legacy_env.strip().lower():
-                raise RemotePolicyError(
-                    "ATHENAEUM_SERVE_EXCLUDED_FIELDS and "
-                    "ATHENAEUM_SERVE_SENSITIVE_READS are set to different "
-                    "values; set ATHENAEUM_SERVE_SENSITIVE_READS alone."
-                )
-        env = new_env if new_env is not None else legacy_env
+        env = os.environ.get("ATHENAEUM_SERVE_SENSITIVE_READS")
         if env is not None:
             raw = env
-            source = (
-                "ATHENAEUM_SERVE_SENSITIVE_READS"
-                if new_env is not None
-                else "ATHENAEUM_SERVE_EXCLUDED_FIELDS"
-            )
+            source = "ATHENAEUM_SERVE_SENSITIVE_READS"
         elif isinstance(config, dict):
             serve_cfg = config.get("serve")
             if isinstance(serve_cfg, dict):
@@ -11860,9 +11879,8 @@ def resolve_shared_content_page_type(config: dict[str, Any] | None) -> str:
     declared, the value is the empty string, and every caller treats that
     as "the mechanism is off": no shared page is ever minted, and a
     ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-    instead** -- the same "re-planned without it" downgrade
-    ``librarian.page_recompile.merge_near_duplicates`` already gives a
-    ``merge:<group>`` disposition when IT is off. Example::
+    instead** -- the same "re-planned without it" downgrade a
+    ``shared:<group>`` disposition gets. Example::
 
         librarian:
           shared_content_page_type: relationship

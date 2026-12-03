@@ -952,9 +952,8 @@ Resolve the auto-supersession opt-in. DEFAULT OFF.
 
 Auto-supersession RETIRES a claim -- the one genuinely destructive effect
 in the comparator's verdict set -- so it ships behind its own switch
-*inside* the already-off `resolve_comparator_enabled` gate rather
-than riding on it. An operator who wants the comparator's verdicts
-without any automatic retirement turns this off and every contradiction
+*inside* the always-on comparator rather than riding on it. An operator who wants the
+comparator's verdicts without any automatic retirement turns this off and every contradiction
 routes to the decision queue instead.
 
 Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
@@ -989,34 +988,6 @@ fall through to the default. A value ``<= 0`` disables leasing entirely
 (returns ``None``) — the explicit operator opt-out, matching the
 ``max_runtime`` escape-hatch convention and mirroring
 `resolve_lock_break_stale_after`'s shape exactly.
-
-### `resolve_comparator_enabled`
-
-- **YAML path:** `librarian.comparator_enabled`
-- **Environment variable:** `ATHENAEUM_COMPARATOR_ENABLED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the five-verdict comparator opt-in. DEFAULT OFF.
-
-Gates the comparator subsystem (`athenaeum.comparator`): with this
-off, nothing changes for any existing operator. As of 's
-cut-over, this IS a live pipeline gate:
-`athenaeum.wiki_dedupe.propose_wiki_page_merges` (called from
-`athenaeum.librarian._run_wiki_dedup_phase` every run) checks this
-first and returns immediately when it is off — the wiki-page dedup pass
-is otherwise a no-op, old algorithm and new both, since the old
-confidence/suppression-gate algorithm that pass used to run
-unconditionally was DELETED (not merely branched around) as part of the
-cut-over; there is exactly one implementation, gated by this one knob.
-``athenaeum decisions recompare`` (`athenaeum._cmd_merges`) remains
-the other live reader, unchanged. Mirrors
-`resolve_verdict_ledger_enabled`'s shape exactly: env
-``ATHENAEUM_COMPARATOR_ENABLED`` (``1``/``true``/``yes``/``on``,
-case-insensitive) > yaml ``librarian.comparator_enabled`` > default
-``False``. No seed in ``_DEFAULTS``. Non-bool yaml
-values and unrecognized env strings fall through to off.
 
 ### `resolve_compatible_recheck_days`
 
@@ -1581,8 +1552,7 @@ record at all is exactly the gap this issue closes. Precedence:
 ``ATHENAEUM_DROP_LOG`` env > ``librarian.drop_log`` yaml > ``True``. Any
 env value other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
 case-insensitive) is truthy; a non-bool yaml value falls through to the
-default. No seed in ``_DEFAULTS`` — mirrors
-`resolve_ingestion_gate_enabled`'s shape.
+default. No seed in ``_DEFAULTS``.
 
 When this resolves ``False``, the entity loop writes NO drop rows at
 all this run, and the run summary's ``drops=`` token renders the literal
@@ -1767,27 +1737,6 @@ committed stays in history (history is not rewritten). With
 folder has no commit to wait for: the file was readable, and may have been
 copied by a sync client, between being written and being screened. Text that no
 recogniser and no declared field identifies is not screened.
-
-### `resolve_ingestion_gate_enabled`
-
-- **YAML path:** `librarian.ingestion_gate_enabled`
-- **Environment variable:** `ATHENAEUM_INGESTION_GATE_ENABLED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve whether the ingestion gate is enforced.
-
-OFF by default — this is a new, additive gate (part 3 of) that can
-BLOCK ingestion when push-metrics precision instrumentation looks
-unhealthy, so it must not change behavior for any existing operator
-until they opt in (DoD: "lands dark behind a documented config key
-defaulting to off"). Precedence: ``ATHENAEUM_INGESTION_GATE_ENABLED`` env
-> ``librarian.ingestion_gate_enabled`` yaml > ``False``. Any env value
-other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
-case-insensitive) is truthy; a non-bool yaml value falls through to the
-default. No seed in ``_DEFAULTS`` — mirrors
-`resolve_push_metrics_enabled`'s shape, inverted default.
 
 ### `resolve_intake_runtime_floor`
 
@@ -2288,13 +2237,15 @@ yaml > ``16384``. A page over this is flagged more loudly (and logged during
 Kept comfortably below the tier-3 merge body cap so flagging precedes any
 hard merge-budget pressure. See `_resolve_positive_int_knob`.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_page_recompile_auto_apply_class`
 
@@ -2399,28 +2350,6 @@ run once no candidate is over the hard ceiling.
 
 Validated by `_page_recompile_budget_value`; default
 `DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN`.
-
-### `resolve_page_recompile_merge_near_duplicates`
-
-- **YAML path:** `librarian.page_recompile.merge_near_duplicates`
-- **Environment variable:** `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`
-- **CLI flag:** —
-- **Default:** `True`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve ``librarian.page_recompile.merge_near_duplicates`` (AC11).
-
-Default ``True``. With this ``False``, the applier re-plans away any
-``merge`` group a plan carries (each merge group's units fall back to
-separate ``child`` placement) rather than writing the merged text — a
-kill switch for the merge guarantee, mirroring
-`resolve_section_scoped_merge_enabled`'s own "behavioral change
-needs an off switch" shape.
-
-Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-``yes``/``on``, case-insensitive) > yaml
-``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-Non-bool yaml values and unrecognized env strings fall through to on.
 
 ### `resolve_page_recompile_min_parent_chars`
 
@@ -2550,13 +2479,15 @@ is surfaced in ``status`` as a warn-level oversized page — a nudge to split,
 never a block. See `_resolve_positive_int_knob` for the coercion
 contract.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_policy_pack_edit_proposals_enabled`
 
@@ -3748,9 +3679,8 @@ type, if any, a deployment has opted a shared page into. **With nothing
 declared, the value is the empty string, and every caller treats that
 as "the mechanism is off": no shared page is ever minted, and a
 ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-instead** -- the same "re-planned without it" downgrade
-``librarian.page_recompile.merge_near_duplicates`` already gives a
-``merge:<group>`` disposition when IT is off. Example:
+instead** -- the same "re-planned without it" downgrade a
+``shared:<group>`` disposition gets. Example:
 ```
 librarian:
   shared_content_page_type: relationship
@@ -3779,8 +3709,8 @@ That is unbounded LLM cost by construction, so this requires it be
 "bounded by a documented budget" -- this is that budget, counted in
 ``content_relation`` calls per run. Set it to ``0``... you cannot: a
 ``<= 0`` value falls through to the default per
-`_resolve_positive_int_knob`. Disable the instrument by leaving
-`resolve_comparator_enabled` off, or set the budget to ``1``.
+`_resolve_positive_int_knob`. Set the budget to ``1`` to
+keep the instrument from spending beyond a single call.
 
 Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
 ``librarian.sibling_widening_budget`` > ``25``.
@@ -3863,7 +3793,7 @@ precedence.
 ratification -> convergence reporting): with this off, the nightly
 librarian's mining phase is not invoked at all and nothing about an
 existing deployment's behavior changes. Mirrors
-`resolve_comparator_enabled`'s shape exactly: env
+`resolve_verdict_ledger_enabled`'s shape exactly: env
 ``ATHENAEUM_SIGNAL_MINING_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.signal_mining.enabled`` > default
 ``False``. An operator enables this deliberately, after seeing what the
@@ -5963,13 +5893,11 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.sensitive_reads`` — yaml string.
 - ``None`` — not set.
 
-The names this setting had before its rename are deprecated aliases for one minor
-release: ``legacy_cli_value`` (``--excluded-fields``) and the
-``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` env var resolve identically, and a
-notice naming the replacement goes to stderr. The old yaml key
-``serve.excluded_fields`` is NOT an alias: it is refused, with the
-replacement printed (see ``_REMOVED_CONFIG_KEYS``). Setting a deprecated
-and a current name to different values raises.
+The names this setting had before its rename are removed and each is
+refused with the replacement named: the ``ATHENAEUM_SERVE_EXCLUDED_FIELDS``
+env var and the ``serve.excluded_fields`` yaml key (see
+``_REMOVED_CONFIG_KEYS``). The ``--excluded-fields`` flag is refused by
+``cli.main`` before any parser runs.
 
 The vocabulary is the words ``off`` / ``on``
 (`athenaeum.remote_policy.VALID_SENSITIVE_READS_VALUES`), not a
@@ -6135,7 +6063,10 @@ setting this ``false`` disables the cumulative spend ceilings entirely —
 every run reports its own cost but nothing bounds the running total
 across runs. The only legitimate reason to turn it off is a deployment
 that tracks spend some other way (for example a provider-side budget
-alert) and does not want a second, redundant on-disk ledger.
+alert) and does not want a second, redundant on-disk ledger. Every per-day
+limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+``spend.max_pct_per_day``) needs the ledger: setting one while this is
+``false`` is a configuration error at load.
 
 ### `resolve_spend_ledger_path`
 
@@ -6168,7 +6099,9 @@ On its own (the weekly limit unset) it does nothing — there is no
 denominator to apply a percentage to, so setting only one of the two knobs
 leaves behavior unchanged, exactly like every other ceiling's opt-in
 contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+configuration is refused at load.
 
 ### `resolve_spend_max_tokens_per_day`
 
@@ -6185,7 +6118,9 @@ start of the current ACCOUNTING day (— see
 `resolve_spend_accounting_timezone`; UTC by default only when the
 operator's own local timezone is UTC), plus the current run's accrued
 tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+at load.
 
 ### `resolve_spend_max_tokens_per_run`
 
@@ -6222,7 +6157,9 @@ USD. An absent key takes the shipped default of 20 US dollars, but only
 while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
 environment variable means no limit. Precedence:
 ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-``20.0`` (ledger on) or ``None`` (ledger off).
+``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+at load; only the default is skipped.
 
 ### `resolve_spend_max_usd_per_run`
 
@@ -6767,7 +6704,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
-| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_SPEND_MAX_USD_PER_DAY` | `src/athenaeum/_cmd_drain.py`, `src/athenaeum/config.py`, `src/athenaeum/drain.py`, `src/athenaeum/spend.py` |

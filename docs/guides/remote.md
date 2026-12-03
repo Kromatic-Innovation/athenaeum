@@ -266,7 +266,7 @@ What each block buys you:
 | `serve.auth.scopes` | Rename the read/write pair to scopes your provider actually issues. |
 | `serve.audit_log` | Where the per-call audit log lands (see [The per-call audit log](#the-per-call-audit-log)). Optional; defaults under the cache directory. Only written with `serve.auth.*` configured. |
 
-`serve.sensitive_reads` was named `serve.excluded_fields`, with the flag `--excluded-fields` and the environment variable `ATHENAEUM_SERVE_EXCLUDED_FIELDS`. The flag and the environment variable still work for one more minor release and print a notice; the yaml key is refused at startup with the replacement named, so rename it in `athenaeum.yaml`.
+`serve.sensitive_reads` was named `serve.excluded_fields`, with the flag `--excluded-fields` and the environment variable `ATHENAEUM_SERVE_EXCLUDED_FIELDS`. The flag, the environment variable and the yaml key are all refused (`athenaeum serve` refuses to start while the environment variable or the yaml key is set, and the flag is rejected with the replacement named), so rename each to `serve.sensitive_reads`, `--sensitive-reads` or `ATHENAEUM_SERVE_SENSITIVE_READS`.
 
 `serve.auth.issuer`, `serve.auth.resource` and `serve.auth.allowed_identities` are a
 set: configure all three or none. A half-configured block exits non-zero before

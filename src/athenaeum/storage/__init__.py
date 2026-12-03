@@ -8,7 +8,8 @@ imports nothing at module scope: a name resolves on first access, so importing a
 submodule (such as ``athenaeum.storage.local``) never pulls in
 :mod:`athenaeum.config`. ``storage.local`` itself is served the same way.
 
-The backend protocol, :class:`MemoryBackend` and :class:`FilesBackend`
+The backend protocol, its conformance suite (:class:`BackendConformanceTests`),
+:class:`MemoryBackend` and :class:`FilesBackend`
 (athenaeum#3234) are served the same way, each from its own tier-0 module; the
 helpers that emulate an optional capability (``append``, ``move``, ``changes``
 and the rest) are reached as ``athenaeum.storage.backend.<helper>``.
@@ -129,6 +130,7 @@ __all__ = [
     "write_raw_intake",
     "write_raw_intake_screened",
     "Backend",
+    "BackendConformanceTests",
     "BackendError",
     "BackendKeyError",
     "Capabilities",
@@ -266,6 +268,7 @@ _BACKEND_MODULES: dict[str, str] = {
         "athenaeum.storage.backends.files",
     ),
     "MemoryBackend": "athenaeum.storage.backends.memory",
+    "BackendConformanceTests": "athenaeum.storage.conformance",
 }
 
 

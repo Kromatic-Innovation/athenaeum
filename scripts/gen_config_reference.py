@@ -667,6 +667,40 @@ def _group_key(yaml_path: str | None) -> str:
     return yaml_path.split(".")[0]
 
 
+#: Module-level assignments in ``config.py`` that only NAME retired settings so a
+#: stale config gets a notice. An ``ATHENAEUM_*`` literal inside one is not a
+#: live variable and must not be listed as one. Mirrored in
+#: ``scripts/check_env_docs.py`` (the two scripts share no code).
+_REMOVED_SETTINGS_TABLES = frozenset(
+    {"_REMOVED_CONFIG_KEYS", "_REMOVED_ENV_VARS", "_REMOVED_CONFIG_VALUES"}
+)
+
+
+def _without_removed_settings_tables(text: str) -> str:
+    """*text* of ``config.py`` with the removed-settings table assignments blanked.
+
+    Uses the ast line span of each such assignment (not a text heuristic); line
+    numbers are preserved. A name also used elsewhere in the file keeps its
+    other occurrences.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    lines = text.splitlines(keepends=True)
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target]
+        else:
+            continue
+        if any(t.id in _REMOVED_SETTINGS_TABLES for t in targets):
+            for i in range(node.lineno - 1, (node.end_lineno or node.lineno)):
+                lines[i] = "\n"
+    return "".join(lines)
+
+
 def _scan_env_vars_in_tree(root: Path) -> dict[str, list[str]]:
     """Every ``ATHENAEUM_*`` literal under *root*, mapped to the sorted
     relative paths of the ``*.py`` files that mention it.
@@ -688,6 +722,8 @@ def _scan_env_vars_in_tree(root: Path) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
+        if path.name == "config.py":
+            text = _without_removed_settings_tables(text)
         names = set(_ENV_VAR_RE.findall(text))
         if not names:
             continue
