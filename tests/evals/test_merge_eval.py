@@ -71,6 +71,13 @@ pytestmark = pytest.mark.eval
 # under LAYER_MERGE_GUIDANCE_OFF and never count toward this floor.
 MERGE_FLOOR = 7  # >= 7/9
 
+# Issue athenaeum#3644: the aggregate floor has two cases of slack, and the old
+# prompt would already score 7/9 with BOTH tangential-record cases failing (the
+# about_record case is an over-correction guard that passes either way). So the
+# class the rule exists for must pass as a class: every tangential_record case.
+# Per-class precedent: ``test_recall_eval.test_recall_floors_by_backend_and_class``.
+MERGE_CLASS_FLOORS: dict[str, int] = {"tangential_record": 2}
+
 #: Layer label for the guidance-off twin of each type-guidance pair (issue
 #: athenaeum#2715). Not in the harness's summary tuple, so it never feeds a
 #: floor; its per-case rows still land in ``eval-summary.json``'s ``cases``.
@@ -115,8 +122,12 @@ def _score_case(
         count = haystack.count(substr.lower())
         if count > max_count:
             reasons.append(
-                f"substring {substr!r} occurs {count}x (max {max_count}) "
-                "— looks like a duplicate bullet"
+                f"substring {substr!r} occurs {count}x (max {max_count})"
+                + (
+                    " — forbidden detail retold"
+                    if max_count == 0
+                    else " — looks like a duplicate bullet"
+                )
             )
 
     # Issue athenaeum#3539: a record the page is not about may add only a short
@@ -212,4 +223,45 @@ def test_merge_aggregate_floor(eval_session: Any, _live_ready: None) -> None:
         f"merge below aggregate floor: {passed}/{total} "
         f"(need >= {MERGE_FLOOR}). Model: {DEFAULT_WRITE_MODEL}. "
         "Check eval-summary.json for per-case failures."
+    )
+
+
+def merge_class_floor_failures(
+    cases: list[dict[str, Any]],
+    results: list[Any],
+    floors: dict[str, int] | None = None,
+) -> list[str]:
+    """Return one message per outcome class that is below its floor.
+
+    *results* are the session's ``CaseResult`` rows; a case is attributed to its
+    class through the ``outcome_class`` in *cases* (the yaml is the source of
+    truth, not the free-text ``detail``). A class with fewer recorded results
+    than its floor counts as failing, so a deleted or skipped case cannot pass.
+    """
+    floors = MERGE_CLASS_FLOORS if floors is None else floors
+    class_of = {str(c["id"]): str(c.get("outcome_class", "")) for c in cases}
+    failures: list[str] = []
+    for outcome_class, floor in floors.items():
+        matching = [
+            r
+            for r in results
+            if r.layer == LAYER_MERGE and class_of.get(r.case_id) == outcome_class
+        ]
+        passed = sum(1 for r in matching if r.passed)
+        if passed < floor:
+            failures.append(
+                f"{outcome_class}: {passed}/{len(matching)} (need >= {floor})"
+            )
+    return failures
+
+
+def test_merge_class_floors(eval_session: Any, _live_ready: None) -> None:
+    """Each class in :data:`MERGE_CLASS_FLOORS` must meet its own floor."""
+    assert eval_session.results, "merge eval collected no cases"
+    failures = merge_class_floor_failures(_load_cases(), eval_session.results)
+    assert not failures, (
+        "merge below per-class floor: "
+        + "; ".join(failures)
+        + f". Model: {DEFAULT_WRITE_MODEL}. Check eval-summary.json for "
+        "per-case failures."
     )

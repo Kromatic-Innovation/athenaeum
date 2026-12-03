@@ -76,6 +76,20 @@ _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 #: line reads as a one-line sentence, which is the safe direction to err.
 _HEADING_RE = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 
+#: A line that STARTS a new block (CommonMark) and therefore can never be the
+#: lazy continuation of a footnote definition above it: a list item
+#: (``-``/``*``/``+``/``1.``/``1)``), a blockquote, or a thematic break
+#: (``---``/``***``/``___``, which also covers ``- - -``). Issue athenaeum#3644.
+_BLOCK_START_RE = re.compile(
+    # Only constructs that may INTERRUPT a paragraph (every line checked here
+    # sits directly under a definition): a bullet or an ordered list that
+    # starts at 1, each with content (an empty item never interrupts), a
+    # blockquote, or a thematic break. ``2019. Retrieved ...`` stays prose.
+    r"^ {0,3}(?:[-*+]|1[.)])[ \t]+\S"
+    r"|^ {0,3}>"
+    r"|^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$"
+)
+
 #: A thematic break or setext underline — ``---``, ``===``, ``***``, ``___``.
 _RULE_RE = re.compile(r"^ {0,3}([-=*_])\1{2,}\s*$")
 
@@ -461,17 +475,14 @@ def relocate_trailing_prose(body: str) -> str:
         if not line.strip():
             blanks.append(line)
             continue
-        indented = line[:1] == "\t" or line.startswith("    ") or (not blanks and line[:1] == " ")
+        # 4+ spaces or a tab continue the definition; 0-3 spaces may open a
+        # block (CommonMark), so they fall through to the ``lazy`` test below.
+        indented = line[:1] == "\t" or line.startswith("    ")
         # A non-blank line right under a definition (no blank line between)
-        # is its lazy continuation, unless it opens a heading, a fence or
-        # another definition.
-        lazy = (
-            not blanks
-            and not FOOTNOTE_DEF_RE.match(line)
-            and not _LINK_REF_RE.match(line)
-            and not _HEADING_RE.match(line)
-            and not _FENCE_RE.match(line)
-        )
+        # is its lazy continuation, unless it opens a heading, a fence, a list
+        # item, a blockquote, a thematic break or another definition (those
+        # start a new block and end the definition; athenaeum#3644).
+        lazy = not blanks and _is_lazy_text(line)
         if last_was_def and (indented or lazy):
             # A (possibly multi-paragraph) continuation of the definition above.
             defs.extend(blanks)
@@ -504,6 +515,44 @@ def relocate_trailing_prose(body: str) -> str:
     trailing_newline = body.endswith("\n")
     parts = ([head] if head else []) + cleaned + ["\n".join(defs)]
     return "\n\n".join(parts) + ("\n" if trailing_newline else "")
+
+
+def _is_lazy_text(line: str) -> bool:
+    """True when a non-blank line directly under a definition continues it."""
+    return not (
+        FOOTNOTE_DEF_RE.match(line)
+        or _LINK_REF_RE.match(line)
+        or _HEADING_RE.match(line)
+        or _FENCE_RE.match(line)
+        or _BLOCK_START_RE.match(line)
+    )
+
+
+def definition_end(body: str, line_end: int) -> int:
+    """Offset just past the footnote definition whose first line ends at *line_end*.
+
+    Follows the same continuation rules as :func:`relocate_trailing_prose`:
+    4+-space / tab indented lines (across blank lines) and lazy prose lines
+    directly under the definition belong to it. Returns *line_end* when the
+    definition is a single line. Issue athenaeum#3644.
+    """
+    end = line_end
+    pos = line_end
+    blank_gap = False
+    while pos < len(body):
+        nl = body.find("\n", pos + 1)
+        nl = len(body) if nl == -1 else nl
+        line = body[pos + 1 : nl]
+        if not line.strip():
+            blank_gap = True
+        elif line[:1] == "\t" or line.startswith("    "):
+            end, blank_gap = nl, False
+        elif blank_gap or not _is_lazy_text(line):
+            break
+        else:
+            end = nl
+        pos = nl
+    return end
 
 
 def _first_definition_index(lines: Sequence[str]) -> int | None:
