@@ -409,14 +409,14 @@ class TestHashRecomputeOnSubjectStamp:
 
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
-                [am_a, am_b], client, config={"librarian": {"comparator_enabled": True}},
+                [am_a, am_b], client, config={"librarian": {}},
                 wiki_root=tmp_path, lock=lock,
             )
             assert len(first.outcomes) == 1
 
             # Memoized -- same files, same content, same call.
             second = run_cluster_comparator(
-                [am_a, am_b], client, config={"librarian": {"comparator_enabled": True}},
+                [am_a, am_b], client, config={"librarian": {}},
                 wiki_root=tmp_path, lock=lock,
             )
             assert len(second.memoised) == 1
@@ -459,7 +459,7 @@ class TestHashRecomputeOnSubjectStamp:
             )
             third = run_cluster_comparator(
                 [fresh_a, fresh_b], client,
-                config={"librarian": {"comparator_enabled": True}},
+                config={"librarian": {}},
                 wiki_root=tmp_path, lock=lock,
             )
 
@@ -495,7 +495,7 @@ class TestReleaseAndHoldPaths:
             body="the deploy process is Y",
         )
         client = _fake_client(ContentRelation.CONFLICTING)
-        config = {"librarian": {"comparator_enabled": True}}
+        config = {"librarian": {}}
 
         am_a = AutoMemoryFile(
             path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
@@ -563,7 +563,7 @@ class TestReleaseAndHoldPaths:
             tmp_path, "scope-a", "feedback_two.md", name="beta", body="the deploy process is Y"
         )
         client = _fake_client(ContentRelation.CONFLICTING)
-        config = {"librarian": {"comparator_enabled": True}}
+        config = {"librarian": {}}
 
         am_a = AutoMemoryFile(
             path=a, origin_scope="scope-a", memory_type="feedback", reader=content_reader
