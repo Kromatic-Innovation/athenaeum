@@ -41,16 +41,11 @@ from athenaeum.storage.registry import (
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 
 #: Rows whose home is the store but whose file stays where it is until athenaeum#3227.
-#: ``redaction-ledger`` and ``adapter-provenance-records`` joined the five original rows in
-#: athenaeum#3477: neither can be rebuilt (the redaction ledger is the only record that an
-#: erasure happened; the adapter provenance join is gone once its raw record is unlinked), so
-#: leaving them on the local face would strand them when athenaeum#3227 migrates the store.
+#: The raise ledgers (athenaeum#3660) and the decay-sweep, redaction and adapter provenance
+#: ledgers (athenaeum#3662) have moved; their old cache files are ``*-legacy`` rows.
 MOVES_WITH_3227 = {
-    "decay-sweep-records-ledger",
     "drop-ledger",
     "drop-quarantine",
-    "redaction-ledger",
-    "adapter-provenance-records",
 }
 
 
@@ -180,17 +175,22 @@ def test_the_rows_the_issue_names_as_holding_personal_data_do_so() -> None:
         assert entry.personal_data and entry.private, name
 
 
-def test_redaction_and_adapter_provenance_ledgers_are_store_rows_that_wait_for_3227() -> None:
-    for name, target in (
+def test_redaction_and_adapter_provenance_ledgers_are_store_rows_in_the_store() -> None:
+    """athenaeum#3662 moved both into the store; each old cache file has a legacy row."""
+    for name, path in (
         ("redaction-ledger", "wiki/_redaction_ledger.jsonl"),
         ("adapter-provenance-records", "wiki/_adapter_provenance_records.jsonl"),
+        ("decay-sweep-records-ledger", "wiki/_decay_sweep_records.jsonl"),
     ):
         entry = _row(name)
         assert entry.face == "store" and entry.namespace == "ledgers", name
         assert entry.operational_scope == "store-durable", name
-        assert entry.anchor == "cache", name
-        assert entry.target == ("knowledge-root", target), name
-        assert name in MOVES_WITH_3227
+        assert (entry.anchor, entry.path) == ("knowledge-root", path), name
+        assert entry.target == (entry.anchor, entry.path), name
+        assert entry.interim_kind is None, name
+        legacy = _row(f"{name}-legacy")
+        assert (legacy.face, legacy.anchor) == ("local", "cache"), name
+        assert legacy.path == path.removeprefix("wiki/"), name
 
 
 def test_target_defaults_to_the_current_location() -> None:
@@ -334,17 +334,17 @@ class TestArtifactRegistryClassMembership:
 
     def test_cache_dir_durable_ledgers_are_operational_store_durable(self) -> None:
         """The §5.2 table's cache-dir 'no' (not reconstructible) rows, all eight, are
-        declared 'operational'/'store-durable'. Six still sit in the cache dir; the raise
-        ledgers moved into the store (athenaeum#3660)."""
+        declared 'operational'/'store-durable'. Five still sit in the cache dir; the raise
+        ledgers (athenaeum#3660) and the decay-sweep records (athenaeum#3662) moved into the
+        store."""
         in_cache = (
             "spend-ledger",
             "push-records-ledger",
             "push-references-ledger",
             "drop-ledger",
             "drop-quarantine",
-            "decay-sweep-records-ledger",
         )
-        moved = ("raise-acceptance-ledger", "raise-ledger")
+        moved = ("raise-acceptance-ledger", "raise-ledger", "decay-sweep-records-ledger")
         for name in in_cache + moved:
             entry = _row(name)
             assert entry.persistence_class == "operational"
@@ -610,13 +610,13 @@ _TABLE_FILES = {
     "stopwords_cache": "stopwords.txt",
     "topics_trace": "_last_turn_topics.jsonl",
     "context_seen": "context-seen-{key}.txt",
-    "adapter_provenance": "_adapter_provenance_records.jsonl",
-    "decay_sweep_records": "_decay_sweep_records.jsonl",
-    "redaction_ledger": "_redaction_ledger.jsonl",
     "drop_ledger": "_drops.jsonl",
     "store_intake_dispatch": "_store_intake_dispatch.jsonl",
     "legacy_raise_ledger": "_raise_ledger.jsonl",
     "legacy_raise_acceptance_ledger": "_raise_acceptance.jsonl",
+    "legacy_adapter_provenance": "_adapter_provenance_records.jsonl",
+    "legacy_decay_sweep_records": "_decay_sweep_records.jsonl",
+    "legacy_redaction_ledger": "_redaction_ledger.jsonl",
     "pii_hazard_shadow": "pii_hazard_shadow/{key}.jsonl",
     "subject_population_reports": "1944/subject-population-{key}.jsonl",
     "hook_notice_shown": "hook_notice_shown",

@@ -90,10 +90,9 @@ module itself never reads ``raw/`` or ``wiki/`` on its own.
 logged and swallowed, never raised -- this is an audit trail, not a gate,
 and it must not be able to break the compile it observes.
 
-Layering: L3 service. Imports :mod:`athenaeum.config` (cache dir
-resolution), :mod:`athenaeum.models` (``parse_frontmatter``), and
-:mod:`athenaeum.storage.filestore` (``append_line_durable``/``now_iso``) -- all L1/L2 or
-below. Mirrors :mod:`athenaeum.push_metrics`'s layering exactly. Must never
+Layering: L3 service. Imports :mod:`athenaeum.models` (``parse_frontmatter``) and
+the storage error types; every ledger byte goes through the store facade the caller
+passes (athenaeum#3662). Mirrors :mod:`athenaeum.push_metrics`'s layering exactly. Must never
 import :mod:`athenaeum.librarian` or :mod:`athenaeum.tiers` (that would
 close a cycle back to this module's own caller).
 """
@@ -103,20 +102,18 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import local
+from athenaeum.storage import AccessDenied, BackendError, NoCallerError, ScreeningError, local
 
 log = logging.getLogger(__name__)
 
-#: Ledger filename, under the resolved cache dir -- outside the wiki/raw
-#: corpus by construction, mirroring
-#: :data:`athenaeum.decay_sweep.SWEEP_LEDGER_FILENAME` /
-#: :data:`athenaeum.push_metrics.PUSH_RECORDS_FILENAME`.
+#: The ledger's name in the ``ledgers`` namespace of the install's store
+#: (``wiki/_adapter_provenance_records.jsonl``): never a page of the corpus and never
+#: in the recall index. It moved there from the cache dir in athenaeum#3662;
+#: ``athenaeum storage migrate`` moves an older install's file.
 PROVENANCE_LEDGER_FILENAME = "_adapter_provenance_records.jsonl"
 
 #: Schema version stamped on every ledger record.
@@ -213,42 +210,42 @@ def extract_adapter_provenance(
     return source_object_id, fields
 
 
-def provenance_ledger_path(cache_dir: Path | None = None) -> Path:
-    """Resolve the ledger path: ``<cache_dir>/_adapter_provenance_records.jsonl``.
+#: What a ledger append can raise short of a bug: the filesystem, the backend, a
+#: refused write (no caller, access denied, a private value the ledger declares no
+#: free text for). :func:`write_adapter_provenance` logs these and goes on.
+_WRITE_FAILURES = (
+    OSError,
+    BackendError,
+    AccessDenied,
+    NoCallerError,
+    ScreeningError,
+    local.LocalRefusal,
+)
 
-    Same resolver precedence as every other cache-dir ledger in this
-    codebase (:func:`athenaeum.config.resolve_cache_dir`: ``arg >
-    ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``).
-    """
-    return resolve_cache_dir(cache_dir) / PROVENANCE_LEDGER_FILENAME
 
-
-def write_adapter_provenance(
-    records: list[AdapterProvenanceRecord], *, cache_dir: Path | None = None
-) -> None:
-    """Append *records* to the durable provenance ledger.
+def write_adapter_provenance(records: list[AdapterProvenanceRecord], *, store: Any) -> None:
+    """Append *records* to *store*'s durable provenance ledger.
 
     Fail-open (issue athenaeum#1462, mirrors
     :func:`athenaeum.intake._record_recovery_yield`): a write failure is
     logged and swallowed rather than raised -- this ledger is an audit
     trail, not a gate, and must never be able to break the compile pass
-    that calls it. A no-op for an empty *records* list (no file is even
-    touched).
+    that calls it. A no-op for an empty *records* list (the ledger is not
+    even touched).
     """
     if not records:
         return
-    path = provenance_ledger_path(cache_dir)
     lines = "".join(
         json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records
     )
     try:
-        local.ledger("adapter_provenance", cache_dir=cache_dir).append_line(lines)
-    except OSError:
+        store.ledgers.append(PROVENANCE_LEDGER_FILENAME, lines.encode("utf-8"))
+    except _WRITE_FAILURES:
         log.warning(
-            "adapter-provenance: failed to append %d record(s) to %s "
+            "adapter-provenance: failed to append %d record(s) to the store ledger %s "
             "(issue athenaeum#1462)",
             len(records),
-            path,
+            PROVENANCE_LEDGER_FILENAME,
             exc_info=True,
         )
 
@@ -259,7 +256,7 @@ def record_adapter_provenance_for_pages(
     raw_content: str,
     page_uids: list[str],
     *,
-    cache_dir: Path | None = None,
+    store: Any,
 ) -> list[AdapterProvenanceRecord]:
     """Ledger one row per page uid *raw_ref* just compiled onto (issue athenaeum#1462).
 
@@ -291,27 +288,34 @@ def record_adapter_provenance_for_pages(
         )
         for uid in page_uids
     ]
-    write_adapter_provenance(records, cache_dir=cache_dir)
+    write_adapter_provenance(records, store=store)
     return records
 
 
-def read_adapter_provenance(cache_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Read every provenance-ledger record. Never raises.
+def read_adapter_provenance(store: Any) -> list[dict[str, Any]]:
+    """Every record of *store*'s provenance ledger, oldest first.
 
-    Tolerates a torn trailing line (the same crash-safety contract every
-    ``append_line_durable``-backed ledger in this codebase documents --
-    see :func:`athenaeum.decay_sweep.read_sweep_ledger`) and an absent file
-    (fresh install, or a knowledge base with no adapter provenance yet).
+    Skips a torn or malformed line (see :func:`athenaeum.decay_sweep.read_sweep_ledger`)
+    and has none for a store with no ledger yet (a fresh install, or a knowledge base
+    with no adapter provenance yet).
     """
-    try:
-        return local.ledger("adapter_provenance", cache_dir=cache_dir).read(tolerant=True)
-    except (OSError, local.LocalRefusal):
+    if store.ledgers.meta(PROVENANCE_LEDGER_FILENAME) is None:
         return []
+    text = store.ledgers.read(PROVENANCE_LEDGER_FILENAME).decode("utf-8", errors="replace")
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
-def resolve_source_for_page(
-    page_uid: str, cache_dir: Path | None = None
-) -> list[dict[str, Any]]:
+def resolve_source_for_page(page_uid: str, store: Any) -> list[dict[str, Any]]:
     """Join *page_uid* back to every ledgered adapter source object (AC4).
 
     Reads ONLY the provenance ledger -- never ``raw/``, which may already be
@@ -323,5 +327,5 @@ def resolve_source_for_page(
     mechanism existed).
     """
     return [
-        row for row in read_adapter_provenance(cache_dir) if row.get("page_uid") == page_uid
+        row for row in read_adapter_provenance(store) if row.get("page_uid") == page_uid
     ]

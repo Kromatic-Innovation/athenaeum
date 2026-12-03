@@ -8,14 +8,12 @@ _cmd_decompose_page::cmd_decompose_page:1
 _cmd_quiesce::_read_on_disk_holder:1
 _cmd_viewer::_ViewerRequestHandler._serve_open:1
 _cmd_viewer::_run_liveness_contract:1
-adapter_provenance::write_adapter_provenance:1
 config::_load_config_from_disk:1
 config::_system_local_timezone:1
 config::removed_config_keys_in_file:1
 corrections::_retire_batch:1
 decision_notify::_save_state:1
 doctor::_fts5_unreadable_reason:1
-erasure::read_redaction_ledger:1
 fingerprint::record_resolution:1
 live_session_guard::record_session_end:1
 memory_discovery::discover_project_memories:1

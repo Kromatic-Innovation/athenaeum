@@ -224,6 +224,7 @@ structured_upsert,wb13-page-structure
 stuck_ledger,wb15-raw-recovery
 subject_population,wb22-subjects-owner
 supersession,wb07-decisions-verdicts
+sweep_provenance_redaction_migrate,wb21-storage-ops
 sync_filing_checks,wb19-sync-federation
 sync_integrate,wb19-sync-federation
 sync_machine_local,wb19-sync-federation

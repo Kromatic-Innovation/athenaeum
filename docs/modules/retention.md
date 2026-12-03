@@ -238,7 +238,8 @@ librarian:
 ## What it writes
 
 - **Decay sweep**, on `--apply`: a durable, append-only sweep ledger
-  (`_decay_sweep_records.jsonl` under the cache dir) recording which page,
+  (`wiki/_decay_sweep_records.jsonl` in the store's `ledgers` namespace)
+  recording which page,
   why (bucket + `valid_until`), when, and the recovering commit SHA — written
   *before* the archival commit, and a ledger-write failure aborts the sweep
   rather than being swallowed. Then a two-commit `git rm` of the kill-list.
@@ -282,11 +283,13 @@ The redaction ledger records that something was erased and why, never what; noth
 rebuild it afterwards, so it is store content Two settings under `erasure:`
 place it and its key:
 
-- `erasure.redaction_ledger` is `store` (the default) or `machine`
-  (env `ATHENAEUM_REDACTION_LEDGER` beats the yaml value). `store` writes the ledger through the
-  store's `ledgers` namespace (`wiki/_redaction_ledger.jsonl`), so it travels with backups,
-  restores and other machines; a call that passes no store is refused, not redirected to the
-  cache. `machine` keeps the cache file. Any other value is a `StorageConfigError`.
+- The ledger is always written through the store's `ledgers` namespace
+  (`wiki/_redaction_ledger.jsonl`), so it travels with backups, restores and other machines; a
+  call that passes no store is refused, not redirected to the cache. `erasure.redaction_ledger`
+  (env `ATHENAEUM_REDACTION_LEDGER` beats the yaml value) is retired: `store`
+  is the only behaviour, and `machine`, which once kept a cache file, still loads but writes the
+  store and logs a warning asking you to remove it. Any other value is a `StorageConfigError`.
+  `athenaeum storage migrate --apply` merges an old cache-dir ledger into the store ledger.
 - `erasure.key_source` is a mapping with a `type`, which is `local-file` (the default),
   `keychain` or `1password`. Any other `type` is refused as having no implementation, and none
   ever falls back to the local file. Both consumers of the key, the ledger's content

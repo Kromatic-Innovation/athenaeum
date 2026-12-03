@@ -41,6 +41,8 @@ import json
 import sys
 from pathlib import Path
 
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+
 
 def cmd_provenance(args: argparse.Namespace) -> int:
     """Dispatch ``athenaeum provenance {adapter}``."""
@@ -53,10 +55,10 @@ def cmd_provenance(args: argparse.Namespace) -> int:
 
 def _cmd_adapter(args: argparse.Namespace) -> int:
     from athenaeum.adapter_provenance import resolve_source_for_page
-    from athenaeum.config import resolve_cache_dir
+    from athenaeum.storage import facade_for, local
 
-    cache_dir = resolve_cache_dir(args.cache_dir)
-    rows = resolve_source_for_page(args.uid, cache_dir=cache_dir)
+    knowledge_root = local.probe(args.path.expanduser()).resolved
+    rows = resolve_source_for_page(args.uid, facade_for(knowledge_root))
 
     if args.json:
         sys.stdout.write(json.dumps({"uid": args.uid, "records": rows}) + "\n")
@@ -107,10 +109,10 @@ def add_provenance_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="The compiled page's durable uid.",
     )
     adapter_p.add_argument(
-        "--cache-dir",
+        "--path",
         type=Path,
-        default=None,
-        help="Cache directory the ledger lives under (default: ~/.cache/athenaeum).",
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge directory whose store holds the ledger (default: ~/knowledge).",
     )
     adapter_p.add_argument(
         "--json",

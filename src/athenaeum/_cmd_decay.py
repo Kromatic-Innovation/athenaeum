@@ -136,12 +136,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        report = apply_sweep(
-            knowledge_root,
-            report,
-            cache_dir=getattr(args, "cache_dir", None),
-            config=cfg,
-        )
+        report = apply_sweep(knowledge_root, report, config=cfg)
         for err in report.errors:
             print(f"  ERR {err}", file=sys.stderr)
         if report.errors:

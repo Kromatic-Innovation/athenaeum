@@ -108,7 +108,10 @@ from athenaeum import drops as drops_mod
 from athenaeum import storage as _storage
 from athenaeum import stuck_ledger as stuck_ledger_mod
 from athenaeum._retry import TransientAPIError
-from athenaeum.adapter_provenance import record_adapter_provenance_for_pages
+from athenaeum.adapter_provenance import (
+    SOURCE_OBJECT_ID_KEYS,
+    record_adapter_provenance_for_pages,
+)
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.authority import AuthorityManifest, load_authority_manifest
 from athenaeum.bounce_contract import (
@@ -324,6 +327,7 @@ from athenaeum.sensitivity_routing import (
     screen_raw_for_compile,
 )
 from athenaeum.storage import (
+    BackendError,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
     ReadOnlySurfaceError,
     StorageConfigError,
@@ -332,6 +336,7 @@ from athenaeum.storage import (
     content_reader_for,
     discard_counts,
     discarded_page_types,
+    facade_for,
     load_config,
     load_entity_index,
     load_schema_list,
@@ -3075,11 +3080,22 @@ def _apply_tier3_results(
     # file's source has no declared id-key convention
     # (`adapter_provenance.SOURCE_OBJECT_ID_KEYS`) — see that module for the
     # full mechanism this closes over :func:`athenaeum.tiers.tier3_create`'s
-    # fixed-field write path.
-    if raw is not None and _written_uids:
-        record_adapter_provenance_for_pages(
-            raw.source, raw.ref, raw.content, _written_uids
-        )
+    # fixed-field write path. The ledger is in the store of this knowledge root
+    # (athenaeum#3662), opened only for a source that can have provenance.
+    if raw is not None and _written_uids and raw.source in SOURCE_OBJECT_ID_KEYS:
+        try:
+            _provenance_store = facade_for(wiki_root.parent, config)
+        except (StorageConfigError, BackendError) as exc:
+            # Fail-open like the ledger write itself: an audit trail never breaks a compile.
+            log.warning("adapter-provenance: store not opened, nothing recorded: %s", exc)
+        else:
+            record_adapter_provenance_for_pages(
+                raw.source,
+                raw.ref,
+                raw.content,
+                _written_uids,
+                store=_provenance_store,
+            )
 
     # Issue athenaeum#2468 removed the durable per-file `raw ref -> written
     # uid(s)` compile-route ledger this call site used to write (issue

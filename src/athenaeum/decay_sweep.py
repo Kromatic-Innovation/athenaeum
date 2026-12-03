@@ -53,8 +53,11 @@ git repository, exactly like :func:`athenaeum.pending_merges._apply_fold_into_ex
 model).** The two-commit pattern above is *recoverability*, not a ledger —
 "zero destructive operations without a ledger entry" needs its own durable,
 append-only record, sibling in shape to :mod:`athenaeum.push_metrics`'s
-``_push_records.jsonl`` (JSONL, ``O_APPEND`` + ``fsync``, under the cache
-dir, never inside the wiki corpus). :func:`apply_sweep` writes one
+``_push_records.jsonl`` (append-only JSONL). It is in the ``ledgers`` namespace of
+the install's store (``wiki/_decay_sweep_records.jsonl``), so it travels with the
+store; a ledger object is never a page and never enters the recall index. It moved
+there from the cache dir in athenaeum#3662; ``athenaeum storage migrate`` moves an
+older install's file. :func:`apply_sweep` writes one
 :class:`SweepLedgerRecord` per kill-list page — which page, why (bucket +
 ``valid_until``), the sweep timestamp, and the RECOVERING commit SHA (the
 commit whose tree still holds the page's full content, i.e. ``HEAD`` right
@@ -88,7 +91,6 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.config import resolve_cache_dir
 from athenaeum.contact_record_fold import (
     REASON_PAGE_REMOVED,
     settle_removed_uid_records_after_removal,
@@ -100,6 +102,7 @@ from athenaeum.storage import (
     Repository,
     StoreKey,
     dir_view,
+    facade_for,
     has_repository,
     local,
     read_file,
@@ -108,10 +111,9 @@ from athenaeum.storage import (
 
 log = logging.getLogger(__name__)
 
-#: Filename under the cache dir. Never under the wiki/raw corpus (issue
-#: athenaeum#969 acceptance: "a durable, machine-readable location outside
-#: the wiki corpus") — same discipline as ``_push_records.jsonl``
-#: (:data:`athenaeum.push_metrics.PUSH_RECORDS_FILENAME`).
+#: The ledger's name in the store's ``ledgers`` namespace. A ledger object is never a
+#: page of the corpus and never enters the recall index (issue athenaeum#969: "a
+#: durable, machine-readable location outside the wiki corpus").
 SWEEP_LEDGER_FILENAME = "_decay_sweep_records.jsonl"
 
 #: Schema version stamped on every sweep-ledger record.
@@ -376,23 +378,8 @@ def build_sweep_report(
     return report
 
 
-def sweep_ledger_path(cache_dir: Path | None = None) -> Path:
-    """Resolve the sweep-ledger path: ``<cache_dir>/_decay_sweep_records.jsonl``.
-
-    Same resolver as every other cache-dir ledger
-    (:func:`athenaeum.push_metrics.push_records_path`): ``arg >
-    ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum`` — durable, and outside the
-    wiki corpus by construction.
-    """
-    return resolve_cache_dir(cache_dir) / SWEEP_LEDGER_FILENAME
-
-
-def write_sweep_ledger(
-    records: list[SweepLedgerRecord],
-    *,
-    cache_dir: Path | None = None,
-) -> None:
-    """Append *records* to the durable sweep ledger. Raises on failure.
+def write_sweep_ledger(records: list[SweepLedgerRecord], *, store: Any) -> None:
+    """Append *records* to *store*'s durable sweep ledger. Raises on failure.
 
     Deliberately NOT best-effort, unlike every other ledger writer in this
     codebase (:func:`athenaeum.push_metrics.record_push`,
@@ -410,17 +397,28 @@ def write_sweep_ledger(
     )
     if not lines:
         return
-    local.ledger("decay_sweep_records", cache_dir=resolve_cache_dir(cache_dir)).append_line(lines)
+    store.ledgers.append(SWEEP_LEDGER_FILENAME, lines.encode("utf-8"))
 
 
-def read_sweep_ledger(cache_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Read every sweep-ledger record. Tolerates a torn trailing line; never raises."""
-    try:
-        return local.ledger("decay_sweep_records", cache_dir=resolve_cache_dir(cache_dir)).read(
-            tolerant=True
-        )
-    except (OSError, local.LocalRefusal):
+def read_sweep_ledger(store: Any) -> list[dict[str, Any]]:
+    """Every record of *store*'s sweep ledger, oldest first.
+
+    A torn or malformed line is skipped; a store with no ledger yet has none.
+    """
+    if store.ledgers.meta(SWEEP_LEDGER_FILENAME) is None:
         return []
+    text = store.ledgers.read(SWEEP_LEDGER_FILENAME).decode("utf-8", errors="replace")
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
 @dataclass
@@ -574,7 +572,6 @@ def _apply_off_corpus_routing(
     report: SweepReport,
     *,
     config: dict[str, Any] | None = None,
-    cache_dir: Path | None = None,
 ) -> None:
     """Move each ``report.routed_off_corpus`` candidate off-corpus, then
     ``git rm`` the ordinary-corpus copy (issue athenaeum#1116 AC3) — the
@@ -689,7 +686,7 @@ def _apply_off_corpus_routing(
         for cand, rel in pairs
     ]
     try:
-        write_sweep_ledger(ledger_records, cache_dir=cache_dir)
+        write_sweep_ledger(ledger_records, store=facade_for(knowledge_root, config))
     except Exception as exc:  # noqa: BLE001 — must abort routing, never proceed past it
         msg = (
             f"sweep-ledger write failed ({type(exc).__name__}): {exc} - "
@@ -723,7 +720,6 @@ def apply_sweep(
     knowledge_root: Path,
     report: SweepReport,
     *,
-    cache_dir: Path | None = None,
     config: dict[str, Any] | None = None,
 ) -> SweepReport:
     """Archive the kill-list via a two-commit git-rm (issue athenaeum#904, AC6/AC7).
@@ -739,11 +735,9 @@ def apply_sweep(
 
     Issue athenaeum#969 AC1: between Commit A and Commit B, this function
     writes one durable ledger record per kill-list page
-    (:func:`write_sweep_ledger`, under ``cache_dir`` /
-    :func:`sweep_ledger_path`) and REFUSES to run Commit B — the actual
-    ``git rm`` — when that write fails. *cache_dir* threads through to the
-    ledger resolver exactly like every other cache-dir-rooted artifact
-    (``arg > ATHENAEUM_CACHE_DIR env > ~/.cache/athenaeum``).
+    (:func:`write_sweep_ledger`, into the store of *knowledge_root*, opened with
+    *config* by :func:`athenaeum.storage.facade_for`) and REFUSES to run Commit B —
+    the actual ``git rm`` — when that write fails.
 
     Issue athenaeum#1116 AC3: ``report.routed_off_corpus`` (built by
     :func:`build_sweep_report` when the active retention pack is
@@ -754,7 +748,7 @@ def apply_sweep(
     through to that routing only; the kill-list archive below does not
     consult retention packs at all (see :func:`build_sweep_report`).
     """
-    _apply_off_corpus_routing(knowledge_root, report, config=config, cache_dir=cache_dir)
+    _apply_off_corpus_routing(knowledge_root, report, config=config)
 
     if not report.kill:
         log.info("decay-sweep: kill-list empty - nothing to archive")
@@ -816,7 +810,7 @@ def apply_sweep(
             for cand, rel in pairs
         ]
         try:
-            write_sweep_ledger(ledger_records, cache_dir=cache_dir)
+            write_sweep_ledger(ledger_records, store=facade_for(knowledge_root, config))
         except Exception as exc:  # noqa: BLE001 — must abort archival, never proceed past it
             msg = (
                 f"sweep-ledger write failed ({type(exc).__name__}): {exc} - "

@@ -353,9 +353,9 @@ For each unit, with the common ancestor as the base:
 | The same lines changed differently, or a `replace_sections` section changed differently | Contested | Yes |
 | Page deleted on one side by a retire or a merge, edited on the other | Contested, then settled as operator ruling 4 says (§15) | Yes |
 
-**How an erasure is recognised.** The redaction ledger is in each install's
-cache directory (`src/athenaeum/erasure.py:redaction_ledger_path`), so the
-other side of a merge cannot read it. The erasing install therefore marks the
+**How an erasure is recognised.** Integrate does not read the redaction ledger
+(once in each install's cache directory, in the store's `ledgers` namespace
+since athenaeum#3662). The erasing install therefore marks the
 commit that deletes the page with a line `Athenaeum-Erasure: <uid>`, which
 carries an id and nothing else. Any install that integrates sees the mark in
 history. A deletion without the mark is an ordinary retire.

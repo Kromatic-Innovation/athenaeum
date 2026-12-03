@@ -1,6 +1,5 @@
 kind,mode,source
 access_audit,private,baseline
-adapter_provenance,umask,baseline
 audit_log,private,baseline
 auto_memory_manifest,umask,baseline
 batch_reconcile,umask,baseline
@@ -12,7 +11,6 @@ config,umask,baseline
 config_env,private,baseline
 contact_index,private,baseline
 context_seen,umask,baseline
-decay_sweep_records,umask,baseline
 decision_notify_state,umask,baseline
 drop_ledger,umask,baseline
 drop_quarantine,private,baseline
@@ -27,8 +25,11 @@ hook_notice_shown,umask,baseline
 import_memory_state,private,baseline
 ingest_manifest,umask,baseline
 kill_switch,umask,baseline
+legacy_adapter_provenance,umask,baseline
+legacy_decay_sweep_records,umask,baseline
 legacy_raise_acceptance_ledger,umask,baseline
 legacy_raise_ledger,umask,baseline
+legacy_redaction_ledger,umask,baseline
 live_session_markers,private,baseline
 notify_config,umask,baseline
 pending_batches,umask,baseline
@@ -44,7 +45,6 @@ rebuild_log,umask,baseline
 rebuild_log_previous,umask,baseline
 rebuild_stamp,umask,baseline
 recovery_yield_state,umask,baseline
-redaction_ledger,umask,baseline
 repair_debt_counters,private,baseline
 run_summary,umask,baseline
 schedule_launchd_log,umask,baseline

@@ -1413,11 +1413,11 @@ one place in the compile pipeline where a raw record's frontmatter and the
 uid(s) it just produced are both known at once, so it calls
 `adapter_provenance.record_adapter_provenance_for_pages(raw.source,
 raw.ref, raw.content, <uids just written>)` right after every create/update
-write lands. The ledger itself is a JSONL file under the resolved cache
-dir (`_adapter_provenance_records.jsonl`, mirrors
-`decay_sweep.SWEEP_LEDGER_FILENAME`'s "outside the wiki/raw corpus"
-convention) — never git-tracked, never rendered into a recall hit.
-`adapter_provenance.resolve_source_for_page(page_uid)` is the read side:
+write lands. The ledger itself is a JSONL object in the `ledgers` namespace of
+the install's store (`wiki/_adapter_provenance_records.jsonl`; it sat in the
+cache dir until athenaeum#3662) — a ledger, never a page, never rendered into a
+recall hit.
+`adapter_provenance.resolve_source_for_page(page_uid, store)` is the read side:
 it reads ONLY the ledger, never `raw/`, so it still answers correctly after
 the raw record backing a page has been unlinked.
 

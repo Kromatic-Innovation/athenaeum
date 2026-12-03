@@ -624,9 +624,6 @@ _LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (
     # personal data (athenaeum#3477), and a row that does must name a private kind.
     ("topics_trace", "_last_turn_topics.jsonl", True),
     ("pii_hazard_shadow", "pii_hazard_shadow/{key}.jsonl", True),
-    ("adapter_provenance", "_adapter_provenance_records.jsonl", False),
-    ("decay_sweep_records", "_decay_sweep_records.jsonl", False),
-    ("redaction_ledger", "_redaction_ledger.jsonl", False),
     ("drop_ledger", "_drops.jsonl", False),
     ("store_intake_dispatch", "_store_intake_dispatch.jsonl", False),
     ("subject_population_reports", "1944/subject-population-{key}.jsonl", False),
@@ -640,6 +637,9 @@ del _name, _relpath, _private
 _LEGACY_LEDGER_KINDS: tuple[tuple[str, str], ...] = (
     ("legacy_raise_ledger", "_raise_ledger.jsonl"),
     ("legacy_raise_acceptance_ledger", "_raise_acceptance.jsonl"),
+    ("legacy_decay_sweep_records", "_decay_sweep_records.jsonl"),
+    ("legacy_adapter_provenance", "_adapter_provenance_records.jsonl"),
+    ("legacy_redaction_ledger", "_redaction_ledger.jsonl"),
 )
 for _name, _relpath in _LEGACY_LEDGER_KINDS:
     register_kind(_name, private=False, relpath=_relpath, apis=("text",))

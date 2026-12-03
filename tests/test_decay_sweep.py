@@ -29,15 +29,22 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum.config import resolve_cache_dir
 from athenaeum.decay_sweep import (
+    SWEEP_LEDGER_FILENAME,
     SweepLedgerRecord,
     apply_sweep,
     build_sweep_report,
     discover_daily_bucket_pages,
     read_sweep_ledger,
-    sweep_ledger_path,
     write_sweep_ledger,
 )
+from athenaeum.storage import facade_for
+
+
+def _ledger(knowledge_root: Path) -> list[dict[str, object]]:
+    """The sweep ledger of *knowledge_root*'s store (athenaeum#3662)."""
+    return read_sweep_ledger(facade_for(knowledge_root))
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -359,9 +366,8 @@ class TestContactRecordSettle:
 class TestSweepLedger:
     """Issue athenaeum#969 AC1: one durable ledger record per archived page,
     written BEFORE the archival `git rm`, refusing to archive on write
-    failure. Ledger location/shape mirrors ``_push_records.jsonl``
-    (:mod:`athenaeum.push_metrics`) — JSONL under the cache dir, never
-    inside the wiki corpus.
+    failure. The ledger is the ``ledgers`` object ``wiki/_decay_sweep_records.jsonl``
+    of the knowledge root's store (athenaeum#3662), never a page of the corpus.
     """
 
     def test_one_record_per_archived_page(self, wiki_with_bucket_pages: Path) -> None:
@@ -371,7 +377,7 @@ class TestSweepLedger:
         report = apply_sweep(knowledge_root, report)
         assert report.committed is True
 
-        records = read_sweep_ledger()
+        records = _ledger(knowledge_root)
         assert len(records) == 1
         rec = records[0]
         assert rec["page"] == "wiki/status-monday.md"
@@ -380,18 +386,21 @@ class TestSweepLedger:
         assert rec["swept_at"]  # non-empty timestamp
         assert rec["recovering_commit"]  # non-empty SHA
 
-    def test_ledger_lives_outside_the_wiki_corpus(
-        self, wiki_with_bucket_pages: Path
+    def test_ledger_is_a_store_ledger_never_a_page(
+        self, wiki_with_bucket_pages: Path, tmp_path: Path
     ) -> None:
+        """The ledger is the store's ``ledgers`` object, not a page the next sweep reads,
+        and nothing lands in the cache dir (athenaeum#3662)."""
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
         report = build_sweep_report(wiki)
         apply_sweep(knowledge_root, report)
 
-        ledger_path = sweep_ledger_path()
-        assert ledger_path.is_file()
-        assert wiki not in ledger_path.parents
-        assert knowledge_root not in ledger_path.parents
+        assert (wiki / SWEEP_LEDGER_FILENAME).is_file()
+        assert not (resolve_cache_dir() / SWEEP_LEDGER_FILENAME).exists()
+        again = build_sweep_report(wiki)
+        swept = [c.path for c in again.kill] + [p for p, _ in again.retained]
+        assert wiki / SWEEP_LEDGER_FILENAME not in swept
 
     def test_ledger_record_carries_no_page_content(
         self, wiki_with_bucket_pages: Path
@@ -402,7 +411,7 @@ class TestSweepLedger:
         report = build_sweep_report(wiki)
         apply_sweep(knowledge_root, report)
 
-        raw = sweep_ledger_path().read_text(encoding="utf-8")
+        raw = (wiki / SWEEP_LEDGER_FILENAME).read_text(encoding="utf-8")
         assert "Monday's status, long expired" not in raw
 
     def test_multiple_kill_pages_get_one_record_each(self, tmp_path: Path) -> None:
@@ -423,7 +432,7 @@ class TestSweepLedger:
         report = apply_sweep(knowledge_root, report)
         assert report.committed is True
 
-        records = read_sweep_ledger()
+        records = _ledger(knowledge_root)
         assert {r["page"] for r in records} == {"wiki/a.md", "wiki/b.md"}
         assert {r["valid_until"] for r in records} == {"2020-01-01", "2020-06-01"}
 
@@ -438,7 +447,7 @@ class TestSweepLedger:
         report = build_sweep_report(wiki)
         apply_sweep(knowledge_root, report)
 
-        rec = read_sweep_ledger()[0]
+        rec = _ledger(knowledge_root)[0]
         recovering_sha = rec["recovering_commit"]
 
         show = _git(knowledge_root, "show", f"{recovering_sha}:wiki/status-monday.md")
@@ -475,28 +484,25 @@ class TestSweepLedger:
         report = build_sweep_report(wiki)
         apply_sweep(knowledge_root, report)
 
-        rec = read_sweep_ledger()[0]
+        rec = _ledger(knowledge_root)[0]
         recovering_sha = rec["recovering_commit"]
         show = _git(knowledge_root, "show", f"{recovering_sha}:wiki/status-monday.md")
         assert "EDITED after the initial commit" in show.stdout
 
     def test_ledger_write_failure_refuses_archive(
-        self, wiki_with_bucket_pages: Path, tmp_path: Path
+        self, wiki_with_bucket_pages: Path
     ) -> None:
-        """The teeth of AC1: a genuine OS-level ledger-write failure (the
-        cache dir's parent is a FILE, not a directory, so `mkdir` raises)
-        must abort BEFORE `git rm` -- nothing archived, nothing committed."""
+        """The teeth of AC1: a genuine ledger-write failure (a directory sits
+        where the store ledger goes, so the store cannot write it) must abort
+        BEFORE `git rm` -- nothing archived, nothing committed."""
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-
-        blocked_cache_parent = tmp_path / "blocked-cache-parent"
-        blocked_cache_parent.write_text("not a directory", encoding="utf-8")
-        bad_cache_dir = blocked_cache_parent / "cache"
+        (wiki / SWEEP_LEDGER_FILENAME).mkdir()
 
         head_before = _git(knowledge_root, "rev-parse", "HEAD").stdout.strip()
 
         report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report, cache_dir=bad_cache_dir)
+        report = apply_sweep(knowledge_root, report)
 
         assert report.committed is False
         assert report.errors
@@ -545,22 +551,23 @@ class TestSweepLedger:
         report = apply_sweep(knowledge_root, report)
 
         assert report.committed is False
-        assert not sweep_ledger_path().exists()
+        assert not (wiki / SWEEP_LEDGER_FILENAME).exists()
 
-    def test_apply_sweep_threads_explicit_cache_dir(
-        self, wiki_with_bucket_pages: Path, tmp_path: Path
+    def test_apply_sweep_writes_the_store_and_never_the_cache_dir(
+        self, wiki_with_bucket_pages: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """athenaeum#3662: the record lands in the store; the cache dir gets no ledger."""
+        cache = tmp_path / "explicit-cache"
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
         knowledge_root = wiki_with_bucket_pages
         wiki = knowledge_root / "wiki"
-        explicit_cache_dir = tmp_path / "explicit-cache"
 
         report = build_sweep_report(wiki)
-        report = apply_sweep(knowledge_root, report, cache_dir=explicit_cache_dir)
+        report = apply_sweep(knowledge_root, report)
         assert report.committed is True
 
-        assert read_sweep_ledger(cache_dir=explicit_cache_dir)
-        # The default (no-arg) resolution must NOT have received a copy.
-        assert read_sweep_ledger() == []
+        assert [r["page"] for r in _ledger(knowledge_root)] == ["wiki/status-monday.md"]
+        assert not (cache / SWEEP_LEDGER_FILENAME).exists()
 
 
 class TestSweepLedgerPrimitives:
@@ -568,10 +575,14 @@ class TestSweepLedgerPrimitives:
     sweep pipeline (issue athenaeum#969 AC1)."""
 
     def test_read_missing_ledger_is_empty(self, tmp_path: Path) -> None:
-        assert read_sweep_ledger(cache_dir=tmp_path / "nope") == []
+        root = tmp_path / "knowledge"
+        root.mkdir()
+        assert read_sweep_ledger(facade_for(root)) == []
 
     def test_write_then_read_round_trips(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        root = tmp_path / "knowledge"
+        root.mkdir()
+        store = facade_for(root)
         rec = SweepLedgerRecord(
             page="wiki/x.md",
             bucket="daily",
@@ -579,8 +590,8 @@ class TestSweepLedgerPrimitives:
             swept_at="2026-08-20T00:00:00Z",
             recovering_commit="deadbeef",
         )
-        write_sweep_ledger([rec], cache_dir=cache_dir)
-        got = read_sweep_ledger(cache_dir=cache_dir)
+        write_sweep_ledger([rec], store=store)
+        got = read_sweep_ledger(store)
         assert got == [
             {
                 "v": 1,
@@ -592,9 +603,9 @@ class TestSweepLedgerPrimitives:
             }
         ]
 
-    def test_write_raises_when_parent_is_blocked(self, tmp_path: Path) -> None:
-        blocked = tmp_path / "blocked"
-        blocked.write_text("not a directory", encoding="utf-8")
+    def test_write_raises_when_the_store_cannot_write(self, tmp_path: Path) -> None:
+        root = tmp_path / "knowledge"
+        (root / "wiki" / SWEEP_LEDGER_FILENAME).mkdir(parents=True)
         rec = SweepLedgerRecord(
             page="wiki/x.md",
             bucket="daily",
@@ -602,8 +613,8 @@ class TestSweepLedgerPrimitives:
             swept_at="2026-08-20T00:00:00Z",
             recovering_commit="deadbeef",
         )
-        with pytest.raises(OSError):
-            write_sweep_ledger([rec], cache_dir=blocked / "cache")
+        with pytest.raises(IsADirectoryError):
+            write_sweep_ledger([rec], store=facade_for(root))
 
 
 class TestNoLLMCalls:
