@@ -84,10 +84,10 @@ resolver cannot silently join the exclusion set without this file changing):
 - ``resolve_standing_state_claim_kinds`` (issue athenaeum#715): returns a
   ``frozenset`` filtered against a CLOSED vocabulary (``models.CLAIM_KINDS``),
   and falls through to its default when the filtered result is empty. That is
-  deliberate and load-bearing — a typo in ``standing_state_claim_kinds`` must not silently widen the set of claims
-  auto-supersession may retire — but it means EVERY sentinel this prober can
-  construct is, by design, dropped as out-of-vocabulary and returns the
-  default, which looks identical to "never read the key". Same shape gap as
+  deliberate and load-bearing — a typo in ``standing_state_claim_kinds`` must
+  not silently widen the set of claims auto-supersession may retire — but it
+  means EVERY sentinel this prober can construct is, by design, dropped as
+  out-of-vocabulary and returns the default, which looks identical to "never read the key". Same shape gap as
   ``resolve_model_rates`` above, same treatment: excluded from the generic
   probe, covered directly by ``TestClosedVocabularyResolversDirect`` at the
   bottom of this file, which sets REAL in-vocabulary values and asserts both
