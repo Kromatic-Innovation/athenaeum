@@ -108,7 +108,7 @@ Contracts an adapter or storage author must satisfy.
 - [Adapter contract](extending/adapter-contract.md)
 - [Storage adapter contract](extending/storage-adapter-contract.md)
 - [Sidecar adapter contract](extending/sidecar-adapter-contract.md)
-- [Store contract](extending/store-contract.md)
+- [Storage interface (backend protocol, facade, conformance suite)](extending/store-contract.md)
 - [Whole-store adapter design](extending/whole-store-adapter-design.md)
 - [Tier-0 bounce-note contract](extending/tier0-bounce-note-contract.md)
 - [Authority manifest](extending/authority-manifest.md)

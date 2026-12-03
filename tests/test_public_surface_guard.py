@@ -167,31 +167,44 @@ class TestTheHistoricalDefect:
             "surface at all — either the baseline is stale or it was hand-written"
         )
         flat = {name for names in removed.values() for name in names}
-        # The named surfaces athenaeum#1328's zenodotus panel objected to.
-        assert {"people", "bounce-divergence"} <= flat
-        assert "read_person" in flat
+        # The whole-store protocol withdrawn from the root since v0.32.0 (athenaeum#3226).
+        assert {"Store", "FilesystemStore", "StoreKey"} <= set(removed["python_all"])
+        assert {"ObjectMeta", "Record", "StoreCapabilities"} <= flat
 
-    def test_0_19_45_is_rejected(self) -> None:
+    def test_a_patch_bump_over_the_real_removals_is_rejected(self) -> None:
         baseline = load_baseline()
         message = check_surface_against_version(
             baseline_version=baseline["version"],
             baseline_surface=baseline,
-            current_version=DEFECTIVE_VERSION,
+            current_version="0.32.1",
             current_surface=extract_surface(),
         )
         assert message is not None, (
-            f"{DEFECTIVE_VERSION} removes published public surface on a patch "
+            "0.32.1 removes published public surface on a patch "
             "bump and MUST be rejected — the guard is inert"
         )
         assert "PATCH-only" in message
 
-    def test_0_20_0_is_accepted(self) -> None:
+    def test_the_historical_defect_version_is_still_rejected(self) -> None:
+        """The literal 0.19.45 stays a witness: it is below the baseline's minor."""
+        baseline = load_baseline()
+        assert (
+            check_surface_against_version(
+                baseline_version="0.19.0",
+                baseline_surface=baseline,
+                current_version=DEFECTIVE_VERSION,
+                current_surface=extract_surface(),
+            )
+            is not None
+        )
+
+    def test_the_next_minor_is_accepted(self) -> None:
         baseline = load_baseline()
         assert (
             check_surface_against_version(
                 baseline_version=baseline["version"],
                 baseline_surface=baseline,
-                current_version="0.20.0",
+                current_version="0.33.0",
                 current_surface=extract_surface(),
             )
             is None
@@ -214,21 +227,18 @@ class TestDirAttrsDimension:
     def test_the_real_dir_attrs_removal_is_detected(self) -> None:
         removed = removed_names(load_baseline(), extract_surface())
         assert "dir_attrs" in removed, (
-            "dir(athenaeum) shrank 78 -> 50 between v0.19.0 and HEAD "
-            "(athenaeum#1373) but the guard sees no dir_attrs removal at all — "
-            "either the baseline is stale or the dimension isn't wired up"
+            "the withdrawn whole-store names left dir(athenaeum) but the guard sees no "
+            "dir_attrs removal at all: either the baseline is stale or the dimension "
+            "isn't wired up"
         )
-        # A representative sample of the submodule names athenaeum#1373's PEP-562
-        # rewrite stopped exposing as side-effect module attributes.
-        assert {"config", "pii", "spend", "storage", "models"} <= set(removed["dir_attrs"])
+        assert {"Store", "FilesystemStore", "StoreKey"} <= set(removed["dir_attrs"])
 
     def test_a_patch_bump_over_the_dir_attrs_removal_is_rejected(self) -> None:
-        """FAILS today: the real 78->50 delta, held to a patch-only bump."""
         baseline = load_baseline()
         message = check_surface_against_version(
             baseline_version=baseline["version"],
             baseline_surface=baseline,
-            current_version="0.19.1",
+            current_version="0.32.1",
             current_surface=extract_surface(),
         )
         assert message is not None, (
@@ -236,16 +246,15 @@ class TestDirAttrsDimension:
             "the guard is inert on this dimension"
         )
         assert "dir_attrs" in message
-        assert "config" in message
+        assert "FilesystemStore" in message
 
-    def test_the_actual_0_20_0_minor_bump_is_accepted(self) -> None:
-        """PASSES once explicitly recorded: the real 0.20.0 minor bump."""
+    def test_the_actual_minor_bump_is_accepted(self) -> None:
         baseline = load_baseline()
         assert (
             check_surface_against_version(
                 baseline_version=baseline["version"],
                 baseline_surface=baseline,
-                current_version="0.20.0",
+                current_version="0.33.0",
                 current_surface=extract_surface(),
             )
             is None

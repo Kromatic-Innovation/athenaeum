@@ -140,10 +140,9 @@ class TestMcpRecallToolFlag:
         tool = _tool(_server(corpus), "recall")
 
         assert "include_sensitive" in tool.parameters["properties"]
-        # `None` (not False) so a deprecated spelling passed with a different
-        # value can be told apart from the new name left unset (athenaeum#3163).
         assert tool.parameters["properties"]["include_sensitive"]["default"] is None
-        assert "with_pii" in tool.parameters["properties"]
+        # The deprecated spelling is removed (athenaeum#3378).
+        assert "with_pii" not in tool.parameters["properties"]
 
     def test_recall_tool_default_is_unchanged(self, corpus: Path) -> None:
         tool = _tool(_server(corpus), "recall")
@@ -169,7 +168,7 @@ class TestMcpReadEntityTool:
         props = tool.parameters["properties"]
         assert set(props) >= {"uid", "entity_class", "include_sensitive", "usage_classes"}
         assert props["include_sensitive"]["default"] is None
-        assert "include_excluded" in props
+        assert "include_excluded" not in props
 
     def test_reads_a_person_through_the_generic_tool(self, corpus: Path) -> None:
         tool = _tool(_server(corpus), "read_entity")
@@ -734,8 +733,7 @@ def _recall_args(knowledge: Path, query: str, **kwargs: object) -> argparse.Name
         backend="keyword",
         audience=kwargs.get("audience", None),
         as_of=None,
-        include_sensitive=kwargs.get("include_sensitive", False),
-        with_pii=kwargs.get("with_pii", False),
+        include_sensitive=kwargs.get("include_sensitive", kwargs.get("with_pii", False)),
         usage_class=kwargs.get("usage_class", []),
     )
 
@@ -928,6 +926,8 @@ class TestExcludedFieldFlagsAreExactlyTheIntendedCommands:
         read) and was later removed outright, unrelated to excluded-field
         flags, in athenaeum#1079. Only two remain here.
         """
-        assert "--with-pii" in _subcommand_flags("recall")
+        assert "--include-sensitive" in _subcommand_flags("recall")
+        assert "--with-pii" not in _subcommand_flags("recall")
         assert "--usage-class" in _subcommand_flags("recall")
-        assert {"--include-excluded", "--class"} <= _subcommand_flags("entity")
+        assert {"--include-sensitive", "--class"} <= _subcommand_flags("entity")
+        assert "--include-excluded" not in _subcommand_flags("entity")

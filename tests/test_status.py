@@ -668,8 +668,26 @@ def _entity_page(name: str, uid: str, target_bytes: int) -> str:
     return header + pad
 
 
+def _buckets(wiki: Path, warn_bytes: int, flag_bytes: int):
+    """The byte buckets the nightly run's oversized-page warning reads."""
+    from athenaeum.status import scan_page_backlog
+
+    walk = scan_page_backlog(
+        wiki,
+        warn_bytes=warn_bytes,
+        flag_bytes=flag_bytes,
+        threshold_chars=12000,
+        ceiling_chars=24000,
+    )
+    return walk.pages_warn, walk.pages_flag
+
+
 class TestPageSizeGuardrails:
-    """Issue athenaeum#310 — warn-only oversized wiki-page reporting."""
+    """Issue athenaeum#310 — warn-only oversized wiki-page byte buckets.
+
+    ``athenaeum status`` no longer reports them (athenaeum#3378); the nightly
+    run's log warning still reads them through ``scan_page_backlog``.
+    """
 
     def _seed(self, tmp_path: Path) -> Path:
         root = tmp_path / "knowledge"
@@ -690,10 +708,8 @@ class TestPageSizeGuardrails:
         return root
 
     def test_scan_buckets_by_threshold(self, tmp_path: Path) -> None:
-        from athenaeum.status import scan_page_sizes
-
         root = self._seed(tmp_path)
-        warn, flag = scan_page_sizes(root / "wiki", 8192, 16384)
+        warn, flag = _buckets(root / "wiki", 8192, 16384)
         warn_names = {n for n, _ in warn}
         flag_names = {n for n, _ in flag}
         assert warn_names == {"warnpage.md"}
@@ -702,64 +718,45 @@ class TestPageSizeGuardrails:
         assert not (warn_names & flag_names)
 
     def test_scan_skips_nonentity_and_underscore(self, tmp_path: Path) -> None:
-        from athenaeum.status import scan_page_sizes
-
         root = self._seed(tmp_path)
-        warn, flag = scan_page_sizes(root / "wiki", 8192, 16384)
+        warn, flag = _buckets(root / "wiki", 8192, 16384)
         seen = {n for n, _ in warn} | {n for n, _ in flag}
         assert "notes.md" not in seen  # non-entity (no name) skipped
         assert "_scratch.md" not in seen  # underscore-prefixed skipped
         assert "small.md" not in seen  # under warn threshold
 
-    def test_status_reports_pages(self, tmp_path: Path) -> None:
+    def test_status_no_longer_reports_the_byte_buckets(self, tmp_path: Path) -> None:
         root = self._seed(tmp_path)
         info = status(root)
-        assert [n for n, _ in info["pages_warn"]] == ["warnpage.md"]
-        assert [n for n, _ in info["pages_flag"]] == ["flagpage.md"]
+        assert "pages_warn" not in info and "pages_flag" not in info
+        out = format_status(info)
+        assert "Oversized pages (warn/flag)" not in out
+        assert "[flag] flagpage.md" not in out
 
-    def test_format_status_includes_oversized_summary(self, tmp_path: Path) -> None:
-        root = self._seed(tmp_path)
-        out = format_status(status(root))
-        assert "Oversized pages (warn/flag): 1/1" in out
-        assert "[flag] flagpage.md" in out
-        assert "[warn] warnpage.md" in out
-
-    def test_format_status_backward_compatible(self) -> None:
-        # A pre-athenaeum#310 status dict (no pages_* keys) must still format.
-        info = {
-            "raw_pending": 0,
-            "entity_count": 0,
-            "entities_by_type": {},
-            "last_commit_date": "",
-            "last_commit_message": "",
-            "pending_questions": 0,
-        }
-        out = format_status(info)  # type: ignore[arg-type]
-        assert "Oversized pages (warn/flag): 0/0" in out
+    def test_status_prints_nothing_marked_removed(self, tmp_path: Path) -> None:
+        # The byte line said "removed in 0.25.0" for several releases.
+        out = format_status(status(self._seed(tmp_path)))
+        assert "removed in" not in out
 
     def test_boundary_exact_warn_not_warned(self, tmp_path: Path) -> None:
         # Bucketing is strict `>`; a page of EXACTLY warn_bytes must NOT warn.
-        from athenaeum.status import scan_page_sizes
-
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         page = _entity_page("Exact Warn", "e1", 8192)
         assert len(page.encode("utf-8")) == 8192
         (wiki / "exactwarn.md").write_text(page)
-        warn, flag = scan_page_sizes(wiki, 8192, 16384)
+        warn, flag = _buckets(wiki, 8192, 16384)
         assert not warn
         assert not flag
 
     def test_boundary_exact_flag_warned_not_flagged(self, tmp_path: Path) -> None:
         # A page of EXACTLY flag_bytes is over warn (warned) but NOT over flag.
-        from athenaeum.status import scan_page_sizes
-
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         page = _entity_page("Exact Flag", "e2", 16384)
         assert len(page.encode("utf-8")) == 16384
         (wiki / "exactflag.md").write_text(page)
-        warn, flag = scan_page_sizes(wiki, 8192, 16384)
+        warn, flag = _buckets(wiki, 8192, 16384)
         assert [n for n, _ in warn] == ["exactflag.md"]
         assert not flag
 
@@ -767,13 +764,11 @@ class TestPageSizeGuardrails:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         # flag <= warn is a misconfig: clamp flag up to warn AND warn once.
-        from athenaeum.status import scan_page_sizes
-
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "big.md").write_text(_entity_page("Big", "e3", 20000))
         with caplog.at_level(logging.WARNING, logger="athenaeum"):
-            warn, flag = scan_page_sizes(wiki, 16384, 8192)  # flag < warn
+            warn, flag = _buckets(wiki, 16384, 8192)  # flag < warn
         # A 20000B page exceeds the clamped flag (== warn == 16384) => flagged.
         assert [n for n, _ in flag] == ["big.md"]
         assert not warn
@@ -781,17 +776,3 @@ class TestPageSizeGuardrails:
             "page_flag_bytes" in rec.message and "clamped" in rec.message
             for rec in caplog.records
         )
-
-    def test_thresholds_honor_config(self, tmp_path: Path) -> None:
-        # A tiny yaml warn threshold pulls the small page into the warn bucket.
-        root = self._seed(tmp_path)
-        (root / "athenaeum.yaml").write_text(
-            "librarian:\n  page_warn_bytes: 100\n  page_flag_bytes: 15000\n"
-        )
-        info = status(root)
-        warn_names = {n for n, _ in info["pages_warn"]}
-        flag_names = {n for n, _ in info["pages_flag"]}
-        # small (500B) and warn (10000B) now exceed the 100B warn floor but
-        # stay under the 15000B flag; only flagpage (20000B) is flagged.
-        assert warn_names == {"small.md", "warnpage.md"}
-        assert flag_names == {"flagpage.md"}

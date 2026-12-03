@@ -29,8 +29,7 @@ from athenaeum.models import AutoMemoryFile, TokenUsage
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
-_AUTO_ON: dict[str, object] = {"librarian": {"comparator_enabled": True}}
-_AUTO_OFF: dict[str, object] = {"librarian": {"comparator_enabled": False}}
+_AUTO_ON: dict[str, object] = {"librarian": {}}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -242,64 +241,12 @@ class TestCandidatePairsAndPlannedCount:
 
 
 # ---------------------------------------------------------------------------
-# run_cluster_comparator -- gated driver
+# run_cluster_comparator -- driver
 # ---------------------------------------------------------------------------
 
 
-class TestRunClusterComparatorGateOff:
-    def test_gate_off_by_default_records_pair_count_and_makes_no_call(
-        self, tmp_path: Path, content_reader
-    ) -> None:
-        members = [
-            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
-            for i in range(3)
-        ]
-        client = MagicMock()
-
-        result = run_cluster_comparator(members, client, cluster_id="c1")
-
-        assert isinstance(result, ClusterComparatorResult)
-        assert result.cluster_id == "c1"
-        assert result.pair_count == 3  # C(3, 2)
-        assert result.gate_enabled is False
-        assert result.outcomes == []
-        client.messages.create.assert_not_called()
-
-    def test_gate_explicitly_off_makes_no_call(self, tmp_path: Path, content_reader) -> None:
-        members = [
-            _write_am(tmp_path, f"m{i}.md", f"body {i}", content_reader=content_reader)
-            for i in range(2)
-        ]
-        client = MagicMock()
-
-        result = run_cluster_comparator(members, client, config=_AUTO_OFF)
-
-        assert result.gate_enabled is False
-        assert result.pair_count == 1
-        assert result.outcomes == []
-        client.messages.create.assert_not_called()
-
-    def test_gate_off_never_touches_member_content(self, tmp_path: Path, content_reader) -> None:
-        """Proves the "no adapter call at all" half of AC4/AC3 -- not just
-        "no LLM call". A member whose file is missing would raise on
-        ``.content`` if the driver touched it; the gate-off path must never
-        reach that far."""
-        missing = AutoMemoryFile(
-            path=tmp_path / "does-not-exist.md",
-            origin_scope="scope-x",
-            memory_type="feedback",
-            name="does-not-exist.md",
-            reader=content_reader,
-        )
-        other = _write_am(tmp_path, "present.md", "hi", content_reader=content_reader)
-
-        result = run_cluster_comparator([missing, other], MagicMock())
-
-        assert result.gate_enabled is False
-        assert result.pair_count == 1
-        assert result.outcomes == []
-
-    def test_fewer_than_two_members_with_gate_on_makes_no_call(
+class TestRunClusterComparatorFewMembers:
+    def test_fewer_than_two_members_makes_no_call(
         self, tmp_path: Path, content_reader
     ) -> None:
         one = _write_am(tmp_path, "solo.md", "just one", content_reader=content_reader)
@@ -307,13 +254,12 @@ class TestRunClusterComparatorGateOff:
 
         result = run_cluster_comparator([one], client, config=_AUTO_ON)
 
-        assert result.gate_enabled is True
         assert result.pair_count == 0
         assert result.outcomes == []
         client.messages.create.assert_not_called()
 
 
-class TestRunClusterComparatorGateOn:
+class TestRunClusterComparator:
     def test_gate_on_runs_compare_pages_over_every_pair(
         self, tmp_path: Path, content_reader
     ) -> None:
@@ -333,7 +279,6 @@ class TestRunClusterComparatorGateOn:
                 lock=lock,
             )
 
-        assert result.gate_enabled is True
         assert result.pair_count == 3
         assert len(result.outcomes) == 3
         assert client.messages.create.call_count == 3
@@ -399,19 +344,18 @@ class TestRunClusterComparatorGateOn:
 
 
 class TestClusterComparatorResultToRow:
-    def test_to_row_gate_off_shape(self) -> None:
-        result = ClusterComparatorResult(cluster_id="c3", pair_count=6, gate_enabled=False)
+    def test_to_row_empty_shape(self) -> None:
+        result = ClusterComparatorResult(cluster_id="c3", pair_count=6)
         row = result.to_row()
         assert row == {
             "cluster_id": "c3",
             "pair_count": 6,
-            "gate_enabled": False,
             "outcomes": [],
             # athenaeum#1257: the T1 screen's drop list, always present and
             # empty unless a ClusterScreenContext armed the screen.
             "screened_out": [],
             # athenaeum#1678: memoized-fresh and no-verdict pairs, always
-            # present and empty when the gate never ran.
+            # present and empty when nothing was compared.
             "memoised": [],
             "unresolved": [],
         }
@@ -429,7 +373,6 @@ class TestClusterComparatorResultToRow:
 
         assert row["cluster_id"] == "c4"
         assert row["pair_count"] == 1
-        assert row["gate_enabled"] is True
         assert len(row["outcomes"]) == 1
         entry = row["outcomes"][0]
         assert set(entry) == {"a", "b", "verdict"}

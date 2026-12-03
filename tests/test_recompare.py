@@ -546,18 +546,6 @@ class TestLimitAndRouting:
         assert result.proposals[0].route == ROUTE_LEDGER
 
 
-class TestCli:
-    def test_recompare_refuses_when_the_comparator_is_disabled(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from athenaeum.cli import main
-
-        monkeypatch.delenv("ATHENAEUM_COMPARATOR_ENABLED", raising=False)
-        (tmp_path / "wiki").mkdir()
-        assert main(["decisions", "recompare", "--path", str(tmp_path)]) == 2
-        assert "comparator is disabled" in capsys.readouterr().err
-
-
 # ---------------------------------------------------------------------------
 # Maya PII-hazard classifier shadow mode (issue athenaeum#2063)
 # ---------------------------------------------------------------------------

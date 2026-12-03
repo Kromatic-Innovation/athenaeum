@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One name for the sensitive-read flag (issue athenaeum#3163).
+"""One name for the sensitive-read flag (issues athenaeum#3163, athenaeum#3378).
 
 ``include_sensitive`` is the one spelling on ``recall``, ``read_entity``,
 ``enumerate_entities``, ``athenaeum recall|entity|enumerate`` and the served
 ceiling ``serve.sensitive_reads``. The old spellings (``with_pii``,
-``include_excluded`` and their flags, ``serve.excluded_fields``'s CLI/env
-forms) keep working for one minor release with a notice; the old yaml key is
-refused.
+``include_excluded``, their command-line flags, ``--excluded-fields``,
+``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` and the ``serve.excluded_fields`` yaml
+key) are removed, and each fails with a message naming its replacement.
 """
 
 from __future__ import annotations
@@ -89,70 +89,34 @@ def _tool(server, name: str):
     return asyncio.run(_run())
 
 
-class TestReconcile:
-    def test_new_name_alone_has_no_notice(self) -> None:
-        assert pii.reconcile_sensitive_flag("include_sensitive", True, {"with_pii": None}) == (
-            True,
-            [],
-        )
+def _call(server, name: str, arguments: dict[str, object]):
+    """Call a tool through the server's middleware, as an MCP client does."""
+    from fastmcp import Client
 
-    def test_unset_is_false(self) -> None:
-        assert pii.reconcile_sensitive_flag("include_sensitive", None, {"with_pii": None}) == (
-            False,
-            [],
-        )
+    async def _run():
+        async with Client(server) as client:
+            return await client.call_tool(name, arguments, raise_on_error=False)
 
-    def test_old_name_behaves_the_same_and_names_the_replacement(self) -> None:
-        value, notices = pii.reconcile_sensitive_flag(
-            "include_sensitive", None, {"with_pii": True}
-        )
-        assert value is True
-        assert len(notices) == 1
-        assert "`with_pii`" in notices[0] and "`include_sensitive`" in notices[0]
-
-    def test_old_false_is_honoured(self) -> None:
-        value, _ = pii.reconcile_sensitive_flag("include_sensitive", None, {"with_pii": False})
-        assert value is False
-
-    def test_same_values_agree(self) -> None:
-        value, notices = pii.reconcile_sensitive_flag(
-            "include_sensitive", True, {"with_pii": True}
-        )
-        assert value is True and len(notices) == 1
-
-    def test_different_values_are_an_error(self) -> None:
-        with pytest.raises(ValueError, match="different values"):
-            pii.reconcile_sensitive_flag("include_sensitive", False, {"with_pii": True})
+    return asyncio.run(_run())
 
 
 class TestMcpRecall:
-    def test_new_name_returns_values_without_a_notice(self, corpus: Path) -> None:
+    def test_new_name_returns_values(self, corpus: Path) -> None:
         out = _tool(_server(corpus), "recall").fn("widget", include_sensitive=True)
         assert EMAIL in out
-        assert "deprecated" not in out.lower()
 
-    def test_old_name_is_identical_plus_one_notice(self, corpus: Path) -> None:
-        tool = _tool(_server(corpus), "recall")
-        new = tool.fn("widget", include_sensitive=True)
-        old = tool.fn("widget", with_pii=True)
-        assert old.startswith(new)
-        assert old.count("deprecated") == 1
-        assert "`include_sensitive`" in old[len(new) :]
+    def test_old_name_is_refused_naming_the_replacement(self, corpus: Path) -> None:
+        result = _call(_server(corpus), "recall", {"query": "widget", "with_pii": True})
+        assert result.is_error
+        text = result.content[0].text
+        assert "with_pii" in text and "include_sensitive" in text
 
-    def test_old_name_on_the_json_path_carries_the_notice_key(self, corpus: Path) -> None:
-        out = _tool(_server(corpus), "recall").fn(EMAIL, with_pii=True)
-        payload = json.loads(out)
-        assert "include_sensitive" in payload["deprecation_notice"]
-
-    def test_conflicting_values_are_an_error(self, corpus: Path) -> None:
-        with pytest.raises(ValueError, match="different values"):
-            _tool(_server(corpus), "recall").fn(
-                "widget", include_sensitive=False, with_pii=True
-            )
+    def test_old_name_is_not_in_the_schema(self, corpus: Path) -> None:
+        props = _tool(_server(corpus), "recall").parameters["properties"]
+        assert "with_pii" not in props and "include_sensitive" in props
 
     def test_description_and_parameter_agree(self, corpus: Path) -> None:
         tool = _tool(_server(corpus), "recall")
-        assert "include_sensitive" in tool.parameters["properties"]
         described = tool.parameters["properties"]["include_sensitive"].get("description", "")
         assert "SENSITIVE" in described or "sensitive" in described
 
@@ -164,35 +128,37 @@ class TestMcpReadEntity:
     def test_new_name_returns_values(self, corpus: Path) -> None:
         payload = self._read(corpus, include_sensitive=True)
         assert EMAIL in json.dumps(payload["contact"])
-        assert "deprecation_notice" not in payload
 
     def test_default_withholds(self, corpus: Path) -> None:
         assert EMAIL not in json.dumps(self._read(corpus))
 
-    def test_old_name_is_identical_plus_one_notice(self, corpus: Path) -> None:
-        old = self._read(corpus, include_excluded=True)
-        new = self._read(corpus, include_sensitive=True)
-        notice = old.pop("deprecation_notice")
-        assert "include_sensitive" in notice and "include_excluded" in notice
-        assert old == new
+    def test_old_name_is_refused_naming_the_replacement(self, corpus: Path) -> None:
+        result = _call(
+            _server(corpus),
+            "read_entity",
+            {"uid": "alex", "entity_class": "person", "include_excluded": True},
+        )
+        assert result.is_error
+        text = result.content[0].text
+        assert "include_excluded" in text and "include_sensitive" in text
 
-    def test_conflicting_values_are_an_error(self, corpus: Path) -> None:
-        with pytest.raises(ValueError, match="different values"):
-            self._read(corpus, include_sensitive=True, include_excluded=False)
+    def test_old_name_is_not_in_the_schema(self, corpus: Path) -> None:
+        props = _tool(_server(corpus), "read_entity").parameters["properties"]
+        assert "include_excluded" not in props and "include_sensitive" in props
 
 
 class TestMcpEnumerate:
-    def test_old_name_gets_a_notice_and_new_name_does_not(self, corpus: Path) -> None:
-        tool = _tool(_server(corpus), "enumerate_entities")
-        assert "deprecation_notice" not in tool.fn("person", include_sensitive=True)
-        out = tool.fn("person", with_pii=True)
-        assert "include_sensitive" in out["deprecation_notice"]
+    def test_new_name_has_no_notice(self, corpus: Path) -> None:
+        out = _tool(_server(corpus), "enumerate_entities").fn("person", include_sensitive=True)
+        assert "deprecation_notice" not in out and "error" not in out
 
-    def test_conflict_is_reported_as_an_error(self, corpus: Path) -> None:
-        out = _tool(_server(corpus), "enumerate_entities").fn(
-            "person", include_sensitive=False, with_pii=True
+    def test_old_name_is_refused_naming_the_replacement(self, corpus: Path) -> None:
+        result = _call(
+            _server(corpus), "enumerate_entities", {"entity_type": "person", "with_pii": True}
         )
-        assert "different values" in out["error"]
+        assert result.is_error
+        text = result.content[0].text
+        assert "with_pii" in text and "include_sensitive" in text
 
     def test_gated_field_error_names_the_new_flag(self, corpus: Path) -> None:
         out = _tool(_server(corpus), "enumerate_entities").fn(
@@ -214,7 +180,6 @@ class TestCli:
             as_of=None,
             usage_class=[],
             include_sensitive=kw.get("include_sensitive", False),
-            with_pii=kw.get("with_pii", False),
         )
 
     def test_recall_new_flag(self, corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -222,38 +187,19 @@ class TestCli:
         captured = capsys.readouterr()
         assert EMAIL in captured.out and captured.err == ""
 
-    def test_recall_old_flag_one_notice(
-        self, corpus: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        assert cmd_recall(self._recall_ns(corpus, with_pii=True)) == 0
-        captured = capsys.readouterr()
-        assert EMAIL in captured.out
-        assert captured.err.count("--with-pii") == 1
-        assert "--include-sensitive" in captured.err
-
-    def _entity_ns(self, knowledge: Path, **kw: object) -> argparse.Namespace:
-        return argparse.Namespace(
-            path=knowledge,
+    def test_entity_new_flag(self, corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        ns = argparse.Namespace(
+            path=corpus,
             uid="alex",
             entity_class="person",
             usage_class=[],
-            include_sensitive=kw.get("include_sensitive", False),
-            include_excluded=kw.get("include_excluded", False),
+            include_sensitive=True,
         )
+        assert cmd_entity(ns) == 0
+        captured = capsys.readouterr()
+        assert EMAIL in captured.out and captured.err == ""
 
-    def test_entity_new_and_old_flag(
-        self, corpus: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        assert cmd_entity(self._entity_ns(corpus, include_sensitive=True)) == 0
-        new = capsys.readouterr()
-        assert EMAIL in new.out and new.err == ""
-        assert cmd_entity(self._entity_ns(corpus, include_excluded=True)) == 0
-        old = capsys.readouterr()
-        assert old.out == new.out
-        assert old.err.count("--include-excluded") == 1
-        assert "--include-sensitive" in old.err
-
-    def test_enumerate_old_flag_notice(
+    def test_enumerate_new_flag(
         self, corpus: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
     ) -> None:
         def ns(**kw: object) -> argparse.Namespace:
@@ -270,29 +216,59 @@ class TestCli:
                 path=corpus,
                 cache_dir=tmp_path / "cache",
                 include_sensitive=kw.get("include_sensitive", False),
-                with_pii=kw.get("with_pii", False),
             )
 
         assert cmd_enumerate(ns(include_sensitive=True)) == 0
         assert capsys.readouterr().err == ""
-        assert cmd_enumerate(ns(with_pii=True)) == 0
-        assert capsys.readouterr().err.count("--with-pii") == 1
         assert cmd_enumerate(ns()) == 1
         assert "include_sensitive" in capsys.readouterr().err
 
-    def test_parsers_accept_both_spellings(self) -> None:
+    @pytest.mark.parametrize(
+        ("argv", "flag", "replacement"),
+        [
+            (["recall", "x", "--with-pii"], "--with-pii", "--include-sensitive"),
+            (["recall", "x", "--with-pii=1"], "--with-pii", "--include-sensitive"),
+            (
+                ["entity", "--uid", "a", "--include-excluded"],
+                "--include-excluded",
+                "--include-sensitive",
+            ),
+            (["enumerate", "--type", "person", "--with-pii"], "--with-pii", "--include-sensitive"),
+            (["serve", "--excluded-fields", "off"], "--excluded-fields", "--sensitive-reads"),
+        ],
+    )
+    def test_removed_flag_fails_naming_the_replacement(
+        self,
+        argv: list[str],
+        flag: str,
+        replacement: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from athenaeum.cli import main
+
+        assert main(argv) == 2
+        err = capsys.readouterr().err
+        assert f"`{flag}` was removed" in err and f"`{replacement}`" in err
+
+    def test_parsers_accept_the_new_spelling_only(self) -> None:
         from athenaeum.cli import build_parser
 
         parser = build_parser()
         for argv in (
             ["recall", "x", "--include-sensitive"],
-            ["recall", "x", "--with-pii"],
             ["entity", "--uid", "a", "--include-sensitive"],
-            ["entity", "--uid", "a", "--include-excluded"],
             ["enumerate", "--type", "person", "--include-sensitive"],
-            ["enumerate", "--type", "person", "--with-pii"],
+            ["serve", "--sensitive-reads", "off"],
         ):
             parser.parse_args(argv)
+        for argv in (
+            ["recall", "x", "--with-pii"],
+            ["entity", "--uid", "a", "--include-excluded"],
+            ["enumerate", "--type", "person", "--with-pii"],
+            ["serve", "--excluded-fields", "off"],
+        ):
+            with pytest.raises(SystemExit):
+                parser.parse_args(argv)
 
 
 class TestServeCeiling:
@@ -316,38 +292,34 @@ class TestServeCeiling:
         assert [k for k, _ in found] == ["serve.excluded_fields"]
         assert "serve.sensitive_reads" in found[0][1]
 
-    def test_env_new_and_old(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_new_env_var(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ATHENAEUM_SERVE_SENSITIVE_READS", "off")
         assert resolve_serve_sensitive_reads({}) is False
-        assert capsys.readouterr().err == ""
-        monkeypatch.delenv("ATHENAEUM_SERVE_SENSITIVE_READS")
-        monkeypatch.setenv("ATHENAEUM_SERVE_EXCLUDED_FIELDS", "off")
-        assert resolve_serve_sensitive_reads({}) is False
-        err = capsys.readouterr().err
-        assert err.count("ATHENAEUM_SERVE_EXCLUDED_FIELDS") == 1
-        assert "ATHENAEUM_SERVE_SENSITIVE_READS" in err
 
-    def test_cli_old_flag_notice_and_conflict(self, capsys: pytest.CaptureFixture[str]) -> None:
-        assert resolve_serve_sensitive_reads({}, None, "off") is False
-        assert "--sensitive-reads" in capsys.readouterr().err
-        with pytest.raises(RemotePolicyError, match="different"):
-            resolve_serve_sensitive_reads({}, "on", "off")
-
-    def test_env_conflict(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ATHENAEUM_SERVE_SENSITIVE_READS", "on")
+    def test_old_env_var_is_refused_with_the_replacement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("ATHENAEUM_SERVE_EXCLUDED_FIELDS", "off")
-        with pytest.raises(RemotePolicyError, match="different"):
+        with pytest.raises(RemotePolicyError, match="ATHENAEUM_SERVE_SENSITIVE_READS"):
             resolve_serve_sensitive_reads({})
 
-    def test_serve_parser_has_both_flags(self) -> None:
+    def test_serve_parser_has_only_the_new_flag(self) -> None:
         from athenaeum.cli import build_parser
 
         ns = build_parser().parse_args(["serve", "--sensitive-reads", "off"])
         assert ns.sensitive_reads == "off"
-        ns = build_parser().parse_args(["serve", "--excluded-fields", "off"])
-        assert ns.excluded_fields == "off"
+        assert not hasattr(ns, "excluded_fields")
+
+
+class TestRemovedCommandAlias:
+    def test_retire_pages_fails_naming_retire(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from athenaeum.cli import build_parser, main
+
+        assert main(["retire-pages", "--uids", "a"]) == 2
+        err = capsys.readouterr().err
+        assert "`athenaeum retire-pages` was removed" in err and "`athenaeum retire`" in err
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["retire-pages", "--uids", "a"])
 
 
 class TestAgentFacingCopy:

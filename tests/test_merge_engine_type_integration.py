@@ -252,7 +252,7 @@ def _fake_comparator_client(relation: str = "equivalent"):
     return client
 
 
-_COMPARATOR_CONFIG = {"librarian": {"comparator_enabled": True}}
+_COMPARATOR_CONFIG = {"librarian": {}}
 
 
 class TestProposeWikiPageMergesCrossClassRouting:

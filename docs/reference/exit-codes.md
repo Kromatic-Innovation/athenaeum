@@ -362,7 +362,7 @@ error (apply attempted without git, an unreadable page, a lookup failure,
 ...); `2` is a dry run that found something that WOULD be changed if
 `--apply` were passed — this is the CI/sign-off signal. Members:
 `athenaeum repair` (every mode), `athenaeum decay-sweep`, `athenaeum
-retire` (alias `retire-pages`), `athenaeum reconcile`, `athenaeum pii-restore`, `athenaeum
+retire`, `athenaeum reconcile`, `athenaeum pii-restore`, `athenaeum
 entity rename` (issue athenaeum#2488 — `1` here means an unknown uid, an empty
 `--name`, an unparseable page, or a `--reslug` target colliding with a
 different existing page; a no-op rename, where the page already carries the

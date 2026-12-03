@@ -27,7 +27,11 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import check_extra_intake_roots, parse_config
+from athenaeum.config import (
+    check_extra_intake_roots,
+    check_spend_per_day_needs_ledger,
+    parse_config,
+)
 from athenaeum.models import (
     AmbiguousPageUidError,
     ContentReader,
@@ -51,14 +55,18 @@ __all__ = [
 ]
 
 
-def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
+def load_config(
+    knowledge_root: Path | None = None, *, enforce_spend_ledger: bool = True
+) -> dict[str, Any]:
     """Load athenaeum config from *knowledge_root*/athenaeum.yaml.
 
     Falls back to ``~/knowledge/athenaeum.yaml`` if *knowledge_root* is None.
     Returns defaults merged with any values found in the file. Raises
     :class:`~athenaeum.config.StorageConfigError` for a configured absolute
     ``recall.extra_intake_roots`` entry that is missing or is not a directory
-    (athenaeum#3544).
+    (athenaeum#3544), and for a per-day spending limit set while
+    ``spend.ledger_enabled`` is false (athenaeum#3373). ``athenaeum doctor`` passes
+    ``enforce_spend_ledger=False`` so it can report that case instead of stopping.
     """
     if knowledge_root is None:
         knowledge_root = Path.home() / "knowledge"
@@ -74,6 +82,8 @@ def load_config(knowledge_root: Path | None = None) -> dict[str, Any]:
 
     config = parse_config(text, knowledge_root)
     check_extra_intake_roots(config)
+    if enforce_spend_ledger:
+        check_spend_per_day_needs_ledger(config)
     return config
 
 
