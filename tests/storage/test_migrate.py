@@ -63,6 +63,12 @@ class _Mover:
         )
 
 
+@pytest.fixture(autouse=True)
+def _no_shipped_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the steps the release ships, so these tests hold whatever ships later."""
+    monkeypatch.setattr(layout_migrate, "production_steps", lambda: ())
+
+
 @pytest.fixture
 def mover() -> _Mover:
     return _Mover()
@@ -295,7 +301,7 @@ class TestInterruptedApply:
 class TestNoStepRegistered:
     """Production after athenaeum#3659 alone: no step, so ``run`` is exactly as before."""
 
-    def test_registry_ships_empty(self) -> None:
+    def test_no_step_means_layout_version_zero(self) -> None:
         assert layout_migrate.registered_steps() == ()
         assert layout_migrate.current_layout_version() == 0
 
@@ -325,6 +331,21 @@ class TestNoStepRegistered:
         assert _migrate(knowledge, "--apply") == 0
         assert "nothing to do" in capsys.readouterr().out
         assert _snapshot(knowledge) == before
+
+
+class TestUnreadableStamp:
+    def test_run_is_refused_with_the_reason(
+        self,
+        knowledge: Path,
+        test_step: object,
+        run_calls: list[dict[str, object]],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with acting_as(RequestContext.system("cli")):
+            storage.facade_for(knowledge).state.put(layout_migrate.LAYOUT_STAMP_NAME, b"not json")
+        assert _run(knowledge) == layout_migrate.EXIT_MIGRATION_PENDING
+        assert layout_migrate.LAYOUT_STAMP_NAME in capsys.readouterr().err
+        assert run_calls == []
 
 
 class TestRegistration:

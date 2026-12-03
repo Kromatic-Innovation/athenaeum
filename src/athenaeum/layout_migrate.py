@@ -41,7 +41,10 @@ and optionally ``finish(ctx, pending) -> None``.
 ``version`` orders the steps (lowest first) and is what the stamp records: after
 an apply in which every pending step finished, the stamp in store ``state`` holds
 the highest registered version. A step whose version is at or below the stamp is
-not run again. A production step is a module-level ``STEP`` in the module that
+not run again, and nothing reports it: a store stamped by a build that had steps
+up to version 3 never runs a step that later arrives as version 2. So a new step
+takes a version higher than every version already merged, assigned in merge
+order, never in issue order. A production step is a module-level ``STEP`` in the module that
 holds it, added to :func:`production_steps` with a literal import there (inside
 the function, so importing this module imports no step and no step module
 imports a cycle)::
@@ -283,7 +286,12 @@ def refuse_if_migration_pending(knowledge_root: Path) -> int | None:
     if not registered_steps():
         return None
     ctx = open_context(knowledge_root)
-    if read_stamp(ctx.store) >= current_layout_version():
+    try:
+        stamped = read_stamp(ctx.store)
+    except LayoutStampError as exc:
+        print(f"error: {exc}; the run cannot tell whether the store is migrated.", file=sys.stderr)
+        return EXIT_MIGRATION_PENDING
+    if stamped >= current_layout_version():
         return None
     pending = plan(ctx)
     if not pending.moves:
