@@ -55,6 +55,8 @@ from typing import Any
 from athenaeum import pii_attribution
 from athenaeum._cli_shared import (
     EXIT_PII_FOUND,
+    _acquire_or_exit,
+    _add_lock_args,
     _no_history_declared,
     _resolve_knowledge_root,
 )
@@ -449,6 +451,30 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
 
+    layout_p = s_sub.add_parser(
+        "migrate",
+        help=(
+            "Move data an older release kept in a legacy form to its home in the store, "
+            "and record the store's layout version. Dry-run by default: lists each "
+            "pending step and what it would move, and writes nothing. --apply moves "
+            "each location in its own transaction, then stamps the layout version; an "
+            "interrupted apply resumes where it stopped. `athenaeum run` refuses to "
+            "start while a move is pending."
+        ),
+    )
+    layout_p.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root (default: ~/knowledge).",
+    )
+    layout_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Move and stamp (default: dry-run, writes nothing). Takes the run lock.",
+    )
+    _add_lock_args(layout_p)
+
     audit_p = s_sub.add_parser(
         "privacy-audit",
         help=(
@@ -532,12 +558,84 @@ def cmd_storage(args: argparse.Namespace) -> int:
         return _cmd_storage_lint_mapping(args)
     if sub == "move-type":
         return _cmd_storage_move_type(args)
+    if sub == "migrate":
+        return _cmd_storage_migrate(args)
     print(
         "usage: athenaeum storage "
-        "{migrate-pii,lint-pii,lint-mapping,move-type,privacy-audit,status} [...]",
+        "{migrate,migrate-pii,lint-pii,lint-mapping,move-type,privacy-audit,status} [...]",
         file=sys.stderr,
     )
     return 2
+
+
+def _cmd_storage_migrate(args: argparse.Namespace) -> int:
+    """``storage migrate`` (athenaeum#3659): plan, or apply under the run lock.
+
+    The store is the one :func:`athenaeum.storage.facade_for` gives for the knowledge
+    root (opened through the storage package). Logic in :mod:`athenaeum.layout_migrate`.
+    """
+    from athenaeum import layout_migrate
+
+    knowledge_root = _resolve_knowledge_root(args)
+    if not layout_migrate.registered_steps():
+        # Nothing this release can move: no store is opened and nothing is written.
+        print("storage migrate: nothing to do (no migrate step in this release).")
+        return 0
+    try:
+        plan = layout_migrate.plan(layout_migrate.open_context(knowledge_root))
+        if not args.apply or not (plan.moves or plan.needs_stamp):
+            # A dry run, or an apply with nothing to do: no lock, no write.
+            _print_layout_plan(plan)
+            return 0
+        lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        if isinstance(lock, int):
+            return lock
+        try:
+            done = layout_migrate.apply(
+                layout_migrate.open_context(knowledge_root),
+                on_move=lambda step, pending: print(f"moved [{step.name}] {pending.summary}"),
+            )
+        finally:
+            lock.release()
+    except layout_migrate.LayoutStampError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # report where the apply stopped, then fail
+        if not args.apply:
+            raise
+        print(
+            f"error: storage migrate stopped: {exc}. The locations reported as moved are "
+            "committed and the layout is not stamped; run "
+            "`athenaeum storage migrate --apply` again to resume.",
+            file=sys.stderr,
+        )
+        return 1
+    if not done.moves and not done.needs_stamp:
+        print("storage migrate: nothing to do.")
+        return 0
+    print(
+        f"storage migrate: moved {done.moves} location(s); "
+        f"layout version {done.target} stamped."
+    )
+    return 0
+
+
+def _print_layout_plan(plan: Any) -> None:
+    if not plan.moves:
+        if plan.needs_stamp:
+            print(
+                "storage migrate: nothing to do (nothing to move; --apply records layout "
+                f"version {plan.target}, stamped: {plan.stamped})."
+            )
+        else:
+            print("storage migrate: nothing to do.")
+        return
+    print(f"[DRY RUN] storage migrate: layout version {plan.stamped} -> {plan.target}")
+    for step, found in plan.steps:
+        print(f"step {step.name} (version {step.version}): {step.description}")
+        for pending in found:
+            print(f"  {pending.location}: {pending.summary}")
+    print(f"{plan.moves} location(s) to move. Run with --apply to move them.")
 
 
 def _reindex_after_move(knowledge_root: Path, config: dict[str, Any] | None) -> None:

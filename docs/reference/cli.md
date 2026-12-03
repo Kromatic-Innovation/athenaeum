@@ -150,6 +150,7 @@ python scripts/gen_cli_reference.py
 - [`athenaeum storage`](#athenaeum-storage) (group) — Storage-surface operator tasks (migrate a page's PII off-corpus).
 - [`athenaeum storage lint-mapping`](#athenaeum-storage-lint-mapping) (command) — storage.mapping completeness lint + the deferred (read_policy, adapter) pair check: every sensitivity class the scanned corpus carries must have a live storage.mapping entry naming a real adapter; exit non-zero on a gap. Advisory-only D4 policy-mismatch findings are also reported but never fail the gate on their own.
 - [`athenaeum storage lint-pii`](#athenaeum-storage-lint-pii) (command) — Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixed and.bak files included) for an inline email/phone; exit non-zero on any finding. Also reports raw/ retention as a separate, non-gating count.
+- [`athenaeum storage migrate`](#athenaeum-storage-migrate) (command) — Move data an older release kept in a legacy form to its home in the store, and record the store's layout version. Dry-run by default: lists each pending step and what it would move, and writes nothing. --apply moves each location in its own transaction, then stamps the layout version; an interrupted apply resumes where it stopped. [`athenaeum run`](#athenaeum-run) refuses to start while a move is pending.
 - [`athenaeum storage migrate-pii`](#athenaeum-storage-migrate-pii) (command) — Move archival contact data (emails/phones) off entity pages to the excluded surface, leaving durable identifiers only. Single page (--page) or bulk (--all / --glob).
 - [`athenaeum storage move-type`](#athenaeum-storage-move-type) (command) — Move every wiki page of one entity type into a configured, indexed surface that lives in its own git repository. Dry-run by default (lists the pages and any link that would break the store-link rule); --apply snapshots both repositories, moves the pages and commits each; --undo restores both repositories.
 - [`athenaeum storage privacy-audit`](#athenaeum-storage-privacy-audit) (command) — Print what screening would have changed in directory-view writes, grouped by object and outcome (would_refuse, would_rewrite, unchanged), from the machine-local view privacy audit ledger. Names and classes only, never a value. Read-only; exit status is zero.
@@ -1971,6 +1972,7 @@ Subcommands:
 
 - `athenaeum storage lint-mapping` — storage.mapping completeness lint + the deferred (read_policy, adapter) pair check: every sensitivity class the scanned corpus carries must have a live storage.mapping entry naming a real adapter; exit non-zero on a gap. Advisory-only D4 policy-mismatch findings are also reported but never fail the gate on their own.
 - `athenaeum storage lint-pii` — Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixed and.bak files included) for an inline email/phone; exit non-zero on any finding. Also reports raw/ retention as a separate, non-gating count.
+- `athenaeum storage migrate` — Move data an older release kept in a legacy form to its home in the store, and record the store's layout version. Dry-run by default: lists each pending step and what it would move, and writes nothing. --apply moves each location in its own transaction, then stamps the layout version; an interrupted apply resumes where it stopped. `athenaeum run` refuses to start while a move is pending.
 - `athenaeum storage migrate-pii` — Move archival contact data (emails/phones) off entity pages to the excluded surface, leaving durable identifiers only. Single page (--page) or bulk (--all / --glob).
 - `athenaeum storage move-type` — Move every wiki page of one entity type into a configured, indexed surface that lives in its own git repository. Dry-run by default (lists the pages and any link that would break the store-link rule); --apply snapshots both repositories, moves the pages and commits each; --undo restores both repositories.
 - `athenaeum storage privacy-audit` — Print what screening would have changed in directory-view writes, grouped by object and outcome (would_refuse, would_rewrite, unchanged), from the machine-local view privacy audit ledger. Names and classes only, never a value. Read-only; exit status is zero.
@@ -1995,6 +1997,17 @@ Corpus-wide PII gate: scan EVERY file under wiki/ (queue/index/archive/_-prefixe
 | `--allowlist` | — | — | Adjudicated allowlist of values that are NOT PII (service accounts, tagged test addresses, example-domain placeholders, identifier/timestamp digit runs the phone axis misreads). Each entry needs a non-empty reason, and is either an exact `value` or an anchored regex `pattern` matched via re.fullmatch -- e.g. a domain-level entry covering every localpart at that domain with one entry. Default: <knowledge-root>/wiki/_pii-allowlist.yml. A missing file means nothing is adjudicated. The allowlist is excluded from its own scan (unblocking). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON findings instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+
+## `athenaeum storage migrate`
+
+Move data an older release kept in a legacy form to its home in the store, and record the store's layout version. Dry-run by default: lists each pending step and what it would move, and writes nothing. --apply moves each location in its own transaction, then stamps the layout version; an interrupted apply resumes where it stopped. [`athenaeum run`](#athenaeum-run) refuses to start while a move is pending.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Move and stamp (default: dry-run, writes nothing). Takes the run lock. |
+| `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
+| `--path` | `~/knowledge` | — | Knowledge root (default: ~/knowledge). |
+| `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
 
 ## `athenaeum storage migrate-pii`
 
