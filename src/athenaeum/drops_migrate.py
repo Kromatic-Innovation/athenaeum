@@ -52,7 +52,7 @@ from typing import Any
 
 from athenaeum.drops import DROP_LEDGER_FILENAME, DROP_QUARANTINE_DIRNAME, quarantine_name
 from athenaeum.layout_migrate_step import MigrateContext, MigrateStep, PendingMove
-from athenaeum.storage import local
+from athenaeum.storage import ScreeningError, local
 from athenaeum.storage import resolve as route
 
 #: The step's location for the ledger. A quarantined file's location is its store name,
@@ -141,7 +141,10 @@ def _detect(ctx: MigrateContext) -> list[PendingMove]:
                 f"the store ledger{unreadable}",
             )
         )
-    for name in _quarantine(ctx).list():
+    area = _quarantine(ctx)
+    for name in area.list():
+        if not area.present(name):
+            continue  # a link or a vanished entry: never a regular file this step moves
         found.append(
             PendingMove(
                 location=quarantine_name(name),
@@ -173,7 +176,17 @@ def _move_file(ctx: MigrateContext, txn: Any, name: str) -> None:
         return  # never replace a store object; ``finish`` checks what is there
     data = area.read(_cache_name(name))
     ((location, key),) = route(ctx.store.quarantine.ref(name), config=ctx.config)
-    txn.put(location, key, data, expect=None)
+    try:
+        txn.put(location, key, data, expect=None)
+    except ScreeningError as exc:
+        # The store will never take these bytes (not UTF-8, or a private value no rule
+        # places), so every apply would stop here: name the file so the operator can act.
+        raise RuntimeError(
+            f"the store's privacy screening refuses the cache-dir quarantined file "
+            f"{_cache_name(name)} ({exc}); it is kept. Move it out of the cache dir's "
+            "drop-quarantine directory (keep it elsewhere if you want it), then run the "
+            "migration again"
+        ) from exc
 
 
 def _move(ctx: MigrateContext, txn: Any, pending: PendingMove) -> None:

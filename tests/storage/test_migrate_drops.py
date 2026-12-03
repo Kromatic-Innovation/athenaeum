@@ -280,7 +280,9 @@ class TestScreeningStore:
                 store=store, knowledge_root=tmp_path / "knowledge", config=config(), cache_dir=cache
             )
 
-    def test_apply_terminates_and_a_second_apply_copies_nothing_again(self, screened: Any) -> None:
+    def test_apply_terminates_and_a_re_detected_copy_is_not_copied_again(
+        self, screened: Any
+    ) -> None:
         ctx = screened
         layout_migrate.apply(ctx)
         text = ctx.store.ledgers.read(DROP_LEDGER_FILENAME).decode()
@@ -306,3 +308,12 @@ class TestScreeningStore:
         assert [r.run_id for r in iter_drops(ctx.store)] == ["run-0"]
         assert ctx.store.quarantine.read(quarantine_name(REFS[0])) == held
         assert _cache_files(ctx.cache_dir) == []
+
+    def test_a_file_the_store_refuses_is_kept_and_named(self, screened: Any) -> None:
+        ctx = screened
+        bad = "sessions/20260103T000000Z-cccccccc.md"
+        (ctx.cache_dir / "drop-quarantine" / bad).write_bytes(b"\xff\xfe not utf-8")
+        with pytest.raises(RuntimeError, match=bad):
+            layout_migrate.apply(ctx)
+        assert bad in _cache_files(ctx.cache_dir)
+        assert ctx.store.quarantine.meta(quarantine_name(bad)) is None
