@@ -191,7 +191,6 @@ from athenaeum.delta import (
     splice_cluster_report,
 )
 from athenaeum.field_constraints import guard_entity_field_constraints
-from athenaeum.ingestion_gate import check_ingestion_gate
 from athenaeum.intake import (  # noqa: F401 — AUTO_MEMORY_FILE_RE/RAW_FILE_RE re-exported for back-compat
     _AUTO_MEMORY_SKIP_NAMES,
     AUTO_MEMORY_FILE_RE,
@@ -6393,12 +6392,6 @@ class RunContext:
     # Issue athenaeum#2690: auto-memory notes bridged to the owner page this run
     # (rendered in the auto-memory run-summary entry as ``owner_bridged``).
     owner_bridged: int = 0
-    # Issue athenaeum#968: the ingestion gate's verdict for this run (``None``
-    # until ``_run_auto_memory_phase`` runs). ``blocked=True`` means
-    # auto-memory compilation was skipped this run because push-metrics
-    # precision instrumentation looked unhealthy while the gate was enabled
-    # (see ``athenaeum.ingestion_gate``).
-    ingestion_gate_status: dict[str, Any] | None = None
     # Issue athenaeum#440: absolute monotonic instant after which the entity phase stops
     # CLAIMING new files, reserving the remainder of ``run_deadline`` for the
     # phases downstream of it (auto-memory C2/C3 and the C4 contradiction
@@ -12260,23 +12253,6 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     early return check (cluster_only never reaches merged_entries use) and
     reads it isn't needed there — retire below is the only consumer.
     """
-    # Issue athenaeum#968 part 3: the ingestion gate. Checked BEFORE discovery --
-    # when enabled (off by default) and push-metrics precision instrumentation
-    # looks unhealthy, auto-memory compilation is skipped entirely this run so
-    # intake cannot silently keep degrading push quality with no visibility.
-    # Nothing on disk is touched either way; a blocked run simply re-checks
-    # (and, if still unhealthy, re-skips) next time.
-    gate_status = check_ingestion_gate(
-        config=ctx.config, cache_dir=_resolve_cache_dir(None)
-    )
-    ctx.ingestion_gate_status = gate_status.to_dict()
-    if gate_status.blocked:
-        log.warning(
-            "ingestion gate: auto-memory phase SKIPPED this run -- %s",
-            gate_status.reason,
-        )
-        return None
-
     # C1 + C2: auto-memory discovery followed by the C2 cluster pass.
     # Clustering must run BEFORE any tier routing so that downstream C3
     # merge has a fresh grouping to consume. Scope identity is preserved

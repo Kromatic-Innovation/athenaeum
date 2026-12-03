@@ -311,6 +311,11 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "comparator) is now always on, whatever this was set to, and is "
         "bounded by the run-level call limit, run deadline and spend ceilings"
     ),
+    "librarian.ingestion_gate_enabled": (
+        "removed in athenaeum#3371; the ingestion gate was built switched off "
+        "and never switched on, so the key is no longer read and has no "
+        "effect"
+    ),
     "librarian.page_split_proposals.heterogeneity_threshold": (
         "removed in athenaeum#2465; the page-split proposal decision type "
         "and its drafter had no producer that ever called it, so the "
@@ -3824,32 +3829,6 @@ def resolve_push_record_query_terms(config: dict[str, Any] | None) -> bool:
     return True
 
 
-def resolve_ingestion_gate_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve whether the ingestion gate is enforced (issue athenaeum#968).
-
-    OFF by default — this is a new, additive gate (part 3 of athenaeum#968) that can
-    BLOCK ingestion when push-metrics precision instrumentation looks
-    unhealthy, so it must not change behavior for any existing operator
-    until they opt in (DoD: "lands dark behind a documented config key
-    defaulting to off"). Precedence: ``ATHENAEUM_INGESTION_GATE_ENABLED`` env
-    > ``librarian.ingestion_gate_enabled`` yaml > ``False``. Any env value
-    other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
-    case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_push_metrics_enabled`'s shape, inverted default.
-    """
-    env = os.environ.get("ATHENAEUM_INGESTION_GATE_ENABLED")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("ingestion_gate_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
-
-
 #: Values :func:`resolve_drop_action` accepts for ``librarian.drop_action``
 #: (issue athenaeum#2609).
 VALID_DROP_ACTIONS = ("delete", "quarantine")
@@ -3867,8 +3846,7 @@ def resolve_drop_log(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_DROP_LOG`` env > ``librarian.drop_log`` yaml > ``True``. Any
     env value other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
     case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_ingestion_gate_enabled`'s shape.
+    default. No seed in ``_DEFAULTS`` (issue athenaeum#231).
 
     When this resolves ``False``, the entity loop writes NO drop rows at
     all this run, and the run summary's ``drops=`` token renders the literal
