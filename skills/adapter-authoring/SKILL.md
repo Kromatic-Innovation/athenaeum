@@ -18,27 +18,23 @@ This skill file ships inside the published `athenaeum` package (under `skills/`)
 the contract doc and example live in the repository and the source distribution
 (links above), so it stays self-contained however it was installed.
 
-**Not the same thing as a store adapter.** This skill is about a **source**
+**Not the same thing as a store backend.** This skill is about a **source**
 adapter — turning external data into `raw/` intake files, per
-`docs/extending/adapter-contract.md` above. If instead you are implementing a whole
-**physical storage backend** (e.g. so athenaeum can persist its knowledge
-root somewhere other than a local filesystem — an object store, a database),
-that is the `Store` protocol, and it has its own contract and its own
-runnable conformance harness:
+`docs/extending/adapter-contract.md` above. If instead you are implementing a
+**storage backend** (the bytes-level device athenaeum persists its knowledge
+root on, such as an object store or a database), that is the `Backend` protocol,
+and it has its own contract and its own runnable conformance suite:
 
 - [`docs/extending/store-contract.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/extending/store-contract.md)
-  — the published `Store` contract (issue athenaeum#983).
-- `athenaeum.store_conformance.StoreConformanceTests` — subclass it, override
-  its `store` fixture with your own `Store` implementation, and run pytest;
-  see `docs/extending/store-contract.md`'s "Running the conformance harness against
-  your own implementation" section for the exact shape, and
-  `tests/test_store_conformance_harness.py` in the athenaeum repo for a
-  complete worked example.
+  — the published storage interface: five required methods, the optional
+  capabilities the facade emulates, and a worked minimal backend.
+- `athenaeum.BackendConformanceTests` — subclass it, implement `make_backend`
+  to return your backend, and run pytest; the contract page shows the exact shape.
 
 The two adapters never collide (same non-overlap `docs/extending/storage-adapter-contract.md`
 draws between the storage-adapter layer and this skill's intake adapters): an
 intake adapter turns an external source into `raw/` files and stops at
-"how data *enters* the pipeline"; a `Store` implementation governs how the
+"how data *enters* the pipeline"; a `Backend` implementation governs how the
 already-compiled wiki is physically read and written. If you're feeding a new
 external source in, keep reading this skill. If you want athenaeum's
 knowledge root to live on a different physical backend, go to
@@ -135,4 +131,4 @@ comes from this structure, not from trusting the source.
 - [`examples/adapters/minimal_adapter.py`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/examples/adapters/minimal_adapter.py) — synthetic, runnable Lane-A adapter.
 - [`docs/design/provenance-shape.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/provenance-shape.md) — provenance grammar and the MCP `remember` API.
 - [`docs/guides/claude-code.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/guides/claude-code.md) — a complete Lane-B (auto-memory) adapter.
-- [`docs/extending/store-contract.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/extending/store-contract.md) — the sibling `Store` (physical storage backend) contract and its runnable third-party conformance harness, `athenaeum.store_conformance.StoreConformanceTests` — for writing a storage adapter instead of a source adapter.
+- [`docs/extending/store-contract.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/extending/store-contract.md) — the storage interface (the `Backend` protocol) and its runnable conformance suite, `athenaeum.BackendConformanceTests` — for writing a storage backend instead of a source adapter.

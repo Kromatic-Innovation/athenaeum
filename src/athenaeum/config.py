@@ -66,7 +66,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
@@ -306,6 +306,16 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "refuses to start while this key is set, because ignoring it would "
         "silently change what a served process returns"
     ),
+    "librarian.comparator_enabled": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to, and is "
+        "bounded by the run-level call limit, run deadline and spend ceilings"
+    ),
+    "librarian.ingestion_gate_enabled": (
+        "removed in athenaeum#3371; the ingestion gate was built switched off "
+        "and never switched on, so the key is no longer read and has no "
+        "effect"
+    ),
     "librarian.page_split_proposals.heterogeneity_threshold": (
         "removed in athenaeum#2465; the page-split proposal decision type "
         "and its drafter had no producer that ever called it, so the "
@@ -353,6 +363,37 @@ def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, s
         if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
             found.append((dotted_key, value, reason))
     return found
+
+
+# Environment variables that USED TO be read and no longer are, mapped to why.
+# The config-file table above cannot see them, so an operator who set one in a
+# service unit or shell profile would otherwise be silently ignored. Set to
+# ANY value (including empty), the variable earns one notice, the same way a
+# removed yaml key does (athenaeum#3367).
+_REMOVED_ENV_VARS: dict[str, str] = {
+    "ATHENAEUM_COMPARATOR_ENABLED": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to"
+    ),
+}
+
+
+def find_removed_env_vars(environ: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """Return ``(variable, reason)`` for each removed env var present in *environ*.
+
+    *environ* defaults to ``os.environ``. Presence is the test, whatever the
+    value. Reads nothing else and logs nothing.
+    """
+    env = os.environ if environ is None else environ
+    return [(name, reason) for name, reason in _REMOVED_ENV_VARS.items() if name in env]
+
+
+def format_removed_env_notice(name: str, reason: str) -> str:
+    """One plain-English line naming a removed environment variable."""
+    return (
+        f"environment variable `{name}` is set but no longer has any effect: {reason}. "
+        "Unset it."
+    )
 
 
 # The subset of :data:`_REMOVED_CONFIG_KEYS` whose presence makes a STAGE
@@ -536,6 +577,9 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             config_path,
             reason,
         )
+
+    for env_name, env_reason in find_removed_env_vars():
+        logger.warning("%s", format_removed_env_notice(env_name, env_reason))
 
     # athenaeum#3460: a top-level key nothing reads is almost always a typo.
     # ONE warning naming them all, then carry on -- never raises. Computed
@@ -3742,7 +3786,10 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     every run reports its own cost but nothing bounds the running total
     across runs. The only legitimate reason to turn it off is a deployment
     that tracks spend some other way (for example a provider-side budget
-    alert) and does not want a second, redundant on-disk ledger.
+    alert) and does not want a second, redundant on-disk ledger. Every per-day
+    limit (``spend.max_usd_per_day``, ``spend.max_tokens_per_day``,
+    ``spend.max_pct_per_day``) needs the ledger: setting one while this is
+    ``false`` is a configuration error at load (athenaeum#3373).
     """
     env = os.environ.get("ATHENAEUM_SPEND_LEDGER_ENABLED")
     if env is not None:
@@ -3815,32 +3862,6 @@ def resolve_push_record_query_terms(config: dict[str, Any] | None) -> bool:
     return True
 
 
-def resolve_ingestion_gate_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve whether the ingestion gate is enforced (issue athenaeum#968).
-
-    OFF by default — this is a new, additive gate (part 3 of athenaeum#968) that can
-    BLOCK ingestion when push-metrics precision instrumentation looks
-    unhealthy, so it must not change behavior for any existing operator
-    until they opt in (DoD: "lands dark behind a documented config key
-    defaulting to off"). Precedence: ``ATHENAEUM_INGESTION_GATE_ENABLED`` env
-    > ``librarian.ingestion_gate_enabled`` yaml > ``False``. Any env value
-    other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
-    case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_push_metrics_enabled`'s shape, inverted default.
-    """
-    env = os.environ.get("ATHENAEUM_INGESTION_GATE_ENABLED")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("ingestion_gate_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
-
-
 #: Values :func:`resolve_drop_action` accepts for ``librarian.drop_action``
 #: (issue athenaeum#2609).
 VALID_DROP_ACTIONS = ("delete", "quarantine")
@@ -3858,8 +3879,7 @@ def resolve_drop_log(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_DROP_LOG`` env > ``librarian.drop_log`` yaml > ``True``. Any
     env value other than a falsey token (``0`` / ``false`` / ``no`` / ``off``,
     case-insensitive) is truthy; a non-bool yaml value falls through to the
-    default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
-    :func:`resolve_ingestion_gate_enabled`'s shape.
+    default. No seed in ``_DEFAULTS`` (issue athenaeum#231).
 
     When this resolves ``False``, the entity loop writes NO drop rows at
     all this run, and the run summary's ``drops=`` token renders the literal
@@ -4765,7 +4785,9 @@ def resolve_spend_max_tokens_per_day(config: dict[str, Any] | None) -> int | Non
     :func:`resolve_spend_accounting_timezone`; UTC by default only when the
     operator's own local timezone is UTC), plus the current run's accrued
     tokens. Precedence: ``ATHENAEUM_SPEND_MAX_TOKENS_PER_DAY`` env >
-    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_tokens_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: set with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5020,7 +5042,9 @@ def resolve_spend_max_usd_per_day(config: dict[str, Any] | None) -> float | None
     while the spend ledger is on; ``null`` in yaml or the word ``none`` in the
     environment variable means no limit. Precedence:
     ``ATHENAEUM_SPEND_MAX_USD_PER_DAY`` env > ``spend.max_usd_per_day`` yaml >
-    ``20.0`` (ledger on) or ``None`` (ledger off).
+    ``20.0`` (ledger on) or ``None`` (ledger off). Needs the spend ledger: set
+    explicitly with ``spend.ledger_enabled: false``, the configuration is refused
+    at load (athenaeum#3373); only the default is skipped.
     """
     return _resolve_spend_usd_limit(
         config,
@@ -5064,7 +5088,9 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
     denominator to apply a percentage to, so setting only one of the two knobs
     leaves behavior unchanged, exactly like every other ceiling's opt-in
     contract. Precedence: ``ATHENAEUM_SPEND_MAX_PCT_PER_DAY`` env >
-    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling).
+    ``spend.max_pct_per_day`` yaml > ``None`` (no ceiling). Needs the spend
+    ledger: paired with a weekly limit and ``spend.ledger_enabled: false``, the
+    configuration is refused at load (athenaeum#3373).
     """
     return _resolve_optional_positive_number(
         config,
@@ -5073,6 +5099,64 @@ def resolve_spend_max_pct_per_day(config: dict[str, Any] | None) -> float | None
         "ATHENAEUM_SPEND_MAX_PCT_PER_DAY",
         cast=float,
     )
+
+
+def spend_per_day_limits_without_ledger(config: dict[str, Any] | None) -> list[str]:
+    """Per-day limits the operator SET while the spend ledger is off (athenaeum#3373).
+
+    A per-day limit adds earlier spend from the spend ledger. With the ledger
+    off there is none, so the limit would count only the current run and read
+    stronger than it is. Returns one label per such limit, empty when the ledger
+    is on or no per-day limit was set.
+
+    "Set" means chosen by the operator, in ``athenaeum.yaml`` or in the
+    environment (both beat the default, as in every resolver): a usable
+    ``max_usd_per_day`` or ``max_tokens_per_day``, or a ``max_pct_per_day``
+    together with a ``weekly_token_limit`` (the pair that makes the percentage a
+    ceiling; one alone limits nothing). A limit that is only the shipped default
+    is not listed: it is skipped with a notice instead (athenaeum#3372). An
+    explicit ``null`` / ``none`` or an unusable value sets no limit and is not
+    listed. The ledger's own state is read through
+    :func:`resolve_spend_ledger_enabled`, so the environment counts there too.
+    """
+    if resolve_spend_ledger_enabled(config):
+        return []
+    found: list[str] = []
+    day_usd = spend_usd_per_day_limit(config)
+    if day_usd.value is not None and day_usd.source in (SPEND_SOURCE_ENV, SPEND_SOURCE_CONFIG):
+        found.append(f"spend.{SPEND_KEY_MAX_USD_PER_DAY}")
+    if resolve_spend_max_tokens_per_day(config) is not None:
+        found.append(f"spend.{SPEND_KEY_MAX_TOKENS_PER_DAY}")
+    if (
+        resolve_spend_max_pct_per_day(config) is not None
+        and resolve_spend_weekly_token_limit(config) is not None
+    ):
+        found.append("spend.max_pct_per_day")
+    return found
+
+
+def spend_per_day_ledger_message(limits: list[str]) -> str:
+    """The configuration error for *limits* from :func:`spend_per_day_limits_without_ledger`."""
+    return (
+        f"{', '.join(limits)} set while spend.ledger_enabled is false: a per-day limit "
+        "adds up earlier spend from the spend ledger, so with the ledger off it would "
+        "count only the current run. Turn the ledger back on (spend.ledger_enabled: true, "
+        "or unset ATHENAEUM_SPEND_LEDGER_ENABLED), or remove the per-day limit"
+    )
+
+
+def check_spend_per_day_needs_ledger(config: dict[str, Any] | None) -> None:
+    """Refuse a per-day spending limit set while the spend ledger is off (athenaeum#3373).
+
+    Raises :class:`StorageConfigError` naming the limit key(s) and
+    ``spend.ledger_enabled``, so a limit that reads as a daily cap but counts only
+    one run stops at configuration load. A per-day default is not refused: it is
+    skipped (:func:`spend_usd_per_day_limit`). See
+    :func:`spend_per_day_limits_without_ledger` for what counts as set.
+    """
+    limits = spend_per_day_limits_without_ledger(config)
+    if limits:
+        raise StorageConfigError(spend_per_day_ledger_message(limits))
 
 
 #: Default headroom-warning threshold (issue athenaeum#926): a run that ends at
@@ -8873,7 +8957,7 @@ def resolve_signal_mining_enabled(config: dict[str, Any] | None) -> bool:
     ratification -> convergence reporting): with this off, the nightly
     librarian's mining phase is not invoked at all and nothing about an
     existing deployment's behavior changes. Mirrors
-    :func:`resolve_comparator_enabled`'s shape exactly: env
+    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
     ``ATHENAEUM_SIGNAL_MINING_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.signal_mining.enabled`` > default
     ``False``. An operator enables this deliberately, after seeing what the
@@ -8966,39 +9050,6 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
                 if isinstance(raw, bool):
                     return raw
     return True
-
-
-def resolve_comparator_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve the five-verdict comparator opt-in (issue athenaeum#715). DEFAULT OFF.
-
-    Gates the comparator subsystem (:mod:`athenaeum.comparator`): with this
-    off, nothing changes for any existing operator. As of athenaeum#715's
-    cut-over, this IS a live pipeline gate:
-    :func:`athenaeum.wiki_dedupe.propose_wiki_page_merges` (called from
-    :func:`athenaeum.librarian._run_wiki_dedup_phase` every run) checks this
-    first and returns immediately when it is off — the wiki-page dedup pass
-    is otherwise a no-op, old algorithm and new both, since the old
-    confidence/suppression-gate algorithm that pass used to run
-    unconditionally was DELETED (not merely branched around) as part of the
-    cut-over; there is exactly one implementation, gated by this one knob.
-    ``athenaeum decisions recompare`` (:mod:`athenaeum._cmd_merges`) remains
-    the other live reader, unchanged. Mirrors
-    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
-    ``ATHENAEUM_COMPARATOR_ENABLED`` (``1``/``true``/``yes``/``on``,
-    case-insensitive) > yaml ``librarian.comparator_enabled`` > default
-    ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231). Non-bool yaml
-    values and unrecognized env strings fall through to off.
-    """
-    env = os.environ.get("ATHENAEUM_COMPARATOR_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("comparator_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
 
 
 def resolve_rejected_merge_cooldown_days(config: dict[str, Any] | None) -> int:
@@ -9408,8 +9459,7 @@ def erasure_key_source_ref(config: dict[str, Any] | None) -> str:
 # ---------------------------------------------------------------------------
 # Five-verdict comparator, phase 2 (issue athenaeum#715) -- auto-supersession,
 # its rate limits, and the two instruments. Every knob here is inert unless
-# :func:`resolve_comparator_enabled` is on: the comparator subsystem is the
-# only caller, and it is itself gated. See ``docs/reference/configuration.md``.
+# the comparator subsystem is the only caller. See ``docs/reference/configuration.md``.
 # ---------------------------------------------------------------------------
 
 
@@ -9418,9 +9468,8 @@ def resolve_auto_supersession_enabled(config: dict[str, Any] | None) -> bool:
 
     Auto-supersession RETIRES a claim -- the one genuinely destructive effect
     in the comparator's verdict set -- so it ships behind its own switch
-    *inside* the already-off :func:`resolve_comparator_enabled` gate rather
-    than riding on it. An operator who wants the comparator's verdicts
-    without any automatic retirement turns this off and every contradiction
+    *inside* the always-on comparator rather than riding on it. An operator who wants the
+    comparator's verdicts without any automatic retirement turns this off and every contradiction
     routes to the decision queue instead.
 
     Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
@@ -9634,8 +9683,8 @@ def resolve_sibling_widening_budget(config: dict[str, Any] | None) -> int:
     "bounded by a documented budget" -- this is that budget, counted in
     ``content_relation`` calls per run. Set it to ``0``... you cannot: a
     ``<= 0`` value falls through to the default per
-    :func:`_resolve_positive_int_knob`. Disable the instrument by leaving
-    :func:`resolve_comparator_enabled` off, or set the budget to ``1``.
+    :func:`_resolve_positive_int_knob`. Set the budget to ``1`` to
+    keep the instrument from spending beyond a single call.
 
     Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
     ``librarian.sibling_widening_budget`` > ``25``.

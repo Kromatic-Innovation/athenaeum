@@ -241,10 +241,17 @@ def _warn_removed_config_keys(knowledge_root: Path) -> None:
     ``load_config`` logs the same keys, but a log line is easy to miss in a
     cron run; this notice is printed regardless of log configuration.
     """
-    from athenaeum.config import format_removed_key_notice, removed_config_keys_in_file
+    from athenaeum.config import (
+        find_removed_env_vars,
+        format_removed_env_notice,
+        format_removed_key_notice,
+        removed_config_keys_in_file,
+    )
 
     for key, reason in removed_config_keys_in_file(knowledge_root):
         print(f"WARNING: {format_removed_key_notice(key, reason)}", file=sys.stderr)
+    for name, reason in find_removed_env_vars():
+        print(f"WARNING: {format_removed_env_notice(name, reason)}", file=sys.stderr)
 
 
 def _record_intake_roots(knowledge_root: Path) -> None:

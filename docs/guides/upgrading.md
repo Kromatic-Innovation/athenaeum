@@ -35,6 +35,21 @@ venv) only warns; it never blocks a deploy. Override the command with
 `ATHENAEUM_GUARD_CONFIG_CHECK_CMD`; run the check by hand with
 `python -m athenaeum.deploy_check --config-check`.
 
+## I want to know why page de-duplication now runs on my install
+
+Page de-duplication has no switch any more. Every librarian run compares
+near-duplicate wiki pages and queues merge proposals for you to review. Earlier
+versions did this only when `librarian.comparator_enabled` (or the environment
+variable `ATHENAEUM_COMPARATOR_ENABLED`) was on, so an install that never set it
+merged pages only on an exact or qualified name collision.
+
+The comparison makes model calls. The run-level call limit, the run deadline and
+the spending limits bound them; `athenaeum doctor` reports the limits in force in
+its `spend_limits` row and confirms de-duplication runs in its `page_dedup` row.
+If either old setting is still present, the next run, `athenaeum doctor` and
+`load_config` print a one-line notice that it no longer has any effect. Delete
+the key from `athenaeum.yaml` or unset the variable to clear it.
+
 ## I want to check before the first scheduled run whether an upgrade left vault data undeclared
 
 After upgrading to 0.32.0, an unattended `athenaeum run` refuses to start when
