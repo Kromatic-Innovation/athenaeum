@@ -24,6 +24,7 @@ from athenaeum.comparator import (
     CompareOutcome,
     page_from_text,
 )
+from athenaeum.models import parse_frontmatter
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SUPERSESSION_QUEUE,
@@ -100,20 +101,40 @@ def _contradiction(passages: list[str] | None = None) -> CompareOutcome:
 NOW = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
 
+def _write_pair(
+    wiki: Path, winner: ComparatorPage, loser: ComparatorPage
+) -> tuple[Path, Path]:
+    """Write both pages where the effect layer's enactment will find them."""
+    wiki.mkdir(parents=True, exist_ok=True)
+    winner_path, loser_path = wiki / "winner-page.md", wiki / "loser-page.md"
+    winner_path.write_text(winner.text, encoding="utf-8")
+    loser_path.write_text(loser.text, encoding="utf-8")
+    return winner_path, loser_path
+
+
 class TestVerdictEffectsReachesTheRealSupersession:
     """The seam the two unit suites both stub out."""
 
     def test_an_auto_supersedable_contradiction_reports_superseded(self, tmp_path: Path) -> None:
         winner, loser = _pair()
+        winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         result = apply_verdict_effect(
             winner,
             loser,
             _contradiction(),
             wiki_root=tmp_path,
+            path_a=winner_path,
+            path_b=loser_path,
             config=_AUTO_ON,
             now=NOW,
         )
         assert result.action == "superseded"
+        assert result.details["enacted"] is True
+        # The loser page was really retired, the winner left alone.
+        loser_meta, _ = parse_frontmatter(loser_path.read_text(encoding="utf-8"))
+        assert loser_meta["superseded_by"] == "winner-page"
+        assert winner_path.read_text(encoding="utf-8") == winner.text
+        assert [r["action"] for r in read_supersession_records(tmp_path)] == ["applied"]
         assert result.details["supersession_available"] is True
         assert result.details["winner_id"] == "winner-page"
         assert result.details["loser_id"] == "loser-page"
@@ -162,9 +183,10 @@ class TestVerdictEffectsReachesTheRealSupersession:
         assert "located" in result.details["blocked_by"]
 
     def test_deciding_writes_nothing_to_the_supersession_ledger(self, tmp_path: Path) -> None:
-        # decide_supersession is read-only; only enact_supersession writes,
-        # and apply_verdict_effect never enacts. An "applied" ledger row must
-        # always be proof a retirement happened, never a projection of one.
+        # decide_supersession is read-only; only enact_supersession writes.
+        # With no page paths given, apply_verdict_effect cannot enact (it
+        # queues), so no "applied" row exists: such a row must always be proof
+        # a retirement happened, never a projection of one.
         winner, loser = _pair()
         apply_verdict_effect(
             winner, loser, _contradiction(), wiki_root=tmp_path, config=_AUTO_ON, now=NOW
@@ -188,17 +210,28 @@ class TestDecisionAgreesWithTheEffectLayer:
         expected_action: str,
     ) -> None:
         winner, loser = _pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
+        winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         outcome = _contradiction()
         decision = decide_supersession(
             winner, loser, outcome, wiki_root=tmp_path, config=_AUTO_ON, now=NOW
         )
         assert decision.action == expected_action
         result = apply_verdict_effect(
-            winner, loser, outcome, wiki_root=tmp_path, config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            outcome,
+            wiki_root=tmp_path,
+            path_a=winner_path,
+            path_b=loser_path,
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert result.action == (
             "superseded" if expected_action == SUPERSESSION_APPLIED else "queued"
         )
+        loser_meta, _ = parse_frontmatter(loser_path.read_text(encoding="utf-8"))
+        # Applied means the page is really retired; queued means it is not.
+        assert ("superseded_by" in loser_meta) == (expected_action == SUPERSESSION_APPLIED)
 
 
 class TestPhase2StaysDark:

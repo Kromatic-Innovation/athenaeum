@@ -56,12 +56,14 @@ from athenaeum._cmd_merges import (
     _add_revalidate_subparser,
     _add_revoke_merge_rejection_subparser,
     _add_scrub_pii_subparser,
+    _add_unfold_subparser,
     _cmd_propose_fold,
     _cmd_provenance,
     _cmd_recompare,
     _cmd_revalidate,
     _cmd_revoke_merge_rejection,
     _cmd_scrub_pii,
+    _cmd_unfold,
 )
 from athenaeum.answers import raise_pending_question
 from athenaeum.config import (
@@ -460,13 +462,14 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         "propose-fold",
         "revoke-merge-rejection",
         "provenance",
+        "unfold",
     ):
         print(
             "usage: athenaeum decisions "
             "{list,next,count,scan-retractions,raise-confirmation,answer,"
             "pending-answers,budget,digest,"
             "challenge-coordinate,migrate,revalidate,recompare,scrub-pii,"
-            "propose-fold,revoke-merge-rejection,provenance} [...]",
+            "propose-fold,revoke-merge-rejection,provenance,unfold} [...]",
             file=sys.stderr,
         )
         return 2
@@ -511,6 +514,9 @@ def cmd_decisions(args: argparse.Namespace) -> int:
 
     if sub == "provenance":
         return _cmd_provenance(args)
+
+    if sub == "unfold":
+        return _cmd_unfold(args)
 
     wiki_root = _resolve_wiki_root(args)
     with_proposal = getattr(args, "with_proposal", False)
@@ -999,7 +1005,7 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
             "reversibility class, proposed default and response schema. "
             "Modes: list, next, count, scan-retractions, raise-confirmation, "
             "answer, budget, digest, challenge-coordinate, migrate, revalidate, "
-            "recompare, scrub-pii, propose-fold, provenance."
+            "recompare, scrub-pii, propose-fold, provenance, unfold."
         ),
     )
     d_parser.set_defaults(func=cmd_decisions)
@@ -1364,3 +1370,4 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
     _add_propose_fold_subparser(d_sub)
     _add_revoke_merge_rejection_subparser(d_sub)
     _add_provenance_subparser(d_sub)
+    _add_unfold_subparser(d_sub)
