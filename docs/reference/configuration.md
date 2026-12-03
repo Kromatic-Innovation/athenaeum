@@ -2288,13 +2288,15 @@ yaml > ``16384``. A page over this is flagged more loudly (and logged during
 Kept comfortably below the tier-3 merge body cap so flagging precedes any
 hard merge-budget pressure. See `_resolve_positive_int_knob`.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_page_recompile_auto_apply_class`
 
@@ -2550,13 +2552,15 @@ is surfaced in ``status`` as a warn-level oversized page — a nudge to split,
 never a block. See `_resolve_positive_int_knob` for the coercion
 contract.
 
-DEPRECATED, removed in ``0.25.0``: the byte
-vocabulary disagrees with the split machinery, which measures BODY
-chars against ``librarian.page_size_threshold_chars`` /
+DEPRECATED: the byte vocabulary disagrees with
+the split machinery, which measures BODY chars against
+``librarian.page_size_threshold_chars`` /
 ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
 Read ``athenaeum status``'s chars-based page-recompile backlog block
-(``page_recompile`` in ``--json``) instead; this knob and its
-``Oversized pages (warn/flag)`` status line go away in that release.
+(``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+longer prints the ``Oversized pages (warn/flag)`` line or the
+``pages_warn`` / ``pages_flag`` keys; the nightly run's
+log warning and ``correct-notes`` still read this knob.
 
 ### `resolve_policy_pack_edit_proposals_enabled`
 
@@ -5963,13 +5967,11 @@ Precedence follows the repo convention CLI > env > yaml > default:
 - ``serve.sensitive_reads`` — yaml string.
 - ``None`` — not set.
 
-The names this setting had before its rename are deprecated aliases for one minor
-release: ``legacy_cli_value`` (``--excluded-fields``) and the
-``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` env var resolve identically, and a
-notice naming the replacement goes to stderr. The old yaml key
-``serve.excluded_fields`` is NOT an alias: it is refused, with the
-replacement printed (see ``_REMOVED_CONFIG_KEYS``). Setting a deprecated
-and a current name to different values raises.
+The names this setting had before its rename are removed and each is
+refused with the replacement named: the ``ATHENAEUM_SERVE_EXCLUDED_FIELDS``
+env var and the ``serve.excluded_fields`` yaml key (see
+``_REMOVED_CONFIG_KEYS``). The ``--excluded-fields`` flag is refused by
+``cli.main`` before any parser runs.
 
 The vocabulary is the words ``off`` / ``on``
 (`athenaeum.remote_policy.VALID_SENSITIVE_READS_VALUES`), not a
@@ -6767,7 +6769,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_RUN_TYPE` | `src/athenaeum/_cmd_index.py`, `src/athenaeum/_cmd_run.py`, `src/athenaeum/librarian.py`, `src/athenaeum/spend.py`, `src/athenaeum/storage/filestore.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_MAX_TOKENS` | `src/athenaeum/decision_answers.py` |
 | `ATHENAEUM_SCOPE_SAMENESS_THINKING` | `src/athenaeum/decision_answers.py` |
-| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
+| `ATHENAEUM_SERVE_EXCLUDED_FIELDS` | `src/athenaeum/config.py` |
 | `ATHENAEUM_SERVE_SENSITIVE_READS` | `src/athenaeum/_cmd_serve.py`, `src/athenaeum/config.py` |
 | `ATHENAEUM_SESSION_END_RUNTIME_MARGIN` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_SPEND_DRAIN_BUDGET_ACTIVE` | `src/athenaeum/config.py` |

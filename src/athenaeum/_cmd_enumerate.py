@@ -142,14 +142,6 @@ def add_enumerate_subparser(subparsers: argparse._SubParsersAction) -> None:
         "`do_not_email` (ungated by athenaeum#1122).",
     )
     parser.add_argument(
-        "--with-pii",
-        dest="with_pii",
-        action="store_true",
-        help="Deprecated name for --include-sensitive: behaves the same, "
-        "prints a notice, and "
-        "will be removed in a future minor release.",
-    )
-    parser.add_argument(
         "--include-split",
         dest="include_split",
         action="store_true",
@@ -198,9 +190,8 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
     caller_audience = resolve_audience(cfg, getattr(args, "audience", None))
 
-    from athenaeum.pii import cli_sensitive_flag
 
-    include_sensitive = cli_sensitive_flag(args, {"--with-pii": "with_pii"})
+    include_sensitive = bool(getattr(args, "include_sensitive", False))
     try:
         result = enumerate_entities(
             wiki_root,

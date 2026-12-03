@@ -124,7 +124,6 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
         "add_corrections_trust_dryrun_subparser",
     ),
     "retire": ("athenaeum._cmd_retire", "add_retire_subparser"),
-    "retire-pages": ("athenaeum._cmd_retire", "add_retire_subparser"),
     "recover-parked": (
         "athenaeum._cmd_recover_parked",
         "add_recover_parked_subparser",
@@ -240,7 +239,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Maintenance and repair",
-        ("dedupe", "claims", "decay-sweep", "retire", "retire-pages", "recover-parked",
+        ("dedupe", "claims", "decay-sweep", "retire", "recover-parked",
          "quarantine", "repair", "reconcile", "decompose-page", "recompile",
          "relate", "correct-notes", "fold-lint", "store-link-lint",
          "raised-from-lint", "uid-collision-lint", "machine-local-check",
@@ -418,7 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_pending_subparsers(subparsers)  # ingest-answers, ingest-merges, reresolve-questions
     add_curate_subparsers(subparsers)  # dedupe, claims
     add_decay_subparser(subparsers)  # decay-sweep
-    add_retire_subparser(subparsers)  # retire, retire-pages alias (athenaeum#1625, athenaeum#3151)
+    add_retire_subparser(subparsers)  # retire (athenaeum#1625, athenaeum#3151)
     add_recover_parked_subparser(subparsers)  # recover-parked (issue athenaeum#2078)
     add_quarantine_subparser(subparsers)  # quarantine requeue (issue athenaeum#2075)
     add_drops_subparser(subparsers)  # drops list|restore (issue athenaeum#2609)
@@ -581,6 +580,25 @@ _REMOVED_COMMANDS: dict[tuple[str, ...], str] = {
     ("auto-memory",): _NO_REPLACEMENT,
     ("storage", "prune-dispositions"): _NO_REPLACEMENT,
     ("storage", "audit-h1-redaction"): _NO_REPLACEMENT,
+    ("retire-pages",): "use `athenaeum retire` (same flags)",
+}
+
+#: Commands whose removal landed in a later release than 0.24.0; the default
+#: for every other entry in :data:`_REMOVED_COMMANDS`.
+_REMOVED_COMMAND_RELEASE: dict[tuple[str, ...], str] = {
+    ("retire-pages",): "0.33.0",
+}
+
+#: Command-line flags removed outright (athenaeum#3378), mapped to their
+#: replacement. A flag here fails the whole invocation with one line on stderr
+#: and exit 2, wherever it appears, so a script that kept the old spelling
+#: learns the new one instead of getting argparse's generic "unrecognized
+#: arguments". Checked in :func:`main` before any parser is built, like
+#: :data:`_REMOVED_COMMANDS`; the flags are not registered on any parser.
+_REMOVED_FLAGS: dict[str, str] = {
+    "--with-pii": "--include-sensitive",
+    "--include-excluded": "--include-sensitive",
+    "--excluded-fields": "--sensitive-reads",
 }
 
 
@@ -598,9 +616,28 @@ def _removed_command_message(argv: list[str]) -> str | None:
         key = tuple(tokens[:width])
         if len(key) == width and key in _REMOVED_COMMANDS:
             shown = " ".join(key)
+            release = _REMOVED_COMMAND_RELEASE.get(key, "0.24.0")
             return (
-                f"athenaeum: `athenaeum {shown}` was removed in 0.24.0; "
+                f"athenaeum: `athenaeum {shown}` was removed in {release}; "
                 f"{_REMOVED_COMMANDS[key]}. See docs/guides/upgrading.md."
+            )
+    return None
+
+
+def _removed_flag_message(argv: list[str]) -> str | None:
+    """Return the stderr line for a removed flag in ``argv``, or ``None``.
+
+    Stops at a bare ``--`` (everything after it is a value, not a flag) and
+    matches both ``--flag`` and ``--flag=value``.
+    """
+    for token in argv:
+        if token == "--":
+            return None
+        flag = token.split("=", 1)[0]
+        if flag in _REMOVED_FLAGS:
+            return (
+                f"athenaeum: `{flag}` was removed in 0.33.0; "
+                f"use `{_REMOVED_FLAGS[flag]}`. See docs/guides/upgrading.md."
             )
     return None
 
@@ -611,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
     # athenaeum#3362: the lock record names a command only from this table.
     register_known_commands(_SUBCOMMAND_LOADERS)
 
-    removed = _removed_command_message(argv)
+    removed = _removed_command_message(argv) or _removed_flag_message(argv)
     if removed is not None:
         print(removed, file=sys.stderr)
         return 2

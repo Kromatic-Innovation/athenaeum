@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """``athenaeum retire`` — retire any information by uid, in whichever store holds it.
 
-Issue athenaeum#3151 widened ``athenaeum retire-pages`` (issue athenaeum#1625,
-wiki pages only) to every store a uid can live in: wiki pages, contact
-records and off-corpus records, each checked against the caller's rights in
-that store. ``retire-pages`` stays registered as an alias for one release and
-is then removed.
+Issue athenaeum#3151 widened the former ``retire-pages`` command (issue
+athenaeum#1625, wiki pages only) to every store a uid can live in: wiki pages,
+contact records and off-corpus records, each checked against the caller's
+rights in that store. The ``retire-pages`` alias is removed (athenaeum#3378);
+``cli.py`` answers it with a message naming ``athenaeum retire``.
 
 Same CLI shape as before: dry-run default, ``--apply`` retires. See
 :mod:`athenaeum.retire_targets` for resolution, access and the per-store
@@ -48,39 +48,23 @@ _OFF_CORPUS_HINT = (
     "history, so it cannot be recovered."
 )
 
-_DEPRECATED_ALIAS = "retire-pages"
-
 
 def add_retire_subparser(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``retire`` and its one-release alias ``retire-pages``."""
-    for name in ("retire", _DEPRECATED_ALIAS):
-        _add_one(subparsers, name)
-
-
-def _add_one(subparsers: argparse._SubParsersAction, name: str) -> None:
-    if name == _DEPRECATED_ALIAS:
-        # Alias help is short and leads with the deprecation; the full
-        # description lives on `athenaeum retire`.
-        help_text = (
-            "Deprecated alias of `athenaeum retire`, will be removed in a "
-            "future minor release. Takes the "
-            "same flags; see `athenaeum retire` for what it does."
-        )
-    else:
-        help_text = (
-            "Retire information by uid, in whichever store holds it: a wiki "
-            "page, a contact record or an off-corpus record (issues athenaeum#1625, "
-            "athenaeum#3151). Only what the caller can access is retired: a uid on "
-            "a store the caller cannot read reads as unknown, and one on a store "
-            "the caller cannot write is refused by name. Default is dry-run; "
-            "--apply takes a provenance snapshot commit, removes, reindexes and "
-            "records --reason. Unknown, ambiguous or refused uids abort the whole "
-            f"run before any write. Recovery is git-only: {_RECOVERY_HINT} "
-            f"{_OFF_CORPUS_HINT} For wiki pages only, `--mode tombstone` retires "
-            "reversibly instead (file and history kept, fold tombstones carried, "
-            "undone by `--restore`), and a page may be named by filename stem."
-        )
-    parser = subparsers.add_parser(name, help=help_text)
+    """Register ``retire``."""
+    help_text = (
+        "Retire information by uid, in whichever store holds it: a wiki "
+        "page, a contact record or an off-corpus record (issues athenaeum#1625, "
+        "athenaeum#3151). Only what the caller can access is retired: a uid on "
+        "a store the caller cannot read reads as unknown, and one on a store "
+        "the caller cannot write is refused by name. Default is dry-run; "
+        "--apply takes a provenance snapshot commit, removes, reindexes and "
+        "records --reason. Unknown, ambiguous or refused uids abort the whole "
+        f"run before any write. Recovery is git-only: {_RECOVERY_HINT} "
+        f"{_OFF_CORPUS_HINT} For wiki pages only, `--mode tombstone` retires "
+        "reversibly instead (file and history kept, fold tombstones carried, "
+        "undone by `--restore`), and a page may be named by filename stem."
+    )
+    parser = subparsers.add_parser("retire", help=help_text)
     select = parser.add_mutually_exclusive_group(required=True)
     select.add_argument(
         "--uids",
@@ -201,7 +185,7 @@ def _read_uids(tokens: list[str]) -> list[str]:
 
 
 def cmd_retire(args: argparse.Namespace) -> int:
-    """Dispatch ``athenaeum retire`` (and its alias ``retire-pages``).
+    """Dispatch ``athenaeum retire``.
 
     Exit codes (mirroring ``decay-sweep``):
         0 - clean run (nothing selected, OR ``--apply`` succeeded with no
@@ -228,13 +212,6 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if not local.probe(wiki_root).is_dir:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
-    if getattr(args, "command", None) == _DEPRECATED_ALIAS:
-        print(
-            "note: `retire-pages` is a deprecated alias of `athenaeum retire` "
-            "and "
-            "will be removed in a future minor release (athenaeum#3378).",
-            file=sys.stderr,
-        )
 
     cfg = load_config(knowledge_root)
     if args.restore or args.mode == "tombstone":

@@ -170,7 +170,7 @@ def _recall_args(knowledge: Path, query: str, **kwargs: object) -> argparse.Name
         backend="keyword",
         audience=kwargs.get("audience", None),
         as_of=None,
-        with_pii=kwargs.get("with_pii", False),
+        include_sensitive=kwargs.get("with_pii", False),
         usage_class=kwargs.get("usage_class", []),
     )
 

@@ -65,7 +65,6 @@ import logging
 import math
 import os
 import re
-import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
@@ -3121,13 +3120,15 @@ def resolve_page_warn_bytes(config: dict[str, Any] | None) -> int:
     never a block. See :func:`_resolve_positive_int_knob` for the coercion
     contract.
 
-    DEPRECATED (issue athenaeum#2536), removed in ``0.25.0``: the byte
-    vocabulary disagrees with the split machinery, which measures BODY
-    chars against ``librarian.page_size_threshold_chars`` /
+    DEPRECATED (issue athenaeum#2536): the byte vocabulary disagrees with
+    the split machinery, which measures BODY chars against
+    ``librarian.page_size_threshold_chars`` /
     ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
     Read ``athenaeum status``'s chars-based page-recompile backlog block
-    (``page_recompile`` in ``--json``) instead; this knob and its
-    ``Oversized pages (warn/flag)`` status line go away in that release.
+    (``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+    longer prints the ``Oversized pages (warn/flag)`` line or the
+    ``pages_warn`` / ``pages_flag`` keys (athenaeum#3378); the nightly run's
+    log warning and ``correct-notes`` still read this knob.
     """
     return _resolve_positive_int_knob(config, "page_warn_bytes", "ATHENAEUM_PAGE_WARN_BYTES", 8192)
 
@@ -3141,13 +3142,15 @@ def resolve_page_flag_bytes(config: dict[str, Any] | None) -> int:
     Kept comfortably below the tier-3 merge body cap so flagging precedes any
     hard merge-budget pressure. See :func:`_resolve_positive_int_knob`.
 
-    DEPRECATED (issue athenaeum#2536), removed in ``0.25.0``: the byte
-    vocabulary disagrees with the split machinery, which measures BODY
-    chars against ``librarian.page_size_threshold_chars`` /
+    DEPRECATED (issue athenaeum#2536): the byte vocabulary disagrees with
+    the split machinery, which measures BODY chars against
+    ``librarian.page_size_threshold_chars`` /
     ``librarian.oversize_hard_ceiling_chars`` and honours ``needs_split``.
     Read ``athenaeum status``'s chars-based page-recompile backlog block
-    (``page_recompile`` in ``--json``) instead; this knob and its
-    ``Oversized pages (warn/flag)`` status line go away in that release.
+    (``page_recompile`` in ``--json``) instead. ``athenaeum status`` no
+    longer prints the ``Oversized pages (warn/flag)`` line or the
+    ``pages_warn`` / ``pages_flag`` keys (athenaeum#3378); the nightly run's
+    log warning and ``correct-notes`` still read this knob.
     """
     return _resolve_positive_int_knob(config, "page_flag_bytes", "ATHENAEUM_PAGE_FLAG_BYTES", 16384)
 
@@ -6758,19 +6761,19 @@ search_backend: vector
 #   cosine is below it is archived (`below_confidence_floor` in the dedupe
 #   attribution snapshot) instead of queued. 0 disables. env
 #   ATHENAEUM_WIKI_DEDUPE_MIN_CONFIDENCE > this key > default.
-# page_warn_bytes: DEPRECATED (athenaeum#2536), removed in 0.25.0. Soft byte
-#   threshold above which a wiki entity page is reported as a WARN-level
-#   oversized page in `athenaeum status` (athenaeum#310). Warn-only -- nothing is
-#   blocked or modified. Precedence: ATHENAEUM_PAGE_WARN_BYTES env, then this
+# page_warn_bytes: DEPRECATED (athenaeum#2536). Soft byte threshold for the
+#   oversized-page bucketing the nightly run logs (athenaeum#310). Warn-only --
+#   nothing is blocked or modified. `athenaeum status` no longer reports it
+#   (athenaeum#3378). Precedence: ATHENAEUM_PAGE_WARN_BYTES env, then this
 #   key, then 8192. Superseded by page_size_threshold_chars, which the split
 #   machinery itself acts on; read the page-recompile backlog block in
 #   `athenaeum status` instead.
-# page_flag_bytes: DEPRECATED (athenaeum#2536), removed in 0.25.0. Louder byte
-#   threshold above which a page is FLAGGED for splitting -- surfaced in
-#   `status` and logged as a non-fatal WARNING during `athenaeum run`
-#   (athenaeum#310). Still warn-only (the tier-3 merge body cap is separate and
-#   unchanged). Precedence: ATHENAEUM_PAGE_FLAG_BYTES env, then this key, then
-#   16384. Superseded by oversize_hard_ceiling_chars; see page_warn_bytes.
+# page_flag_bytes: DEPRECATED (athenaeum#2536). Louder byte threshold above
+#   which a page is logged as a non-fatal WARNING during `athenaeum run`
+#   (athenaeum#310) and reported by `athenaeum correct-notes`. Still warn-only
+#   (the tier-3 merge body cap is separate and unchanged). Precedence:
+#   ATHENAEUM_PAGE_FLAG_BYTES env, then this key, then 16384. Superseded by
+#   oversize_hard_ceiling_chars; see page_warn_bytes.
 # drain_warn_days: backlog-drain ETA threshold in days (issue athenaeum#470). At the
 #   end of any run that leaves raw intake undrained (and in `athenaeum
 #   status`), the advisor projects time-to-drain from OBSERVED throughput
@@ -10952,7 +10955,6 @@ def resolve_serve_tools(
 def resolve_serve_sensitive_reads(
     config: dict[str, Any] | None,
     cli_value: str | None = None,
-    legacy_cli_value: str | None = None,
 ) -> bool | None:
     """Resolve the serve-time sensitive-reads pin (issues athenaeum#2383, athenaeum#3163).
 
@@ -10970,13 +10972,11 @@ def resolve_serve_sensitive_reads(
     - ``serve.sensitive_reads`` — yaml string.
     - ``None`` — not set.
 
-    The names this setting had before its rename are deprecated aliases for one minor
-    release: ``legacy_cli_value`` (``--excluded-fields``) and the
-    ``ATHENAEUM_SERVE_EXCLUDED_FIELDS`` env var resolve identically, and a
-    notice naming the replacement goes to stderr. The old yaml key
-    ``serve.excluded_fields`` is NOT an alias: it is refused, with the
-    replacement printed (see ``_REMOVED_CONFIG_KEYS``). Setting a deprecated
-    and a current name to different values raises.
+    The names this setting had before its rename are removed and each is
+    refused with the replacement named: the ``ATHENAEUM_SERVE_EXCLUDED_FIELDS``
+    env var and the ``serve.excluded_fields`` yaml key (see
+    ``_REMOVED_CONFIG_KEYS``). The ``--excluded-fields`` flag is refused by
+    ``cli.main`` before any parser runs (athenaeum#3378).
 
     The vocabulary is the words ``off`` / ``on``
     (:data:`athenaeum.remote_policy.VALID_SENSITIVE_READS_VALUES`), not a
@@ -10998,46 +10998,23 @@ def resolve_serve_sensitive_reads(
                 _REMOVED_CONFIG_KEYS["serve.excluded_fields"]
             )
 
-    def _deprecated(old: str, new: str) -> None:
-        print(
-            f"athenaeum serve: {old} is deprecated: use {new} instead. The old "
-            "name still works and will be removed in a future minor release; "
-            "see athenaeum#3378.",
-            file=sys.stderr,
+    legacy_env = os.environ.get("ATHENAEUM_SERVE_EXCLUDED_FIELDS")
+    if legacy_env is not None:
+        raise RemotePolicyError(
+            "ATHENAEUM_SERVE_EXCLUDED_FIELDS was removed in 0.33.0; use "
+            "ATHENAEUM_SERVE_SENSITIVE_READS (same values)."
         )
 
     raw: str | None = None
     source = "serve.sensitive_reads"
-    legacy_env = os.environ.get("ATHENAEUM_SERVE_EXCLUDED_FIELDS")
-    new_env = os.environ.get("ATHENAEUM_SERVE_SENSITIVE_READS")
-    if legacy_cli_value is not None:
-        _deprecated("--excluded-fields", "--sensitive-reads")
-        if cli_value is not None and cli_value.strip().lower() != legacy_cli_value.strip().lower():
-            raise RemotePolicyError(
-                "--excluded-fields and --sensitive-reads were passed different "
-                "values; pass --sensitive-reads alone."
-            )
-        cli_value = cli_value if cli_value is not None else legacy_cli_value
     if cli_value is not None:
         raw = cli_value
         source = "--sensitive-reads"
     else:
-        if legacy_env is not None:
-            _deprecated("ATHENAEUM_SERVE_EXCLUDED_FIELDS", "ATHENAEUM_SERVE_SENSITIVE_READS")
-            if new_env is not None and new_env.strip().lower() != legacy_env.strip().lower():
-                raise RemotePolicyError(
-                    "ATHENAEUM_SERVE_EXCLUDED_FIELDS and "
-                    "ATHENAEUM_SERVE_SENSITIVE_READS are set to different "
-                    "values; set ATHENAEUM_SERVE_SENSITIVE_READS alone."
-                )
-        env = new_env if new_env is not None else legacy_env
+        env = os.environ.get("ATHENAEUM_SERVE_SENSITIVE_READS")
         if env is not None:
             raw = env
-            source = (
-                "ATHENAEUM_SERVE_SENSITIVE_READS"
-                if new_env is not None
-                else "ATHENAEUM_SERVE_EXCLUDED_FIELDS"
-            )
+            source = "ATHENAEUM_SERVE_SENSITIVE_READS"
         elif isinstance(config, dict):
             serve_cfg = config.get("serve")
             if isinstance(serve_cfg, dict):

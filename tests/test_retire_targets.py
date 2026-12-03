@@ -264,12 +264,13 @@ class TestOneCommandEveryStore:
         ]
         assert rows[0]["uid"] == "dddd4444" and rows[0]["reason"] == "stale test data"
 
-    def test_retire_pages_alias_still_works(self, kr: Path, tmp_path: Path, capsys) -> None:
+    def test_retire_pages_alias_is_removed(self, kr: Path, capsys) -> None:
         code = cli.main(
             ["retire-pages", "--path", str(kr), "--uids", "aaaa1111", "--reason", "x"]
         )
         assert code == 2
-        assert "deprecated alias" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "was removed" in err and "`athenaeum retire`" in err
 
 
 class TestAccess:

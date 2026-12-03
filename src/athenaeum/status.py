@@ -77,9 +77,7 @@ from athenaeum.config import (
     resolve_cache_dir,
     resolve_drop_log,
     resolve_oversize_hard_ceiling_chars,
-    resolve_page_flag_bytes,
     resolve_page_size_threshold_chars,
-    resolve_page_warn_bytes,
     resolve_unmarked_sentence_max_ratio,
 )
 from athenaeum.footnote_markers import unmarked_sentence_ratio
@@ -150,12 +148,6 @@ class StatusInfo(TypedDict):
     # the oldest one (``None`` when the store is empty/missing).
     corrections_parked: int
     corrections_parked_oldest_days: int | None
-    # Issue athenaeum#310: wiki entity pages over the soft size thresholds, each a
-    # ``(filename, byte_size)`` tuple sorted largest-first. ``pages_warn`` and
-    # ``pages_flag`` are disjoint — a page over the flag threshold appears in
-    # ``pages_flag`` only.
-    pages_warn: list[tuple[str, int]]
-    pages_flag: list[tuple[str, int]]
     # Issue athenaeum#1730: wiki pages whose share of prose sentences carrying no
     # inline ``[^src-N]`` footnote marker EXCEEDS
     # ``librarian.unmarked_sentence_max_ratio``, each an
@@ -285,9 +277,7 @@ class StatusInfo(TypedDict):
     # from the athenaeum#2534 candidate scan -- the chars-vocabulary view
     # (``librarian.page_size_threshold_chars`` /
     # ``librarian.oversize_hard_ceiling_chars``) that agrees with the split
-    # machinery about which pages are oversized, unlike the ``pages_warn`` /
-    # ``pages_flag`` byte buckets above, which measure frontmatter + body in
-    # BYTES against their own thresholds and know nothing of ``needs_split``.
+    # machinery about which pages are oversized.
     # One key, so the whole block travels together through
     # ``athenaeum status --json`` (AC5). See
     # :func:`build_page_recompile_backlog` for the field-by-field contract,
@@ -349,22 +339,13 @@ PAGE_RECOMPILE_PENDING_FIELDS = (
     "nights_since_progress",
 )
 
-#: The release that REMOVES the byte-based ``pages_warn`` / ``pages_flag``
-#: keys and their ``Oversized pages (warn/flag)`` status line, superseded by
-#: the chars-vocabulary ``page_recompile`` block (issue athenaeum#2536 AC3).
-#: Stated once, here, and quoted by the deprecation notices in the status
-#: output, in :func:`scan_page_sizes`'s docstring, and in the
-#: ``page_warn_bytes`` / ``page_flag_bytes`` entries of the generated
-#: configuration reference.
-PAGE_SIZE_BYTES_REMOVAL_RELEASE = "0.25.0"
-
-
 class PageSizeWalk(NamedTuple):
     """The result of ONE walk of ``wiki/*.md`` (issue athenaeum#2536 AC3).
 
     ``pages_warn``/``pages_flag`` are the issue athenaeum#310 byte buckets
-    (deprecated, see :data:`PAGE_SIZE_BYTES_REMOVAL_RELEASE`);
-    ``recompile`` is the athenaeum#2534 candidate scan. Both are produced
+    (empty unless the caller passes byte thresholds; the nightly run's log
+    warning is the only reader); ``recompile`` is the athenaeum#2534
+    candidate scan. Both are produced
     from the same single read of each page -- the AC3 requirement is that
     status walk the wiki ONCE for page sizes, not that it report one
     vocabulary.
@@ -394,8 +375,8 @@ def _clamped_flag_bytes(warn_bytes: int, flag_bytes: int) -> int:
 def scan_page_backlog(
     wiki_root: Path,
     *,
-    warn_bytes: int,
-    flag_bytes: int,
+    warn_bytes: int | None = None,
+    flag_bytes: int | None = None,
     threshold_chars: int,
     ceiling_chars: int,
 ) -> PageSizeWalk:
@@ -403,7 +384,7 @@ def scan_page_backlog(
     athenaeum#2536 AC3).
 
     Status previously would have needed two walks to show both vocabularies
-    -- :func:`scan_page_sizes`'s byte buckets and
+    -- the byte buckets and
     :func:`athenaeum.page_recompile.find_recompile_candidates`'s chars-based
     candidate scan -- each re-reading every page. This reads each page
     exactly once and feeds the SAME text to both classifiers:
@@ -419,7 +400,9 @@ def scan_page_backlog(
     :func:`athenaeum.page_recompile.sort_candidates`, identical to the
     standalone scan's.
     """
-    flag_bytes = _clamped_flag_bytes(warn_bytes, flag_bytes)
+    bucket_bytes = warn_bytes is not None and flag_bytes is not None
+    if warn_bytes is not None and flag_bytes is not None:
+        flag_bytes = _clamped_flag_bytes(warn_bytes, flag_bytes)
     pages_warn: list[tuple[str, int]] = []
     pages_flag: list[tuple[str, int]] = []
     candidates: list[RecompileCandidate] = []
@@ -437,7 +420,8 @@ def scan_page_backlog(
             blocked.append(BlockedPage(path=fpath, uid="", reason="unreadable"))
             continue
         meta, _body = parse_frontmatter(text)
-        if isinstance(meta, dict) and meta.get("name"):
+        if bucket_bytes and isinstance(meta, dict) and meta.get("name"):
+            assert warn_bytes is not None and flag_bytes is not None
             size = len(text.encode("utf-8"))
             if size > flag_bytes:
                 pages_flag.append((fpath.name, size))
@@ -540,60 +524,6 @@ def build_page_recompile_backlog(
     return block
 
 
-def scan_page_sizes(
-    wiki_root: Path,
-    warn_bytes: int,
-    flag_bytes: int,
-) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
-    """DEPRECATED. Bucket oversized wiki entity pages by BYTES (issue
-    athenaeum#310); removed in ``0.25.0``.
-
-    Superseded by the chars-vocabulary page-recompile backlog (issue
-    athenaeum#2536): this function measures frontmatter + body in BYTES
-    against its OWN ``librarian.page_warn_bytes`` /
-    ``librarian.page_flag_bytes`` thresholds and knows nothing of
-    ``needs_split``, so it and the split machinery disagree about which
-    pages are oversized. Read
-    :data:`StatusInfo`'s ``page_recompile`` block instead; its
-    ``threshold_chars`` / ``ceiling_chars`` are the same figures the
-    splitter itself acts on.
-
-    Kept, unchanged in behaviour, only as long as its ``pages_warn`` /
-    ``pages_flag`` keys are documented -- see
-    :data:`PAGE_SIZE_BYTES_REMOVAL_RELEASE` for the release that removes
-    them, quoted in the status output and in the generated configuration
-    reference.
-
-    Walks the same ``wiki/*.md`` set the entity count walks -- skipping
-    ``_``-prefixed files and non-entity pages (no frontmatter ``name``) --
-    and measures each page's UTF-8 size (frontmatter + body) in bytes.
-    Returns ``(pages_warn, pages_flag)`` where each list holds
-    ``(filename, byte_size)`` tuples sorted largest-first. A page whose size
-    exceeds ``flag_bytes`` lands only in ``pages_flag`` (not also in
-    ``pages_warn``); a page over ``warn_bytes`` but at/under ``flag_bytes``
-    lands in ``pages_warn``.
-
-    Guards an inverted config: if ``flag_bytes <= warn_bytes`` (which would
-    make the flag bucket no stricter than warn and invert severity),
-    ``flag_bytes`` is clamped up to ``warn_bytes`` and a single ``WARNING``
-    names the misconfiguration. Aside from that guard it is observational --
-    it reads, measures, and reports; it never modifies any file.
-
-    Implemented as a thin projection of :func:`scan_page_backlog` so there
-    is exactly ONE byte-bucketing implementation in this module while the
-    deprecation runs (issue athenaeum#2536 AC3); the chars half of that
-    walk is simply discarded here.
-    """
-    walk = scan_page_backlog(
-        wiki_root,
-        warn_bytes=warn_bytes,
-        flag_bytes=flag_bytes,
-        threshold_chars=resolve_page_size_threshold_chars(None),
-        ceiling_chars=resolve_oversize_hard_ceiling_chars(None),
-    )
-    return walk.pages_warn, walk.pages_flag
-
-
 def scan_unmarked_sentences(
     wiki_root: Path,
     max_ratio: float,
@@ -607,7 +537,7 @@ def scan_unmarked_sentences(
     written by the compile scores zero unmarked sentences rather than
     disagreeing with its own writer.
 
-    Warn-only and side-effect-free, matching :func:`scan_page_sizes` — this
+    Warn-only and side-effect-free, this
     module may advise, never act (see the module docstring). A page with no
     prose sentences at all is never flagged: nothing to cite is not the same
     condition as cited nothing.
@@ -812,24 +742,16 @@ def status(knowledge_root: Path) -> StatusInfo:
             "status: corrections-parked check skipped (%s): %s", type(exc).__name__, exc
         )
 
-    # Oversized wiki pages — ONE walk, both vocabularies (issue
-    # athenaeum#2536 AC3). The byte buckets are the deprecated issue
-    # athenaeum#310 pair (see `scan_page_sizes`'s docstring for the release
-    # that removes them); the chars-based candidate scan is the athenaeum#2534
-    # one the splitter itself acts on. Thresholds all come from config so an
-    # operator can tune them; the scan is warn-only and never mutates anything.
-    warn_bytes = resolve_page_warn_bytes(config)
-    flag_bytes = resolve_page_flag_bytes(config)
+    # Oversized wiki pages: the chars-based candidate scan (athenaeum#2534)
+    # the splitter itself acts on. Thresholds come from config so an operator
+    # can tune them; the scan is warn-only and never mutates anything.
     threshold_chars = resolve_page_size_threshold_chars(config)
     ceiling_chars = resolve_oversize_hard_ceiling_chars(config)
     page_walk = scan_page_backlog(
         wiki_root,
-        warn_bytes=warn_bytes,
-        flag_bytes=flag_bytes,
         threshold_chars=threshold_chars,
         ceiling_chars=ceiling_chars,
     )
-    pages_warn, pages_flag = page_walk.pages_warn, page_walk.pages_flag
     page_recompile = build_page_recompile_backlog(
         page_walk.recompile,
         threshold_chars=threshold_chars,
@@ -1096,8 +1018,6 @@ def status(knowledge_root: Path) -> StatusInfo:
         "spend_limit_fields": _spend_limit_fields(config),
         "corrections_parked": corrections_parked,
         "corrections_parked_oldest_days": corrections_parked_oldest_days,
-        "pages_warn": pages_warn,
-        "pages_flag": pages_flag,
         "pages_unmarked": pages_unmarked,
         "drain_advisory": drain_advisory,
         "schema_fragments": schema_fragments,
@@ -1350,28 +1270,6 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     page_recompile = info.get("page_recompile")
     if page_recompile:
         lines.extend(_format_page_recompile_block(page_recompile, verbose=verbose))
-
-    # Issue athenaeum#310: oversized-page summary. Use ``.get`` so pre-athenaeum#310 status
-    # dicts (missing these keys) still format cleanly.
-    #
-    # DEPRECATED (issue athenaeum#2536 AC3): these BYTE-based lines measure
-    # frontmatter + body against `librarian.page_warn_bytes` /
-    # `librarian.page_flag_bytes` and know nothing of `needs_split`, so they
-    # disagree with the splitter about which pages are oversized. The
-    # chars-vocabulary block above is the replacement; the notice names the
-    # removing release so an operator scripting against these lines is not
-    # surprised by their disappearance.
-    pages_warn = info.get("pages_warn", [])
-    pages_flag = info.get("pages_flag", [])
-    lines.append(
-        f"Oversized pages (warn/flag): {len(pages_warn)}/{len(pages_flag)} "
-        f"[DEPRECATED, bytes — removed in {PAGE_SIZE_BYTES_REMOVAL_RELEASE}; "
-        "use the chars-based page-recompile backlog above]"
-    )
-    for name, size in pages_flag:
-        lines.append(f"  [flag] {name} ({size} bytes)")
-    for name, size in pages_warn:
-        lines.append(f"  [warn] {name} ({size} bytes)")
 
     # Issue athenaeum#1730: uncited-prose summary. ``.get`` keeps pre-athenaeum#1730
     # status dicts formatting cleanly, same as the block above.
