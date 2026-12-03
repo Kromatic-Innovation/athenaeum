@@ -164,7 +164,7 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "always a clean no-op (exit 0), whether or not the page was already "
         "renamed by an earlier call. Takes the run lock (issue athenaeum#309) "
         "on --apply only.\n\n"
-        "Exit codes (mirroring athenaeum repair/decay-sweep/retire-pages): 0 - "
+        "Exit codes (mirroring athenaeum repair/decay-sweep/retire): 0 - "
         "clean (uid unknown is NOT this — see below; a no-op rename, or "
         "--apply succeeded with no errors). 1 - error (unknown uid, empty "
         "--name, unparseable page, a --reslug target colliding with a "
