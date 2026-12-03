@@ -287,7 +287,6 @@ class TestRecompareLockFix:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", "1")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         root = self._knowledge_root(tmp_path)
         merges_path = root / "wiki" / "_pending_merges.md"
@@ -324,7 +323,6 @@ class TestRecompareLockFix:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("ATHENAEUM_COMPARATOR_ENABLED", "1")
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         root = self._knowledge_root(tmp_path)
 

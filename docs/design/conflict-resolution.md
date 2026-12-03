@@ -962,16 +962,15 @@ proposing which pairs to compare.
 The comparator and its verdict effects (auto-supersession with its
 partial-order authority treatment and rate limits, evidence-artifact fold
 proposals, the `compatible` TTL re-check, sibling-scope widening probes) are
-**built and tested**, behind the single master switch
-`librarian.comparator_enabled` (default `false`) — see
-[`docs/reference/configuration.md`](../reference/configuration.md#resolve_comparator_enabled).
+**built and tested** and always on (the former `librarian.comparator_enabled`
+switch was removed in athenaeum#3367).
 
 **Tier 3 / `tier3_merge` and this document's audit-locked frontmatter
 disagreement catalog are unaffected and still describe live behaviour.**
 `athenaeum.wiki_dedupe`'s wiki-page-vs-wiki-page dedup pass (already-COMPILED
 `wiki/*.md` pages compared against each other) had its own
 confidence/suppression-gate algorithm **deleted outright** and replaced by
-the comparator, gated on the SAME `librarian.comparator_enabled` knob. The
+the comparator (always on). The
 C1-C4 auto-memory pipeline's own intra-cluster contradiction detector
 (`athenaeum.merge` / `athenaeum.contradictions`, see
 [`docs/design/contradiction-detection.md`](contradiction-detection.md) for the

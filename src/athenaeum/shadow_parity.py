@@ -17,16 +17,6 @@ This is athenaeum#1256's gate: C4 is not retired here, and this module
 **deletes nothing** — it only measures. See the athenaeum#715 phase-4 plan
 (issue athenaeum#715) for the retirement sequencing this feeds.
 
-**The comparator is forced ON for this harness, deliberately** (see
-:func:`_with_comparator_forced_on`). :func:`athenaeum.config.resolve_comparator_enabled`
-defaults OFF everywhere else in the codebase; a measurement harness that
-respects that default would silently measure zero comparator calls, which
-is not "the comparator is safe to skip" but "the harness never ran it" —
-exactly the failure mode this issue exists to avoid. The override is
-applied to a COPY of the caller's config (never mutated in place) so a
-caller that reuses its own config dict after calling this module is
-unaffected.
-
 **Two independent client seams** (``detector_client`` / ``comparator_client``
 on :func:`run_shadow_parity`) rather than one shared client: the two lanes
 are independently stubbable in tests (see ``tests/test_shadow_parity.py``),
@@ -54,8 +44,7 @@ Reused, not reinvented, per this issue's own instruction:
 :func:`~athenaeum.cluster_comparator.planned_pair_count` /
 :func:`~athenaeum.cluster_comparator.candidate_pairs` /
 :func:`~athenaeum.cluster_comparator.page_from_auto_memory_file`,
-:func:`athenaeum.config.resolve_comparator_enabled` /
-:func:`~athenaeum.config.resolve_model`,
+:func:`athenaeum.config.resolve_model`,
 :class:`athenaeum.models.TokenUsage` /
 :func:`~athenaeum.models.estimate_prompt_tokens`, and
 :mod:`athenaeum.shadow_linkage`'s provenance-stamping helpers
@@ -96,7 +85,7 @@ from athenaeum.cluster_comparator import (
     run_cluster_comparator,
 )
 from athenaeum.comparator import CompareOutcome
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_comparator_enabled, resolve_model
+from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 from athenaeum.models import (
     AutoMemoryFile,
     ConflictType,
@@ -673,21 +662,6 @@ class ParityProjection:
         }
 
 
-def _with_comparator_forced_on(config: dict[str, Any] | None) -> dict[str, Any]:
-    """Return a COPY of *config* with ``librarian.comparator_enabled`` forced
-    ``True`` (the exact yaml key :func:`athenaeum.config.resolve_comparator_enabled`
-    reads — see that function's docstring). Never mutates *config* or any
-    dict it contains: only the top-level dict and the ``librarian`` sub-dict
-    are shallow-copied before the override key is set, so a caller that
-    reuses its own config after calling this module sees it unchanged.
-    """
-    base = dict(config) if isinstance(config, dict) else {}
-    librarian_cfg = dict(base.get("librarian") or {})
-    librarian_cfg["comparator_enabled"] = True
-    base["librarian"] = librarian_cfg
-    return base
-
-
 def project_shadow_parity(
     cases: list[ParityCase],
     *,
@@ -1023,22 +997,6 @@ def run_shadow_parity(
     immediately with ``aborted=True`` and NO items — a ceiling that can only
     be discovered mid-run is not a ceiling (athenaeum#1333 AC6).
 
-    **Comparator-gate preflight (QA finding 1).** :func:`_with_comparator_forced_on`
-    overlays ``librarian.comparator_enabled=True`` onto the effective config,
-    but :func:`athenaeum.config.resolve_comparator_enabled` reads the
-    ``ATHENAEUM_COMPARATOR_ENABLED`` environment variable FIRST and
-    unconditionally — a falsy env value overrides the yaml override this
-    module makes. Before running anything, this function re-resolves the
-    gate on the effective config and aborts immediately (no items) if it is
-    still off: a report whose comparator lane never actually ran would
-    otherwise render as a legitimate "zero calls, zero multiplier" result
-    indistinguishable from a genuine finding, and this report gates a real
-    spend decision (athenaeum#1258) and an irreversible C4 retirement
-    (athenaeum#1256). A SECOND belt checks
-    :attr:`~athenaeum.cluster_comparator.ClusterComparatorResult.gate_enabled`
-    after every single :func:`~athenaeum.cluster_comparator.run_cluster_comparator`
-    call, in case the environment changes mid-run.
-
     Per case, in order: materialise members under
     :func:`_case_scope_dir`'s ``workdir/<source>/scope-<case_id>/`` (the
     ``scope-<case_id>`` leaf matches the recorded-fixture convention, so
@@ -1049,7 +1007,7 @@ def run_shadow_parity(
     :func:`athenaeum.contradictions.detect_contradictions` runs, which
     itself costs 0 calls for a <2-member cluster); run
     :func:`athenaeum.cluster_comparator.run_cluster_comparator` with the
-    comparator gate FORCED on (:func:`_with_comparator_forced_on`); build the
+    caller's config; build the
     :class:`ParityItem`; fold both verdicts into the :class:`AgreementMatrix`.
     ONE shared :class:`~athenaeum.models.TokenUsage` instance threads through
     both lanes for every case, so ``usage.estimated_cost_usd`` is the true
@@ -1145,27 +1103,6 @@ def run_shadow_parity(
             corpus_digest=corpus_digest,
         )
 
-    effective_config = _with_comparator_forced_on(config)
-
-    if not resolve_comparator_enabled(effective_config):
-        return _empty_report(
-            max_usd=max_usd,
-            abort_reason=(
-                "the comparator gate is still OFF after forcing "
-                "librarian.comparator_enabled=True in the effective config -- "
-                "the ATHENAEUM_COMPARATOR_ENABLED environment variable takes "
-                "precedence over that yaml key "
-                "(see athenaeum.config.resolve_comparator_enabled) and is set "
-                "to a value that resolves to False. Unset ATHENAEUM_COMPARATOR_ENABLED "
-                "(or set it to a truthy value: 1/true/yes/on) before running "
-                "this harness -- otherwise the comparator lane never runs and "
-                "every item would report a fabricated 'no-decision', "
-                "indistinguishable from a real zero-agreement finding."
-            ),
-            projection=projection,
-            corpus_digest=corpus_digest,
-        )
-
     usage = TokenUsage()
     guarded_detector_client = _wrap_with_ceiling_guard(detector_client, usage, max_usd)
     guarded_comparator_client = _wrap_with_ceiling_guard(comparator_client, usage, max_usd)
@@ -1215,7 +1152,7 @@ def run_shadow_parity(
                 cluster_result: ClusterComparatorResult = run_cluster_comparator(
                     members,
                     guarded_comparator_client,
-                    config=effective_config,
+                    config=config,
                     usage=usage,
                     cluster_id=f"{case.source}-{case.case_id}",
                     wiki_root=workdir,
@@ -1224,22 +1161,6 @@ def run_shadow_parity(
             except _CostCeilingExceeded as exc:
                 aborted = True
                 abort_reason = f"{exc} (during case {case.source}/{case.case_id!r})"
-                break
-
-            if not cluster_result.gate_enabled:
-                # Belt 2 of QA finding 1: this should be unreachable given the
-                # preflight check above (the SAME effective_config is passed to
-                # every case), but if it ever fires, an empty `outcomes` must
-                # never be folded into the matrix as a fabricated "no-decision"
-                # -- abort instead.
-                aborted = True
-                abort_reason = (
-                    f"comparator gate reported disabled (gate_enabled=False) for "
-                    f"case {case.source}/{case.case_id!r} -- the comparator lane "
-                    "did not run for this case even though the preflight check "
-                    "passed; aborting rather than reporting a fabricated "
-                    "no-decision result"
-                )
                 break
 
             detector_calls += case_detector_calls

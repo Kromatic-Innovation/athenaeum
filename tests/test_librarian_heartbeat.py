@@ -194,7 +194,7 @@ def _write_wiki_page(wiki_root: Path, filename: str, body: str) -> Path:
 
 
 _COMPARATOR_CONFIG = {
-    "librarian": {"comparator_enabled": True, "heartbeat_interval": 0}
+    "librarian": {"heartbeat_interval": 0}
 }
 
 
@@ -271,29 +271,6 @@ class TestWikiDedupeHeartbeat:
         done_line = next(line for line in dedupe_lines if "status=done" in line)
         assert "done=0" in done_line
         assert "total=0" in done_line
-
-    def test_flag_off_emits_no_heartbeat_at_all(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Issue athenaeum#715: with the (default-off) comparator flag off, this
-        pass is a complete no-op — there is nothing to heartbeat, unlike the
-        flag-on/zero-candidates case above which still runs the phase."""
-        caplog.set_level(logging.INFO, logger="athenaeum")
-        wiki_root = tmp_path / "wiki"
-        _write_wiki_page(wiki_root, "venture-a.md", _BODY_A)
-        _write_wiki_page(wiki_root, "venture-b.md", _BODY_B)
-
-        results = propose_wiki_page_merges(
-            tmp_path,
-            config={"librarian": {"heartbeat_interval": 0}},
-            threshold=0.8,
-            embedding_provider=_fake_embed,
-        )
-        assert results == []
-
-        lines = _heartbeat_lines(caplog)
-        dedupe_lines = [line for line in lines if "phase=wiki-dedupe" in line]
-        assert dedupe_lines == []
 
 
 # ---------------------------------------------------------------------------
