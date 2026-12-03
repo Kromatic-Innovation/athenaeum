@@ -629,6 +629,7 @@ wb18-relevance-rules,tests/test_relevance_policy.py
 wb18-relevance-rules,tests/test_relevance_policy_edit.py
 wb09-retire-erasure,tests/test_relevance_removal_protection.py
 wa1-config,tests/test_remote_audit_log.py
+wa1-config,tests/test_removed_ingestion_gate_key.py
 wa1-config,tests/test_removed_routing_keys.py
 wb11-fold-repair,tests/test_repair.py
 wa2-models,tests/test_reresolve_open_questions.py
