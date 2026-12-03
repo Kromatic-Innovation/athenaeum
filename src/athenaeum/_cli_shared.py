@@ -325,7 +325,7 @@ def rebuild_recall_index(
     """Rebuild the recall index after a mutating command applies.
 
     Factored out of ``_cmd_decay.py`` (issue athenaeum#1625) so
-    ``_cmd_retire.py``'s ``athenaeum retire-pages --apply`` triggers the
+    ``_cmd_retire.py``'s ``athenaeum retire --apply`` triggers the
     IDENTICAL rebuild ``athenaeum decay-sweep --apply`` does, rather than a
     second, driftable copy — both resolve ``--backend``/``--cache-dir`` off
     the same ``args`` shape (see ``add_decay_subparser`` / ``add_retire_subparser``,
