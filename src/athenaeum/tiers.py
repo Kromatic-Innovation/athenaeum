@@ -4757,33 +4757,6 @@ def existing_body_needs_full_echo(existing_body: str) -> bool:
 # term the entire existing body, regardless of how small the actual edit
 # was; this retrieves only the section(s) a merge is actually about.
 #
-# Ship enabled, config-gated with a kill switch (see
-# :func:`resolve_section_scoped_merge_enabled`) — a behavioral change to a
-# durable-data path must be revertible without a code change, mirroring the
-# ``librarian.mention_density_*`` / ``librarian.delta.enabled`` idiom.
-
-DEFAULT_SECTION_SCOPED_MERGE_ENABLED = True
-
-
-def resolve_section_scoped_merge_enabled(config: dict[str, Any] | None = None) -> bool:
-    """Resolve ``librarian.section_scoped_merge_enabled`` (issue athenaeum#1181).
-
-    Defaults to ``True`` — section-scoped merging ships on. Set
-    ``librarian.section_scoped_merge_enabled: false`` in ``athenaeum.yaml`` to
-    restore the exact pre-athenaeum#1181 behavior of fencing the whole
-    (``_MAX_EXISTING_BODY_CHARS``-capped) existing body into every patch-mode
-    merge prompt, with no code change — a kill switch for a behavioral
-    change to a durable-data path. ``bool`` yaml values are honored;
-    anything else (missing key, non-bool) falls through to the ``True``
-    default.
-    """
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("section_scoped_merge_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return DEFAULT_SECTION_SCOPED_MERGE_ENABLED
 
 
 # A markdown heading line at any level (``#`` through ``######``) — the
@@ -5077,14 +5050,12 @@ def _narrow_headingless_body(body: str, obs_tokens: set[str], budget: int) -> st
 def _select_merge_section(
     existing_body: str,
     action: EntityAction,
-    config: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """Return ``(body_text_to_fence, was_scoped)`` for a patch-mode merge prompt.
 
     Issue athenaeum#1181. Returns ``(existing_body, False)`` — a pure no-op,
     byte-identical to pre-athenaeum#1181 behavior — when:
 
-    - section-scoping is disabled (:func:`resolve_section_scoped_merge_enabled`);
     - *existing_body* has exactly one markdown-heading section
       (:func:`_split_into_sections`) — nothing to scope BY, since the single
       section already IS the whole body. This covers every typical
@@ -5137,8 +5108,6 @@ def _select_merge_section(
     exactly like any other unappliable patch response — this function only
     decides what the model SEES, never what code is willing to APPLY.
     """
-    if not resolve_section_scoped_merge_enabled(config):
-        return existing_body, False
     sections = _split_into_sections(existing_body)
 
     if not sections:
@@ -5273,7 +5242,7 @@ def tier3_merge_params(
       submitted synchronously or as a batch item (batch assembly calls this
       directly, never through :func:`tier3_merge`).
     """
-    scoped_body, was_scoped = _select_merge_section(existing_body, action, config=config)
+    scoped_body, was_scoped = _select_merge_section(existing_body, action)
     # Computed once and reused below for both the log line's section count
     # and (issue athenaeum#1282) which scoping note applies -- an empty list
     # means _select_merge_section, when it scoped at all, took the
@@ -7249,28 +7218,13 @@ OVERSIZE_ESCALATION_CONFLICT_TYPES = frozenset(
 VALID_OVERSIZE_PAGE_ACTIONS = ("review", "log_demote")
 DEFAULT_OVERSIZE_PAGE_ACTION = "review"
 
-#: Issue athenaeum#2550: the retired reactive-split value. Still recognized
-#: by name here (rather than falling through the generic unknown-value
-#: path below) so a stale ``librarian.oversize_page_action: split`` keeps
-#: resolving to exactly what it already resolved to before this
-#: retirement -- "review" -- for the honest reason (the disposition is
-#: gone) rather than the dishonest one (the value looks like a typo). The
-#: one-per-run deprecation warning naming ``librarian.page_recompile.mode``
-#: fires in :func:`athenaeum.storage.load_config`, not here -- this
-#: function is called once per oversized page, ``load_config`` once per
-#: run.
-_RETIRED_OVERSIZE_PAGE_ACTION_SPLIT = "split"
-
-
 def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
     """Resolve ``librarian.oversize_page_action`` (issue athenaeum#1182).
 
-    One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`, or the retired ``"split"``
-    value (issue athenaeum#2550), which resolves to ``"review"`` exactly
-    like every other unknown value -- but by name, not by falling through
-    the generic case, so the mapping survives even if this function's
-    fallback behaviour ever changes. Any other value (unknown string,
-    wrong type, missing key/section) falls back to
+    One of :data:`VALID_OVERSIZE_PAGE_ACTIONS`. Any other value (unknown
+    string, wrong type, missing key/section -- including the retired
+    ``"split"`` value, which :func:`athenaeum.config.parse_config` reports
+    with a notice at load) falls back to
     :data:`DEFAULT_OVERSIZE_PAGE_ACTION` (``"review"``) -- the only action
     that is safe to run unattended; see :func:`check_page_size_gate`.
     """
@@ -7278,8 +7232,6 @@ def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
             raw = cfg.get("oversize_page_action")
-            if raw == _RETIRED_OVERSIZE_PAGE_ACTION_SPLIT:
-                return "review"
             if isinstance(raw, str) and raw in VALID_OVERSIZE_PAGE_ACTIONS:
                 return raw
     return DEFAULT_OVERSIZE_PAGE_ACTION

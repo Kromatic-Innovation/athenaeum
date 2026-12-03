@@ -66,6 +66,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Removed
 
+- Two switches whose rollout finished, and one retired value (athenaeum#3377): `librarian.section_scoped_merge_enabled` and `librarian.page_recompile.merge_near_duplicates` (with its `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES` env var) are gone. Both defaulted on, so default behaviour is unchanged, but there is no longer a way to turn either behaviour off: section-scoped merge prompts and near-duplicate section merging are always on. `librarian.oversize_page_action: split` is no longer special-cased; it was already read as `review`. A config that still sets any of them loads and logs a notice naming what to delete.
 - Dead scripts and tests that no longer test anything (athenaeum#3384): `scripts/bench_email_handle_fallback.py`, `scripts/bench_contact_index_cache.py`, the one-off corpus audits `scripts/audit_footnote_hygiene.py` and `scripts/audit_nested_frontmatter_keys.py` with their tests, the unconditionally skipped backfill eval stub and its data directory, and the test that pinned a removed template-board gate. A new test asserts every file under `scripts/` is referenced by a workflow, test, document or another script.
 
 ### Changed

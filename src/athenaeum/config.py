@@ -311,7 +311,48 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "and its drafter had no producer that ever called it, so the "
         "key is no longer read and has no effect"
     ),
+    "librarian.section_scoped_merge_enabled": (
+        "removed in athenaeum#3377; section-scoped merging (fencing only the "
+        "relevant section of a page into a merge prompt) is now always on, "
+        "so the key is no longer read and the whole-page fallback it "
+        "selected is gone"
+    ),
+    "librarian.page_recompile.merge_near_duplicates": (
+        "removed in athenaeum#3377; the applier now always merges the "
+        "near-duplicate sections a plan proposes, so the key (and the "
+        "`ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES` env var) is no "
+        "longer read and merging can no longer be turned off"
+    ),
 }
+
+# Yaml VALUES that used to be accepted and no longer are, keyed by the dotted
+# path of the key that still IS read. ``(dotted_key, value)`` -> notice.
+# The value loads (unchanged) and the key's resolver falls back to its
+# default, so the notice says what it is read as now.
+_REMOVED_CONFIG_VALUES: dict[tuple[str, str], str] = {
+    ("librarian.oversize_page_action", "split"): (
+        "removed in athenaeum#3377 (the reactive split disposition was "
+        "retired in athenaeum#2550); it is read as 'review', the default -- "
+        "an over-threshold page is flagged `needs_split` and the merge "
+        "proceeds; the unattended librarian.page_recompile pipeline "
+        "(see librarian.page_recompile.mode) replaces it"
+    ),
+}
+
+
+def find_removed_config_values(config: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return ``(dotted_key, value, reason)`` for each removed VALUE set in *config*.
+
+    The value-level sibling of :func:`find_removed_config_keys`. Reads
+    nothing and logs nothing.
+    """
+    found: list[tuple[str, str, str]] = []
+    for (dotted_key, value), reason in _REMOVED_CONFIG_VALUES.items():
+        section, _, subkey = dotted_key.partition(".")
+        section_cfg = config.get(section)
+        if isinstance(section_cfg, dict) and section_cfg.get(subkey) == value:
+            found.append((dotted_key, value, reason))
+    return found
 
 
 # The subset of :data:`_REMOVED_CONFIG_KEYS` whose presence makes a STAGE
@@ -509,24 +550,13 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             config_path,
         )
 
-    # Issue athenaeum#2550: `librarian.oversize_page_action: split` is
-    # deprecated, not removed outright like `_REMOVED_CONFIG_KEYS` above --
-    # the KEY is still read (`resolve_oversize_page_action`), only this one
-    # VALUE is retired, mapped to "review" there. Warned exactly once per
-    # run, here, because `load_config` itself runs exactly once per run;
-    # `resolve_oversize_page_action` is called once per oversized page and
-    # would warn once per page if it warned at all.
-    librarian_cfg = result.get("librarian")
-    if (
-        isinstance(librarian_cfg, dict)
-        and librarian_cfg.get("oversize_page_action") == "split"
-    ):
+    for dotted_key, value, reason in find_removed_config_values(result):
         logger.warning(
-            "librarian.oversize_page_action: split in %s is deprecated (issue "
-            "athenaeum#2550) and is read as 'review' -- the reactive split "
-            "disposition is retired in favour of the unattended "
-            "librarian.page_recompile pipeline; see librarian.page_recompile.mode.",
+            "Ignoring removed config value %s: %s in %s: %s.",
+            dotted_key,
+            value,
             config_path,
+            reason,
         )
 
     return result
@@ -5514,43 +5544,6 @@ def resolve_page_recompile_min_parent_chars(config: dict[str, Any] | None = None
                 if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
                     return raw
     return DEFAULT_PAGE_RECOMPILE_MIN_PARENT_CHARS
-
-
-#: Issue athenaeum#2540 AC11: default ON — the applier merges near-duplicate
-#: sections it validates (every citation and footnote from the merged
-#: originals carried forward, each original reachable via the apply's own
-#: snapshot commit per AC9) rather than keeping every originally-proposed
-#: group separate.
-DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES = True
-
-
-def resolve_page_recompile_merge_near_duplicates(config: dict[str, Any] | None = None) -> bool:
-    """Resolve ``librarian.page_recompile.merge_near_duplicates`` (issue athenaeum#2540 AC11).
-
-    Default ``True``. With this ``False``, the applier re-plans away any
-    ``merge`` group a plan carries (each merge group's units fall back to
-    separate ``child`` placement) rather than writing the merged text — a
-    kill switch for the merge guarantee, mirroring
-    :func:`resolve_section_scoped_merge_enabled`'s own "behavioral change
-    needs an off switch" shape.
-
-    Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-    ``yes``/``on``, case-insensitive) > yaml
-    ``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-    Non-bool yaml values and unrecognized env strings fall through to on.
-    """
-    env = os.environ.get("ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        librarian_cfg = config.get("librarian")
-        if isinstance(librarian_cfg, dict):
-            section = librarian_cfg.get("page_recompile")
-            if isinstance(section, dict):
-                raw = section.get("merge_near_duplicates")
-                if isinstance(raw, bool):
-                    return raw
-    return DEFAULT_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES
 
 
 #: Issue athenaeum#2540 AC12: the fraction of ``page_size_threshold_chars``
@@ -11855,9 +11848,8 @@ def resolve_shared_content_page_type(config: dict[str, Any] | None) -> str:
     declared, the value is the empty string, and every caller treats that
     as "the mechanism is off": no shared page is ever minted, and a
     ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-    instead** -- the same "re-planned without it" downgrade
-    ``librarian.page_recompile.merge_near_duplicates`` already gives a
-    ``merge:<group>`` disposition when IT is off. Example::
+    instead** -- the same "re-planned without it" downgrade a
+    ``shared:<group>`` disposition gets. Example::
 
         librarian:
           shared_content_page_type: relationship

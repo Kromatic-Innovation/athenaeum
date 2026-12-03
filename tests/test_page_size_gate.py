@@ -266,9 +266,8 @@ class TestResolveOversizePageAction:
         """Issue athenaeum#2550: the reactive ``split`` disposition is
         retired -- a stale ``librarian.oversize_page_action: split`` now
         resolves to ``"review"``, the same value an unrecognized action
-        falls back to, but via the dedicated, by-name mapping (see
-        ``_RETIRED_OVERSIZE_PAGE_ACTION_SPLIT``) rather than the generic
-        unknown-value path. The one-per-run deprecation warning this value
+        falls back to (athenaeum#3377 dropped the by-name special case).
+        The one-per-run deprecation warning this value
         also triggers is covered in ``tests/test_config.py`` against
         ``load_config``, not here -- this function is called once per
         oversized page, not once per run."""

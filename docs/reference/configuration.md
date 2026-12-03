@@ -2400,28 +2400,6 @@ run once no candidate is over the hard ceiling.
 Validated by `_page_recompile_budget_value`; default
 `DEFAULT_PAGE_RECOMPILE_MAX_PAGES_PER_RUN`.
 
-### `resolve_page_recompile_merge_near_duplicates`
-
-- **YAML path:** `librarian.page_recompile.merge_near_duplicates`
-- **Environment variable:** `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`
-- **CLI flag:** —
-- **Default:** `True`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve ``librarian.page_recompile.merge_near_duplicates`` (AC11).
-
-Default ``True``. With this ``False``, the applier re-plans away any
-``merge`` group a plan carries (each merge group's units fall back to
-separate ``child`` placement) rather than writing the merged text — a
-kill switch for the merge guarantee, mirroring
-`resolve_section_scoped_merge_enabled`'s own "behavioral change
-needs an off switch" shape.
-
-Env ``ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES`` (``1``/``true``/
-``yes``/``on``, case-insensitive) > yaml
-``librarian.page_recompile.merge_near_duplicates`` > default ``True``.
-Non-bool yaml values and unrecognized env strings fall through to on.
-
 ### `resolve_page_recompile_min_parent_chars`
 
 - **YAML path:** `librarian.page_recompile.min_parent_chars`
@@ -3748,9 +3726,8 @@ type, if any, a deployment has opted a shared page into. **With nothing
 declared, the value is the empty string, and every caller treats that
 as "the mechanism is off": no shared page is ever minted, and a
 ``shared:<group>`` disposition downgrades to a plain ``child:<group>``
-instead** -- the same "re-planned without it" downgrade
-``librarian.page_recompile.merge_near_duplicates`` already gives a
-``merge:<group>`` disposition when IT is off. Example:
+instead** -- the same "re-planned without it" downgrade a
+``shared:<group>`` disposition gets. Example:
 ```
 librarian:
   shared_content_page_type: relationship
@@ -6731,6 +6708,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_LABEL_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
+| `ATHENAEUM_PAGE_RECOMPILE_MERGE_NEAR_DUPLICATES` | `src/athenaeum/config.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_MODEL` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_THINKING` | `src/athenaeum/page_recompile_plan.py` |
 | `ATHENAEUM_PAGE_RECOMPILE_VERIFY_MAX_TOKENS` | `src/athenaeum/page_recompile_plan.py` |
