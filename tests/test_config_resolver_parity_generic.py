@@ -87,11 +87,12 @@ resolver cannot silently join the exclusion set without this file changing):
   deliberate and load-bearing — a typo in ``standing_state_claim_kinds`` must
   not silently widen the set of claims auto-supersession may retire — but it
   means EVERY sentinel this prober can construct is, by design, dropped as
-  out-of-vocabulary and returns the default, which looks identical to "never read the key". Same shape gap as
-  ``resolve_model_rates`` above, same treatment: excluded from the generic
-  probe, covered directly by ``TestClosedVocabularyResolversDirect`` at the
-  bottom of this file, which sets REAL in-vocabulary values and asserts both
-  the yaml key and the env var are read.
+  out-of-vocabulary and returns the default, which looks identical to "never
+  read the key". Same shape gap as ``resolve_model_rates`` above, same
+  treatment: excluded from the generic probe, covered directly by
+  ``TestClosedVocabularyResolversDirect`` at the bottom of this file, which
+  sets REAL in-vocabulary values and asserts both the yaml key and the env var
+  are read.
 
 - ``resolve_recall_relevance_floor`` (issue athenaeum#1492): its first two
   parameters are ``(config, backend_name)`` — a REQUIRED, caller-supplied
