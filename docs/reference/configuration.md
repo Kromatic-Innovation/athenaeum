@@ -6673,7 +6673,6 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_CLAUDE_CLI_TIMEOUT` | `src/athenaeum/provider.py` |
 | `ATHENAEUM_COMPARATOR_CONTENT_RELATION_MAX_TOKENS` | `src/athenaeum/comparator.py`, `src/athenaeum/shadow_parity.py` |
 | `ATHENAEUM_COMPARATOR_CONTENT_RELATION_THINKING` | `src/athenaeum/comparator.py` |
-| `ATHENAEUM_COMPARATOR_ENABLED` | `src/athenaeum/config.py` |
 | `ATHENAEUM_CONTRADICTION_DETECT_MAX_TOKENS` | `src/athenaeum/contradictions.py`, `src/athenaeum/shadow_parity.py` |
 | `ATHENAEUM_CONTRADICTION_DETECT_THINKING` | `src/athenaeum/contradictions.py` |
 | `ATHENAEUM_CREATE_NAME_VARIANT_DECISION_MAX_TOKENS` | `src/athenaeum/tiers.py` |
