@@ -327,6 +327,7 @@ from athenaeum.sensitivity_routing import (
     screen_raw_for_compile,
 )
 from athenaeum.storage import (
+    BackendError,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
     ReadOnlySurfaceError,
     StorageConfigError,
@@ -3084,7 +3085,7 @@ def _apply_tier3_results(
     if raw is not None and _written_uids and raw.source in SOURCE_OBJECT_ID_KEYS:
         try:
             _provenance_store = facade_for(wiki_root.parent, config)
-        except StorageConfigError as exc:
+        except (StorageConfigError, BackendError) as exc:
             # Fail-open like the ledger write itself: an audit trail never breaks a compile.
             log.warning("adapter-provenance: store not opened, nothing recorded: %s", exc)
         else:
