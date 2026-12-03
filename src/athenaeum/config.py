@@ -66,7 +66,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
@@ -306,6 +306,11 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "refuses to start while this key is set, because ignoring it would "
         "silently change what a served process returns"
     ),
+    "librarian.comparator_enabled": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to, and is "
+        "bounded by the run-level call limit, run deadline and spend ceilings"
+    ),
     "librarian.ingestion_gate_enabled": (
         "removed in athenaeum#3371; the ingestion gate was built switched off "
         "and never switched on, so the key is no longer read and has no "
@@ -317,6 +322,37 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "key is no longer read and has no effect"
     ),
 }
+
+
+# Environment variables that USED TO be read and no longer are, mapped to why.
+# The config-file table above cannot see them, so an operator who set one in a
+# service unit or shell profile would otherwise be silently ignored. Set to
+# ANY value (including empty), the variable earns one notice, the same way a
+# removed yaml key does (athenaeum#3367).
+_REMOVED_ENV_VARS: dict[str, str] = {
+    "ATHENAEUM_COMPARATOR_ENABLED": (
+        "removed in athenaeum#3367; page de-duplication (the five-verdict "
+        "comparator) is now always on, whatever this was set to"
+    ),
+}
+
+
+def find_removed_env_vars(environ: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """Return ``(variable, reason)`` for each removed env var present in *environ*.
+
+    *environ* defaults to ``os.environ``. Presence is the test, whatever the
+    value. Reads nothing else and logs nothing.
+    """
+    env = os.environ if environ is None else environ
+    return [(name, reason) for name, reason in _REMOVED_ENV_VARS.items() if name in env]
+
+
+def format_removed_env_notice(name: str, reason: str) -> str:
+    """One plain-English line naming a removed environment variable."""
+    return (
+        f"environment variable `{name}` is set but no longer has any effect: {reason}. "
+        "Unset it."
+    )
 
 
 # The subset of :data:`_REMOVED_CONFIG_KEYS` whose presence makes a STAGE
@@ -500,6 +536,9 @@ def parse_config(text: str | None, knowledge_root: Path) -> dict[str, Any]:
             config_path,
             reason,
         )
+
+    for env_name, env_reason in find_removed_env_vars():
+        logger.warning("%s", format_removed_env_notice(env_name, env_reason))
 
     # athenaeum#3460: a top-level key nothing reads is almost always a typo.
     # ONE warning naming them all, then carry on -- never raises. Computed
@@ -8858,7 +8897,7 @@ def resolve_signal_mining_enabled(config: dict[str, Any] | None) -> bool:
     ratification -> convergence reporting): with this off, the nightly
     librarian's mining phase is not invoked at all and nothing about an
     existing deployment's behavior changes. Mirrors
-    :func:`resolve_comparator_enabled`'s shape exactly: env
+    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
     ``ATHENAEUM_SIGNAL_MINING_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.signal_mining.enabled`` > default
     ``False``. An operator enables this deliberately, after seeing what the
@@ -8951,39 +8990,6 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
                 if isinstance(raw, bool):
                     return raw
     return True
-
-
-def resolve_comparator_enabled(config: dict[str, Any] | None) -> bool:
-    """Resolve the five-verdict comparator opt-in (issue athenaeum#715). DEFAULT OFF.
-
-    Gates the comparator subsystem (:mod:`athenaeum.comparator`): with this
-    off, nothing changes for any existing operator. As of athenaeum#715's
-    cut-over, this IS a live pipeline gate:
-    :func:`athenaeum.wiki_dedupe.propose_wiki_page_merges` (called from
-    :func:`athenaeum.librarian._run_wiki_dedup_phase` every run) checks this
-    first and returns immediately when it is off — the wiki-page dedup pass
-    is otherwise a no-op, old algorithm and new both, since the old
-    confidence/suppression-gate algorithm that pass used to run
-    unconditionally was DELETED (not merely branched around) as part of the
-    cut-over; there is exactly one implementation, gated by this one knob.
-    ``athenaeum decisions recompare`` (:mod:`athenaeum._cmd_merges`) remains
-    the other live reader, unchanged. Mirrors
-    :func:`resolve_verdict_ledger_enabled`'s shape exactly: env
-    ``ATHENAEUM_COMPARATOR_ENABLED`` (``1``/``true``/``yes``/``on``,
-    case-insensitive) > yaml ``librarian.comparator_enabled`` > default
-    ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231). Non-bool yaml
-    values and unrecognized env strings fall through to off.
-    """
-    env = os.environ.get("ATHENAEUM_COMPARATOR_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
-    if isinstance(config, dict):
-        cfg = config.get("librarian")
-        if isinstance(cfg, dict):
-            raw = cfg.get("comparator_enabled")
-            if isinstance(raw, bool):
-                return raw
-    return False
 
 
 def resolve_rejected_merge_cooldown_days(config: dict[str, Any] | None) -> int:
@@ -9393,8 +9399,7 @@ def erasure_key_source_ref(config: dict[str, Any] | None) -> str:
 # ---------------------------------------------------------------------------
 # Five-verdict comparator, phase 2 (issue athenaeum#715) -- auto-supersession,
 # its rate limits, and the two instruments. Every knob here is inert unless
-# :func:`resolve_comparator_enabled` is on: the comparator subsystem is the
-# only caller, and it is itself gated. See ``docs/reference/configuration.md``.
+# the comparator subsystem is the only caller. See ``docs/reference/configuration.md``.
 # ---------------------------------------------------------------------------
 
 
@@ -9403,9 +9408,8 @@ def resolve_auto_supersession_enabled(config: dict[str, Any] | None) -> bool:
 
     Auto-supersession RETIRES a claim -- the one genuinely destructive effect
     in the comparator's verdict set -- so it ships behind its own switch
-    *inside* the already-off :func:`resolve_comparator_enabled` gate rather
-    than riding on it. An operator who wants the comparator's verdicts
-    without any automatic retirement turns this off and every contradiction
+    *inside* the always-on comparator rather than riding on it. An operator who wants the
+    comparator's verdicts without any automatic retirement turns this off and every contradiction
     routes to the decision queue instead.
 
     Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
@@ -9619,8 +9623,8 @@ def resolve_sibling_widening_budget(config: dict[str, Any] | None) -> int:
     "bounded by a documented budget" -- this is that budget, counted in
     ``content_relation`` calls per run. Set it to ``0``... you cannot: a
     ``<= 0`` value falls through to the default per
-    :func:`_resolve_positive_int_knob`. Disable the instrument by leaving
-    :func:`resolve_comparator_enabled` off, or set the budget to ``1``.
+    :func:`_resolve_positive_int_knob`. Set the budget to ``1`` to
+    keep the instrument from spending beyond a single call.
 
     Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
     ``librarian.sibling_widening_budget`` > ``25``.

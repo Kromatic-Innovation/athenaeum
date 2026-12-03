@@ -83,9 +83,8 @@ proposing which pairs to compare.
 The comparator and its verdict effects (auto-supersession with its
 partial-order authority treatment and rate limits, evidence-artifact fold
 proposals, the `compatible` TTL re-check, sibling-scope widening probes) are
-**built and tested**, behind the single master switch
-`librarian.comparator_enabled` (default `false`) — see
-[`docs/reference/configuration.md`](../reference/configuration.md#resolve_comparator_enabled).
+**built and tested** and always on (the former `librarian.comparator_enabled`
+switch was removed in athenaeum#3367).
 
 **Both split paths athenaeum#715 set out to remove are now gone from the live
 pipeline** — not partially, as earlier revisions of this section said:
@@ -93,8 +92,8 @@ pipeline** — not partially, as earlier revisions of this section said:
 - `athenaeum.wiki_dedupe`'s wiki-page-vs-wiki-page dedup pass (compiled
   `wiki/*.md` pages compared against each other, a separate pass from the
   raw-intake diagram below) had its own confidence/suppression-gate
-  algorithm **deleted outright** and replaced by the comparator, gated on
-  `librarian.comparator_enabled`.
+  algorithm **deleted outright** and replaced by the comparator, which is
+  always on.
 - The C1-C4 pipeline's own intra-cluster contradiction detector — the
   **Haiku-detect / Opus-resolve split diagrammed below**, driven by
   `contradictions.py:detect_contradictions` and
@@ -121,8 +120,7 @@ pipeline** — not partially, as earlier revisions of this section said:
 **The raw-cluster-domain replacement is itself dark, by a tracked,
 operator-accepted gap — not a reintroduced parallel old path.** The bridge
 from the comparator to the raw-cluster domain (`athenaeum.cluster_comparator`,
-issue athenaeum#1255) is gated on the SAME `librarian.comparator_enabled`
-switch, but as of this writing has **no live caller in the production
+issue athenaeum#1255) has no switch of its own, but as of this writing has **no live caller in the production
 pipeline** — only `shadow_parity.py` (measurement) and tests invoke
 `run_cluster_comparator`. Wiring it into the nightly run is tracked
 separately as athenaeum#1946 (raw cluster members carry no `subject`

@@ -952,9 +952,8 @@ Resolve the auto-supersession opt-in. DEFAULT OFF.
 
 Auto-supersession RETIRES a claim -- the one genuinely destructive effect
 in the comparator's verdict set -- so it ships behind its own switch
-*inside* the already-off `resolve_comparator_enabled` gate rather
-than riding on it. An operator who wants the comparator's verdicts
-without any automatic retirement turns this off and every contradiction
+*inside* the always-on comparator rather than riding on it. An operator who wants the
+comparator's verdicts without any automatic retirement turns this off and every contradiction
 routes to the decision queue instead.
 
 Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
@@ -989,34 +988,6 @@ fall through to the default. A value ``<= 0`` disables leasing entirely
 (returns ``None``) — the explicit operator opt-out, matching the
 ``max_runtime`` escape-hatch convention and mirroring
 `resolve_lock_break_stale_after`'s shape exactly.
-
-### `resolve_comparator_enabled`
-
-- **YAML path:** `librarian.comparator_enabled`
-- **Environment variable:** `ATHENAEUM_COMPARATOR_ENABLED`
-- **CLI flag:** —
-- **Default:** `False`
-- **Precedence:** environment variable > `athenaeum.yaml` > code default
-
-Resolve the five-verdict comparator opt-in. DEFAULT OFF.
-
-Gates the comparator subsystem (`athenaeum.comparator`): with this
-off, nothing changes for any existing operator. As of 's
-cut-over, this IS a live pipeline gate:
-`athenaeum.wiki_dedupe.propose_wiki_page_merges` (called from
-`athenaeum.librarian._run_wiki_dedup_phase` every run) checks this
-first and returns immediately when it is off — the wiki-page dedup pass
-is otherwise a no-op, old algorithm and new both, since the old
-confidence/suppression-gate algorithm that pass used to run
-unconditionally was DELETED (not merely branched around) as part of the
-cut-over; there is exactly one implementation, gated by this one knob.
-``athenaeum decisions recompare`` (`athenaeum._cmd_merges`) remains
-the other live reader, unchanged. Mirrors
-`resolve_verdict_ledger_enabled`'s shape exactly: env
-``ATHENAEUM_COMPARATOR_ENABLED`` (``1``/``true``/``yes``/``on``,
-case-insensitive) > yaml ``librarian.comparator_enabled`` > default
-``False``. No seed in ``_DEFAULTS``. Non-bool yaml
-values and unrecognized env strings fall through to off.
 
 ### `resolve_compatible_recheck_days`
 
@@ -3757,8 +3728,8 @@ That is unbounded LLM cost by construction, so this requires it be
 "bounded by a documented budget" -- this is that budget, counted in
 ``content_relation`` calls per run. Set it to ``0``... you cannot: a
 ``<= 0`` value falls through to the default per
-`_resolve_positive_int_knob`. Disable the instrument by leaving
-`resolve_comparator_enabled` off, or set the budget to ``1``.
+`_resolve_positive_int_knob`. Set the budget to ``1`` to
+keep the instrument from spending beyond a single call.
 
 Env ``ATHENAEUM_SIBLING_WIDENING_BUDGET`` > yaml
 ``librarian.sibling_widening_budget`` > ``25``.
@@ -3841,7 +3812,7 @@ precedence.
 ratification -> convergence reporting): with this off, the nightly
 librarian's mining phase is not invoked at all and nothing about an
 existing deployment's behavior changes. Mirrors
-`resolve_comparator_enabled`'s shape exactly: env
+`resolve_verdict_ledger_enabled`'s shape exactly: env
 ``ATHENAEUM_SIGNAL_MINING_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.signal_mining.enabled`` > default
 ``False``. An operator enables this deliberately, after seeing what the
