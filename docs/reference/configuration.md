@@ -388,7 +388,9 @@ Not seeded in ``_DEFAULTS``.
 - **Default:** `'store'`
 - **Precedence:** environment variable > `athenaeum.yaml` > code default
 
-Resolve where the redaction ledger lives: ``store`` or ``machine``.
+Resolve ``erasure.redaction_ledger``: ``store`` or ``machine``.
+
+Both write the store since; ``machine`` is retired and only validated.
 
 Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
 default ``"store"``; an empty or whitespace-only value at either tier counts as unset

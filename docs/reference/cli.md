@@ -1280,8 +1280,8 @@ Print the adapter-provenance ledger row(s) recorded for one compiled page uid --
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--cache-dir` | — | — | Cache directory the ledger lives under (default: ~/.cache/athenaeum). |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory whose store holds the ledger (default: ~/knowledge). |
 | `--uid` | — | — | The compiled page's durable uid. |
 
 ## `athenaeum push-metrics`

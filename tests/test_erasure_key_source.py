@@ -66,12 +66,12 @@ def test_redaction_ledger_defaults_to_the_store(tmp_path: Path, owner: Any) -> N
     cache = tmp_path / "cache"
     record = _record(erasure.load_or_create_erasure_key(cache))
     assert resolve_redaction_ledger_location(None) == "store"
-    erasure.append_redaction_ledger([record], cache_dir=cache, store=store)
+    erasure.append_redaction_ledger([record], store=store)
     # Through the facade: the ``ledgers`` object, which is ``wiki/_redaction_ledger.jsonl``.
     assert record.record_id in store.ledgers.read(LEDGER).decode()
     assert (tmp_path / "knowledge" / "wiki" / LEDGER).is_file()
-    assert not erasure.redaction_ledger_path(cache).exists()
-    rows = erasure.read_redaction_ledger(cache, store=store)
+    assert not (cache / LEDGER).exists()
+    rows = erasure.read_redaction_ledger(store=store)
     assert [r["record_id"] for r in rows] == [record.record_id]
 
 
@@ -79,31 +79,34 @@ def test_redaction_ledger_store_write_is_gated_by_the_facade(tmp_path: Path, own
     store = facade(tmp_path, authorizer=RecordingAuthorizer(deny_all=True))
     record = _record(b"k" * 32)
     with pytest.raises(AccessDenied):
-        erasure.append_redaction_ledger([record], cache_dir=tmp_path / "cache", store=store)
+        erasure.append_redaction_ledger([record], store=store)
     assert not (tmp_path / "knowledge" / "wiki" / LEDGER).exists()
 
 
-def test_redaction_ledger_store_location_with_no_store_is_refused_not_redirected(
-    tmp_path: Path,
-) -> None:
+def test_redaction_ledger_with_no_store_is_refused_not_redirected(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     record = _record(b"k" * 32)
-    with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
-        erasure.append_redaction_ledger([record], cache_dir=cache)
-    with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
-        erasure.read_redaction_ledger(cache)
-    assert not erasure.redaction_ledger_path(cache).exists()
+    for config in (None, MACHINE):
+        with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
+            erasure.append_redaction_ledger([record], store=None, config=config)
+        with pytest.raises(erasure.RedactionLedgerError, match="no store was passed"):
+            erasure.read_redaction_ledger(store=None, config=config)
+    assert not (cache / LEDGER).exists()
 
 
-def test_redaction_ledger_machine_location_writes_the_cache(tmp_path: Path, owner: Any) -> None:
+def test_the_retired_machine_location_writes_the_store(
+    tmp_path: Path, owner: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """athenaeum#3662: ``machine`` still loads, writes the store, and is logged as retired."""
     store = facade(tmp_path)
     cache = tmp_path / "cache"
     record = _record(b"k" * 32)
-    erasure.append_redaction_ledger([record], cache_dir=cache, store=store, config=MACHINE)
-    assert record.record_id in erasure.redaction_ledger_path(cache).read_text()
-    assert store.ledgers.stat(LEDGER) is None
-    assert not (tmp_path / "knowledge" / "wiki" / LEDGER).exists()
-    rows = erasure.read_redaction_ledger(cache, config=MACHINE)
+    with caplog.at_level("WARNING", logger="athenaeum.erasure"):
+        erasure.append_redaction_ledger([record], store=store, config=MACHINE)
+    assert "retired" in caplog.text
+    assert record.record_id in store.ledgers.read(LEDGER).decode()
+    assert not (cache / LEDGER).exists()
+    rows = erasure.read_redaction_ledger(store=store, config=MACHINE)
     assert [r["record_id"] for r in rows] == [record.record_id]
 
 
@@ -294,9 +297,11 @@ def test_a_key_inside_an_adapter_surface_root_is_refused(tmp_path: Path) -> None
         _source(config, root)
 
 
-def test_a_key_in_the_store_is_allowed_when_the_ledger_is_on_the_machine(
+def test_a_key_in_the_store_is_refused_even_with_the_retired_machine_location(
     tmp_path: Path,
 ) -> None:
+    """``machine`` once kept the ledger off the store, so a key in the store was allowed.
+    It writes the store since athenaeum#3662, so the key is refused there too."""
     root = tmp_path / "knowledge"
     config = {
         "erasure": {
@@ -304,8 +309,10 @@ def test_a_key_in_the_store_is_allowed_when_the_ledger_is_on_the_machine(
             "key_source": {"path": str(root / "keys" / "k")},
         }
     }
-    source = _source(config, root)
-    assert isinstance(source, erasure.LocalFileKeySource) and source.path == root / "keys" / "k"
+    with pytest.raises(StorageConfigError, match="store location"):
+        _source(config, root)
+    with pytest.raises(StorageConfigError, match="store location"):
+        erasure.refuse_local_key_inside_a_store(config, knowledge_root=root)
 
 
 def test_a_key_in_a_registered_store_is_still_refused_by_the_local_face(tmp_path: Path) -> None:

@@ -165,7 +165,7 @@ class TestLegacyStore:
         for name, line in LEDGERS:
             assert _store_lines(legacy, name) == [line(0), line(1)]
             assert not (cache / name).exists()
-        assert _stamp(legacy) == 1
+        assert _stamp(legacy) == layout_migrate.current_layout_version()
         store = storage.facade_for(legacy)
         assert [r.raise_id for r in iter_raise_rows(store)] == list(RIDS[:2])
         assert [r.message_id for r in iter_rows(store)] == list(MIDS[:2])
@@ -226,7 +226,7 @@ class TestInterruptedApply:
         for name, line in LEDGERS:
             assert _store_lines(legacy, name) == [line(0), line(1)]
             assert not (cache / name).exists()
-        assert _stamp(legacy) == 1
+        assert _stamp(legacy) == layout_migrate.current_layout_version()
         assert _run(legacy) == 0
 
     def test_finish_keeps_the_cache_file_when_the_store_lacks_a_row(

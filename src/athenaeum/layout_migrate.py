@@ -108,8 +108,9 @@ _REGISTRY: dict[str, MigrateStep] = {}
 def production_steps() -> tuple[MigrateStep, ...]:
     """The steps this release ships. A move step adds a literal import and its ``STEP`` here."""
     from athenaeum.raise_ledgers_migrate import STEP as raise_ledgers
+    from athenaeum.sweep_provenance_redaction_migrate import STEP as sweep_provenance_redaction
 
-    return (raise_ledgers,)
+    return (raise_ledgers, sweep_provenance_redaction)
 
 
 def _clash(step: MigrateStep, others: Sequence[MigrateStep]) -> None:

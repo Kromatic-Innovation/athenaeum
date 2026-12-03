@@ -85,6 +85,10 @@ _OLD_WITHOUT_FREE_TEXT = frozenset(
         "_decision_budget_shapes.jsonl",
         "_raise_ledger.jsonl",
         "_raise_acceptance.jsonl",
+        # In the store since athenaeum#3662; ``verify`` before and after the move.
+        "_decay_sweep_records.jsonl",
+        "_adapter_provenance_records.jsonl",
+        "_redaction_ledger.jsonl",
         "_shape_rules_applied.jsonl",
         "_shape_rule_dispositions.jsonl",
         "_witness_anchors/",

@@ -488,15 +488,29 @@ def key_source_from_config(
     """The configured key source: ``erasure.key_source`` of *config*, validated.
 
     Raises :class:`athenaeum.config.StorageConfigError` for an unimplemented type
-    (athenaeum#3498), a malformed block, or a local-file key inside the store the
-    redaction ledger is written to. There is no fallback to the local file. Without an
-    ``erasure.key_source`` block the source is the local file in the cache directory,
-    exactly as before the setting existed, so purge still shreds.
+    (athenaeum#3498), a malformed block, or a local-file key inside a store location
+    (the redaction ledger is always written to the store). There is no fallback to the
+    local file. Without an ``erasure.key_source`` block the source is the local file in
+    the cache directory, exactly as before the setting existed, so purge still shreds.
     """
     spec = resolve_erasure_key_source(config)
     if spec.type == "local-file":
         _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
     return KEY_SOURCE_TYPES[spec.type](spec, cache_dir, config)
+
+
+def refuse_local_key_inside_a_store(
+    config: dict[str, Any] | None, *, knowledge_root: Path, cache_dir: Path | None = None
+) -> None:
+    """Raise :class:`StorageConfigError` when the configured local-file key lies in a store.
+
+    The check :func:`key_source_from_config` makes, without building a key source, so
+    ``athenaeum storage migrate`` can run it before it moves redaction rows into the
+    store (athenaeum#3662). A key source of any other type is never in a store location.
+    """
+    spec = resolve_erasure_key_source(config)
+    if spec.type == "local-file":
+        _refuse_key_beside_the_ledger(config, spec, knowledge_root, cache_dir)
 
 
 def _refuse_key_beside_the_ledger(
@@ -505,7 +519,7 @@ def _refuse_key_beside_the_ledger(
     knowledge_root: Path,
     cache_dir: Path | None,
 ) -> None:
-    """Refuse a ``local-file`` key inside a store location while the ledger is in the store.
+    """Refuse a ``local-file`` key inside a store location: the ledger is in the store.
 
     A key kept beside the fingerprints it protects reaches that store's history, and purging
     it would no longer shred. Decides by file identity
@@ -513,10 +527,10 @@ def _refuse_key_beside_the_ledger(
     slip past, and a path the kernel cannot resolve counts as inside) against every store
     location root of *config* under *knowledge_root*, for the cache default as well as a
     named ``path``. Does not rely on the local face's refusal, which
-    acts only once a store has been opened.
+    acts only once a store has been opened. Applies whatever ``erasure.redaction_ledger``
+    says: since athenaeum#3662 ``machine`` writes the store too.
     """
-    if resolve_redaction_ledger_location(config) != "store":
-        return
+    _ledger_location(config)
     key_path = spec.path if spec.path is not None else resolve_erasure_key_path(cache_dir)
     roots = [knowledge_root]
     for name, adapter in available_adapters(config).items():
@@ -531,10 +545,10 @@ def _refuse_key_beside_the_ledger(
         if inside:
             raise StorageConfigError(
                 f"the erasure key at {key_path} lies inside the store location {root}, "
-                "where the redaction ledger is written (erasure.redaction_ledger: store): "
-                "a key kept beside the fingerprints it protects reaches that store's "
-                "history and purging it would no longer shred. Put the key outside every "
-                "store, or set erasure.redaction_ledger to 'machine'"
+                "where the redaction ledger is written: a key kept beside the fingerprints "
+                "it protects reaches that store's history and purging it would no longer "
+                "shred. Put the key outside every store (erasure.key_source.path), or use "
+                "a keychain or 1password key source"
             )
 
 
@@ -1095,9 +1109,10 @@ HISTORY_REWRITE_REMEDIATION_REASON = "history-rewrite-remediation"
 # AC8 — the redaction ledger: that-and-why, never what
 # ---------------------------------------------------------------------------
 
-#: Filename under the cache dir — same durable-JSONL-outside-the-corpus
-#: convention as :data:`athenaeum.decay_sweep.SWEEP_LEDGER_FILENAME` /
-#: :data:`athenaeum.push_metrics.PUSH_RECORDS_FILENAME`.
+#: The ledger's name in the store's ``ledgers`` namespace (``wiki/_redaction_ledger.jsonl``).
+#: Releases before athenaeum#3662 could keep it in the cache dir under the same name
+#: (``erasure.redaction_ledger: machine``); ``athenaeum storage migrate`` merges that file
+#: into the store ledger.
 REDACTION_LEDGER_FILENAME = "_redaction_ledger.jsonl"
 
 REDACTION_LEDGER_SCHEMA_VERSION = 1
@@ -1228,45 +1243,45 @@ def build_history_rewrite_remediation_record(
     )
 
 
-def redaction_ledger_path(cache_dir: Path | None = None) -> Path:
-    """The machine-local redaction-ledger path: ``<cache_dir>/_redaction_ledger.jsonl``.
+def _ledger_location(config: dict[str, Any] | None) -> None:
+    """Validate ``erasure.redaction_ledger``; warn that ``machine`` now means the store.
 
-    Where the ledger is written when ``erasure.redaction_ledger`` is ``machine``. With the
-    default ``store`` the ledger is the ``ledgers`` object of the same name in the store.
+    The ledger is always written to the store (athenaeum#3662). A misspelt value still
+    raises :class:`athenaeum.config.StorageConfigError`, as it did when the value decided
+    where erasure history lived. ``machine`` is accepted so an existing configuration keeps
+    loading, and is logged as retired.
     """
-    return resolve_cache_dir(cache_dir) / REDACTION_LEDGER_FILENAME
-
-
-def _ledger_location(config: dict[str, Any] | None, store: StorageFacade | None) -> str:
-    """The configured ledger location; ``store`` with no store given is refused, not redirected."""
-    location = resolve_redaction_ledger_location(config)
-    if location == "store" and store is None:
-        raise RedactionLedgerError(
-            "erasure.redaction_ledger is 'store' (the default) but no store was passed: "
-            "refusing to fall back to the machine-local cache file, which a restore or a "
-            "second machine would not carry. Pass the store, or set "
-            "erasure.redaction_ledger: machine"
+    if resolve_redaction_ledger_location(config) == "machine":
+        log.warning(
+            "erasure.redaction_ledger: machine is retired (athenaeum#3662): the redaction "
+            "ledger is written to the store. Remove the setting; `athenaeum storage "
+            "migrate` moves an old cache-dir ledger into the store"
         )
-    return location
+
+
+def _require_store(store: StorageFacade | None) -> StorageFacade:
+    if store is None:
+        raise RedactionLedgerError(
+            "the redaction ledger lives in the store but no store was passed: refusing to "
+            "fall back to a machine-local cache file, which a restore or a second machine "
+            "would not carry. Pass the store"
+        )
+    return store
 
 
 def append_redaction_ledger(
     records: Collection[RedactionLedgerRecord],
     *,
-    cache_dir: Path | None = None,
-    store: StorageFacade | None = None,
+    store: StorageFacade | None,
     config: dict[str, Any] | None = None,
 ) -> None:
-    """Append *records* to the durable redaction ledger.
+    """Append *records* to the durable redaction ledger in *store*.
 
-    With ``erasure.redaction_ledger`` ``store`` (the default, athenaeum#3477), the rows
-    are appended through *store*'s ``ledgers`` namespace, so the write is gated and
-    audited and the ledger travels with the store; a *store* is then required, and none
-    is a :class:`RedactionLedgerError`, never a silent write to the cache. With
-    ``machine`` the rows go to the cache file (:func:`redaction_ledger_path`) via
-    the ``redaction_ledger`` kind of :mod:`athenaeum.storage.local` (``O_APPEND`` +
-    ``fsync``, the shared primitive every other ledger in this codebase uses —
-    `docs/extending/whole-store-adapter-design.md` §2.4/§6.2). Raises on
+    The rows are appended through *store*'s ``ledgers`` namespace, so the write is gated
+    and audited and the ledger travels with the store. A *store* is required, and none is
+    a :class:`RedactionLedgerError`, never a silent write to the cache. Since
+    athenaeum#3662 this holds for ``erasure.redaction_ledger: machine`` too, which once
+    kept the ledger in the cache dir (see :func:`_ledger_location`). Raises on
     failure, matching :func:`athenaeum.decay_sweep.write_sweep_ledger`'s
     posture rather than the best-effort ``record_merge_provenance``/
     ``record_push`` one: this ledger sits upstream of a redaction/erasure
@@ -1276,40 +1291,27 @@ def append_redaction_ledger(
     """
     if not records:
         return
-    location = _ledger_location(config, store)
+    _ledger_location(config)
+    target = _require_store(store)
     lines = "".join(json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records)
-    if location == "store":
-        assert store is not None  # _ledger_location refused None
-        store.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"))
-        return
-    local.ledger("redaction_ledger", cache_dir=resolve_cache_dir(cache_dir)).append_line(lines)
+    target.ledgers.append(REDACTION_LEDGER_FILENAME, lines.encode("utf-8"))
 
 
 def read_redaction_ledger(
-    cache_dir: Path | None = None,
     *,
-    store: StorageFacade | None = None,
+    store: StorageFacade | None,
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Read every redaction-ledger record from where the ledger is configured to live.
+    """Read every redaction-ledger record from *store*.
 
-    Tolerates a torn trailing line and a missing ledger (``[]``). A ``store`` location
-    with no *store* raises :class:`RedactionLedgerError`: an empty answer would claim that
-    no erasure happened.
+    Tolerates a torn trailing line and a missing ledger (``[]``). No *store* raises
+    :class:`RedactionLedgerError`: an empty answer would claim that no erasure happened.
     """
-    location = _ledger_location(config, store)
-    if location == "store":
-        assert store is not None  # _ledger_location refused None
-        if store.ledgers.meta(REDACTION_LEDGER_FILENAME) is None:
-            return []
-        text = store.ledgers.read(REDACTION_LEDGER_FILENAME).decode("utf-8", errors="replace")
-    else:
-        try:
-            text = local.ledger(
-                "redaction_ledger", cache_dir=resolve_cache_dir(cache_dir)
-            ).read_all()
-        except OSError:
-            return []
+    _ledger_location(config)
+    source = _require_store(store)
+    if source.ledgers.meta(REDACTION_LEDGER_FILENAME) is None:
+        return []
+    text = source.ledgers.read(REDACTION_LEDGER_FILENAME).decode("utf-8", errors="replace")
     out: list[dict[str, Any]] = []
     for raw_line in text.splitlines():
         raw_line = raw_line.strip()
@@ -1341,9 +1343,8 @@ _MARK_LINE_RE = re.compile(rf"^{ERASURE_COMMIT_KEY}: ({_MARK_UID_RE.pattern})$")
 def erasure_commit_line(uid: str) -> str:
     """The one commit line that marks a page's deletion as an erasure: the uid only.
 
-    The redaction ledger lives in the cache directory, so the other side of a
-    merge cannot read it; this line in history is how integrate recognises an
-    erasure. It must never carry a name, a path or a reason.
+    Integrate does not read the redaction ledger; this line in history is how it
+    recognises an erasure. It must never carry a name, a path or a reason.
     """
     if not isinstance(uid, str) or not _MARK_UID_RE.fullmatch(uid):
         raise OpaqueIdentityError(f"an erasure mark carries a bare uid; got {uid!r}")
@@ -1429,7 +1430,7 @@ __all__ = [
     "RedactionLedgerError",
     "RedactionLedgerRecord",
     "build_redaction_record",
-    "redaction_ledger_path",
+    "refuse_local_key_inside_a_store",
     "append_redaction_ledger",
     "read_redaction_ledger",
 ]

@@ -9242,9 +9242,11 @@ def resolve_retention_pack_overrides(config: dict[str, Any] | None) -> dict[str,
 # Redaction-ledger location and erasure key source (issue athenaeum#3477)
 # ---------------------------------------------------------------------------
 
-#: Where the redaction ledger lives (``erasure.redaction_ledger``): ``store`` (the
-#: default) writes it through the store's ``ledgers`` namespace, so it travels with
-#: backups, restores and other machines; ``machine`` keeps today's cache file.
+#: The accepted values of ``erasure.redaction_ledger``. The ledger is always written
+#: through the store's ``ledgers`` namespace, so it travels with backups, restores and
+#: other machines. ``machine``, which kept it in the cache dir, is retired
+#: (athenaeum#3662): still accepted so a configuration keeps loading, it writes the
+#: store and :mod:`athenaeum.erasure` logs it as retired.
 REDACTION_LEDGER_LOCATIONS: tuple[str, ...] = ("store", "machine")
 
 #: The ``erasure.key_source.type`` values that have an implementation. A type outside
@@ -9268,7 +9270,9 @@ DEFAULT_KEY_SOURCE_TYPE = "local-file"
 
 
 def resolve_redaction_ledger_location(config: dict[str, Any] | None) -> str:
-    """Resolve where the redaction ledger lives (issue athenaeum#3477): ``store`` or ``machine``.
+    """Resolve ``erasure.redaction_ledger`` (issue athenaeum#3477): ``store`` or ``machine``.
+
+    Both write the store since athenaeum#3662; ``machine`` is retired and only validated.
 
     Precedence: env ``ATHENAEUM_REDACTION_LEDGER`` > yaml ``erasure.redaction_ledger`` >
     default ``"store"``; an empty or whitespace-only value at either tier counts as unset

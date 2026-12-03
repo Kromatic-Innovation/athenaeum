@@ -31,6 +31,7 @@ import pytest
 
 from athenaeum.adapter_provenance import (
     ADAPTER_PROVENANCE_VALUE_KEYS,
+    PROVENANCE_LEDGER_FILENAME,
     SOURCE_OBJECT_ID_KEYS,
     extract_adapter_provenance,
     read_adapter_provenance,
@@ -39,7 +40,7 @@ from athenaeum.adapter_provenance import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import facade_for, load_entity_index
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -177,18 +178,20 @@ class TestExtractAdapterProvenance:
 
 class TestLedgerRoundTrip:
     def test_write_then_resolve_source_for_page(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         records = record_adapter_provenance_for_pages(
             "mural-board-summary",
             "mural-board-summary/board.md",
             _MURAL_FIXTURE_CONTENT,
             ["uid-abc123"],
-            cache_dir=cache_dir,
+            store=store,
         )
         assert len(records) == 1
         assert records[0].source_object_id == _MURAL_BOARD_ID
 
-        rows = resolve_source_for_page("uid-abc123", cache_dir=cache_dir)
+        rows = resolve_source_for_page("uid-abc123", store)
         assert len(rows) == 1
         assert rows[0]["source_object_id"] == _MURAL_BOARD_ID
         assert rows[0]["source"] == "mural-board-summary"
@@ -197,51 +200,59 @@ class TestLedgerRoundTrip:
         assert set(rows[0]["fields"]) == ADAPTER_PROVENANCE_VALUE_KEYS
 
     def test_resolve_source_for_unknown_page_is_empty(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         record_adapter_provenance_for_pages(
             "mural-board-summary",
             "mural-board-summary/board.md",
             _MURAL_FIXTURE_CONTENT,
             ["uid-abc123"],
-            cache_dir=cache_dir,
+            store=store,
         )
-        assert resolve_source_for_page("uid-does-not-exist", cache_dir=cache_dir) == []
+        assert resolve_source_for_page("uid-does-not-exist", store) == []
 
     def test_empty_page_uids_writes_nothing(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         records = record_adapter_provenance_for_pages(
             "mural-board-summary", "mural-board-summary/board.md", _MURAL_FIXTURE_CONTENT, [],
-            cache_dir=cache_dir,
+            store=store,
         )
         assert records == []
-        assert read_adapter_provenance(cache_dir=cache_dir) == []
+        assert read_adapter_provenance(store) == []
 
     def test_unrecognized_source_writes_nothing(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         records = record_adapter_provenance_for_pages(
             "some-other-source",
             "some-other-source/board.md",
             _MURAL_FIXTURE_CONTENT,
             ["uid-xyz"],
-            cache_dir=cache_dir,
+            store=store,
         )
         assert records == []
-        assert read_adapter_provenance(cache_dir=cache_dir) == []
+        assert read_adapter_provenance(store) == []
 
     def test_one_raw_can_join_multiple_pages(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         records = record_adapter_provenance_for_pages(
             "mural-board-summary",
             "mural-board-summary/board.md",
             _MURAL_FIXTURE_CONTENT,
             ["uid-1", "uid-2"],
-            cache_dir=cache_dir,
+            store=store,
         )
         assert len(records) == 2
-        assert resolve_source_for_page("uid-1", cache_dir=cache_dir)[0]["source_object_id"] == (
+        assert resolve_source_for_page("uid-1", store)[0]["source_object_id"] == (
             _MURAL_BOARD_ID
         )
-        assert resolve_source_for_page("uid-2", cache_dir=cache_dir)[0]["source_object_id"] == (
+        assert resolve_source_for_page("uid-2", store)[0]["source_object_id"] == (
             _MURAL_BOARD_ID
         )
 
@@ -343,7 +354,9 @@ class TestEndToEndCompile:
         raw.path.unlink()
         assert not raw.path.exists()
 
-        rows = resolve_source_for_page(uid)
+        # athenaeum#3662: the row is in the knowledge root's store, never the cache dir.
+        rows = resolve_source_for_page(uid, facade_for(tmp_path / "knowledge"))
+        assert not (tmp_path / "cache" / PROVENANCE_LEDGER_FILENAME).exists()
         assert len(rows) == 1
         assert rows[0]["source_object_id"] == _MURAL_BOARD_ID
         assert rows[0]["source"] == "mural-board-summary"

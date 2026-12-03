@@ -18,6 +18,7 @@ import pytest
 from athenaeum._cmd_provenance import cmd_provenance
 from athenaeum.adapter_provenance import record_adapter_provenance_for_pages
 from athenaeum.cli import build_parser
+from athenaeum.storage import facade_for
 
 _RAW_CONTENT = (
     "---\n"
@@ -42,13 +43,15 @@ class TestAdapterProvenanceLookup:
     def test_page_with_provenance_is_reported(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         record_adapter_provenance_for_pages(
             "mural-board-summary",
             "raw/mural-board-summary/board.md",
             _RAW_CONTENT,
             ["uid-with-provenance"],
-            cache_dir=cache_dir,
+            store=store,
         )
 
         parser = build_parser()
@@ -58,8 +61,8 @@ class TestAdapterProvenanceLookup:
                 "adapter",
                 "--uid",
                 "uid-with-provenance",
-                "--cache-dir",
-                str(cache_dir),
+                "--path",
+                str(knowledge),
             ]
         )
         rc = args.func(args)
@@ -73,7 +76,9 @@ class TestAdapterProvenanceLookup:
     def test_page_without_provenance_says_so_and_still_exits_zero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         # Seed the ledger with a DIFFERENT page's row, so the ledger file
         # exists but has nothing for the uid this call asks about.
         record_adapter_provenance_for_pages(
@@ -81,7 +86,7 @@ class TestAdapterProvenanceLookup:
             "raw/mural-board-summary/other.md",
             _RAW_CONTENT,
             ["uid-some-other-page"],
-            cache_dir=cache_dir,
+            store=store,
         )
 
         parser = build_parser()
@@ -91,8 +96,8 @@ class TestAdapterProvenanceLookup:
                 "adapter",
                 "--uid",
                 "uid-without-provenance",
-                "--cache-dir",
-                str(cache_dir),
+                "--path",
+                str(knowledge),
             ]
         )
         rc = args.func(args)
@@ -104,13 +109,15 @@ class TestAdapterProvenanceLookup:
     def test_json_output_round_trips_the_record(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        store = facade_for(knowledge)
         record_adapter_provenance_for_pages(
             "mural-board-summary",
             "raw/mural-board-summary/board.md",
             _RAW_CONTENT,
             ["uid-with-provenance"],
-            cache_dir=cache_dir,
+            store=store,
         )
 
         parser = build_parser()
@@ -120,8 +127,8 @@ class TestAdapterProvenanceLookup:
                 "adapter",
                 "--uid",
                 "uid-with-provenance",
-                "--cache-dir",
-                str(cache_dir),
+                "--path",
+                str(knowledge),
                 "--json",
             ]
         )
@@ -139,7 +146,8 @@ class TestAdapterProvenanceLookup:
     def test_json_output_for_a_missing_uid_is_an_empty_list(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        cache_dir = tmp_path / "cache"
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
         parser = build_parser()
         args = parser.parse_args(
             [
@@ -147,8 +155,8 @@ class TestAdapterProvenanceLookup:
                 "adapter",
                 "--uid",
                 "uid-never-seen",
-                "--cache-dir",
-                str(cache_dir),
+                "--path",
+                str(knowledge),
                 "--json",
             ]
         )

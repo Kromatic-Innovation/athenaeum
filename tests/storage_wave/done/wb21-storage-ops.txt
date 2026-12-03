@@ -10,5 +10,6 @@ sensitivity_routing
 storage_migrate
 storage_move
 storage_status
+sweep_provenance_redaction_migrate
 vault_declaration
 writer_registry
