@@ -238,8 +238,8 @@ librarian:
 ## What it writes
 
 - **Decay sweep**, on `--apply`: a durable, append-only sweep ledger
-  (`wiki/_decay_sweep_records.jsonl` in the store's `ledgers` namespace since
-  athenaeum#3662) recording which page,
+  (`wiki/_decay_sweep_records.jsonl` in the store's `ledgers` namespace)
+  recording which page,
   why (bucket + `valid_until`), when, and the recovering commit SHA — written
   *before* the archival commit, and a ledger-write failure aborts the sweep
   rather than being swallowed. Then a two-commit `git rm` of the kill-list.
@@ -286,7 +286,7 @@ place it and its key:
 - The ledger is always written through the store's `ledgers` namespace
   (`wiki/_redaction_ledger.jsonl`), so it travels with backups, restores and other machines; a
   call that passes no store is refused, not redirected to the cache. `erasure.redaction_ledger`
-  (env `ATHENAEUM_REDACTION_LEDGER` beats the yaml value) is retired (athenaeum#3662): `store`
+  (env `ATHENAEUM_REDACTION_LEDGER` beats the yaml value) is retired: `store`
   is the only behaviour, and `machine`, which once kept a cache file, still loads but writes the
   store and logs a warning asking you to remove it. Any other value is a `StorageConfigError`.
   `athenaeum storage migrate --apply` merges an old cache-dir ledger into the store ledger.
