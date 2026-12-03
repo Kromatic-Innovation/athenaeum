@@ -22,7 +22,6 @@ from athenaeum.config import (
     resolve_lock_break_stale_after,
     resolve_lock_timeout,
     resolve_lock_warn_stale_after,
-    resolve_min_merge_mean_similarity,
 )
 from athenaeum.resolutions import (
     resolve_auto_apply_threshold,
@@ -32,12 +31,6 @@ from athenaeum.resolutions import (
 
 # (label, resolver, env_var, config-with-a-yaml-value-so-fallback-is-observable)
 _SWEPT_KNOBS = [
-    (
-        "min_merge_mean_similarity",
-        resolve_min_merge_mean_similarity,
-        "ATHENAEUM_MIN_MERGE_MEAN_SIMILARITY",
-        {"librarian": {"min_merge_mean_similarity": 0.55}},
-    ),
     (
         "lock_timeout",
         resolve_lock_timeout,

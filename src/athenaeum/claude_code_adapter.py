@@ -258,11 +258,8 @@ from athenaeum.storage import local
 #: Default periodic in-session anchor interval, in minutes (issue
 #: athenaeum#2156), read hook-time via ``ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES``
 #: (see :func:`_witness_anchor_interval_minutes`). ``0`` disables periodic
-#: anchoring entirely. Mirrors the yaml default
-#: ``librarian.receipt_anchor.anchor_interval_minutes`` resolves to
-#: (:func:`athenaeum.config.resolve_receipt_anchor_anchor_interval_minutes`)
-#: -- the two are deliberately independent knobs (the hook never loads
-#: athenaeum.yaml) but share the same default on purpose.
+#: anchoring entirely. The hook never loads athenaeum.yaml, so the env var is
+#: this knob's only home (the unread yaml key was removed in athenaeum#3380).
 _WITNESS_ANCHOR_INTERVAL_MINUTES_DEFAULT = 15
 
 # Issue athenaeum#2914: markup Claude Code injects into the prompt channel
@@ -471,10 +468,8 @@ def _witness_anchor_interval_minutes() -> int:
     :func:`_witness_ledger_enabled`: must run AFTER :func:`_load_config_env`,
     so a value cached in ``config.env`` is honoured the same as one set
     directly in the launcher's environment -- the hook never loads
-    ``athenaeum.yaml`` at all, so this env var (not the yaml resolver
-    ``librarian.receipt_anchor.anchor_interval_minutes``,
-    :func:`athenaeum.config.resolve_receipt_anchor_anchor_interval_minutes`)
-    is this knob's ONLY home at hook time.
+    ``athenaeum.yaml`` at all, so this env var is this knob's ONLY home
+    (athenaeum#3380 removed the yaml key that mirrored it).
 
     Default 15 minutes; ``0`` disables periodic in-session anchoring
     entirely. A non-numeric or negative override falls back to the

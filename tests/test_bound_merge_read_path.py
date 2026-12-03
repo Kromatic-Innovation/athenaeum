@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for bounding the merge read path (issue athenaeum#431).
 
-Complements the athenaeum#400 write-path suppression (``resolve_max_merge_sources`` /
-``resolve_min_merge_mean_similarity`` keep a degenerate over-cluster from ever
+Complements the athenaeum#400 write-path suppression (``resolve_max_merge_sources``
+keeps a degenerate over-cluster from ever
 reaching ``_pending_merges.md``). This closes two READ-path gaps:
 
 1. ``list_pending_merges`` returned ``draft_merged_body`` in full, unbounded
