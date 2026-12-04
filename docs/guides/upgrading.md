@@ -2,6 +2,68 @@
 
 # Upgrading and data lifecycle
 
+## I want to upgrade to 0.33.0 and move my cache-dir data into the store
+
+0.33.0 moves ledgers and the drop quarantine that older releases kept in the machine
+cache dir into the knowledge store. After `pip install -U athenaeum`, a store that still
+has data in the old form is refused: `athenaeum run` (with or without `--dry-run`)
+exits `2` and names `athenaeum storage migrate`. A fresh store, or one with nothing to
+move, is never refused. The full list of steps is the 0.33.0 "Upgrading from 0.32.0"
+block in the [CHANGELOG](../../CHANGELOG.md#0330---2026-12-03); the command's flags are
+in the [`athenaeum storage migrate` reference](../reference/cli.md#athenaeum-storage-migrate).
+
+1. Check which knowledge root the command will use. It defaults to `~/knowledge`; pass
+   `--path <knowledge dir>` to name another, on both the dry run and the apply.
+2. Dry run. It lists each pending step and the locations it would move, and writes
+   nothing:
+
+   ```bash
+   athenaeum storage migrate --path ~/knowledge
+   ```
+
+3. Apply:
+
+   ```bash
+   athenaeum storage migrate --path ~/knowledge --apply
+   ```
+
+   The apply takes the run lock, so it fails fast while another run holds it (add
+   `--wait SECONDS` to wait). It moves each location in its own transaction, never
+   rewrites what the store already holds, deletes a cache copy only after the store
+   copy is read back, and stamps the store's layout version at the end. If it is
+   interrupted, run the same command again: it resumes without duplicating rows.
+4. Run `athenaeum run` again.
+
+**If the apply stops on a private value.** The three ledgers that move (decay-sweep
+records, adapter provenance records and the redaction ledger) are stored as carrying no
+free text. A cache row that holds a value the classifier marks private stops the apply
+with an error naming the ledger and the class, never the value, and keeps the cache
+file. Remove or correct that line in the cache file the error names, then apply again.
+Locations moved before the stop stay moved.
+
+**If the apply stops on an erasure key inside a store.** A local-file erasure key inside
+a store location is now refused in every mode, and the apply will not move redaction
+rows into the store while it is there. Move the key file out of every store and point
+`erasure.key_source.path` at its new place, or switch `erasure.key_source` to the
+`keychain` or `1password` type. The `keychain` type needs
+`pip install 'athenaeum[keychain]'` and works on macOS only. Then apply again.
+
+**Other 0.33.0 changes to check in the same pass.**
+
+- `--cache-dir` is gone from `athenaeum drops list`, `athenaeum drops restore` and
+  `athenaeum provenance adapter`. Drop it from scripts; `provenance adapter` takes
+  `--path <knowledge dir>` instead.
+- The first `athenaeum run` after the upgrade records the symlinked intake folders it
+  finds under `raw/` in `athenaeum.yaml`, under `storage.intake_roots` (a `link` and a
+  `target` per entry; see its
+  [reference entry](../reference/configuration.md#resolve_storage_intake_roots)). A
+  link you add later is not followed until you list it there; `athenaeum doctor` names
+  each unlisted folder with the entry to add.
+- athenaeum's own git commands now skip your git hooks and commit signing. If a remote
+  requires signed commits, or you rely on a hook running on those commits, set
+  `storage.git.hooks_and_signing: true`; see
+  [Git hooks and commit signing](git-hooks-and-signing.md).
+
 ## I want to check my config for removed or unknown keys before an upgrade takes over
 
 Run `athenaeum doctor` after upgrading and before the next scheduled run.
