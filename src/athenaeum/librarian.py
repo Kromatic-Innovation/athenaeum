@@ -316,6 +316,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     read_combined_starvation_priority,
     read_stall_streaks,
     read_starvation_streaks,
+    render_unsupported_format_fields,
     write_run_summary_record,
 )
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
@@ -6591,6 +6592,11 @@ class RunContext:
     # the lists above, so this hold-out is surfaced loudly rather than
     # silently swallowed.
     never_ingest_held_out_files: list[dict[str, Any]] = field(default_factory=list)
+    # athenaeum#3316: ``source/filename`` refs of raw files set aside this run because
+    # they declare an unaccepted format version. Exported to
+    # ``out_run_stats["unsupported_format_files"]`` and counted in the entity
+    # run-profile as ``unsupported_format=N``.
+    unsupported_format_files: list[str] = field(default_factory=list)
 
     # --- auto-memory / retire handoff -------------------------------------
     merged_entries: list = field(default_factory=list)
@@ -6925,6 +6931,11 @@ class RunContext:
             # silently swallowed.
             self.out_run_stats["never_ingest_held_out_files"] = list(
                 self.never_ingest_held_out_files
+            )
+            # athenaeum#3316: files set aside for an unaccepted format version,
+            # named (left on disk; counted again on every run).
+            self.out_run_stats["unsupported_format_files"] = list(
+                self.unsupported_format_files
             )
             # Issue athenaeum#669: surface the entity-phase share yield (athenaeum#440) as
             # machine-detectable run state. cron-fleet#94 detects a capped run by
@@ -10101,7 +10112,23 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
         _raw_reader = ctx.content_reader()
-        ctx.raw_files = discover_raw_files(ctx.raw_root, ctx.config, reader=_raw_reader)
+        # athenaeum#3316: files declaring a format version this build does not
+        # accept are excluded by discovery itself; their refs are kept for the
+        # run summary.
+        ctx.unsupported_format_files = []
+        ctx.raw_files = discover_raw_files(
+            ctx.raw_root,
+            ctx.config,
+            reader=_raw_reader,
+            unsupported=ctx.unsupported_format_files,
+        )
+        if ctx.unsupported_format_files:
+            log.warning(
+                "librarian-unsupported-format count=%d files=%s -- left in place, "
+                "not compiled; rewrite or remove them (athenaeum#3316)",
+                len(ctx.unsupported_format_files),
+                ",".join(ctx.unsupported_format_files),
+            )
         _discovered_raw = list(ctx.raw_files)
         # Issue athenaeum#1143: a leased raw file is NOT claimable (see below).
         _apply_pending_batch_leases(ctx)
@@ -11718,6 +11745,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         if n_never_ingest_held
                         else {}
                     ),
+                    # athenaeum#3316: files set aside because they declare a
+                    # format version this build does not accept. Not a failure
+                    # and not backlog; named in `out_run_stats` and the WARNING
+                    # below. Rendered only when non-zero.
+                    **render_unsupported_format_fields(ctx.unsupported_format_files),
                     # athenaeum#1291 AC3: sources with pending intake that got
                     # zero slots in this run's window, as one comma-joined
                     # token (the `reconciled` convention below). Rendered only

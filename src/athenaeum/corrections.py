@@ -261,12 +261,12 @@ def _universal_lines(text: str) -> list[str]:
     translated = text.replace("\r\n", "\n").replace("\r", "\n")
     return re.findall(r"[^\n]*\n|[^\n]+", translated)
 
-#: `schema_version` values this build knows how to process. A batch
-#: declaring any other value is deliberately NOT a valid envelope
-#: (`docs/design/field-corrections.md` §3.1 condition 3) — it is left as ordinary
-#: intake rather than being skipped by discovery and then found
-#: un-processable by the correction phase, which is exactly the silent-drop
-#: bug §3.1 calls out by name.
+#: `schema_version` values this build accepts: the corrections-batch counterpart of
+#: :data:`athenaeum.intake.PROSE_FORMAT_VERSIONS`. The current version is 1 and there is
+#: no previous one. A batch declaring any other value is deliberately NOT a valid
+#: envelope (`docs/design/field-corrections.md` §3.1 condition 3), and (athenaeum#3316)
+#: discovery sets the file aside — left in place, never compiled, reported as
+#: `unsupported_format` in the run summary — instead of compiling it as prose on a guess.
 KNOWN_SCHEMA_VERSIONS: frozenset[int] = frozenset({1})
 
 #: The exact ``reason`` text ``_raised()`` (inside

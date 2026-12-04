@@ -194,6 +194,27 @@ a no-op.
 
 ---
 
+## Format versions
+
+Each raw file shape carries a version, so the shapes can change without a producer
+breaking silently. A file of either shape that declares a version this build does not
+accept is **set aside**: it stays where it is (never moved, deleted or modified), it is
+not compiled, it does not count toward the backlog or `athenaeum status`, and the run
+summary counts it as `unsupported_format` and names it. It is counted again on every
+run until the producer or you removes or rewrites it. `athenaeum intake check`
+reports the same file as `unsupported-version` and prints the accepted versions.
+
+| Shape | Version key | Current version | Accepted versions | What changed |
+|-------|-------------|-----------------|-------------------|--------------|
+| Prose (`.md`) | `intake_format` in frontmatter; absent means `1` | `1` | `1` | Version 1 is the shape described in section 2. The key is the engine's own: it is read and never copied onto a compiled page. |
+| Corrections batch (`.jsonl`) | `schema_version` on the first line | `1` | `1` | Version 1 is the shape described in the corrections design document. |
+
+For a batch, "declares" means the first line is a JSON object with a `schema_version`
+key whose value is not accepted. A batch header that fails for any other reason
+(for example a missing `batch_id`) is still compiled as ordinary prose.
+
+---
+
 ## 5. How to write intake files
 
 There are two supported mechanisms.

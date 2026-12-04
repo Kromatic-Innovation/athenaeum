@@ -153,9 +153,9 @@ def test_each_defect_gets_its_own_finding_code(kb, capsys) -> None:
     by_file = {Path(f["path"]).name: f for f in report["files"]}
     assert "filename-nonconforming" in _codes({"files": [by_file[badname.name]]})
     ver = by_file[badver.name]
-    assert ver["shape"] == "prose"
+    assert ver["shape"] == "unsupported-version"
     assert [(f["code"], f["severity"]) for f in ver["findings"] if f["severity"] == "error"] == [
-        ("batch-schema-version-unknown", "error")
+        ("unsupported-version", "error")
     ]
     found = {(f["code"], f["record"]) for f in by_file[batch.name]["findings"]}
     assert ("record-unknown-key", 0) in found
@@ -220,16 +220,23 @@ def test_shape_verdict_equals_what_the_compile_run_does(kb, capsys, content_read
     }
     paths = [_put(kb, name, text) for name, text in files.items()]
     raw_root = kb / "raw"
+    set_aside: list[str] = []
     seen_as_prose = {
-        rf.path.name for rf in discover_raw_files(raw_root, load_config(kb), reader=content_reader)
+        rf.path.name
+        for rf in discover_raw_files(
+            raw_root, load_config(kb), reader=content_reader, unsupported=set_aside
+        )
     }
+    set_aside_names = {ref.rsplit("/", 1)[-1] for ref in set_aside}
     batches = {p.name for p, _src, _env in find_correction_batches(raw_root)}
     rc, report = _json(kb, capsys, *paths)
-    assert rc == 1  # badver and nobatchid fell through
+    assert rc == 1  # badver was set aside, nobatchid fell through
     for entry in report["files"]:
         name = Path(entry["path"]).name
         if name in batches:
             expected = "corrections-batch"
+        elif name in set_aside_names:
+            expected = "unsupported-version"
         elif name in seen_as_prose:
             expected = "prose"
         else:
@@ -237,7 +244,8 @@ def test_shape_verdict_equals_what_the_compile_run_does(kb, capsys, content_read
         assert entry["shape"] == expected, name
     shapes = {Path(e["path"]).name: e["shape"] for e in report["files"]}
     assert shapes["data.txt"] == "not-seen"
-    assert shapes["badver.jsonl"] == "prose"
+    assert shapes["badver.jsonl"] == "unsupported-version"
+    assert shapes["nobatchid.jsonl"] == "prose"
     fell = {
         Path(e["path"]).name
         for e in report["files"]

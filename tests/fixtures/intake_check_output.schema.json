@@ -13,7 +13,7 @@
         "additionalProperties": false,
         "properties": {
           "path": {"type": "string"},
-          "shape": {"enum": ["prose", "corrections-batch", "not-seen"]},
+          "shape": {"enum": ["prose", "corrections-batch", "not-seen", "unsupported-version"]},
           "shape_reason": {"type": "string"},
           "findings": {
             "type": "array",
