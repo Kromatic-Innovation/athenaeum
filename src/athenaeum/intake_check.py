@@ -40,12 +40,13 @@ from athenaeum import storage
 from athenaeum.config import resolve_corrections_fields
 from athenaeum.corrections import (
     ALLOWED_RECORD_KEYS,
-    CORRECTION_OPS,
     KNOWN_SCHEMA_VERSIONS,
     _read_text,
     _universal_lines,
+    field_definition_problem,
     hoist_record,
     parse_batch_envelope,
+    record_shape_problems,
 )
 from athenaeum.intake import (
     PROSE_FORMAT_VERSIONS,
@@ -161,7 +162,7 @@ class Vocabulary:
     """What this deployment declares: page types and the corrections allowlist."""
 
     types: frozenset[str]
-    fields: frozenset[str]
+    fields: dict[str, dict[str, Any]]
 
 
 def load_vocabulary(knowledge_root: Path, config: dict[str, Any]) -> Vocabulary:
@@ -174,7 +175,7 @@ def load_vocabulary(knowledge_root: Path, config: dict[str, Any]) -> Vocabulary:
     )
     return Vocabulary(
         types=frozenset(declared or KNOWN_TYPES),
-        fields=frozenset(resolve_corrections_fields(config)),
+        fields=resolve_corrections_fields(config),
     )
 
 
@@ -311,6 +312,61 @@ def _check_prose(text: str, vocab: Vocabulary, add: Any) -> None:
         )
 
 
+_RECORD_PROBLEM_FINDINGS: tuple[tuple[str, str, str, str], ...] = (
+    ("op", "record-op-invalid", "op", "`op` is missing or not one of the known operations"),
+    ("field", "record-field-invalid", "field", "`field` is missing or is not a non-empty string"),
+    (
+        "value",
+        "record-missing-value",
+        "value",
+        "`value` is missing, so the record is raised to a higher tier",
+    ),
+    (
+        "observed-at",
+        "record-observed-at-invalid",
+        "observed_at",
+        "`observed_at` is missing or empty, so the record is raised to a higher tier",
+    ),
+    (
+        "source-missing",
+        "record-source-missing",
+        "source",
+        "`source` is missing, so the record is raised to a higher tier",
+    ),
+    (
+        "source-unparseable",
+        "record-source-invalid",
+        "source",
+        "`source` cannot be parsed, so the record is raised to a higher tier",
+    ),
+)
+
+_FIELD_PROBLEM_FINDINGS: dict[str, tuple[str, str, str]] = {
+    "field-not-allowlisted": (
+        "field-not-allowlisted",
+        "`field` is not on this deployment's corrections allowlist, so the "
+        "record is raised to a higher tier instead of applied",
+        "field",
+    ),
+    "writer": (
+        "field-writer-not-permitted",
+        "the batch submitter is not a permitted writer for `field`, so the "
+        "record is raised to a higher tier",
+        "submitter",
+    ),
+    "op-shape": (
+        "record-op-shape-mismatch",
+        "`op` is not valid for the shape this deployment declares for `field`",
+        "op",
+    ),
+    "shape": (
+        "field-shape-unrecognized",
+        "the deployment declares a shape for `field` the engine does not know",
+        "field",
+    ),
+}
+
+
 def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
     lines = _universal_lines(text)
     envelope = parse_batch_envelope(lines[0]) or {}
@@ -331,7 +387,9 @@ def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
                 record=ordinal,
             )
             continue
-        if rec.get("record") != "correction":
+        effective = hoist_record(rec, defaults)
+        problems = dict(record_shape_problems(rec, effective))
+        if "record-kind" in problems:
             add(
                 "record-kind-invalid",
                 SEVERITY_ERROR,
@@ -347,9 +405,8 @@ def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
                 record=ordinal,
                 key=str(key),
             )
-        effective = hoist_record(rec, defaults)
         target = effective.get("target")
-        if not isinstance(target, dict) or not target:
+        if "target" in problems:
             add(
                 "record-target-invalid",
                 SEVERITY_ERROR,
@@ -357,32 +414,28 @@ def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
                 record=ordinal,
                 key="target",
             )
-        elif isinstance(target.get("type"), str) and target["type"] not in vocab.types:
-            add(
-                "type-undeclared",
-                SEVERITY_WARNING,
-                "target `type` is not a page type this deployment declares",
-                record=ordinal,
-                key="type",
+        elif isinstance(target, dict) and isinstance(target.get("type"), str):
+            if target["type"] not in vocab.types:
+                add(
+                    "type-undeclared",
+                    SEVERITY_WARNING,
+                    "target `type` is not a page type this deployment declares",
+                    record=ordinal,
+                    key="type",
+                )
+        for problem, code, key, message in _RECORD_PROBLEM_FINDINGS:
+            if problem in problems:
+                add(code, SEVERITY_ERROR, message, record=ordinal, key=key)
+        if "field" not in problems:
+            field_problem = field_definition_problem(
+                effective.get("field"),
+                effective.get("op"),
+                envelope.get("submitter"),
+                vocab.fields,
             )
-        if effective.get("op") not in CORRECTION_OPS:
-            add(
-                "record-op-invalid",
-                SEVERITY_ERROR,
-                "`op` is missing or not one of the known operations",
-                record=ordinal,
-                key="op",
-            )
-        field_name = effective.get("field")
-        if isinstance(field_name, str) and field_name.strip() not in vocab.fields:
-            add(
-                "field-not-allowlisted",
-                SEVERITY_ERROR,
-                "`field` is not on this deployment's corrections allowlist, so the "
-                "record is raised to a higher tier instead of applied",
-                record=ordinal,
-                key="field",
-            )
+            if field_problem is not None:
+                code, message, key = _FIELD_PROBLEM_FINDINGS[field_problem[0]]
+                add(code, SEVERITY_ERROR, message, record=ordinal, key=key)
         if "correction_id" in rec:
             add(
                 "correction-id-ignored",
