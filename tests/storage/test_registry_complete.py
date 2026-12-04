@@ -641,6 +641,7 @@ _TABLE_FILES = {
     "hook_notice_shown": "hook_notice_shown",
     "live_session_markers": "live-session-markers",
     "storage_moves": "storage_moves",
+    "undo_area": "undo",
     "legacy_drop_quarantine": "drop-quarantine",
     "wiki_vectors_generation": "wiki-vectors/.generation",
     "quiesce_marker": ".athenaeum-quiesce",
