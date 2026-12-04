@@ -91,9 +91,8 @@ DOCS_HEADER = """# Memory model measurements
 
 Durable home for v6 (dimensional memory model) measurement artifacts.
 Each `##` section is produced by one epic child issue and states, inline,
-the reproducible command that generated it. This file is committed —
-`docs/memory-model.md` (the design lock) is never touched by any command
-that writes here.
+the reproducible command that generated it. This file is committed, and
+the commands that write here never edit any other document.
 """
 
 

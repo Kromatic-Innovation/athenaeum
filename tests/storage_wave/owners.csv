@@ -346,6 +346,7 @@ wa1-config,tests/test_entity_schema.py
 wb17-recall-surfaces,tests/test_enumeration.py
 wx-shared,tests/test_env_contract.py
 wb25-ops-host,tests/test_env_docs.py
+wa1-config,tests/test_env_flags.py
 wa1-config,tests/test_ephemeral_classifier.py
 wb10-merge-dedupe,tests/test_ephemeral_intake.py
 wb09-retire-erasure,tests/test_erasure.py

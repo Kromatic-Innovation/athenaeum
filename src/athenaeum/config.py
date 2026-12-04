@@ -74,6 +74,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from athenaeum.env_flags import env_bool
 from athenaeum.models import default_model_rates, model_has_price
 from athenaeum.storage import local
 
@@ -1120,12 +1121,12 @@ def resolve_attribution_escalate(config: dict[str, Any] | None) -> bool:
     Mirrors :func:`resolve_rule_proposals_enabled`'s shape: env
     ``ATHENAEUM_ATTRIBUTION_ESCALATE`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.attribution.escalate`` > default
-    ``False``. Non-bool yaml values and unrecognized env strings fall
-    through to off.
+    ``False``. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+    the next source.
     """
-    env = os.environ.get("ATHENAEUM_ATTRIBUTION_ESCALATE")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_ATTRIBUTION_ESCALATE", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         librarian_cfg = config.get("librarian")
         if isinstance(librarian_cfg, dict):
@@ -2395,11 +2396,11 @@ def resolve_reasoning_tier_auditing_enabled(config: dict[str, Any] | None) -> bo
     deliberate: wiring the T1 screen changes what reaches the human merge
     queue, so it stays opt-in until an operator turns it on — production merge
     behavior is byte-identical to today until then. Non-bool yaml values and
-    unrecognized env strings fall through to off.
+    unrecognized env strings log a warning and fall through to the next source.
     """
-    env = os.environ.get("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -2431,11 +2432,11 @@ def resolve_reasoning_tier_t2_auto_apply_enabled(config: dict[str, Any] | None) 
     the T1 key's value (issue athenaeum#1200 AC3)** — an operator who already
     has ``reasoning_tier_auditing_enabled: true`` in a live config does NOT
     get T2 auto-apply for free; it must be armed explicitly. Non-bool yaml
-    values and unrecognized env strings fall through to off.
+    values and unrecognized env strings log a warning and fall through to the next source.
     """
-    env = os.environ.get("ATHENAEUM_REASONING_TIER_T2_AUTO_APPLY_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_REASONING_TIER_T2_AUTO_APPLY_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -2500,12 +2501,12 @@ def resolve_reversible_verdict_auto_apply_enabled(config: dict[str, Any] | None)
     human in the loop, so it stays opt-in until an operator has watched the
     evidence/queue path's proposals for a while and decides to arm it
     deliberately — production behavior is byte-identical to pre-athenaeum#716
-    until then. Non-bool yaml values and unrecognized env strings fall
-    through to off.
+    until then. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+    the next source.
     """
-    env = os.environ.get("ATHENAEUM_REVERSIBLE_VERDICT_AUTO_APPLY_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_REVERSIBLE_VERDICT_AUTO_APPLY_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -3811,9 +3812,9 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     ``spend.max_pct_per_day``) needs the ledger: setting one while this is
     ``false`` is a configuration error at load (athenaeum#3373).
     """
-    env = os.environ.get("ATHENAEUM_SPEND_LEDGER_ENABLED")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
+    env_value = env_bool("ATHENAEUM_SPEND_LEDGER_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("spend")
         if isinstance(cfg, dict):
@@ -3837,9 +3838,9 @@ def resolve_push_metrics_enabled(config: dict[str, Any] | None) -> bool:
     through to the default. No seed in ``_DEFAULTS`` (issue athenaeum#231) — mirrors
     :func:`resolve_spend_ledger_enabled`'s shape exactly.
     """
-    env = os.environ.get("ATHENAEUM_PUSH_METRICS_ENABLED")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
+    env_value = env_bool("ATHENAEUM_PUSH_METRICS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("push_metrics")
         if isinstance(cfg, dict):
@@ -3870,9 +3871,9 @@ def resolve_push_record_query_terms(config: dict[str, Any] | None) -> bool:
     case-insensitive) is truthy; a non-bool yaml value falls through to the
     default. No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    env = os.environ.get("ATHENAEUM_PUSH_RECORD_QUERY_TERMS")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
+    env_value = env_bool("ATHENAEUM_PUSH_RECORD_QUERY_TERMS", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("push_metrics")
         if isinstance(cfg, dict):
@@ -3908,9 +3909,9 @@ def resolve_drop_log(config: dict[str, Any] | None) -> bool:
     deliberately never ``drops=0``, which would read as "nothing was
     dropped" rather than "nobody was watching".
     """
-    env = os.environ.get("ATHENAEUM_DROP_LOG")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "no", "off", "")
+    env_value = env_bool("ATHENAEUM_DROP_LOG", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -4139,9 +4140,9 @@ def resolve_push_context_carryover(config: dict[str, Any] | None) -> bool:
     so for the hook set the environment variable, in the hook's environment
     or in the hook cache's ``config.env`` (which the adapter loads).
     """
-    env = os.environ.get("ATHENAEUM_PUSH_CONTEXT_CARRYOVER")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_PUSH_CONTEXT_CARRYOVER", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         recall_cfg = config.get("recall")
         if isinstance(recall_cfg, dict):
@@ -4383,13 +4384,9 @@ def resolve_recall_hybrid(config: dict[str, Any] | None) -> bool:
     yaml (``bool``, or ``dict`` with an ``enabled`` key) > default ``True``.
     No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    env = os.environ.get("ATHENAEUM_RECALL_HYBRID")
-    if env is not None:
-        stripped = env.strip().lower()
-        if stripped in ("1", "true", "yes", "on"):
-            return True
-        if stripped in ("0", "false", "no", "off"):
-            return False
+    env_value = env_bool("ATHENAEUM_RECALL_HYBRID", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("recall")
         if isinstance(cfg, dict):
@@ -7810,16 +7807,13 @@ def resolve_sensitivity_routing(config: dict[str, Any] | None) -> dict[str, Any]
 
     env = os.environ.get("ATHENAEUM_SENSITIVITY_ROUTING_ENABLED")
     if env is not None and env.strip():
-        env_value = env.strip().lower()
-        if env_value == "true":
-            enabled = True
-        elif env_value == "false":
-            enabled = False
-        else:
+        try:
+            enabled = env_bool("ATHENAEUM_SENSITIVITY_ROUTING_ENABLED", enabled, strict=True)
+        except ValueError as exc:
             raise SensitivityRoutingConfigError(
                 f"ATHENAEUM_SENSITIVITY_ROUTING_ENABLED={env!r} is invalid; "
-                "expected 'true' or 'false'."
-            )
+                "expected 1/true/yes/on or 0/false/no/off."
+            ) from exc
 
     return {"enabled": enabled, "classes": classes}
 
@@ -8328,12 +8322,12 @@ def resolve_shape_rules_log_no_match(config: dict[str, Any] | None) -> bool:
     Mirrors :func:`resolve_rule_proposals_enabled`'s shape: env
     ``ATHENAEUM_SHAPE_RULES_LOG_NO_MATCH`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.shape_rules.log_no_match`` > default
-    ``False``. Non-bool yaml values and unrecognized env strings fall through
-    to off.
+    ``False``. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+    the next source.
     """
-    env = os.environ.get("ATHENAEUM_SHAPE_RULES_LOG_NO_MATCH")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_SHAPE_RULES_LOG_NO_MATCH", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         librarian_cfg = config.get("librarian")
         if isinstance(librarian_cfg, dict):
@@ -8491,12 +8485,12 @@ def resolve_rule_proposals_enabled(config: dict[str, Any] | None) -> bool:
     language-model call to the nightly run -- real recurring spend an
     operator must opt into rather than discover behind a detector issue (see
     athenaeum#1063's own text). Set ``librarian.rule_proposals.enabled: true``
-    (or the env var) to turn it on. Non-bool yaml values and unrecognized env
-    strings fall through to off.
+    (or the env var) to turn it on. Non-bool yaml values and unrecognized env strings log a warning
+    and fall through to the next source.
     """
-    env = os.environ.get("ATHENAEUM_RULE_PROPOSALS_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_RULE_PROPOSALS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         librarian_cfg = config.get("librarian")
         if isinstance(librarian_cfg, dict):
@@ -8524,12 +8518,12 @@ def resolve_verdict_ledger_enabled(config: dict[str, Any] | None) -> bool:
     verdicts does not exist yet (a separate, future child of athenaeum#709);
     turning this on before then only exercises the store/schema/epoch
     machinery via the merge approve/reject decisions the pipeline already
-    makes. Non-bool yaml values and unrecognized env strings fall through to
-    off.
+    makes. Non-bool yaml values and unrecognized env strings log a warning and fall through to the
+    next source.
     """
-    env = os.environ.get("ATHENAEUM_VERDICT_LEDGER_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_VERDICT_LEDGER_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -8559,11 +8553,12 @@ def resolve_transcript_receipts_enabled(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.transcript_receipts_enabled`` >
     default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    Non-bool yaml values and unrecognized env strings fall through to off.
+    Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+    source.
     """
-    env = os.environ.get("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -8832,11 +8827,12 @@ def resolve_writer_identity_enforced(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_WRITER_IDENTITY_ENFORCED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.writer_identity_enforced`` >
     default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    Non-bool yaml values and unrecognized env strings fall through to off.
+    Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+    source.
     """
-    env = os.environ.get("ATHENAEUM_WRITER_IDENTITY_ENFORCED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_WRITER_IDENTITY_ENFORCED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -8934,9 +8930,9 @@ def resolve_signal_mining_enabled(config: dict[str, Any] | None) -> bool:
     ``False``. An operator enables this deliberately, after seeing what the
     loop would have proposed via :func:`resolve_signal_mining_dry_run`.
     """
-    env = os.environ.get("ATHENAEUM_SIGNAL_MINING_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_SIGNAL_MINING_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -8961,9 +8957,9 @@ def resolve_signal_mining_dry_run(config: dict[str, Any] | None) -> bool:
     queue. Mirrors :func:`resolve_signal_mining_enabled`'s env/yaml/default
     precedence.
     """
-    env = os.environ.get("ATHENAEUM_SIGNAL_MINING_DRY_RUN")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_SIGNAL_MINING_DRY_RUN", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -8986,9 +8982,9 @@ def resolve_dimension_proposals_enabled(config: dict[str, Any] | None) -> bool:
     (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
     ``librarian.dimension_proposals.enabled`` > default ``False``.
     """
-    env = os.environ.get("ATHENAEUM_DIMENSION_PROPOSALS_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_DIMENSION_PROPOSALS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -9009,9 +9005,9 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
     only when :func:`resolve_dimension_proposals_enabled` is True. Mirrors
     :func:`resolve_signal_mining_dry_run`'s env/yaml/default precedence.
     """
-    env = os.environ.get("ATHENAEUM_DIMENSION_PROPOSALS_DRY_RUN")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_DIMENSION_PROPOSALS_DRY_RUN", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -9141,11 +9137,11 @@ def resolve_off_corpus_enabled(config: dict[str, Any] | None) -> bool:
     shape exactly: env ``ATHENAEUM_OFF_CORPUS_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``off_corpus.enabled`` > default ``False``. No seed
     in ``_DEFAULTS`` (issue athenaeum#231's precedent). Non-bool yaml values and
-    unrecognized env strings fall through to off.
+    unrecognized env strings log a warning and fall through to the next source.
     """
-    env = os.environ.get("ATHENAEUM_OFF_CORPUS_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_OFF_CORPUS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("off_corpus")
         if isinstance(cfg, dict):
@@ -9434,9 +9430,9 @@ def resolve_auto_supersession_enabled(config: dict[str, Any] | None) -> bool:
     ``librarian.auto_supersession_enabled`` > default ``False``. No seed in
     ``_DEFAULTS`` (issue athenaeum#231).
     """
-    env = os.environ.get("ATHENAEUM_AUTO_SUPERSESSION_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_AUTO_SUPERSESSION_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -9465,9 +9461,9 @@ def resolve_scope_aware_recall_enabled(config: dict[str, Any] | None) -> bool:
     case-insensitive) > yaml ``librarian.scope_aware_recall_enabled`` >
     default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    env = os.environ.get("ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -9778,9 +9774,9 @@ def resolve_tier_movement_proposals_enabled(config: dict[str, Any] | None) -> bo
     ``librarian.tier_movement_proposals_enabled`` > default ``False``. No
     seed in ``_DEFAULTS`` (issue athenaeum#231).
     """
-    env = os.environ.get("ATHENAEUM_TIER_MOVEMENT_PROPOSALS_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_TIER_MOVEMENT_PROPOSALS_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -9877,11 +9873,12 @@ def resolve_witness_attestation_enabled(config: dict[str, Any] | None) -> bool:
     ``ATHENAEUM_WITNESS_ATTESTATION_ENABLED`` (``1``/``true``/``yes``/``on``,
     case-insensitive) > yaml ``librarian.witness_attestation_enabled`` >
     default ``False``. No seed in ``_DEFAULTS`` (issue athenaeum#231).
-    Non-bool yaml values and unrecognized env strings fall through to off.
+    Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+    source.
     """
-    env = os.environ.get("ATHENAEUM_WITNESS_ATTESTATION_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):
@@ -10118,22 +10115,21 @@ def resolve_witness_ledger_enabled(config: dict[str, Any] | None) -> bool:
     **One knob, two readers.** ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` is the
     SAME env var the ``UserPromptSubmit`` hook reads
     (``athenaeum.claude_code_adapter._witness_ledger_enabled``) — the
-    witness ledger being on is one fact, not two. The hook reads it with an
-    exact ``== "true"`` match because it never loads ``athenaeum.yaml`` at
-    all and must not grow a second failure mode per prompt; this resolver
-    accepts the usual vocabulary and adds the yaml home the nightly needs.
+    witness ledger being on is one fact, not two. Both read it through :func:`env_bool`, so ``1``
+    and ``true`` arm the hook and the nightly run alike; this resolver adds
+    the yaml home the nightly needs (the hook never loads ``athenaeum.yaml``).
     An operator who sets ``true`` (the documented value) gets both.
 
     Precedence: ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` env
     (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
     ``librarian.witness_ledger_enabled`` > default ``False``. No seed in
     ``_DEFAULTS`` (issue athenaeum#231). Non-bool yaml values and
-    unrecognized env strings fall through to off, exactly like
+    unrecognized env strings log a warning and fall through to the next source, exactly like
     :func:`resolve_witness_attestation_enabled`.
     """
-    env = os.environ.get("ATHENAEUM_WITNESS_LEDGER_ENABLED")
-    if env is not None:
-        return env.strip().lower() in ("1", "true", "yes", "on")
+    env_value = env_bool("ATHENAEUM_WITNESS_LEDGER_ENABLED", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         cfg = config.get("librarian")
         if isinstance(cfg, dict):

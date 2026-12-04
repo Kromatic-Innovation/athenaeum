@@ -6,6 +6,23 @@ yaml without requiring an edit.
 
 For the exhaustive per-knob reference, see [configuration](configuration.md).
 
+## On/off values
+
+Every environment variable that switches something on or off reads its value the same
+way, after trimming surrounding whitespace and ignoring case:
+
+| Value | Meaning |
+|---|---|
+| `1`, `true`, `yes`, `on` | on |
+| `0`, `false`, `no`, `off`, or empty | off |
+| unset | the knob's default (or the next source in the precedence order) |
+| anything else | a warning naming the variable is logged and the value is ignored, as if unset |
+
+A few switches that must fail closed (for example `ATHENAEUM_GIT_HOOKS_AND_SIGNING`,
+`ATHENAEUM_SENSITIVITY_ROUTING_ENABLED` and the decision-provider redaction switch) raise a
+configuration error on an unrecognized value instead of ignoring it. `ATHENAEUM_DISABLED` and
+`ATHENAEUM_SERVE_SENSITIVE_READS` keep their own vocabularies, documented with each.
+
 ## The common knobs
 
 The table below covers the common knobs. The exhaustive list — every env var,
@@ -33,11 +50,11 @@ yaml key, and CLI flag with its code default and precedence chain — lives in
 | `JEV_API_KEY` | No | API key for the optional Jev decision provider. Supplied the same ways as `ANTHROPIC_API_KEY` (see "Credentials" below) |
 | `JEV_BASE_URL` | No | Endpoint the optional Jev decision provider POSTs to (default: `https://api.typesafe.ai/v1/systemone`). **It changes where decision text is sent:** with it set, every decision payload goes to that URL, along with the `JEV_API_KEY` bearer token, in place of the default endpoint. It must be an `https://` URL; any other scheme is refused at startup so the bearer token is never sent in the clear. Set it only to a host you control or trust; redaction (`llm.decision_providers.<knob>.redact_outbound`, on by default; email and phone only) applies before the payload leaves either way. See "Decision providers and outbound text" below |
 | `ATHENAEUM_RESOLVE_DECISION_PROVIDER` | No | Decision provider for the contradiction resolver: `none` (default) or `jev`. Precedence: env > `llm.decision_providers.resolve.provider` in `athenaeum.yaml` > `none` |
-| `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND` | No | Whether decision text is passed through outbound redaction before it is sent. Redaction covers email addresses and phone numbers only; SSNs, card numbers, API keys, street addresses, and obfuscated or full-width emails pass through unchanged. **Default: `true`.** Precedence: env > `llm.decision_providers.resolve.redact_outbound` in `athenaeum.yaml` > `true`. Accepted values: `true`/`1`/`yes` (redact) and `false`/`0`/`no` (send unredacted); unset or empty uses the next source. Any other value is a configuration error, so a typo cannot silently turn redaction off |
+| `ATHENAEUM_RESOLVE_DECISION_PROVIDER_REDACT_OUTBOUND` | No | Whether decision text is passed through outbound redaction before it is sent. Redaction covers email addresses and phone numbers only; SSNs, card numbers, API keys, street addresses, and obfuscated or full-width emails pass through unchanged. **Default: `true`.** Precedence: env > `llm.decision_providers.resolve.redact_outbound` in `athenaeum.yaml` > `true`. Accepted values: `true`/`1`/`yes`/`on` (redact) and `false`/`0`/`no`/`off` (send unredacted); unset or empty uses the next source. Any other value is a configuration error, so a typo cannot silently turn redaction off |
 | `KNOWLEDGE_REBUILD_TIMEOUT` | No | Outer wall-clock limit, in whole seconds, for a `session-end` run (default: `900`; a non-numeric value falls back to `900`). `athenaeum session-end` derives its own inner deadline from it (this value minus a safety margin) so it can stop cleanly and commit partial progress before an external `timeout` wrapper using the same variable would kill it |
 | `ATHENAEUM_PQ_SNOOZE_HOURS` | No | Snooze TTL in hours for pending-questions surfacing (default: `24`; consumed by the `resolve-questions` skill) |
 | `ATHENAEUM_PYTHON` | No | Python interpreter used by the example hooks (default: `python3`) |
-| `AUTO_RECALL` | No | Per-turn recall on/off (hook shell env; overrides `athenaeum.yaml`'s `auto_recall`). Default: `true` |
+| `AUTO_RECALL` | No | Per-turn recall on/off, using the on/off values above (hook shell env; overrides `athenaeum.yaml`'s `auto_recall`). Default: `true` |
 | `SEARCH_BACKEND` | No | `fts5` or `vector` (hook shell env; overrides `athenaeum.yaml`'s `search_backend`). Default: the resolved `search_backend`, `vector` on a default install |
 
 Three more variables name where the knowledge tree lives. They predate

@@ -144,6 +144,7 @@ from athenaeum.config import (
 from athenaeum.config import (
     effective_raw_file_llm_call_limit,
     effective_raw_file_runtime_limit,
+    env_bool,
     preflight_model_rates,
     resolve_attribution_escalate,
     resolve_attribution_max_escalations_per_run,
@@ -4803,16 +4804,12 @@ def librarian_batch_mode(config: dict[str, object] | None = None) -> bool:
     ``ATHENAEUM_BATCH_MODE`` env var wins over the yaml
     ``librarian.batch_mode`` key so a cron deployment can flip the mode on
     a single run; the CLI ``--batch-mode`` flag (resolved by the caller)
-    wins over both. Unrecognized env values fall through to the yaml key;
+    wins over both. Unrecognized env values log a warning and fall through to the yaml key;
     non-bool yaml values fall through to the default (off).
     """
-    env = os.environ.get("ATHENAEUM_BATCH_MODE")
-    if env is not None:
-        normalized = env.strip().lower()
-        if normalized in ("1", "true", "yes", "on"):
-            return True
-        if normalized in ("0", "false", "no", "off"):
-            return False
+    env_value = env_bool("ATHENAEUM_BATCH_MODE", None)
+    if env_value is not None:
+        return env_value
     if config is not None:
         cfg = config.get("librarian") if isinstance(config, dict) else None
         if isinstance(cfg, dict):

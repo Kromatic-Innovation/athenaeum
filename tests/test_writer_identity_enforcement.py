@@ -763,14 +763,27 @@ class TestResolveWriterIdentityEnforced:
         monkeypatch.setenv(ENV, value)
         assert resolve_writer_identity_enforced(None) is True
 
-    @pytest.mark.parametrize("value", ["0", "false", "off", "no", "", "enabled", "2"])
-    def test_env_other_strings_are_off(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    @pytest.mark.parametrize("value", ["0", "false", "off", "no", ""])
+    def test_env_falsy_strings_are_off(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
         from athenaeum.config import resolve_writer_identity_enforced
 
         monkeypatch.setenv(ENV, value)
         assert (
             resolve_writer_identity_enforced({"librarian": {"writer_identity_enforced": True}})
             is False
+        )
+
+    @pytest.mark.parametrize("value", ["enabled", "2"])
+    def test_env_unrecognized_strings_fall_through_to_yaml(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """athenaeum#3376: an unrecognized value is warned about and ignored."""
+        from athenaeum.config import resolve_writer_identity_enforced
+
+        monkeypatch.setenv(ENV, value)
+        assert (
+            resolve_writer_identity_enforced({"librarian": {"writer_identity_enforced": True}})
+            is True
         )
 
     def test_yaml_true(self) -> None:
