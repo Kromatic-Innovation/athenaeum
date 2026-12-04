@@ -1032,6 +1032,17 @@ class FilesBackend:
         state = self._read_state(t)
         return state is not None and self._version(*state) == expect
 
+    def version_matches(self, key: Key, expect: str) -> bool:
+        """Whether the object at *key* is the one *expect* names, in either token form.
+
+        The same equivalence ``put`` and ``delete`` apply under their lock, without
+        writing: a ``list`` (stat) token and a ``stat`` (strong) token for the same
+        unchanged object both match. A transaction's pre-check uses it so it keeps
+        the promise :class:`Meta` makes (athenaeum#3666).
+        """
+        with self._target(key) as t:
+            return t.parent_fd is not None and self._matches(t, expect)
+
     # -- locking --------------------------------------------------------------------------
 
     @contextmanager
