@@ -82,6 +82,9 @@ __all__ = [
 ]
 
 #: The four R3 persistence classes (design note §5.2).
+#: The local kinds a store row may name: the ones that live inside a store location
+#: (``local._STORE_RESIDENT`` less the machine-local quiesce sentinel, which is a local row).
+_STORE_RESIDENT_KINDS = frozenset({"config", "authority_manifest"})
 PERSISTENCE_CLASSES = frozenset({"source", "derived", "operational", "config"})
 
 #: The two R3 operational scopes (design note §5.2).
@@ -413,10 +416,10 @@ class ArtifactDeclaration:
                     f"artifact {self.name!r}: a store row needs a namespace in "
                     f"{sorted(STORE_NAMESPACES)}, got {self.namespace!r}"
                 )
-            if self.kind is not None and self.kind != "config":
+            if self.kind is not None and self.kind not in _STORE_RESIDENT_KINDS:
                 raise ValueError(
-                    f"artifact {self.name!r}: only the 'config' kind lives in a store, "
-                    f"got {self.kind!r}"
+                    f"artifact {self.name!r}: only the 'config' and 'authority_manifest' "
+                    f"kinds live in a store, got {self.kind!r}"
                 )
             if self.kind_pending:
                 raise ValueError(f"artifact {self.name!r}: kind_pending belongs on local rows")
@@ -1181,9 +1184,11 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         source_ref="authority.py:257,260 'authority-manifest.yaml' (design note §5.2 R3 box, issue athenaeum#980 AC5)",
         face="store",
         namespace="config",
+        kind="authority_manifest",
         anchor="knowledge-root",
         path="authority-manifest.yaml",
         hand_edited=True,
+        owners=("authority.py:_MANIFEST_FILENAME",),
     ),
     ArtifactDeclaration(
         name="athenaeum-config",
