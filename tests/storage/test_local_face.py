@@ -2088,8 +2088,9 @@ def test_text_kind_at_the_store_root_is_the_quiesce_marker_only(tmp_path):
     assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {
         "config",
         "quiesce_marker",
+        "authority_manifest",
     }
-    assert local._STORE_RESIDENT == frozenset({"config", "quiesce_marker"})
+    assert local._STORE_RESIDENT == frozenset({"config", "quiesce_marker", "authority_manifest"})
 
 
 # --- ledgers ------------------------------------------------------------------
@@ -2492,6 +2493,7 @@ _TABLE = {
     "storage_moves": ("cache", "storage_moves", "dir", True),
     "wiki_vectors_generation": ("cache", "wiki-vectors/.generation", "file", False),
     "quiesce_marker": ("root", ".athenaeum-quiesce", "file", False),
+    "authority_manifest": ("root", "authority-manifest.yaml", "file", False),
     "schedule_launchd_plist": (
         "home",
         "Library/LaunchAgents/com.athenaeum.run.plist",

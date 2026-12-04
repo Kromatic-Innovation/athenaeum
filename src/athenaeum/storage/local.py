@@ -196,9 +196,10 @@ _ANCHORS: frozenset[str] = frozenset({"cache", "root"}) | HOST_ANCHORS
 
 #: Kinds that may live inside a store location. ``config`` is ``athenaeum.yaml`` at the
 #: root of the store itself; ``quiesce_marker`` is the operator's sentinel beside the
-#: store's run lock. The set is pinned by a test: widening it is a decision, not a side
-#: effect of registering a kind at the ``root`` anchor.
-_STORE_RESIDENT: frozenset[str] = frozenset({"config", "quiesce_marker"})
+#: store's run lock; ``authority_manifest`` is the operator's hand-edited manifest, a
+#: sibling of ``athenaeum.yaml`` (athenaeum#3697). The set is pinned by a test: widening
+#: it is a decision, not a side effect of registering a kind at the ``root`` anchor.
+_STORE_RESIDENT: frozenset[str] = frozenset({"config", "quiesce_marker", "authority_manifest"})
 
 _KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
 #: ``sun_path`` holds 104 bytes on macOS, including the terminating NUL.
@@ -616,6 +617,15 @@ register_kind(
 # ``config``; see :data:`_STORE_RESIDENT`).
 register_kind(
     "quiesce_marker", private=False, relpath=".athenaeum-quiesce", anchor="root", apis=("text",)
+)
+# The operator's authority manifest, a hand-edited sibling of ``athenaeum.yaml`` at the
+# store root (the third root kind; see :data:`_STORE_RESIDENT`, athenaeum#3697).
+register_kind(
+    "authority_manifest",
+    private=False,
+    relpath="authority-manifest.yaml",
+    anchor="root",
+    apis=("text",),
 )
 # Ledgers.
 _LEDGER_KINDS: tuple[tuple[str, str, bool], ...] = (

@@ -73,3 +73,4 @@ wiki_vectors_generation,umask,baseline
 witness_hook_errors,private,baseline
 zero_yield_state,umask,baseline
 relevance_class_cache,umask,athenaeum.relevance_classify.gate_auto_memory_classes (athenaeum#3560: born in storage state; no pre-storage writer)
+authority_manifest,umask,athenaeum.authority.load_authority_manifest (athenaeum#3697: hand-edited by the operator; the library only reads it, no pre-storage writer)

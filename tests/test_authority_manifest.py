@@ -253,6 +253,86 @@ class TestManifestLoader:
             load_authority_manifest(path)
 
 
+class TestManifestLoaderInsideAStore:
+    """athenaeum#3697: the default manifest path is inside the knowledge root, which the
+    storage facade declares a store location; the loader must still read it."""
+
+    def test_default_path_loads_when_root_is_a_store_location(self, tmp_path: Path) -> None:
+        from athenaeum.storage import local
+
+        path = tmp_path / "authority-manifest.yaml"
+        path.write_text(_VALID_MANIFEST_YAML, encoding="utf-8")
+        local.register_store_location(tmp_path)
+        assert len(load_authority_manifest(path).sources) == 2
+
+    def test_missing_file_still_empty_inside_a_store(self, tmp_path: Path) -> None:
+        from athenaeum.storage import local
+
+        local.register_store_location(tmp_path)
+        manifest = load_authority_manifest(tmp_path / "authority-manifest.yaml")
+        assert manifest.sources == ()
+
+    def test_malformed_file_still_raises_inside_a_store(self, tmp_path: Path) -> None:
+        from athenaeum.storage import local
+
+        path = tmp_path / "authority-manifest.yaml"
+        path.write_text("version: 1\nsources: not-a-list\n", encoding="utf-8")
+        local.register_store_location(tmp_path)
+        with pytest.raises(AuthorityManifestError):
+            load_authority_manifest(path)
+
+    def test_custom_path_inside_a_store_is_refused_with_a_hint(self, tmp_path: Path) -> None:
+        """Only the default file name at the store root is store-resident; any other
+        in-store path keeps the athenaeum#3486 refusal, with a recovery hint."""
+        from athenaeum.storage import local
+
+        (tmp_path / "custom").mkdir()
+        path = tmp_path / "custom" / "manifest.yaml"
+        path.write_text(_VALID_MANIFEST_YAML, encoding="utf-8")
+        local.register_store_location(tmp_path)
+        with pytest.raises(AuthorityManifestError, match="authority-manifest.yaml"):
+            load_authority_manifest(path)
+
+    def test_nested_file_with_the_default_name_is_still_refused(self, tmp_path: Path) -> None:
+        from athenaeum.storage import local
+
+        (tmp_path / "sub").mkdir()
+        path = tmp_path / "sub" / "authority-manifest.yaml"
+        path.write_text(_VALID_MANIFEST_YAML, encoding="utf-8")
+        local.register_store_location(tmp_path)
+        with pytest.raises(AuthorityManifestError):
+            load_authority_manifest(path)
+
+    def test_path_outside_every_store_loads(self, tmp_path: Path) -> None:
+        from athenaeum.storage import local
+
+        store = tmp_path / "kb"
+        store.mkdir()
+        outside = tmp_path / "elsewhere" / "m.yaml"
+        outside.parent.mkdir()
+        outside.write_text(_VALID_MANIFEST_YAML, encoding="utf-8")
+        local.register_store_location(store)
+        assert len(load_authority_manifest(outside).sources) == 2
+
+    def test_root_opened_through_the_facade_loads_its_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Real conditions: the root is declared by ``open_store``, not by hand, and the
+        path is the one the librarian resolves."""
+        from athenaeum.storage import local
+        from athenaeum.storage.facade import open_store
+
+        monkeypatch.delenv("ATHENAEUM_AUTHORITY_MANIFEST", raising=False)
+        kb = tmp_path / "kb"
+        kb.mkdir()
+        (kb / "authority-manifest.yaml").write_text(_VALID_MANIFEST_YAML, encoding="utf-8")
+        config: dict = {}
+        open_store(config, kb, cache_dir=tmp_path / "cache")
+        assert kb.absolute() in local.store_locations()
+        resolved = resolve_authority_manifest_path(kb, config)
+        assert len(load_authority_manifest(resolved).sources) == 2
+
+
 class TestResolveAuthorityManifestPath:
     def test_default(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("ATHENAEUM_AUTHORITY_MANIFEST", raising=False)

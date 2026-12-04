@@ -68,6 +68,7 @@ opening paragraph) layered on top by their own call sites.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -341,6 +342,29 @@ def _decode(raw: bytes) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
+_MANIFEST_FILENAME = "authority-manifest.yaml"
+
+
+def _read_store_resident(path: Path) -> str | None:
+    """The manifest's text when *path* is ``authority-manifest.yaml`` at a store root.
+
+    That file is the store-resident ``authority_manifest`` kind, read through its own
+    accessor (athenaeum#3697): the athenaeum#3486 refusal on ``export`` stays in force for
+    every other path inside a store. Returns ``None`` for any other path, which the caller
+    reads as a user-named export file.
+    """
+    if path.name != _MANIFEST_FILENAME:
+        return None
+    for store in _local_storage.store_locations():
+        try:
+            same = os.path.samefile(path.parent, store)
+        except OSError:
+            continue
+        if same:
+            return _local_storage.text("authority_manifest", root=store).read()
+    return None
+
+
 def load_authority_manifest(path: Path) -> AuthorityManifest:
     """Load + validate the manifest at *path*.
 
@@ -354,10 +378,18 @@ def load_authority_manifest(path: Path) -> AuthorityManifest:
     if not _local_storage.probe(path).is_file:
         return AuthorityManifest(version=SUPPORTED_MANIFEST_VERSION, sources=())
     try:
-        text = _decode(_local_storage.export(path).read())
+        resident = _read_store_resident(path)
+        text = (
+            _decode(_local_storage.export(path).read())
+            if resident is None
+            else resident.replace("\r\n", "\n").replace("\r", "\n")
+        )
     except (OSError, _local_storage.LocalRefusal) as exc:
         raise AuthorityManifestError(
-            f"authority manifest: could not read {path} ({exc})"
+            f"authority manifest: could not read {path} ({exc}); a manifest inside the "
+            f"knowledge root must be the file {_MANIFEST_FILENAME} at its top level "
+            "(or set ATHENAEUM_AUTHORITY_MANIFEST / librarian.authority_manifest_path "
+            "to a path outside the knowledge root)"
         ) from exc
     return parse_authority_manifest(text)
 

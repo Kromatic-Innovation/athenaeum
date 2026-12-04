@@ -553,14 +553,17 @@ def test_a_local_row_without_a_kind_is_not_secretly_one() -> None:
 
 
 def test_only_the_config_kind_resolves_inside_a_store_location() -> None:
-    # The one other root kind is the operator's quiesce sentinel; the set is pinned.
+    # The other root kinds are the operator's quiesce sentinel and the authority manifest
+    # (athenaeum#3697); the set is pinned.
     assert {k.name for k in local.kinds().values() if k.anchor == "root"} == {
         "config",
         "quiesce_marker",
+        "authority_manifest",
     }
-    assert local._STORE_RESIDENT == {"config", "quiesce_marker"}
+    assert local._STORE_RESIDENT == {"config", "quiesce_marker", "authority_manifest"}
     assert {e.name for e in ARTIFACT_REGISTRY if e.face == "store" and e.kind} == {
-        "athenaeum-config"
+        "athenaeum-config",
+        "authority-manifest",
     }
     config_row = _row("athenaeum-config")
     assert (config_row.kind, config_row.namespace, config_row.path) == (
@@ -574,7 +577,7 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the cache root (and the home directory) declared a store, only a store-resident
-    kind (``config``, ``quiesce_marker``) resolves."""
+    kind (``config``, ``quiesce_marker``, ``authority_manifest``) resolves."""
     cache = tmp_path / "cache"
     home = tmp_path / "home"
     for kind in local.kinds().values():
