@@ -45,6 +45,9 @@ Task-shaped. *"I want to ___."* Each guide names the module page that backs it.
 - [Remote mode](guides/remote.md) — serving over HTTPS to a host that cannot launch a
   local process: TLS proxy, external OIDC provider, the `remote` profile, scheduling,
   rotation, and what egress to a host provider means.
+- [Walkthrough: claude.ai to your own store](guides/remote-claude-ai.md) — one concrete
+  remote-mode path: Cloudflare named tunnel, Auth0 with passkeys and a pasted client ID,
+  launchd on a Mac, and how to accept and operate it.
 - [Reading a shared store](guides/shared-store-reader.md) — a second install that mounts
   someone else's git repository read-only: clone, mount config, pull and index schedule,
   connecting an assistant, and what your own `remember` calls do.
