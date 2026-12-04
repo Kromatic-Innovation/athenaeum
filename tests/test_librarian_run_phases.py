@@ -184,6 +184,9 @@ class TestRunContext:
             # max_files intake window, mirroring backoff_skipped_files above
             # (empty here — none set).
             "never_ingest_held_out_files": [],
+            # athenaeum#3316: files set aside for an unaccepted format version
+            # (empty here — none set).
+            "unsupported_format_files": [],
             # Issue athenaeum#1144: batch refs left running at the run deadline,
             # exported the same way (empty here — the batch transport is not
             # exercised by this unit test).

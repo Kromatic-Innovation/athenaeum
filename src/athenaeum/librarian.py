@@ -10116,12 +10116,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # accept are excluded by discovery itself; their refs are kept for the
         # run summary.
         ctx.unsupported_format_files = []
+        _unsupported = ctx.unsupported_format_files
         ctx.raw_files = discover_raw_files(
-            ctx.raw_root,
-            ctx.config,
-            reader=_raw_reader,
-            unsupported=ctx.unsupported_format_files,
+            ctx.raw_root, ctx.config, reader=_raw_reader, unsupported=_unsupported
         )
+        _discovered_raw = list(ctx.raw_files)
+        _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
         if ctx.unsupported_format_files:
             log.warning(
                 "librarian-unsupported-format count=%d files=%s -- left in place, "
@@ -10129,9 +10129,6 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 len(ctx.unsupported_format_files),
                 ",".join(ctx.unsupported_format_files),
             )
-        _discovered_raw = list(ctx.raw_files)
-        # Issue athenaeum#1143: a leased raw file is NOT claimable (see below).
-        _apply_pending_batch_leases(ctx)
         _targeted_named: list[RawFile] = []
         if ctx.targeted:
             # Issue athenaeum#3223: narrow the intake to the named files. The
