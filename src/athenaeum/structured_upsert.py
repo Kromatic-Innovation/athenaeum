@@ -77,6 +77,7 @@ from athenaeum.config import (
     resolve_page_type_field_groups,
     resolve_structured_upsert,
 )
+from athenaeum.intake import INTAKE_FORMAT_KEY
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.page_text import Section as _Section
 from athenaeum.page_text import as_list as _as_list
@@ -470,6 +471,9 @@ def tier0_structured_upsert(
     meta, raw_body = parse_frontmatter(raw.content)
     if not meta:
         return None
+    # athenaeum#3316: `intake_format` is the engine's own key, dropped exactly as the
+    # compile path drops it; it is not producer content for the allowlist to refuse.
+    meta.pop(INTAKE_FORMAT_KEY, None)
     etype = str(meta.get("type", "") or "").strip()
     spec = specs.get(etype)
     if spec is None:

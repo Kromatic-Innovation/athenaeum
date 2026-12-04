@@ -213,6 +213,47 @@ def test_prose_declaration_rule(tmp_path: Path, text: str, expected: str | None)
     assert unsupported_format_key(path) == expected
 
 
+@pytest.mark.parametrize(
+    "first_line",
+    [
+        json.dumps({"schema_version": 99, "event": "login"}),
+        json.dumps({"record": "event", "schema_version": 99}),
+        json.dumps({"record": "event", "schema_version": 1}),
+    ],
+)
+def test_non_batch_jsonl_with_a_schema_version_key_is_ordinary_intake(
+    tmp_path: Path, first_line: str, content_reader
+) -> None:
+    root = _seed_knowledge_root(tmp_path)
+    path = _put(root, BATCH_NAME, first_line + "\n" + json.dumps({"event": "x"}) + "\n")
+    assert unsupported_format_key(path) is None
+    unsupported: list[str] = []
+    files = discover_raw_files(
+        root / "raw", load_config(root), reader=content_reader, unsupported=unsupported
+    )
+    assert [f.path for f in files] == [path]
+    assert unsupported == []
+
+
+def test_batch_header_with_unknown_version_is_still_unsupported(tmp_path: Path) -> None:
+    root = _seed_knowledge_root(tmp_path)
+    path = _put(root, BATCH_NAME, _batch(schema_version=99))
+    assert unsupported_format_key(path) == "schema_version"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "---\n- a\n- intake_format\n---\n\nbody\n",
+        "---\njust text intake_format\n---\n\nbody\n",
+    ],
+)
+def test_non_mapping_frontmatter_is_no_declaration(tmp_path: Path, text: str) -> None:
+    path = tmp_path / PROSE_NAME
+    path.write_text(text, encoding="utf-8")
+    assert unsupported_format_key(path) is None
+
+
 def _doc_table() -> dict[str, dict[str, list[int]]]:
     section = CONTRACT_DOC.read_text(encoding="utf-8").split("## Format versions", 1)[1]
     section = section.split("\n## ", 1)[0]

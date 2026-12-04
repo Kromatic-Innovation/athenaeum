@@ -456,3 +456,14 @@ def test_local_refusal_exits_two(kb, capsys, monkeypatch) -> None:
     rc, out, err = _run(kb, capsys, f)
     assert (rc, out) == (2, "")
     assert "LocalRefusal" in err
+
+
+def test_non_batch_jsonl_with_schema_version_is_prose_not_unsupported(kb, capsys) -> None:
+    f = _put(
+        kb,
+        "20260806T140216Z-aaaaaaa4.jsonl",
+        json.dumps({"schema_version": S_VERSION, "event": "x"}) + "\n",
+    )
+    rc, report = _json(kb, capsys, f)
+    assert report["files"][0]["shape"] == "prose"
+    assert "unsupported-version" not in _codes(report)
