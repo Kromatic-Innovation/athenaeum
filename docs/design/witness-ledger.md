@@ -12,8 +12,40 @@ than re-deriving the design from the epic thread.
 
 Companion to [`docs/design/security-posture.md`](security-posture.md) (athenaeum's
 general sensitivity/audience posture — a different boundary from the one this
-page states) and [`docs/reference/cli.md`](../reference/cli.md) (the generated
-`promptwitness status` reference).
+page states).
+
+> **Current state (athenaeum#3307, athenaeum#3308).** The witness package this
+> page designs as `src/promptwitness/` no longer lives in this repository. It
+> was extracted and renamed: it is now the separate `athenaeum-witness`
+> distribution (import package `athenaeum_witness`, console script
+> `athenaeum-witness`), installed with the `witness` extra
+> (`pip install "athenaeum[witness]"`; `witness-sign` and `witness-anchor` are
+> kept as aliases of it). Its own documentation covers the ledger record
+> format, the signing tiers and the CLI; where this page disagrees with it, the
+> package's documentation wins. What changed relative to the sections below:
+>
+> - **Record format v2.** Lines are signed by a per-session key whose
+>   certificate the device key signs; a line's claimed strength is the
+>   certificate's storage tier (`key.cert.storage.tier`: `file`, `keychain` or
+>   `hardware`), not `key.strength`. `librarian.witness.keys` enrols DEVICE
+>   keys at one of those tiers. v1 lines are still read but never
+>   signature-verified.
+> - **athenaeum uses only the package's public API** (`athenaeum_witness.__all__`;
+>   enforced by `tests/test_witness_public_api_only.py`).
+> - **RFC 3161 anchoring is removed.** OpenTimestamps plus the mandatory
+>   local clock are the only anchor sources; `rfc3161` is no longer an accepted
+>   `librarian.receipt_anchor.adapters` entry.
+> - **Receipt partitions are anchored by the nightly pass only**, through the
+>   package's `timestamp_digest`, with the OpenTimestamps proof stored inside
+>   the anchor record. SessionEnd anchors the witness chain head only.
+> - **Environment variables** are `ATHENAEUM_WITNESS_*` (was `PROMPTWITNESS_*`,
+>   no longer read), and the ledger directory is the package's own
+>   (`$XDG_STATE_HOME/athenaeum-witness/<harness>/` by default). An existing
+>   ledger under the old `promptwitness` directory is not migrated: move it by
+>   hand to keep it.
+>
+> The sections below are kept as the design record and still name the old
+> package and modules.
 
 ---
 
@@ -116,7 +148,7 @@ identifiers.
 ### Ledger (schema v1)
 
 Directory `$XDG_STATE_HOME/promptwitness/<harness>/` (fallback
-`~/.local/state/promptwitness/<harness>/`, override `PROMPTWITNESS_DIR`),
+`~/.local/state/promptwitness/<harness>/`, override `ATHENAEUM_WITNESS_DIR`),
 deliberately **not** in the knowledge repo (prompt digests are
 dictionary-recoverable) and not under `~/.claude`. Monthly `<YYYY-MM>.jsonl`
 partitions form one continuous chain; `ledger.lock`, `anchors/`, `state/`
@@ -222,7 +254,7 @@ is recorded in `signals` but is not an input: claude sets it to `"1"` in every
 hook env, top-level typed prompts included, athenaeum#2161); `headless` when the entrypoint starts with `sdk` or attended is
 `"0"`; anything else is `unknown`. Raw values always go in `signals`. An
 optional `signals["launcher"]` (sanitised free text, capped at 64 chars,
-set from `PROMPTWITNESS_LAUNCHER` when non-empty) lets a caller that starts
+set from `ATHENAEUM_WITNESS_LAUNCHER` when non-empty) lets a caller that starts
 `claude` label its lines; it is a label only and never affects channel,
 `prompt_kind` or human-ness (athenaeum#2172).
 **Headless and bridge are never human.**
@@ -310,12 +342,12 @@ Two consequences worth knowing as an operator:
   show up distinctly in `key.error`, as `KeystoreItemAbsent` ("you never
   created a key") versus `KeyUnavailable` ("something is wrong").
 
-Selection: `PROMPTWITNESS_KEY_PROVIDER=os-keystore`, then
-`PROMPTWITNESS_KEYSTORE_BACKEND` (`macos-keychain` | `secret-service` |
+Selection: `ATHENAEUM_WITNESS_KEY_PROVIDER=os-keystore`, then
+`ATHENAEUM_WITNESS_KEYSTORE_BACKEND` (`macos-keychain` | `secret-service` |
 `windows-dpapi`, default by platform),
-`PROMPTWITNESS_KEYSTORE_SERVICE`/`_ACCOUNT` (default
+`ATHENAEUM_WITNESS_KEYSTORE_SERVICE`/`_ACCOUNT` (default
 `promptwitness-signing-key` / the harness name, so two harnesses on one
-machine hold two keys) and `PROMPTWITNESS_KEYSTORE_BLOB_PATH` (Windows
+machine hold two keys) and `ATHENAEUM_WITNESS_KEYSTORE_BLOB_PATH` (Windows
 only). Create the key with `promptwitness keygen --provider os-keystore`;
 like the file path, it refuses to replace an existing key without `--force`,
 because replacing a signing key makes every line it ever signed permanently
@@ -371,10 +403,10 @@ must not trip the one-warning-per-process seam), only that specific
 absent signal counts as "nothing to lose", and the new key is verified by
 reading its public key back before the function returns.
 
-Selection: `PROMPTWITNESS_KEY_PROVIDER=secure-enclave`, then
-`PROMPTWITNESS_SE_HELPER` (override the helper binary path; default is
+Selection: `ATHENAEUM_WITNESS_KEY_PROVIDER=secure-enclave`, then
+`ATHENAEUM_WITNESS_SE_HELPER` (override the helper binary path; default is
 the bare command `promptwitness-se`, found on `PATH`) and
-`PROMPTWITNESS_SE_KEY_PATH` (override the key-blob file; default
+`ATHENAEUM_WITNESS_SE_KEY_PATH` (override the key-blob file; default
 `<ledger_dir>/keys/secure-enclave.key`). Create the key with
 `promptwitness keygen --provider secure-enclave`; like every other tier,
 it refuses to replace an existing key without `--force`.
@@ -460,13 +492,13 @@ hardware. (The signature byte layout was on that list too, and is no
 longer: the tolerant normalization above removed it as a correctness
 risk rather than documenting it.)
 
-Selection: `PROMPTWITNESS_KEY_PROVIDER=tpm`, then
-`PROMPTWITNESS_TPM_BACKEND` (`tpm2-tools` | `windows-platform-crypto`,
-default by platform), `PROMPTWITNESS_TPM_KEY_ID` (a persistent object
+Selection: `ATHENAEUM_WITNESS_KEY_PROVIDER=tpm`, then
+`ATHENAEUM_WITNESS_TPM_BACKEND` (`tpm2-tools` | `windows-platform-crypto`,
+default by platform), `ATHENAEUM_WITNESS_TPM_KEY_ID` (a persistent object
 handle for `tpm2-tools`, default a fixed handle in the platform
 persistent range; a CNG key-container name for
 `windows-platform-crypto`, default namespaced by harness) and
-`PROMPTWITNESS_TPM_POWERSHELL` (override the `powershell` path; Windows
+`ATHENAEUM_WITNESS_TPM_POWERSHELL` (override the `powershell` path; Windows
 only). Create the key with `promptwitness keygen --provider tpm`; like
 every other tier, it refuses to replace an existing key without
 `--force`.
@@ -579,12 +611,12 @@ tiers, no rank shifts (ruling 9, athenaeum#2159).
 ### Config
 
 Hook-time env (honoring `config.env`): `ATHENAEUM_WITNESS_LEDGER_ENABLED`
-(off), `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` (15), `PROMPTWITNESS_DIR`,
-`PROMPTWITNESS_KEY_PROVIDER` (`none`), `PROMPTWITNESS_KEY_PATH`,
-`PROMPTWITNESS_OTS_BLOCK_SOURCE`, `PROMPTWITNESS_LAUNCHER` (unset; optional
-`signals.launcher` label), `PROMPTWITNESS_RFC3161_URL` (unset by default —
+(off), `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` (15), `ATHENAEUM_WITNESS_DIR`,
+`ATHENAEUM_WITNESS_KEY_PROVIDER` (`none`), `ATHENAEUM_WITNESS_KEY_PATH`,
+`ATHENAEUM_WITNESS_OTS_BLOCK_SOURCE`, `ATHENAEUM_WITNESS_LAUNCHER` (unset; optional
+`signals.launcher` label), `ATHENAEUM_WITNESS_RFC3161_URL` (unset by default —
 unset means the RFC 3161 adapter is not offered),
-`PROMPTWITNESS_RFC3161_CA_BUNDLE`. Nightly yaml:
+`ATHENAEUM_WITNESS_RFC3161_CA_BUNDLE`. Nightly yaml:
 `librarian.witness_ledger_enabled`, `librarian.witness.dir`,
 `librarian.witness.key_provider`, `librarian.witness_attestation_enabled`,
 `librarian.receipt_anchor.{adapters, ots_calendars, ots_block_source,

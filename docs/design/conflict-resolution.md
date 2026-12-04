@@ -390,7 +390,7 @@ overlaps with the dedupe path's per-field merge but the surfaces are disjoint.
   a harness witness corroborates the user's own word, it does not outrank
   it. `witnessed:` is written by intake (and by
   `repair --backfill-sources`) when a `user-stated` claim additionally
-  attests against the hash-chained `promptwitness` witness ledger
+  attests against the hash-chained `athenaeum-witness` ledger
   (`src/athenaeum/witness_attestation.py`, issue athenaeum#2158), gated by
   `librarian.witness_attestation_enabled`. In the scalar
   `witnessed:<session>#turn<N>`, `N` is the MEMORY's `originTurn` — the
@@ -793,7 +793,7 @@ reproduced in `docs/design/witness-ledger.md`) for exactly what each layer
 does and does not establish.
 
 **Mechanism.** `witness_attestation.AttestationIndex.load(witness_dir)`
-builds a `promptwitness.ledger.LedgerIndex` once per run, verifies the
+builds a witness lookup index once per run, verifies the
 chain once, and scans anchor coverage once — held on `ReceiptRun` exactly
 as the receipt ledger's own index already is, so the witness ledger is
 opened a FIXED number of times per partition per run, never once per
@@ -812,7 +812,7 @@ receipt's `channel` to `"witnessed"` and stamps `witness_tag`/`witness_ref`/
 `channel-not-interactive:<ch>`, `digest-mismatch`, `session-mismatch`,
 `chain-broken`, `transcript-origin-not-human`,
 `transcript-promptsource:<value>`, `sidechain`, `flag-off`,
-`witness-unavailable`). `witness-unavailable` means the `promptwitness`
+`witness-unavailable`). `witness-unavailable` means the `athenaeum_witness`
 package could not be imported while attestation was on (athenaeum#3306).
 
 **Misses are incidents, not a tolerated rate (operator ruling 10).** Every
@@ -821,7 +821,7 @@ and `witness-unavailable` is logged at WARNING naming the reason and the
 `witness_ref`/session only — never claim text, never a digest;
 `witness-unavailable` is logged once per process instead of once per claim.
 The readout counts a `witness-unavailable` receipt as an incident whenever
-`promptwitness` imports in the process building it. Only while the package
+`athenaeum_witness` imports in the process building it. Only while the package
 is still missing there does it report `witness_available: false` and leave
 those receipts out of the incident set, so `attest-readout` exits 0 on a host
 that lacks the package; once the install is repaired, the outage shows up as

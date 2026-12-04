@@ -891,9 +891,10 @@ def test_no_module_with_hits_is_unowned() -> None:
     assert not unowned, f"modules with hits that no wave issue claims: {unowned}"
 
 
-def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> None:
-    """``promptwitness`` is outside the lint (``src/promptwitness`` is not scanned; it is
-    to be extracted, athenaeum#2162), so its tests belong to the shared lane."""
+def test_every_test_file_has_an_owner_and_no_in_tree_witness_package_remains() -> None:
+    """The witness ledger lives in the separate ``athenaeum-witness`` distribution
+    (athenaeum#3307), so no in-tree witness package is scanned and no
+    in-tree test file for it remains."""
     owners = _load_script("storage_wave_owners")
     rows = owners.read_owners()
     assert owners.UNASSIGNED not in rows.values()
@@ -902,10 +903,9 @@ def test_every_test_file_has_an_owner_and_promptwitness_tests_are_shared() -> No
         "owners.csv is stale; run scripts/storage_wave_owners.py "
         f"(missing: {sorted(on_disk - set(rows))[:5]}, extra: {sorted(set(rows) - on_disk)[:5]})"
     )
-    assert not any("promptwitness" in name for name in modules())
-    promptwitness_tests = [t for t in rows if Path(t).name.startswith("test_promptwitness_")]
-    assert promptwitness_tests
-    assert {rows[t] for t in promptwitness_tests} == {owners.SHARED_LANE}
+    old_name = "prompt" + "witness"
+    assert not any(old_name in name for name in modules())
+    assert not any(Path(t).name.startswith(f"test_{old_name}_") for t in rows)
 
 
 def test_owners_csv_lanes_match_a_fresh_build() -> None:

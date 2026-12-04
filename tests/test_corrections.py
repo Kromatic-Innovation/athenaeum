@@ -5245,7 +5245,7 @@ class TestDecideVerdictAttestationPlacement:
                 observed_at="2026-08-01",
                 existing_updated="2026-08-06",
                 attestation=(
-                    AttestedClaim(effective_strength="hardware-nonexportable"),
+                    AttestedClaim(effective_strength="hardware"),
                     NO_ATTESTATION,
                 ),
             )
@@ -5267,7 +5267,7 @@ class TestDecideVerdictAttestationPlacement:
                 existing_updated="2026-08-01",
                 attestation=(
                     NO_ATTESTATION,
-                    AttestedClaim(effective_strength="hardware-presence"),
+                    AttestedClaim(effective_strength="hardware"),
                 ),
             )
         )
@@ -5304,7 +5304,7 @@ class TestDecideVerdictAttestationPlacement:
             op="set",
             existing_updated="2020-01-01",
             attestation=(
-                AttestedClaim(effective_strength="hardware-presence"),
+                AttestedClaim(effective_strength="hardware"),
                 NO_ATTESTATION,
             ),
         )
@@ -5325,7 +5325,7 @@ class TestDecideVerdictAttestationPlacement:
             op="set",
             existing_updated="2026-08-01",
             attestation=(
-                AttestedClaim(effective_strength="hardware-presence"),
+                AttestedClaim(effective_strength="hardware"),
                 NO_ATTESTATION,
             ),
         )
@@ -5334,13 +5334,14 @@ class TestDecideVerdictAttestationPlacement:
 
 
 def _append_witness_line(d: Path, **overrides: object) -> Any:
-    from promptwitness import canon, ledger
+    from tests import witness_helpers
+    from tests.witness_helpers import canon
 
     defaults: dict[str, object] = {
         "kind": "turn",
         "harness": "claude-code",
         "harness_version": "1.0.0",
-        "hook_version": "promptwitness 0.1.0",
+        "hook_version": witness_helpers.HOOK_VERSION,
         "session": "s1",
         "turn": 1,
         "prompt_id": "p1",
@@ -5353,7 +5354,7 @@ def _append_witness_line(d: Path, **overrides: object) -> Any:
         "signals": {"entrypoint": "cli"},
     }
     defaults.update(overrides)
-    return ledger.append_line(d, **defaults)  # type: ignore[arg-type]
+    return witness_helpers.append_line(d, **defaults)  # type: ignore[arg-type]
 
 
 def _tamper_witness_line(d: Path, position: int) -> None:
@@ -5361,10 +5362,11 @@ def _tamper_witness_line(d: Path, position: int) -> None:
     `tests/test_witness_attestation.py::_edit_content`/`_rewrite` use --
     which surfaces as a chain break at `position + 1` (a content edit to
     line N breaks the chain AT N+1, never at N itself)."""
-    from promptwitness import canon, ledger
-    from tests.fixtures.promptwitness_append_only_guard import unprotect_for_tamper
+    from tests import witness_helpers
+    from tests.fixtures.witness_append_only_guard import unprotect_for_tamper
+    from tests.witness_helpers import canon
 
-    names = ledger.list_partitions(d)
+    names = witness_helpers.list_partitions(d)
     assert len(names) == 1
     partition = unprotect_for_tamper(d / names[0])
     lines = [ln for ln in partition.read_bytes().split(b"\n") if ln.strip()]
@@ -5424,7 +5426,7 @@ class TestAttestationEndToEnd:
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
 
         wiki = tmp_path / "wiki"
         _write_page(
@@ -5443,7 +5445,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5467,7 +5469,7 @@ class TestAttestationEndToEnd:
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
 
         wiki = tmp_path / "wiki"
         _write_page(
@@ -5514,7 +5516,7 @@ class TestAttestationEndToEnd:
         line1 = _append_witness_line(witness_dir, prompt_id="p1", turn=1)
         _tamper_witness_line(witness_dir, 0)  # breaks the chain AT line1's seq
         witness_ref = f"{line0.ledger_id}:{line0.seq}"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         assert line1.seq == line0.seq + 1  # sanity: the tamper target precedes line1
 
         wiki = tmp_path / "wiki"
@@ -5535,7 +5537,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5558,7 +5560,7 @@ class TestAttestationEndToEnd:
         No claim ever carries a `witness_ref`, so this must behave
         identically to the flag being off, with zero crashes from the
         missing ledger dir."""
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
 
         wiki = tmp_path / "wiki"
         _write_page(
@@ -5595,7 +5597,7 @@ class TestAttestationEndToEnd:
         that vacuous truth must never be read as "verified". AC1/AC5: this
         must stay byte-identical to the flag-off / unwitnessed path, exactly
         like the broken-chain and unverified-strength cases above."""
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "no-such-ledger-dir"))
         witness_ref = "pw-0000000000000000:1"
 
         wiki = tmp_path / "wiki"
@@ -5616,7 +5618,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5646,7 +5648,7 @@ class TestAttestationEndToEnd:
         any comparison."""
         local_witness_dir = tmp_path / "witness-local"
         _append_witness_line(local_witness_dir)  # local ledger: present, intact
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(local_witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(local_witness_dir))
 
         foreign_witness_dir = tmp_path / "witness-foreign"
         foreign_line = _append_witness_line(foreign_witness_dir)
@@ -5670,7 +5672,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5703,7 +5705,7 @@ class TestAttestationEndToEnd:
         witness_dir = tmp_path / "witness"
         line = _append_witness_line(witness_dir)
         witness_ref = f"{line.ledger_id}:{line.seq}"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
 
         wiki = tmp_path / "wiki"
         _write_page(
@@ -5722,7 +5724,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 

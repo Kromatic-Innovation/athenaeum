@@ -508,16 +508,16 @@ class TestConfigResolvers:
 
 
 # ---------------------------------------------------------------------------
-# AC: `trust_graph.py` imports nothing from `promptwitness` and performs no
+# AC: `trust_graph.py` imports nothing from `athenaeum_witness` and performs no
 # I/O. AC: no existing caller changes behaviour (no callers are added).
 # ---------------------------------------------------------------------------
 
 
 class TestLayeringAndNoCallers:
-    def test_module_imports_nothing_from_promptwitness(self) -> None:
+    def test_module_imports_nothing_from_athenaeum_witness(self) -> None:
         """Checks the actual `import`/`from ... import` AST nodes -- not a
         raw substring scan, which would also match this module's own
-        prose explaining that it imports nothing from promptwitness."""
+        prose explaining that it imports nothing from athenaeum_witness."""
         import ast
 
         from athenaeum import trust_graph
@@ -529,7 +529,7 @@ class TestLayeringAndNoCallers:
                 imported_modules.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported_modules.append(node.module)
-        assert not any("promptwitness" in name for name in imported_modules)
+        assert not any("athenaeum_witness" in name for name in imported_modules)
 
     def test_module_imports_only_l1_siblings(self) -> None:
         from athenaeum import trust_graph
@@ -769,9 +769,9 @@ class TestSelectorMatchesDatedRefs:
 # ---------------------------------------------------------------------------
 # TG6 (issue athenaeum#2334): attestation tie-break and demote-on-broken-
 # chain. `attestation_for`/`attestation_tiebreak` are pure functions over
-# already-joined plain fields -- no ledger, no receipt, no promptwitness
+# already-joined plain fields -- no ledger, no receipt, no athenaeum_witness
 # object anywhere in this test class, which is the point: the adapter
-# itself does no I/O (AC4) and performs no promptwitness import (AC6).
+# itself does no I/O (AC4) and performs no athenaeum_witness import (AC6).
 # `tests/test_corrections.py::TestAttestation*` covers the real join
 # (`corrections._claim_attestation`) through a fixture ledger + receipt.
 # ---------------------------------------------------------------------------
@@ -781,7 +781,7 @@ def _attested(
     *,
     witness_ref: str | None = "ledger-1:7",
     chain_intact: bool = True,
-    witness_strength_verified: str | None = "hardware-nonexportable",
+    witness_strength_verified: str | None = "hardware",
     witness_anchor_source: str | None = "sentry",
 ) -> dict[str, Any]:
     return {
@@ -854,7 +854,7 @@ class TestAttestationForPositiveCase:
 
     def test_positive_case_is_attested(self) -> None:
         result = attestation_for(_attested())
-        assert result == AttestedClaim(effective_strength="hardware-nonexportable")
+        assert result == AttestedClaim(effective_strength="hardware")
         assert result != NO_ATTESTATION
 
     @pytest.mark.parametrize("strength", ATTESTATION_STRENGTHS[1:])
@@ -870,14 +870,14 @@ class TestAttestationTiebreak:
     INCOMPARABLE -- ATTESTATION_STRENGTHS is a total order."""
 
     def test_stronger_outranks_weaker(self) -> None:
-        strong = AttestedClaim(effective_strength="hardware-presence")
-        weak = AttestedClaim(effective_strength="software-file")
+        strong = AttestedClaim(effective_strength="hardware")
+        weak = AttestedClaim(effective_strength="file")
         assert attestation_tiebreak(strong, weak) == OUTRANKS
         assert attestation_tiebreak(weak, strong) == OUTRANKED
 
     def test_equal_strength_is_equal(self) -> None:
-        a = AttestedClaim(effective_strength="os-keystore")
-        b = AttestedClaim(effective_strength="os-keystore")
+        a = AttestedClaim(effective_strength="keychain")
+        b = AttestedClaim(effective_strength="keychain")
         assert attestation_tiebreak(a, b) == EQUAL
 
     def test_two_unattested_sides_are_equal(self) -> None:
@@ -895,28 +895,29 @@ class TestAttestationTiebreak:
                 assert result != INCOMPARABLE
 
 
-class TestAttestationStrengthsMatchPromptwitnessVocabulary:
-    """AC6: `trust_graph` code never imports `promptwitness` -- so this
+class TestAttestationStrengthsMatchWitnessVocabulary:
+    """AC6: `trust_graph` code never imports `athenaeum_witness` -- so this
     module keeps its OWN copy of the strength vocabulary
     (:data:`ATTESTATION_STRENGTHS`). This is the membership test the issue
     requires to catch the two copies drifting apart; it lives here, in
     athenaeum's suite, never inside `trust_graph.py` itself."""
 
-    def test_membership_against_promptwitness_signing_strengths(self) -> None:
-        from promptwitness.signing import STRENGTHS
+    def test_attestation_strengths_match_witness_tiers(self) -> None:
+        from athenaeum_witness.signing import TIERS
 
-        assert set(ATTESTATION_STRENGTHS) == set(STRENGTHS)
+        assert ATTESTATION_STRENGTHS[0] == "none"
+        assert set(ATTESTATION_STRENGTHS[1:]) == set(TIERS)
 
     def test_order_also_matches(self) -> None:
         """Membership alone would miss a silently reordered tuple -- the
         tie-break's correctness depends on the ORDER, not just the set."""
-        from promptwitness.signing import STRENGTHS
+        from athenaeum_witness.signing import TIERS
 
-        assert ATTESTATION_STRENGTHS == STRENGTHS
+        assert ATTESTATION_STRENGTHS == ("none", *TIERS)
 
-    def test_trust_graph_module_still_imports_nothing_from_promptwitness(self) -> None:
+    def test_trust_graph_module_still_imports_nothing_from_athenaeum_witness(self) -> None:
         """Belt-and-suspenders alongside
-        `TestLayeringAndNoCallers.test_module_imports_nothing_from_promptwitness`
+        `TestLayeringAndNoCallers.test_module_imports_nothing_from_athenaeum_witness`
         above -- re-asserted here, next to the vocabulary-drift test, so a
         reviewer sees both halves of AC6 (no import; a membership test
         exists) side by side."""
@@ -931,4 +932,4 @@ class TestAttestationStrengthsMatchPromptwitnessVocabulary:
                 imported_modules.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported_modules.append(node.module)
-        assert not any("promptwitness" in name for name in imported_modules)
+        assert not any("athenaeum_witness" in name for name in imported_modules)

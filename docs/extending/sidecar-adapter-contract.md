@@ -332,7 +332,7 @@ strip or hash `query` first, per §1.1.
 A SEPARATE step runs alongside the Tier-1 push described above, not instead
 of it: before this adapter ever calls `build_context_for_turn`, it reads the
 hook's raw stdin once and delegates to
-`promptwitness.harness.claude_code.record_turn` — one package boundary away
+`athenaeum_witness.record_turn` — one package boundary away
 from everything in §1–§3, which never sees the witness ledger at all. See
 `docs/design/witness-ledger.md` for the full design and security boundary;
 this section documents the step only as it touches THIS adapter's contract,
@@ -342,11 +342,11 @@ and marks the verified/assumed split at the time this issue shipped.
 `AUTO_RECALL` gate and the `len(prompt) < 8` early return — a witness line is
 written even for a turn the recall path itself skips. It is gated on
 `ATHENAEUM_WITNESS_LEDGER_ENABLED` (default off) and wrapped in its own
-`try`/`except`: any failure — including `promptwitness` failing to import —
+`try`/`except`: any failure — including `athenaeum_witness` failing to import —
 degrades to one `{ts, error}` line in
 `<cache_dir>/witness_hook_errors.jsonl`, never to stdout or stderr, and never
 changes this adapter's own exit code or output. The `SessionEnd` half
-(`promptwitness.harness.claude_code.session_close`) is called the same way,
+(`athenaeum_witness.close_session`) is called the same way,
 in-process, from `athenaeum._cmd_index.cmd_session_end` — a different entry
 point entirely (`athenaeum session-end`), not this module's own `main`.
 
@@ -373,8 +373,8 @@ own):
 
 **What the witness step does NOT touch.** Prompt-kind classification,
 segment extraction, and channel detection all live inside
-`promptwitness.harness.claude_code`, never in this adapter — the same
-dependency direction as the rest of `promptwitness` (§"Package boundary" in
+the `athenaeum-witness` package's hook adapter, never in this adapter — the same
+dependency direction as the rest of `athenaeum-witness` (§"Package boundary" in
 `docs/design/witness-ledger.md`). This adapter's own AC2 guard
 (`tests/test_claude_code_adapter.py::TestAC2NoRetrievalLogic`, originally
 athenaeum#1621's) forbids `ast.BinOp` wholesale in this module's source, so

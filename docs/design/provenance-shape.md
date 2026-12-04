@@ -1042,7 +1042,7 @@ athenaeum#2158 and is listed below for completeness):
 | `inferred` | AI leap without artifact backing (unchanged; stays the coercion default) |
 | `model-prior` | **new** — asserted from training-data knowledge with no session evidence |
 | `external` / `document` | unchanged (external citation / permanent document) |
-| `witnessed` | **new (issue athenaeum#2158)** — a `user-stated` utterance that additionally matched a hash-chained line in the `promptwitness` witness ledger; opt-in via `librarian.witness_attestation_enabled` |
+| `witnessed` | **new (issue athenaeum#2158)** — a `user-stated` utterance that additionally matched a hash-chained line in the `athenaeum-witness` ledger; opt-in via `librarian.witness_attestation_enabled` |
 
 `coerce_source_type` keeps its fail-open contract: a typo / unknown value
 downgrades to `inferred` with a debug breadcrumb; missing/None passes
@@ -1117,7 +1117,7 @@ fallback first non-frontmatter line) as a normalized substring:
 1a. **...and the witness ledger agrees → `witnessed`** (issue
    athenaeum#2159, gated by `librarian.witness_attestation_enabled`). When
    the matched utterance ALSO attests against the hash-chained
-   `promptwitness` ledger, the quartet `witnessed:<session>#turn<N>` /
+   `athenaeum-witness` ledger, the quartet `witnessed:<session>#turn<N>` /
    `source_type: witnessed` / `source_ref` / `witness_ref` replaces the
    `user:` trio — still resolver tier 1, which `witnessed` SHARES with
    `user:` rather than outranking. `on_behalf_of` is unaffected (it records
