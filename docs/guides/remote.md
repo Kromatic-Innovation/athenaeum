@@ -881,7 +881,7 @@ yours to rotate. What there is:
 
 ## See also
 
-- Guides — [Other clients and platforms](clients.md) · [Install](install.md) · [Day-to-day operation](daily-operation.md) · [Troubleshooting](troubleshooting.md)
+- Guides — [Walkthrough: claude.ai with Auth0, Cloudflare Tunnel and launchd](remote-claude-ai.md) · [Other clients and platforms](clients.md) · [Install](install.md) · [Day-to-day operation](daily-operation.md) · [Troubleshooting](troubleshooting.md)
 - Modules — [mcp](../modules/mcp.md) · [sensitivity](../modules/sensitivity.md) · [recall](../modules/recall.md)
 - Design — [ChatGPT host and remote mode](../design/host-chatgpt.md) · [security posture](../design/security-posture.md)
 - Reference — [configuration](../reference/configuration.md) · [CLI](../reference/cli.md)
