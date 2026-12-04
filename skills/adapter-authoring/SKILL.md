@@ -70,30 +70,41 @@ comes from this structure, not from trusting the source.
    compiler will cluster and merge related ones, so err toward more small files
    rather than one giant file.
 
-3. **Shape each file** as YAML frontmatter + markdown body:
+3. **Shape each file.** The contract is the file shape, spelled out completely
+   in the contract document, so you can write it from any language with no
+   athenaeum code. A prose file is YAML frontmatter + markdown body:
    - `source: <type>:<ref>` — the **ultimate** origin (e.g.
      `external:<url>`, `api:<vendor>:<date>`, `document:<path>`). Never cite the
      raw filename. This is the most important field.
    - optional `name:` (a short slug) and `description:` (one line).
+   - quote every string value (`name: "acme-widget-launch"`), so a colon or `#`
+     in a value cannot change its meaning.
    - the body: markdown; every claim in it should trace to `source`.
    The frontmatter schema is open — extra keys round-trip untouched, so you can
    carry adapter-specific metadata. See
    [`docs/design/provenance-shape.md`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/docs/design/provenance-shape.md) for the full
    `source_type` vocabulary and per-field/per-value attribution.
+   A writer that already knows the exact entity, field and value it wants changed
+   writes a corrections batch (`.jsonl`) instead; the contract document gives its
+   header and record keys. The engine computes every `correction_id` itself and
+   ignores one you supply, so leave it out.
 
 4. **Write it — pick a mechanism:**
+   - **Direct file drop** (the default; cron job, importer, any language): write
+     `raw/<source>/<timestamp>-<uuid8>.md` yourself. The filename matches the
+     literal regular expression `^(\d{8}T\d{6}Z?)-([0-9a-f]{8})\.(?:md|jsonl)$`
+     (case-insensitive): a UTC `YYYYMMDDTHHMMSSZ` timestamp and 8 random
+     lowercase hex characters. Do not import athenaeum to do this and do not pin
+     an athenaeum version. **Copy
+     [`examples/adapters/minimal_adapter.py`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/examples/adapters/minimal_adapter.py)
+     as your starting point** — it uses only the Python standard library and
+     already does the atomic write, path-guard, and provenance correctly. A file
+     dropped into `raw/` is screened by the deployment's rules when the compile run
+     reads it, so no write helper is needed to be safe.
    - **MCP `remember` tool** (if your integration speaks MCP): call
      `remember(content=…, source="<adapter>", sources="<type>:<ref>")`. It
-     handles the filename, path-guarding, sensitive-content screening, and
-     provenance injection for you.
-   - **Direct file drop** (cron job, importer, non-MCP): write
-     `raw/<source>/<timestamp>-<uuid8>.md` yourself. Use
-     `secrets.token_hex(4)` for the uuid8 (not `athenaeum.generate_uid()`,
-     which mints 16-character page uids) and a UTC `YYYYMMDDTHHMMSSZ`
-     timestamp; build frontmatter with `athenaeum.render_frontmatter`. **Copy
-     [`examples/adapters/minimal_adapter.py`](https://github.com/Kromatic-Innovation/athenaeum/blob/main/examples/adapters/minimal_adapter.py)
-     as your starting point** — it already does the atomic write, path-guard,
-     and provenance correctly.
+     is a convenience that handles the filename, path-guarding,
+     sensitive-content screening at write time, and provenance injection for you.
 
 5. **Respect idempotency:**
    - Write-once: never overwrite a prior intake file; each filename is unique.
@@ -103,16 +114,25 @@ comes from this structure, not from trusting the source.
      half-written frontmatter block.
    - Stay strictly inside `raw/`; never write under `wiki/`.
 
-6. **Verify the round-trip:**
+6. **Test with `athenaeum intake check`, then verify the round-trip:**
    ```bash
    athenaeum init --path /tmp/kb            # once, to scaffold raw/ + wiki/
    python your_adapter.py /tmp/kb           # your adapter writes raw/<source>/*.md
-   ls /tmp/kb/raw/<source>/                 # confirm files landed, named right
+   athenaeum intake check --path /tmp/kb /tmp/kb/raw/<source>   # exit 0 = accepted
    athenaeum run --path /tmp/kb             # compile raw → wiki
-   ls /tmp/kb/wiki/                          # confirm the entity page appeared
+   athenaeum recall "<a phrase from your file>" --json --path /tmp/kb
    ```
-   Re-run `athenaeum run` — with no new intake it should be a no-op (the
-   pipeline is idempotent).
+   `intake check` is read-only and checks against the real configuration of the
+   deployment you write to: it says whether each file will be read as prose or as a
+   corrections batch, and which of its page types and fields that deployment does
+   not know. Use its exit code in your adapter's tests. Re-run `athenaeum run`
+   — with no new intake it should be a no-op (the pipeline is idempotent).
+
+   **Read back through the CLI or MCP, never from the wiki directory.** To learn
+   whether a page already exists, use `athenaeum recall`, `athenaeum entity` and
+   `athenaeum enumerate` (or the matching MCP tools); the contract document's
+   "Reading back" section shows each one. Never open files under `wiki/`, and never
+   write there: the librarian is its only writer.
 
 ## Guardrails
 

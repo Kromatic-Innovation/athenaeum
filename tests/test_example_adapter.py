@@ -10,12 +10,15 @@ librarian's ``discover_raw_files``.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
 
 from athenaeum import parse_frontmatter
+from athenaeum.cli import main as athenaeum_main
 from athenaeum.intake import RAW_FILE_RE as ENGINE_RAW_FILE_RE
 from athenaeum.librarian import RAW_FILE_RE, discover_raw_files
 
@@ -151,3 +154,72 @@ def test_main_writes_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture) 
     files = list((tmp_path / "raw" / "notes").glob("*.md"))
     assert len(files) == 1
     assert RAW_FILE_RE.match(files[0].name)
+
+
+def test_example_imports_nothing_from_athenaeum() -> None:
+    """The contract needs no engine code: the example uses the standard library only."""
+    tree = ast.parse(_ADAPTER_PATH.read_text(encoding="utf-8"))
+    imported: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            imported.append(node.module or "")
+    offenders = [m for m in imported if m.split(".")[0] == "athenaeum"]
+    assert offenders == []
+
+
+def test_example_output_passes_intake_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Run the example, then `athenaeum intake check` on what it wrote: exit code 0."""
+    adapter = _load_adapter()
+    assert adapter.main([str(tmp_path), "--source", "notes"]) == 0
+    capsys.readouterr()
+    raw_dir = str(tmp_path / "raw" / "notes")
+    rc = athenaeum_main(["intake", "check", "--path", str(tmp_path), raw_dir])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "prose (ordinary intake)" in out
+    assert "0 error(s), 0 warning(s)" in out
+
+
+def test_example_quotes_special_characters_in_frontmatter(tmp_path: Path) -> None:
+    adapter = _load_adapter()
+    tricky = 'Acme: "Widget" # launch\n- second line'
+    written = adapter.write_raw_intake(
+        tmp_path,
+        source="notes",
+        name=tricky,
+        description="it's: a #test",
+        source_type="external",
+        source_ref="https://example.com/a?b=c#d",
+        body="Body.",
+    )
+    meta, body = parse_frontmatter(written.read_text(encoding="utf-8"))
+    assert meta["name"] == tricky
+    assert meta["description"] == "it's: a #test"
+    assert meta["source"] == "external:https://example.com/a?b=c#d"
+    assert body.strip() == "Body."
+
+
+_REPO = _ADAPTER_PATH.parent.parent.parent
+_CONTRACT = _REPO / "docs" / "extending" / "adapter-contract.md"
+_SKILL = _REPO / "skills" / "adapter-authoring" / "SKILL.md"
+
+
+def test_contract_filename_literal_equals_the_engine_pattern() -> None:
+    """The contract document spells out the filename pattern; it must be the engine's."""
+    text = _CONTRACT.read_text(encoding="utf-8")
+    blocks = re.findall(r"```\n(\^\(.*\$)\n```", text)
+    assert blocks, "the contract must show the filename pattern as a literal"
+    assert blocks == [ENGINE_RAW_FILE_RE.pattern]
+    assert ENGINE_RAW_FILE_RE.flags & re.IGNORECASE
+
+
+@pytest.mark.parametrize("path", [_CONTRACT, _SKILL])
+def test_contract_and_skill_do_not_tell_a_producer_to_import_the_engine(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    for symbol in ("render_frontmatter", "parse_frontmatter", "write_raw_intake", "generate_uid"):
+        assert symbol not in text, f"{path.name} names {symbol}"
+    assert not re.search(r"^\s*(import|from) athenaeum", text, re.MULTILINE)
