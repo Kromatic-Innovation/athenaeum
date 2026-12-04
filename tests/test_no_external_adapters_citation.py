@@ -20,8 +20,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-#: ``athenaeum-adapters`` / ``athenaeum_adapters``, assembled so the literal
-#: never appears in this file.
+#: The tracker and package name (hyphen or underscore form), assembled so the
+#: literal never appears in this file.
 PATTERN = re.compile("athen" + "aeum" + "[-_]" + "adap" + "ters")
 
 #: Tracked paths the search skips, each with its reason.
@@ -78,7 +78,7 @@ def test_no_tracked_file_cites_the_external_adapters_tracker() -> None:
 def test_search_flags_a_planted_citation(tmp_path: Path) -> None:
     name = "athen" + "aeum" + "-" + "adap" + "ters"
     (tmp_path / "clean.md").write_text("nothing to see\n", encoding="utf-8")
-    (tmp_path / "planted.py").write_text(f"# see {name}#12\n", encoding="utf-8")
+    (tmp_path / "planted.py").write_text(f"# tracked in {name}\n", encoding="utf-8")
     (tmp_path / "module.py").write_text(
         "x = 1\nsource = 'script:" + name.replace("-", "_") + ".mod'\n",
         encoding="utf-8",
