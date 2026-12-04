@@ -145,7 +145,7 @@ EXIT_NOT_FOUND = 1
 #: uncaught exception fell through to Python's default uncaught-exception
 #: exit status, which is ALSO 1 — identical to :data:`EXIT_NOT_FOUND`. That
 #: collapse is the defect: a caller keying off the exit code (e.g.
-#: ``google-contact-sync``'s ``read_person()``, which maps every nonzero exit
+#: a downstream contact-sync script's ``read_person()``, which maps every nonzero exit
 #: that isn't argparse's "invalid choice" to "unknown uid") could not tell an
 #: existing-but-broken record from a genuinely absent one. 70 is BSD
 #: sysexits.h's ``EX_SOFTWARE`` ("an internal software error"); chosen over an

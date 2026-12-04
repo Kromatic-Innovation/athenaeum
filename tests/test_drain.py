@@ -364,7 +364,7 @@ class TestGuards:
 
     def test_check_batch_deadline_finite_refused(self) -> None:
         err = drain.check_batch_deadline(max_runtime=300)
-        assert err is not None and "cwc#615" in err
+        assert err is not None and "finite run deadline" in err
 
     def test_check_batch_deadline_unbounded_ok(self) -> None:
         assert drain.check_batch_deadline(max_runtime=0) is None
@@ -757,7 +757,7 @@ class TestDrainCli:
         monkeypatch.setenv("ATHENAEUM_MAX_RUNTIME", "300")
         rc = main(["drain", "--max-usd", "5", "--path", str(kr)])
         assert rc == 1
-        assert "cwc#615" in capsys.readouterr().err
+        assert "finite run deadline" in capsys.readouterr().err
 
     def test_missing_yes_non_interactive_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys

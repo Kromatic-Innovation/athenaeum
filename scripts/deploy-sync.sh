@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy-sync + SHA stamp for athenaeum (issue athenaeum#413).
 #
-# WHAT: since cwc#1529 (2026-07-25), athenaeum DOES keep a separate
+# WHAT: since 2026-07-25, athenaeum DOES keep a separate
 # main-pinned deploy worktree at ~/local-deploys/athenaeum (like hestia/
 # voltaire's `<repo>-deploy` checkouts, guarded there by deploy-guard.sh; see
 # the hestia#691 audit) — the dev tree at ~/Code/athenaeum is no longer what
@@ -13,7 +13,7 @@
 # `pip install -e` after this script because it only synced files), then
 # stamp the running commit into `dist/.build-sha` via
 # scripts/write_build_sha.py. The stamp lets the cross-repo deploy-lag
-# aggregator (code-workspace-config#1428) answer "what commit is athenaeum
+# aggregator answer "what commit is athenaeum
 # actually running" by reading that one file.
 #
 # `dist/` is gitignored — the stamp is a local build artifact, never committed.

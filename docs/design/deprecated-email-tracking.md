@@ -71,10 +71,10 @@ Corrected chain:
 
 **Outcome-vocabulary gap (unresolved, noted here rather than papered over):**
 Voltaire distinguishes **three** outcomes — hard bounce, potentially-stale
-after repeated `4.x` past a threshold (voltaire#81), and fine — while Q1
+after repeated `4.x` past a threshold, and fine — while Q1
 below proposed a **two**-valued `status` (`bounced` / `deprecated`). This
-document does not resolve that gap; see athenaeum#765's open question and
-voltaire#81 for the source of the third state.
+document does not resolve that gap; see athenaeum#765's open question for the
+source of the third state.
 
 ## The operator's model (given, not re-litigated)
 
@@ -93,7 +93,7 @@ voltaire#81 for the source of the third state.
   into raw intake (corrected 2026-08-05, athenaeum#768 — see "The actor is
   wrong" above); maecenas only consumes the resulting suppression state at
   send time, and hosts the `handle_bounce.py` script Voltaire invokes
-  (maecenas#42, maecenas#41).
+  (the producer-side fixes tracked outside this repository).
 
 The recommendation below implements this model; it does not reopen it.
 
@@ -267,7 +267,7 @@ recognition actually works" below).**
 
 Voltaire detects the bounce (`voltaire/src/tiers/bounce.ts`) and invokes
 `handle_bounce.py` to update Google Contacts. That script is hosted in
-`maecenas/rsb_campaign/` — maecenas#42 tracks fixing it so it stops writing
+`maecenas/rsb_campaign/` — a producer-side fix is tracked for it so it stops writing
 directly to the wiki (`write_wiki_bounced()`) and instead reports the bounce
 fact through this contract. maecenas itself does not detect or report; it
 only consumes the resulting suppression state at send time.
@@ -329,7 +329,7 @@ Rules of the contract:
      through to the ordinary Tier 1/2/3 reasoning path like any other raw
      file — it is not specially declined or logged as a bounce-adjacent
      case. This is also where the "outcome-vocabulary gap" noted above
-     actually bites: a `4.x`/potentially-stale note (voltaire#81) gets no
+     actually bites: a `4.x`/potentially-stale note gets no
      bounce handling of any kind today, deterministic or otherwise.
    - On a match, `pii.mark_bounced` upserts `identifier`, `pii: true`,
      `bounce_diagnostic`, `observed_at`, `source`, and `valid_until` (set to
@@ -343,9 +343,9 @@ Rules of the contract:
    operator's "maecenas shouldn't need to worry about this" (which extends
    to Voltaire and the hosted script it invokes).
 
-**maecenas#42** tracks the fix to the hosted `handle_bounce.py` script
+A producer-side fix is tracked for the hosted `handle_bounce.py` script
 (stop writing directly to the wiki; report via this contract instead). On
-ratification of this correction, this section is copied to maecenas#42 so
+ratification of this correction, this section is copied to that fix's tracker so
 that issue's driver note stays current.
 
 ---
@@ -362,7 +362,7 @@ that issue's driver note stays current.
 > `_deprecations.jsonl` ledger against gcontacts, and that ledger was cut from
 > athenaeum#765 the same day (see Q1) — there is no longer anything to diff;
 > (2) the lint has athenaeum reading Google Contacts directly, the same
-> boundary inversion **voltaire#117** exists to fix on the Voltaire side (the
+> boundary inversion a producer-side fix exists to address on the Voltaire side (the
 > read belongs where the gcontacts access already lives). The lint was
 > `moscow:could` and genuinely optional, so it was closed rather than
 > rewritten against a moving target — see the issue for the full review. The
@@ -376,7 +376,7 @@ that issue's driver note stays current.
 dropped. That is what "historical identifier" means. No reverse drift-detection
 is required by default.**
 
-Once maecenas#41 removes a bounced address from the authoritative Google
+Once the producer-side cleanup removes a bounced address from the authoritative Google
 Contact, athenaeum still holds that address — now carrying a `_deprecations.jsonl`
 record. This is **expected and correct**: the deprecation record *is* the
 reconciliation. It answers "why does athenaeum know an address that Google
@@ -407,11 +407,10 @@ for the *historical* fact that the address once bounced.
 > below emitted the **same** bespoke `type: email_bounce` intake proposal Q3
 > used — cut for the same reason (see Q3). It also implicitly located the
 > backfill on the containerized design-work side; the gcontacts read is a
-> **Voltaire-side** concern, and the backfill issue has moved there:
-> **voltaire#117**.
+> **Voltaire-side** concern, and the backfill issue has moved there.
 
 **Yes — the `BOUNCED <date>: <diagnostic>` markers already recorded in Google
-Contact biographies are a backfill source. Tracked as voltaire#117.**
+Contact biographies are a backfill source. Tracked outside this repository.**
 
 Bounces have been recorded in gcontacts bios as `BOUNCED <date>: <diagnostic>`
 for some time. A one-time backfill pass parses those markers and reports each
@@ -428,7 +427,7 @@ upsert, same as any duplicate report.
 
 The backfill needs read access to the gcontacts bios, which Voltaire already
 has and this document's scope (athenaeum-side design) does not cross —
-**voltaire#117** tracks it.
+The producer side tracks it.
 
 ---
 
@@ -470,7 +469,7 @@ or, if you must use a shell, grep for `identifier_validity:` and
 ### False negative 2 — grepping the wiki surface for `bounced:`
 
 The mirror-image error, and the more dangerous one because it *looks*
-corroborating. A verification of a live bounce (maecenas#73, 2026-08-12)
+corroborating. A verification of a live bounce (2026-08-12)
 reported `grep -l '^bounced:' <wiki>/*.md` returning **0** and used it to
 conclude there were no bounce marks in the corpus at all. Re-run against the
 same store on the same day with the same glob, it returned **189**.
@@ -544,15 +543,15 @@ it adds a status to records those slices already place in the excluded surface.
    from an ordinary `remember()` call, no dedicated intake path. Built by
    **athenaeum#765**, merged 2026-08-07 in **athenaeum#826** (Q3).
 4. **In progress** — the corrected Q3 contract, communicated to
-   **maecenas#42**, which tracks fixing the hosted `handle_bounce.py` script
-   to stop writing directly to the wiki.
+   the producer-side fix tracked outside this repository, which changes the hosted
+   `handle_bounce.py` script to stop writing directly to the wiki.
 5. **In progress** — backfill pass from gcontacts `BOUNCED` bio markers.
-   Moved to the Voltaire side: **voltaire#117** (Q5).
+   Moved to the Voltaire side: the producer side (Q5).
 6. **Closed, not planned** — the `deprecated-here-but-live-in-gcontacts`
    reconciliation lint. **athenaeum#767**, closed 2026-08-05: its premise
    (diffing `_deprecations.jsonl`) was cut, and the gcontacts read it
-   proposed belongs on the Voltaire side per the same boundary voltaire#117
-   exists to fix (Q4).
+   proposed belongs on the Voltaire side per the same boundary the producer-side fix
+   exists to repair (Q4).
 
 ## Open questions for the ratifying reviewer
 
@@ -563,7 +562,7 @@ it adds a status to records those slices already place in the excluded surface.
 > decision point. The one open question that *is* still live is the
 > outcome-vocabulary gap noted under "The actor is wrong": today the shipped
 > mechanism only ever marks the `5.x` hard-bounce case (Q3); Voltaire's
-> `4.x`/potentially-stale outcome (voltaire#81) has no athenaeum-side handling
+> `4.x`/potentially-stale outcome has no athenaeum-side handling
 > at all yet, deterministic or otherwise — tracked as an open question on
 > **athenaeum#765**.
 

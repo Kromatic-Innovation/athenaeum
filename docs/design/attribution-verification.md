@@ -49,7 +49,7 @@ check, and stayed because page deletion does not clean up the contact record.
 |---|---|---|
 | Fold carrying classification entries for unlisted identifiers | athenaeum#2196 | A fold-correctness bug that predates attribution. It changes `contact_record_fold.py` and the corrections `remove` branch, which the seam is then wired into. It lands first. |
 | Data that does not fit the configured page types (schema proposals), and `##` section drop | athenaeum#2197 | North-star §2.7, not §2.12. It shares no code with this design. Its only coupling is that org-named "person" pages distort its misfit counts, and the target-type check (§5, D3) is what identifies them. |
-| Producer-side provenance (correspondent name, header role, message id, mentioned people) | voltaire#338 (closed) | A producer courtesy under north-star §2.9. Richer provenance makes the checks cheaper (§5, D5 and C3). It never replaces them. |
+| Producer-side provenance (correspondent name, header role, message id, mentioned people) | an external producer's contract (closed) | A producer courtesy under north-star §2.9. Richer provenance makes the checks cheaper (§5, D5 and C3). It never replaces them. |
 | Importer fixes (first-address-on-the-deal-box aliasing, referrer addresses in free text, relay deny-lists) | the importer's own repository | Producer side. This design catches what an importer gets wrong. It does not fix the importer. |
 | Running the report over a real store, working the suspect list, and changing existing values | operator | Capability ships here; its use on a live deployment is operator-side and untracked. |
 | Provider adapters beyond Anthropic | athenaeum#1101 (wont) | The tier seam is provider-agnostic (§6.4). Only Anthropic models are measured for now. |
@@ -61,7 +61,7 @@ Everything lives in `athenaeum`. The seam is a store-integrity rule, and the
 store is athenaeum's. No sibling repository holds a contact-value writer that
 bypasses athenaeum: the importers and the inbox agent write raw intake, and
 athenaeum files it. The one cross-repository contract, the frontmatter fields
-a producer may stamp, is already owned by voltaire#338 and the
+a producer may stamp, is already owned by an external producer's contract and the
 field-corrections envelope.
 
 ## 3. Principles applied

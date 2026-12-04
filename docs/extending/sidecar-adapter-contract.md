@@ -15,7 +15,7 @@ diverged into two separate implementations of this contract before it was
 written down. Converging them onto the core this document describes was
 issue athenaeum#1347's whole point; the cutover was athenaeum#1361, and
 de-forking was athenaeum#1363. Both are done: the host hook no longer
-carries an implementation of its own (cwc#3229), and athenaeum's example
+carries an implementation of its own, and athenaeum's example
 is a thin launcher for the packaged `athenaeum.claude_code_adapter` —
 one implementation, not two. **This document does not change either
 script** — it defines the interface both build against.

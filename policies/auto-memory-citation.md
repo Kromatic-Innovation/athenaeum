@@ -2,8 +2,8 @@
 
 Status: active (issue athenaeum#260, slice A of athenaeum#259)
 
-This is the spec the worked example (`~/knowledge` commits `59e6070d1` →
-`9a921d820`, page `wiki/a545c038-tristan-kromer.md`) followed by hand. Slice A
+This is the spec the worked example (a hand-compiled page, for instance
+`wiki/1a2b3c4d-jane-doe.md` for an invented person) followed by hand. Slice A
 makes the librarian carry it programmatically.
 
 ## Principle: cite the ultimate source, never the raw file

@@ -2,7 +2,7 @@
 
 ``scripts/write_build_sha.py`` writes the running commit SHA to
 ``dist/.build-sha`` so the cross-repo deploy-lag aggregator
-(code-workspace-config#1428) can read "what commit is athenaeum running". The
+can read "what commit is athenaeum running". The
 byte format is a contract shared with hestia/voltaire's stamp readers, which do
 ``tr -d '[:space:]'`` and expect a bare 40-char hex SHA — so these tests pin:
 

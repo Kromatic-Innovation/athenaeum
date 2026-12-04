@@ -1143,7 +1143,7 @@ class TestDetectHardBounceFact:
         )
 
     def test_declines_transient_4xx_code(self) -> None:
-        # voltaire#81's "potentially stale" case — out of scope for this
+        # A "potentially stale" case — out of scope for this
         # issue. A 4.x code must never be recognized as a hard bounce.
         assert (
             detect_hard_bounce_fact(

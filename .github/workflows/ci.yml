@@ -5,10 +5,10 @@ name: CI
 # pin time. Keep in sync with release.yml pins.
 #
 # athenaeum#1160 restores `push: [develop]` alongside `pull_request`, reversing
-# athenaeum#1031 (epic cwc#2251), which had dropped it because every
+# athenaeum#1031, which had dropped it because every
 # post-merge push run was a full duplicate of the PR run that had just tested
 # the identical tree. That regression is why promote-main.yml's `CI Required`
-# gate had to grow a PR-head fallback (cwc#2627) instead of just reading the
+# gate had to grow a PR-head fallback instead of just reading the
 # develop tip's own check-run — no push run ever stamped one. Rather than
 # leave that workaround as the permanent shape, this restores the tip-level
 # check-run the direct way: `push` triggers a run, and a `check_duplicate` job
@@ -17,7 +17,7 @@ name: CI
 # without paying for a second full matrix. The short-circuit mechanism
 # (`scripts/ci-key.sh` + `ci-attestation-gate.sh`, falling back to
 # `ci-detect-merged-pr.sh`) is ported unmodified from hestia, which piloted it
-# as cwc#2755. `main` still never runs its own CI: it is fast-forward-promoted
+# first. `main` still never runs its own CI: it is fast-forward-promoted
 # from develop by promote-main.yml, which re-verifies the required check-runs
 # before pushing the ref update, and `main`'s tip is always the same commit
 # SHA that develop already tested.
@@ -464,8 +464,8 @@ jobs:
   # WITHOUT any new branch protection. The standalone `public-safe-lint.yml`
   # workflow additionally covers fork PRs (which receive no secrets); this job
   # is what makes the check part of this repo's required status set — the same
-  # adoption shape as ideate-core#118/#119. Uses the canonical scanner from
-  # code-workspace-config, unmodified (`bash public-safe-lint.sh .`); it carries
+  # adoption shape as the sibling repositories. Uses the canonical scanner from
+  # the shared workspace configuration, unmodified (`bash public-safe-lint.sh .`); it carries
   # no org-specific data and needs no secret, so it runs identically here and on
   # a fork PR. Per-repo exemptions live in `.public-safe-lintignore` (path+rule
   # only), never in the scanner.

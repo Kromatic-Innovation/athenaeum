@@ -273,7 +273,7 @@ page whose frontmatter carried a raw `datetime.date`/`datetime` value (a bare
 YAML date, unquoted) made that call raise `TypeError: Object of type date is
 not JSON serializable`, which propagated uncaught out of `main()` and exited
 `1` — the exact SAME code the "no page for this uid" branch already
-returned. A caller keying off the exit status alone (`google-contact-sync`'s
+returned. A caller keying off the exit status alone (a downstream contact-sync script's
 `read_person()` maps every nonzero exit that isn't argparse's `invalid
 choice` to "unknown uid") could not tell an existing-but-broken record from a
 genuinely absent one; a person who exists but holds a `date` value read as

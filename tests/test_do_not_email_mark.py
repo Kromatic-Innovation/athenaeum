@@ -89,7 +89,7 @@ class TestDetectDoNotEmailFact:
         assert fact.identifier == "sam@example.com"
 
     def test_bounce_report_declines(self) -> None:
-        # A 5.x.x diagnostic is deliverability, never consent (maecenas#95's
+        # A 5.x.x diagnostic is deliverability, never consent (an
         # operator ruling) — tier0_bounce_mark owns this shape exclusively.
         assert (
             detect_do_not_email_fact(
@@ -422,7 +422,7 @@ class TestUpdatePathFixture:
         # A fresh statement carrying the migration's own provenance shape
         # (source: agent-observed:maecenas:migrate_exclude_opt_outs) and the
         # migration's exact wording — a new duplicate submission of the kind
-        # maecenas#166 describes continuing to arrive.
+        # an external producer was observed continuing to submit.
         raw = _raw(
             tmp_path / "raw" / "maecenas-opt-out-migration",
             "---\nobserved_at: 2026-08-25\n"

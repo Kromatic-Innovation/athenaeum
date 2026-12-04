@@ -418,5 +418,5 @@ until it merges.
 | athenaeum#2226 | structured exemption line, set check, step-summary diffs (§5.5) | athenaeum#2223 |
 | athenaeum#2227 | run the gate script from the base commit (§5.6) | athenaeum#2223 |
 | athenaeum#2228 | dispatch rule in `tests/evals/README.md` and the gate message (§7) | athenaeum#2206 (PR, held) |
-| code-workspace-config#3552 | pointers in promotion-runner, pr-shepherd, dijkstra (§7) | athenaeum#2228 |
+| (tracked in the workspace configuration repository) | pointers in promotion-runner, pr-shepherd, dijkstra (§7) | athenaeum#2228 |
 | hestia#2834 | pointer in hestia-ops (§7) | athenaeum#2228 |

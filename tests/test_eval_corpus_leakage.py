@@ -772,7 +772,7 @@ def test_materialized_native_memory_store_writes_nothing_outside_tmp_path_and_is
 
     ``xlarge`` (25,000 pages) runs UNSAMPLED here -- ``materialize_native_
     memory`` + ``scan_corpus_pii`` together measured ~4s locally (well under
-    this suite's per-test budget), so the sampling AC#1735 authorizes was not
+    this suite's per-test budget), so the sampling the issue authorizes was not
     needed. If a future scale point makes this too slow, sample the
     materialized tree (e.g. every Nth page) rather than dropping the scale
     entirely, and update this note.

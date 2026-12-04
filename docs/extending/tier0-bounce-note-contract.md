@@ -160,7 +160,7 @@ athenaeum bounce-contract --file note.md && submit note.md
 
 **A CLI is the shipped surface** because the consumer of this contract is a
 producer in another repository, and the nearest one is TypeScript
-(`voltaire#117`'s backfill). A Python function is not callable from there; a
+(an external backfill). A Python function is not callable from there; a
 subprocess with `--json` is. `bounce_contract.check_tier0_bounce_conformance`
 stays importable for a Python producer, but the CLI is the portable surface
 and the one this contract points at. (Per `AGENTS.md`, only names in the

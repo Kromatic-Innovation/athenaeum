@@ -41,7 +41,7 @@ over :mod:`athenaeum.push_used_scoring`:
                        actually has the ledger to read.
 - ``record``          the hook-path push-recording entry point (issue
                        athenaeum#1478): the per-turn ``UserPromptSubmit``
-                       recall hook (``code-workspace-config#3227``, a separate
+                       recall hook (a separate
                        repo, out of this repo's scope) calls this,
                        fire-and-forget, with the session id and the ids it
                        actually injected, so that recall moment stops being
@@ -297,7 +297,7 @@ def _cmd_push_metrics_record(args: argparse.Namespace) -> int:
 
     Fire-and-forget by design (this issue's own decided approach, option
     2): the caller — the per-turn ``UserPromptSubmit`` recall hook,
-    ``code-workspace-config#3227``, out of this repo's scope — is specified
+    out of this repo's scope — is specified
     to invoke this in the background without checking its output, so this
     subcommand always exits ``0``. A recording failure is never fully
     silent (see :func:`athenaeum.push_metrics.record_hook_push`'s own

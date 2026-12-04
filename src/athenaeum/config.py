@@ -6631,7 +6631,7 @@ search_backend: vector
 # serve:
 #   audience:
 #     - operations
-#     - voltaire
+#     - support-bot
 
 # Intake screening at remember() time (issue athenaeum#320). The write-side complement
 # to athenaeum#312's read-time scoping: classifies sensitive raw intake and stamps a

@@ -2,7 +2,7 @@
 
 athenaeum records the commit SHA it is currently running in a stamp file so the
 Internal Platform deploy-lag aggregator (`code-workspace-config`'s
-`scripts/compute-deploy-lag.sh`, cwc#1428) can answer "is what's actually
+`scripts/compute-deploy-lag.sh`) can answer "is what's actually
 running behind `main`?" for athenaeum the same way it already does for hestia
 and voltaire.
 
@@ -24,7 +24,7 @@ voltaire already have: a dedicated, `main`-pinned deploy worktree, kept in sync
 by `scripts/deploy-guard.sh` and stamped after every rebuild.
 
 - **Location:** `$LOCAL_DEPLOYS_DIR/athenaeum` when `$LOCAL_DEPLOYS_DIR` is
-  set (the cwc#1422 local-deploys migration), else `~/Code/athenaeum-deploy`
+  set (the local-deploys migration), else `~/Code/athenaeum-deploy`
   on a machine that hasn't migrated yet. In the migrated (current) layout this
   is **`~/local-deploys/athenaeum`**. Resolution lives in the shared
   `scripts/lib/local-deploys.sh:local_deploy_dir` helper, matching every other
@@ -168,7 +168,7 @@ tracked in the hestia repo (hestia#2758), not duplicated here.
 ## Scope
 
 This issue (athenaeum#413) covers only athenaeum's side — producing the stamp. Teaching
-the cwc aggregator to read athenaeum's stamp path is tracked separately in
-`code-workspace-config#1428`. The tag-triggered PyPI `release.yml` flow is a
+the cwc aggregator to read athenaeum's stamp path is tracked separately in the
+aggregator's own repository. The tag-triggered PyPI `release.yml` flow is a
 different concern (published-package version, not running-instance version) and
 is intentionally untouched.

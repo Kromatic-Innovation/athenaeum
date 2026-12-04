@@ -96,7 +96,7 @@ class TestTier0BounceMarkEligibility:
         assert tier0_bounce_mark(raw, wiki, config=EXCLUDED_CONFIG) is None
 
     def test_transient_4xx_falls_through(self, tmp_path: Path, content_reader) -> None:
-        # voltaire#81's "potentially stale" case is out of scope — a 4.x
+        # A "potentially stale" case is out of scope — a 4.x
         # diagnostic must never be marked bounced.
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)

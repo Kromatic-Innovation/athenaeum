@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # local-deploys.sh — resolve an Internal Platform tool's live deploy-checkout
-# directory (cwc#1459, split out of cwc#1422).
+# directory (split out of the deploy-directory migration).
 #
 # WHY: the 6 live `*-deploy` checkouts currently sit as flat siblings under
-# ~/Code (e.g. ~/Code/code-workspace-config-deploy). cwc#1422 co-locates them
+# ~/Code (e.g. ~/Code/code-workspace-config-deploy). The migration co-locates them
 # under a single $LOCAL_DEPLOYS_DIR root (default ~/local-deploys), OUTSIDE
 # ~/Code, and drops the `-deploy` suffix in the new location. This helper is the
 # one place that resolves "where does <repo>'s deploy checkout live", so every
-# cwc script agrees and the machine migration (cwc#1422) can flip the whole
+# cwc script agrees and the machine migration can flip the whole
 # workspace by setting a single env var.
 #
 # BACKWARD COMPATIBLE BY DESIGN: with $LOCAL_DEPLOYS_DIR UNSET (every machine
-# that has not yet run the cwc#1422 migration) this resolves to the exact
+# that has not yet run the migration) this resolves to the exact
 # literal ~/Code/<repo>-deploy path used today — so this can land, auto-promote,
 # and run live with ZERO behavior change before the migration happens. Once the
 # migration sets $LOCAL_DEPLOYS_DIR in .zshrc and moves the directories, the

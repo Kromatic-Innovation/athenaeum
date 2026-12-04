@@ -91,7 +91,7 @@ Five pieces, in the order the issue settles them:
    just one more deterministic decline-or-apply branch in the SAME tier
    dispatch every raw file already goes through). Recognition keys on a
    RFC 3463 enhanced-status-code of class ``5.x.x`` — the hard-bounce class
-   — so a ``4.x`` transient diagnostic (voltaire#81's "potentially stale"
+   — so a ``4.x`` transient diagnostic (a "potentially stale"
    case) never matches and is left untouched; this issue is scoped to hard
    bounces only. The mark itself is a VALID-TIME close
    (``valid_until``, reusing athenaeum#308's existing claim-validity mechanism —
@@ -2394,7 +2394,7 @@ def resolve_identifier(
 # Voltaire's ``bounce.ts`` (see ``docs/design/deprecated-email-tracking.md``,
 # superseded by this issue) gates a HARD bounce on an RFC 3463 enhanced
 # delivery-status code of the PERMANENT-FAILURE class, ``5.x.x``; a ``4.x``
-# code is a transient give-up (voltaire#81's "potentially stale" case, e.g. a
+# code is a transient give-up (a "potentially stale" case, e.g. a
 # live address behind a temporary Office 365 routing misconfiguration) and is
 # deliberately OUT OF SCOPE — marking a ``4.x``-diagnosed address bounced
 # would be wrong. :func:`detect_hard_bounce_fact` keys on that same ``5.x.x``
@@ -2459,7 +2459,7 @@ def detect_hard_bounce_fact(text: str) -> HardBounceFact | None:
       not guessed at;
     - a ``5.x.x`` enhanced-status-code diagnostic
       (:data:`_HARD_BOUNCE_CODE_RE`) somewhere in the text — a ``4.x`` (or
-      no) diagnostic never matches, which is what keeps voltaire#81's
+      no) diagnostic never matches, which is what keeps the
       transient case out of scope by construction rather than by a separate
       status check.
     """
@@ -2673,7 +2673,7 @@ def detect_do_not_email_fact(text: str) -> DoNotEmailFact | None:
       (:data:`_DO_NOT_EMAIL_INSTRUCTION_RE` / :data:`_DO_NOT_EMAIL_OPTOUT_RE`)
       somewhere in the text;
     - NOT a hard-bounce report (:func:`find_hard_bounce_code`) — a ``5.x.x``
-      diagnostic is a deliverability fact, never consent (maecenas#95's
+      diagnostic is a deliverability fact, never consent (an
       operator ruling), and :func:`tier0_bounce_mark` owns that shape
       exclusively.
 
@@ -3785,7 +3785,7 @@ class IdentifierValidity:
     ``valid_until`` on the identifier, per :func:`mark_bounced` — and *not* as a
     ``bounced:`` enum field. So ``grep '^bounced:'`` over the excluded contacts
     surface returns 0 even after a fully successful mark, which has already
-    misled one verification lane (observed during maecenas#73's verification).
+    misled one verification lane (observed during a verification run).
 
     Before verifying a mark by hand, read ``docs/design/deprecated-email-tracking.md``
     § "How to verify a mark — and the two greps that lie" — the canonical
@@ -6946,7 +6946,7 @@ class IdentifierFacts:
     this address" and "we know this address and hold no mark against it" are
     different answers with different consequences, and a consumer that infers
     a stranger from an absence silently treats strangers as safe — the exact
-    conflation athenaeum#851 (and `maecenas#97`, which joins on it) exists to
+    conflation athenaeum#851 (and any consumer that joins on it) exists to
     make impossible. When ``known`` is ``False`` every other fact field is
     ``None``/unset, and that is not an answer of "nothing against them".
 

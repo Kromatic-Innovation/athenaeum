@@ -4,7 +4,7 @@
 #
 # Ported from hestia's scripts/ci-attestation-gate.sh (hestia#1940) for
 # athenaeum#1160 — adopting the attestation/CI-key short-circuit hestia
-# piloted (cwc#2755) so `push: [develop]` can be restored here without
+# piloted so `push: [develop]` can be restored here without
 # reintroducing the duplicate full-matrix run athenaeum#1031 removed.
 #
 # Layered IN FRONT of the merge-commit detector `scripts/ci-detect-merged-pr.sh`,

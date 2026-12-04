@@ -39,7 +39,7 @@ This module appends **one JSONL record per pipeline run** to
   subscription path so subscription rows can never be summed into the dollar
   total.
 
-Schema v2 (issue athenaeum#487, conforming to cwc#1629's accounting contract) adds,
+Schema v2 (issue athenaeum#487, conforming to the shared accounting contract) adds,
 additively — pre-v2 readers keep working:
 
 * ``billing_mode`` — ``subscription`` | ``api``. The canonical vocabulary
@@ -194,7 +194,7 @@ READER_CONTRACT_FIELDS: tuple[str, ...] = (
     "account",
 )
 
-#: The two billing modes, in cwc#1629's vocabulary. ``subscription`` notional
+#: The two billing modes, in the shared accounting vocabulary. ``subscription`` notional
 #: dollars and ``api`` real dollars are two metrics that are NEVER summed.
 BILLING_MODE_SUBSCRIPTION = "subscription"
 BILLING_MODE_API = "api"
@@ -580,7 +580,7 @@ def tokens_by_model(usage: "TokenUsage") -> dict[str, dict[str, int]]:
     Keyed by model-id, each value is a SUPERSET of hestia's
     ``cost-ledger.ts`` ``CostLedgerTokens`` shape — the core
     ``{input, output, total}`` (``total`` excludes cache, matching hestia so
-    cwc#1627's one reader serves both ledgers) plus athenaeum's cache/batch
+    one reader serves both ledgers) plus athenaeum's cache/batch
     detail. Sourced from :attr:`TokenUsage.per_model`, which the tier/batch
     call sites populate with the ``model=`` kwarg (athenaeum#247). Empty when the run
     tagged no model — such a row carries no per-model attribution and is
@@ -703,7 +703,7 @@ def build_record(
         "ts": now_iso(ts),
         "run_type": run_type,
         "provider": prov,
-        # ``billing_mode`` (issue athenaeum#487, cwc#1629) is the canonical vocabulary;
+        # ``billing_mode`` (issue athenaeum#487) is the canonical vocabulary;
         # ``subscription_covered`` is retained ADDITIVELY so pre-v2 readers keep
         # working. Real ``api`` dollars and ``subscription`` notional are never
         # summed.
@@ -1202,8 +1202,8 @@ def summarize(
         path = resolve_billing_bucket(record)
         _accumulate(buckets[path], record)
         # A row with no per-model attribution (pre-v2, or a v2 run that tagged
-        # no model) cannot be repriced at a new rate table (issue athenaeum#487,
-        # cwc#1627's failure mode). Count it as unpriceable — it is NOT dropped
+        # no model) cannot be repriced at a new rate table (issue athenaeum#487).
+        # Count it as unpriceable — it is NOT dropped
         # and stays in ``record_count`` and its billing bucket; the count just
         # tells a repricing consumer how many rows it must treat as opaque.
         if not record.get("tokens_by_model"):
@@ -1246,7 +1246,7 @@ def summarize(
         # Count of rows with no per-model attribution — pre-v2 rows and any v2
         # run that tagged no model (issue athenaeum#487). Additive; the existing
         # ``subscription``/``api``/``record_count`` shape is unchanged so
-        # cwc#1218's /good-morning section does not regress.
+        # the /good-morning section does not regress.
         "unpriceable_records": unpriceable,
         # Count of rows with no per-knob attribution — pre-v3 rows and any v3
         # run that tagged no knob (issue athenaeum#781). Additive, same treatment
@@ -1959,7 +1959,7 @@ def ceiling_tripped(
         # apply). Deliberately token-denominated and subscription-only: it
         # never reaches the API branch below, so it cannot affect a metered
         # run — subscription notional and API real dollars are two metrics the
-        # ledger never blends (athenaeum#487, cwc#1629). Day boundary matches every
+        # ledger never blends (athenaeum#487). Day boundary matches every
         # other per-day ceiling: the configured ACCOUNTING day (issue
         # athenaeum#1136) via ``_start_of_accounting_day`` (``spend_today``),
         # not a rolling 7-day window (deferred; see the athenaeum#785 design

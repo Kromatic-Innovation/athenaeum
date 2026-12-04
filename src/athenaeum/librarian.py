@@ -4725,7 +4725,7 @@ def session_end_max_runtime(config: dict[str, object] | None = None) -> int:
     — four times the wrapper's 900s outer default — so the graceful-stop
     path could never win the race against the wrapper's external
     ``timeout``. This mirrors the nightly path's existing
-    outer-minus-margin shape (cron-fleet#95) applied to the SessionEnd
+    outer-minus-margin shape applied to the SessionEnd
     wrapper's own outer value.
 
     ``inner = outer - margin``, clamped so the result is ALWAYS strictly
@@ -6935,7 +6935,7 @@ class RunContext:
                 self.unsupported_format_files
             )
             # Issue athenaeum#669: surface the entity-phase share yield (athenaeum#440) as
-            # machine-detectable run state. cron-fleet#94 detects a capped run by
+            # machine-detectable run state. A duration-based detector flags a capped run by
             # DURATION (`LIBRARIAN_CAP_DEADLINE`), which the athenaeum#440 yield made inert
             # — the entity phase now yields at its share and the run ends well
             # under the cap, so a athenaeum#440-shaped stall goes undetected. Emitting the
@@ -12713,7 +12713,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
 
 # ---------------------------------------------------------------------------
 # Issue athenaeum#899: the zero-yield alarm. athenaeum#669 (closed) emits entity-share
-# yield as run state and cron-fleet#94 (closed) bounds the fleet-level cap exemption,
+# yield as run state and the fleet-level cap exemption is bounded,
 # but neither answers the plain question a run-level detector needs to: did
 # THIS run spend calls and commit nothing? See :mod:`athenaeum.zero_yield` for
 # the persisted cross-run state (consecutive count + previous-run deferred

@@ -538,7 +538,7 @@ class TestEntityReadCarriesTheFacts:
 
 class TestUnknownIsStatedNotInferred:
     def test_unknown_address_is_known_false_with_no_facts(self, tmp_path: Path) -> None:
-        """`maecenas#97` joins on exactly this distinction.
+        """Consumers join on exactly this distinction.
 
         A consumer must never have to infer a stranger from an absence — that
         is how strangers get silently treated as safe to email.

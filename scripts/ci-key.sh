@@ -2,7 +2,7 @@
 # ci-key.sh — compute the content-addressed CI key for a commit.
 #
 # Ported from hestia's scripts/ci-key.sh (hestia#1940) for athenaeum#1160,
-# which adopts the attestation/CI-key short-circuit hestia piloted (cwc#2755)
+# which adopts the attestation/CI-key short-circuit hestia piloted
 # so `push: [develop]` can be restored on this repo's `ci.yml` without
 # reintroducing the duplicate full-matrix run athenaeum#1031 removed. Prints
 # `v1:<64 hex>` for the tree at <commit-ish>, hashing every path that can

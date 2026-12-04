@@ -286,7 +286,7 @@ Stated explicitly so the issue graph is not read as a rewrite. Against your six 
 | Configurable model defaults | **Built.** `resolve_model` / `resolve_max_tokens` / `resolve_thinking`, all per-stage, all env > yaml > code default. |
 | Configurable token/cost limits | **Built for absolute limits** (4 ceilings, unit-split by billing path). Percentage-of-subscription is L4. |
 | Costs not hardcoded | **Not built** — L2. And the current hardcoded table has a gap: L1. |
-| good-morning can pull usage/models/cost | **Already architected in, as you suspected.** `cicero/good-morning/sub-skills/athenaeum-spend/` and `.../llm-spend/` both read `spend.jsonl`, and the v2 schema was explicitly shaped to cwc#1629's cross-repo accounting contract (`billing_mode`, `tokens_by_model` as a superset of hestia's `cost-ledger.ts` shape, so one reader serves both). No work needed. |
+| good-morning can pull usage/models/cost | **Already architected in, as you suspected.** `cicero/good-morning/sub-skills/athenaeum-spend/` and `.../llm-spend/` both read `spend.jsonl`, and the v2 schema was explicitly shaped to a shared cross-repo accounting contract (`billing_mode`, `tokens_by_model` as a superset of hestia's `cost-ledger.ts` shape, so one reader serves both). No work needed. |
 
 The capability-declaration layer (athenaeum#573/#574) is genuinely good design and is the thing that makes the rest tractable: backends *declare* what they can honor rather than silently dropping params, and `reported_stop_reason` converts an unreliable CLI value into a safe `None` rather than trusting it.
 
@@ -477,8 +477,8 @@ All edges are **native GitHub `blocked_by`** relations, not prose — hestia's `
 | **786** | Per-knob provider routing | `feature` `moscow:should` | 778, 782, 781 |
 | **787** | Enable T1/T2 locally + one-week measurement | `chore` `moscow:should` `~operator` | 784, 781 |
 | **788** | L3 — `athenaeum spend --reprice` | `feature` `moscow:could` | 783 |
-| **789** | Re-enable the Claude Code hooks (passive recall) | `chore` `moscow:must` `~operator` | cwc#2177 |
-| **cwc#2177** | L11 — hook gates the extractor on `ANTHROPIC_API_KEY` | `bug` `moscow:must` | — |
+| **789** | Re-enable the Claude Code hooks (passive recall) | `chore` `moscow:must` `~operator` | L11 |
+| **L11** | L11 — hook gates the extractor on `ANTHROPIC_API_KEY` | `bug` `moscow:must` | — |
 | **234** | Re-scoped `moscow:wont` -> `moscow:should` + `epic`; correction commented | `feature` `moscow:should` `epic` | — |
 
 **Unblocked and buildable now:** 776, 777, 778, 779, 780, plus the pre-existing athenaeum#775. **Operator-gated:** 784, 787, 789.
