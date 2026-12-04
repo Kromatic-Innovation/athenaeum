@@ -98,6 +98,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
 
 from athenaeum._retry import TransientError
+from athenaeum.env_flags import env_bool
 from athenaeum.killswitch import Aspect, require_enabled
 
 log = logging.getLogger(__name__)
@@ -164,9 +165,6 @@ DEFAULT_DECISION_PROVIDER = "none"
 #: Outbound decision text is redacted unless the deployment says otherwise
 #: (issue athenaeum#3375).
 DEFAULT_REDACT_OUTBOUND = True
-
-_TRUTHY = frozenset(("true", "1", "yes"))
-_FALSY = frozenset(("false", "0", "no"))
 
 
 class DecisionProviderConfigError(ValueError):
@@ -238,17 +236,14 @@ def resolve_decision_provider(config: dict[str, Any] | None, knob: str) -> Decis
 
     raw_env_redact = os.environ.get(env_redact_var)
     if raw_env_redact is not None and raw_env_redact.strip():
-        token = raw_env_redact.strip().lower()
-        if token in _TRUTHY:
-            redact_outbound = True
-        elif token in _FALSY:
-            redact_outbound = False
-        else:
+        try:
+            redact_outbound = env_bool(env_redact_var, True, strict=True)
+        except ValueError:
             # Fail closed (athenaeum#3478): an unrecognised value must not
             # silently turn redaction off.
             raise DecisionProviderConfigError(
                 f"{env_redact_var}={raw_env_redact!r} is not a recognised value; "
-                "use true/1/yes to redact outbound text or false/0/no to send it "
+                "use true/1/yes/on to redact outbound text or false/0/no/off to send it "
                 "unredacted (or unset it for the default, redact)"
             )
     elif yaml_redact is not None:

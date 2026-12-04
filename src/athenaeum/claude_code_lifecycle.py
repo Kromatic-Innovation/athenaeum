@@ -57,7 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, env_bool, resolve_cache_dir
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import dir_view, local, repository
 
@@ -476,7 +476,7 @@ def _op_token_from_keychain(runner: Callable[..., Any] = local.run) -> None:
     service = os.environ.get("ATHENAEUM_OP_TOKEN_KEYCHAIN_SERVICE", "")
     if not service:
         return
-    if os.environ.get("OP_TOKEN_PREFER_ENV") == "1" and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+    if env_bool("OP_TOKEN_PREFER_ENV", False) and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
         _err(
             "OP_TOKEN_PREFER_ENV=1: keeping inherited OP_SERVICE_ACCOUNT_TOKEN, "
             "skipping keychain read"
@@ -1058,7 +1058,7 @@ class RebuildLock:
 
 
 def cmd_rebuild(args: argparse.Namespace) -> int:
-    if os.environ.get("KNOWLEDGE_REBUILD_SETSID") == "1":
+    if env_bool("KNOWLEDGE_REBUILD_SETSID", False):
         try:
             os.setsid()
         except OSError:
