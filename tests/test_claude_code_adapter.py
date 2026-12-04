@@ -564,10 +564,9 @@ class TestAutoRecallKillSwitch:
         assert result.stdout == ""
         assert result.stderr == ""
 
-    def test_auto_recall_non_true_value_disables(self, tmp_path: Path) -> None:
-        """Exact-string-match parity with the shell hook's
-        ``[ "$AUTO_RECALL" = "true" ]``: any non-``"true"`` value disables,
-        not just the literal ``"false"``."""
+    def test_auto_recall_off_spelling_disables(self, tmp_path: Path) -> None:
+        """Every off spelling of the one on/off rule disables, not just the
+        literal ``"false"`` (``0`` here)."""
         extra_row = (
             "autorecall-page2.md",
             "Autorecall Page Two",

@@ -247,6 +247,7 @@ from typing import Any
 
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT,
+    env_bool,
     resolve_cache_dir,
     resolve_hook_budget_seconds,
     resolve_recall_cap_ceiling,
@@ -442,14 +443,14 @@ def _resolve_recall_cap_ceiling() -> int:
 
 
 def _auto_recall_enabled() -> bool:
-    """Mirrors the shell hook's ``AUTO_RECALL`` default-and-gate
-    (``examples/claude-code/user-prompt-recall.sh:146,698``): unset defaults
-    to enabled; any value other than the exact string ``"true"`` disables.
+    """``AUTO_RECALL`` gate: unset defaults to enabled; ``1``/``true``/``yes``/``on``
+    (any case) keep it on and ``0``/``false``/``no``/``off`` turn it off, via
+    the one environment on/off rule (:func:`athenaeum.config.env_bool`).
     Must run AFTER :func:`_load_config_env`, so a kill switch cached in
     ``config.env`` is honoured the same as one set directly in the
     launcher's environment.
     """
-    return os.environ.get("AUTO_RECALL", "true") == "true"
+    return env_bool("AUTO_RECALL", True)
 
 
 def _witness_ledger_enabled() -> bool:
@@ -457,9 +458,10 @@ def _witness_ledger_enabled() -> bool:
     default OFF, the opposite default of :func:`_auto_recall_enabled`, but
     read the same way: must run AFTER :func:`_load_config_env`, so a value
     cached in ``config.env`` is honoured the same as one set directly in
-    the launcher's environment). Exact-string match: only ``"true"``
-    enables; unset or any other value stays disabled."""
-    return os.environ.get("ATHENAEUM_WITNESS_LEDGER_ENABLED", "false") == "true"
+    the launcher's environment). Read with the one environment on/off rule
+    (:func:`athenaeum.config.env_bool`), the same as the nightly path, so
+    ``1`` arms it as ``true`` does; unset stays disabled."""
+    return env_bool("ATHENAEUM_WITNESS_LEDGER_ENABLED", False)
 
 
 def _witness_anchor_interval_minutes() -> int:

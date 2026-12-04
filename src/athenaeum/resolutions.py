@@ -82,6 +82,7 @@ from athenaeum.config import (
 )
 from athenaeum.config import resolve_model as _resolve_model_knob
 from athenaeum.decision_provider import DecisionBackend as _DecisionBackend
+from athenaeum.env_flags import env_bool
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     OPINION_CLAIM_KIND,
@@ -232,9 +233,6 @@ _LEGACY_SCALAR_FALLBACK_ACTIONS: frozenset[str] = frozenset(("keep_a", "keep_b")
 # expected: one small + one large member is a normal case.
 DEFAULT_FULL_BODY_TOKEN_CAP = 1500
 _CHARS_PER_TOKEN = 4
-
-_TRUTHY = frozenset(("true", "1", "yes"))
-_FALSY = frozenset(("false", "0", "no"))
 
 # Action taxonomy locked here — :mod:`athenaeum.merge` and the renderer
 # both branch on these literals.
@@ -737,18 +735,15 @@ def _get_model(config: dict[str, Any] | None = None) -> str:
 def resolve_auto_apply(config: dict[str, Any] | None = None) -> bool:
     """Resolve the auto-apply toggle from env > config > default.
 
-    Env values accepted (case-insensitive): ``true``/``false``,
-    ``1``/``0``, ``yes``/``no``. Invalid env values fall through to the
+    Env values accepted (case-insensitive): ``1``/``true``/``yes``/``on`` and
+    ``0``/``false``/``no``/``off`` (the one rule, :func:`athenaeum.config.env_bool`).
+    Invalid env values log a warning and fall through to the
     yaml/default layers rather than raising — auto-apply is a behavior
     knob, not a hard validation surface.
     """
-    env = os.environ.get("ATHENAEUM_RESOLVE_AUTO_APPLY")
-    if env is not None:
-        norm = env.strip().lower()
-        if norm in _TRUTHY:
-            return True
-        if norm in _FALSY:
-            return False
+    env_value = env_bool("ATHENAEUM_RESOLVE_AUTO_APPLY", None)
+    if env_value is not None:
+        return env_value
     if isinstance(config, dict):
         resolve_cfg = config.get("resolve")
         if isinstance(resolve_cfg, dict):
