@@ -30,7 +30,8 @@ def env_bool(name: str, default: bool | None, *, strict: bool = False) -> bool |
     ``1``/``true``/``yes``/``on`` (any case, surrounding whitespace ignored)
     is on; ``0``/``false``/``no``/``off`` and the empty string are off; unset
     returns *default*. Any other value logs one warning naming the variable
-    and the value, then returns *default*. Pass ``default=None`` to let the
+    (never its value, which may be a secret pasted into the wrong variable),
+    then returns *default*. Pass ``default=None`` to let the
     caller fall through to its next source (a config file) on unset or
     unrecognized values.
 
@@ -46,12 +47,11 @@ def env_bool(name: str, default: bool | None, *, strict: bool = False) -> bool |
     if value in ENV_FALSE_VALUES or value == "":
         return False
     if strict:
-        raise ValueError(f"{name} must be one of 1/true/yes/on or 0/false/no/off, got {raw!r}")
+        raise ValueError(f"{name} must be one of 1/true/yes/on or 0/false/no/off")
     _log.warning(
-        "%s=%r is not a recognized on/off value (use 1/true/yes/on or 0/false/no/off); "
+        "%s is not a recognized on/off value (use 1/true/yes/on or 0/false/no/off); "
         "using the default %r",
         name,
-        raw,
         default,
     )
     return default

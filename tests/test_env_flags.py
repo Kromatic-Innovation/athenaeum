@@ -42,7 +42,8 @@ class TestEnvBool:
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
         message = warnings[0].getMessage()
-        assert _VAR in message and "maybe" in message
+        assert _VAR in message
+        assert "maybe" not in message  # the value may be a secret; never logged
 
     def test_valid_values_do_not_warn(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
