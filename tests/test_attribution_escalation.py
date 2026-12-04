@@ -2497,7 +2497,6 @@ class TestEscalationKnobs:
             ("false", False),
             ("off", False),
             ("", False),
-            ("maybe", False),
         ],
     )
     def test_escalate_env_wins_over_yaml(
@@ -2507,6 +2506,15 @@ class TestEscalationKnobs:
         # Set to the OPPOSITE in yaml, so a pass cannot come from yaml.
         config = {"librarian": {"attribution": {"escalate": not expected}}}
         assert resolve_attribution_escalate(config) is expected
+
+    @pytest.mark.parametrize("yaml_value", [True, False])
+    def test_escalate_unrecognized_env_falls_through_to_yaml(
+        self, monkeypatch: pytest.MonkeyPatch, yaml_value: bool
+    ) -> None:
+        """athenaeum#3376: an unrecognized value is warned about and ignored."""
+        monkeypatch.setenv("ATHENAEUM_ATTRIBUTION_ESCALATE", "maybe")
+        config = {"librarian": {"attribution": {"escalate": yaml_value}}}
+        assert resolve_attribution_escalate(config) is yaml_value
 
     def test_the_cap_default_is_twenty_five(
         self, monkeypatch: pytest.MonkeyPatch
