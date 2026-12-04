@@ -59,7 +59,7 @@ scratch corpus lives only in a session scratch directory. Tenant cleanup is reco
 | One `remember` lands under the remote source with host-neutral provenance | **PASS** | written via Inspector to `raw/remote-session/<timestamp>-<id>.md` with `source: remote:inferred` (not `claude:inferred`) and `audience: [ops]`. The tool returned a relative path, `Saved to raw/remote-session/...`, not an absolute server path (compare the local run's finding 4, athenaeum#2781) |
 | A remote `remember` is recallable in the same session | **PASS** | an immediate `recall` from the same remote caller under `--audience ops` returned the new note as an `[uncompiled]` hit, and so did the later Claude.ai call. This is the claim the local run found false (its finding 2, athenaeum#2779); it now holds |
 | First-call latency from a cold process | **Measured** | see below |
-| Findings summarized on athenaeum#2199 | **Drafted** | a summary comment is drafted for the operator to post |
+| Findings summarized on athenaeum#2199 | **Done** | a summary comment was posted on the epic |
 
 ### Cold-process latency
 
@@ -91,8 +91,9 @@ large store.
 
 ## Findings
 
-The operator has not yet filed these as issues. Each is a bug or a gap against the guide,
-found by following it. Findings 1 and 4 changed how the run had to proceed; the others did
+They are filed under epic athenaeum#3687: findings 1 to 3 as athenaeum#3688, finding 4 as
+athenaeum#3689, finding 5 as athenaeum#3690 and finding 6 as athenaeum#3691. Each is a bug
+or a gap against the guide, found by following it. Findings 1 and 4 changed how the run had to proceed; the others did
 not.
 
 1. **With Auth0, DCR alone does not let a self-registered client get a token.** The API was
