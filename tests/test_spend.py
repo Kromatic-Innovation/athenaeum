@@ -1077,7 +1077,7 @@ class TestWeeklyPctCeiling:
         self, ledger: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The percentage ceiling is token-denominated and subscription-only —
-        # it must not gate an API-path (dollar) run (athenaeum#487, cwc#1629: the
+        # it must not gate an API-path (dollar) run (athenaeum#487: the
         # ledger never blends subscription notional and api real dollars).
         monkeypatch.setenv("ATHENAEUM_SPEND_WEEKLY_TOKEN_LIMIT", "1")
         monkeypatch.setenv("ATHENAEUM_SPEND_MAX_PCT_PER_DAY", "1")
@@ -1373,7 +1373,7 @@ class TestSpendCommand:
 
 # ---------------------------------------------------------------------------
 # Schema v2 (issue athenaeum#487) — per-model attribution, billing_mode, notional_usd,
-# and the unpriceable pre-v2 contract. cwc#1629 accounting conformance.
+# and the unpriceable pre-v2 contract (accounting conformance).
 # ---------------------------------------------------------------------------
 
 
@@ -1510,7 +1510,7 @@ class TestSchemaV2:
     def test_pre_v2_rows_readable_and_counted_unpriceable(self, ledger: Path) -> None:
         """A pre-v2 row (no per-model attribution) stays readable and is counted
         as unpriceable — never silently dropped or repriced (athenaeum#487 acceptance
-        #3, cwc#1627's failure mode)."""
+        #3)."""
         # A genuine v1 row, exactly as an older athenaeum wrote it (no
         # tokens_by_model / billing_mode / notional_usd).
         v1 = {
@@ -1543,8 +1543,8 @@ class TestSchemaV2:
     def test_spend_json_shape_is_additive(
         self, ledger: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """`athenaeum spend --json` keeps its existing top-level shape (cwc#1218
-        /good-morning must not regress) and only ADDS unpriceable_records
+        """`athenaeum spend --json` keeps its existing top-level shape
+        (the /good-morning section must not regress) and only ADDS unpriceable_records
         (athenaeum#487 acceptance #4)."""
         spend.record_spend(_sub_usage(), run_type="librarian", provider="claude-cli")
         spend.record_spend(_api_usage(), run_type="query-topics", provider="api")
@@ -1556,7 +1556,7 @@ class TestSchemaV2:
         assert payload["subscription"]["estimated_cost_usd"] == 0.0
         assert payload["api"]["estimated_cost_usd"] > 0.0
         assert payload["record_count"] == 2
-        assert "ledger_path" in payload  # surfaced for the cwc#1627 reader
+        assert "ledger_path" in payload  # surfaced for the shared reader
         # Additive v2 field.
         assert payload["unpriceable_records"] == 0  # both rows are v2
 

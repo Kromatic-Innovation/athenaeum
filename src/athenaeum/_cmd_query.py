@@ -835,7 +835,7 @@ def cmd_entity(args: argparse.Namespace) -> int:
     the uid does not resolve to a page at all; ``EXIT_INTERNAL_ERROR`` (70) when
     the uid DOES resolve but something else in the read/serialize path fails
     (e.g. an unserializable frontmatter value) — distinct codes so a caller
-    keying off the exit status (``google-contact-sync``'s ``read_person()`` is
+    keying off the exit status (a downstream contact-sync script's ``read_person()`` is
     one) can tell "this person doesn't exist" from "this person exists but the
     read broke" instead of collapsing both to the same signal.
 

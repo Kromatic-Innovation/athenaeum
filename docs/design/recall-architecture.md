@@ -41,7 +41,7 @@ How the UserPromptSubmit hook surfaces wiki context — the hybrid FTS5 + vector
 > Issue athenaeum#1345 decided it out ("the push path ranks on relevance
 > alone — no tier-based inclusion, no tier-based exclusion, no tier term
 > in ranking, not as a filter, a weight, a multiplier, or an additive
-> nudge"); athenaeum#1513 removed it from this hook after cwc#3229
+> nudge"); athenaeum#1513 removed it from this hook after the workspace
 > de-vendored the recall hook and the gate reached production.
 >
 > It excluded 96.5% of the real corpus — 892 hot of 25,505 pages, with

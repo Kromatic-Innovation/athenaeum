@@ -21,7 +21,7 @@ grep-based check reliable.
 |---|---|---|
 | **What it records** | A valid-time close: "this address was observed non-deliverable as of *date*" | A bounce verdict from any of several producers, as free text |
 | **Key** | Email identifier | Page `uid` |
-| **Written by** | `pii.mark_bounced`, via the Tier-0 gate (athenaeum#765) | A producer **outside** athenaeum — see `deprecated-email-tracking.md` Q3 and maecenas#42 |
+| **Written by** | `pii.mark_bounced`, via the Tier-0 gate (athenaeum#765) | A producer **outside** athenaeum — see `deprecated-email-tracking.md` Q3 |
 | **Evidence admitted** | RFC 3463 `5.x.x` permanent-failure codes **only** | A union: list-verification verdicts, DSN-derived replies, bare SMTP codes, transients, CRM markers |
 | **Read by** | `pii.is_bounced_identifier` | Downstream consumers at segment time |
 
@@ -117,7 +117,7 @@ reconciles with"), and the alternative is worth stating:
   `deprecated-email-tracking.md`'s Q1, which states explicitly that this
   design does **not** add a `bounced:` flag to wiki pages. (b) It would make
   athenaeum a second writer of a field an external producer already writes,
-  with no arbitration between them — while maecenas#42 is in flight to stop
+  with no arbitration between them — while work is in flight to stop
   that producer writing the wiki directly. (c) A write direction makes the
   surfaces converge by *copying*, which loses the evidence-class distinction
   the section above exists to preserve.
@@ -176,7 +176,7 @@ to state that status explicitly.
 ## Scope
 
 Not part of this design: backfilling historical wiki entries into anything
-(that is `voltaire#123` graph work), widening `detect_hard_bounce_fact` past
+(that is graph work outside this repository), widening `detect_hard_bounce_fact` past
 `5.x.x`, changing the detector's classification logic, any destructive
 operation, and any new ledger file. Reporting the divergence between the two
 surfaces is athenaeum#853, which takes its join key and surface definitions

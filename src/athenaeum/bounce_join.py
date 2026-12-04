@@ -86,7 +86,7 @@ log = logging.getLogger(__name__)
 
 #: The wiki frontmatter field consumers read at segment time. Historically
 #: written only by a producer OUTSIDE athenaeum (see
-#: ``docs/design/deprecated-email-tracking.md``'s Q3 and maecenas#42), with athenaeum
+#: ``docs/design/deprecated-email-tracking.md``'s Q3), with athenaeum
 #: reading it and never writing it (issue athenaeum#852). athenaeum#1341
 #: reverses that read-only stance for a narrow, bounded verdict vocabulary:
 #: :func:`athenaeum.librarian.tier0_bounce_verdict_mark` now writes

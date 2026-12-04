@@ -3,10 +3,9 @@
 # already-merged PR, so `ci.yml` can skip the redundant post-merge CI run.
 #
 # Ported verbatim in behaviour from code-workspace-config's
-# scripts/ci-detect-merged-pr.sh (cwc#2758), which hestia also adopted
+# scripts/ci-detect-merged-pr.sh, which hestia also adopted
 # unmodified (hestia#1938). athenaeum#1160 adopts the same pattern here as the
-# short-circuit half of restoring `push: [develop]` (cwc#2755 piloted this in
-# hestia). Layered as the FALLBACK behind `ci-attestation-gate.sh`
+# short-circuit half of restoring `push: [develop]` (hestia piloted this). Layered as the FALLBACK behind `ci-attestation-gate.sh`
 # (`scripts/ci-key.sh` + `ci-attestation-publish.sh`), which tries first
 # because it also reaches squash/rebase merges this detector cannot see (no
 # `Merge pull request #` subject).

@@ -141,7 +141,7 @@ def _native_memory_text(name: str = "athenaeum-egress-is-unfiltered") -> str:
         "metadata:\n"
         "  type: reference\n"
         "---\n"
-        "Measured 2026-08-15 on this host, recorded at cwc#2508.\n"
+        "Measured 2026-08-15 on this host, recorded in the source note.\n"
     )
 
 

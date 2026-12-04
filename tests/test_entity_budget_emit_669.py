@@ -4,7 +4,7 @@ machine-detectable run state.
 
 PR athenaeum#661/#440 let the entity phase YIELD its window share instead of consuming
 the whole run. That is deliberate and correct, but it silently disarmed the
-duration-based cap detector (cron-fleet#94): the run now ends well under the cap
+duration-based cap detector: the run now ends well under the cap
 threshold, so a athenaeum#440-shaped stall is no longer visible by duration. This suite
 pins the additive observability that fixes the blind spot — the yield is emitted
 in `out_run_stats` (and the run-summary line) so a consumer can distinguish

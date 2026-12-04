@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Deterministic-deploy drift guard for athenaeum (athenaeum#510).
 #
-# Adopts the shared, language-aware deploy-guard contract (cwc#1470, homed in
-# cron-fleet; mirrors apollo-enrich/scripts/deploy-guard.sh and
+# Adopts the shared, language-aware deploy-guard contract (mirrors apollo-enrich/scripts/deploy-guard.sh and
 # hestia/voltaire),
 # CONFIGURED FOR ATHENAEUM'S PYTHON DEPLOY: a main-pinned deploy worktree at
 # `$LOCAL_DEPLOYS_DIR/athenaeum` whose `.venv` runs the athenaeum MCP stdio
@@ -15,7 +14,7 @@
 # origin/main, refreshes the venv with athenaeum's real deploy extras, then
 # stamps the running commit into `dist/.build-sha` via
 # `scripts/write_build_sha.py` — the same bare-SHA marker deploy-sync.sh writes
-# and the cross-repo deploy-lag aggregator (cwc#1428) reads.
+# and the cross-repo deploy-lag aggregator reads.
 #
 # WHY IT LIVES AT scripts/deploy-guard.sh (and duplicates deploy-sync.sh's
 # work): `hestia redeploy`'s guard discovery (hestia#802) looks for
@@ -146,8 +145,8 @@ _dg_deploy_dir() {
     printf '%s' "$ATHENAEUM_DEPLOY_DIR"
     return 0
   fi
-  # cwc local_deploy_dir contract (cwc#1459/#1422), via the sourced helper:
-  # $LOCAL_DEPLOYS_DIR/athenaeum once the machine has run the cwc#1422 migration,
+  # Shared local_deploy_dir contract, via the sourced helper:
+  # $LOCAL_DEPLOYS_DIR/athenaeum once the machine has migrated to that layout,
   # ~/Code/athenaeum-deploy before it. This is how the guard resolves the same
   # deploy checkout the sibling repos' guards resolve (athenaeum#510 AC2).
   local_deploy_dir athenaeum

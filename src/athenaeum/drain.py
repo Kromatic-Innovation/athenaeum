@@ -8,7 +8,7 @@ spread across env vars and flags. This module is the supervised remedy:
 * **Drain orchestrator** — :func:`run_drain`, a thin loop over the existing
   :func:`athenaeum.librarian.run` machinery. It forces the API+batch path (the
   athenaeum#236 50%-token-discount transport) and an UNBOUNDED run (batch block-polls; a
-  finite deadline is the known cwc#615 failure mode), and guards a MANDATORY
+  finite deadline wastes the submitted batch), and guards a MANDATORY
   cumulative dollar ceiling across every intake window.
 
 The companion **ETA advisor** — the pure estimators over the athenaeum#378 spend ledger
@@ -79,7 +79,7 @@ def check_api_key(env: dict[str, str] | None = None) -> str | None:
 
 
 def check_batch_deadline(*, max_runtime: int) -> str | None:
-    """Return an error string when a finite run deadline is in effect (cwc#615).
+    """Return an error string when a finite run deadline is in effect.
 
     The drain always runs batch mode, which block-polls the Anthropic Batch API;
     a finite wall-clock deadline kills the run mid-batch, wasting the submitted
@@ -94,7 +94,7 @@ def check_batch_deadline(*, max_runtime: int) -> str | None:
             f"athenaeum drain requires an unbounded run, but a finite run deadline "
             f"is in effect (max_runtime={max_runtime}s via ATHENAEUM_MAX_RUNTIME / "
             f"librarian.max_runtime). Batch mode block-polls the Anthropic Batch "
-            f"API; a bounded window is the cwc#615 failure mode (the run is killed "
+            f"API; a bounded window is a known failure mode (the run is killed "
             f"mid-batch, wasting the submitted batch). Unset the deadline (or set "
             f"it to 0) and retry."
         )

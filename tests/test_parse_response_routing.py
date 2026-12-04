@@ -190,7 +190,7 @@ NOT_A_CONFLICT_CASES: list[ResolvedCase] = [
             (
                 "project_voltaire_ea_umbrella.md",
                 "Voltaire is now the autonomous inbox EA umbrella "
-                "(cwc epic code-workspace-config#340).",
+                "(workspace epic).",
                 None,
             ),
         ],

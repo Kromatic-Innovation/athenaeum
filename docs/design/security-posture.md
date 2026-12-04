@@ -759,7 +759,7 @@ This posture assumes a **single maintainer** and an **automated overnight merge 
 
 ## 7. Pointers
 
-- Maintenance-posture origin: [plinkromatic#371](https://github.com/Kromatic-Innovation/plinkromatic/issues/371) and `plinkromatic/docs/design/security-posture.md`.
+- Maintenance-posture origin: the sibling project's security-posture design document.
 - Auto-merge workflow: `.github/workflows/dependabot-auto-merge.yml`.
 - Dependabot grouping config: `.github/dependabot.yml`.
 - Distribution: PyPI (`pyproject.toml` + `hatchling`).

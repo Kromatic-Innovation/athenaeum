@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Deploy-SHA stamp for athenaeum (issue athenaeum#413).
 
-Mirrors voltaire's ``scripts/write-build-sha.mjs`` (cwc#1102) and hestia's
+Mirrors voltaire's ``scripts/write-build-sha.mjs`` and hestia's
 deploy stamp (hestia#258): writes the running commit SHA to ``dist/.build-sha``
 as a single 40-char lowercase-hex line + trailing newline. That byte shape is
 what makes the file readable by hestia/voltaire's ``deploy-guard.sh`` and by
 the cross-repo deploy-lag aggregator ``compute-deploy-lag.sh``
-(code-workspace-config#1428) — those readers do ``tr -d '[:space:]'`` and
+— those readers do ``tr -d '[:space:]'`` and
 expect a bare SHA, so the format must match exactly.
 
 Unlike voltaire (which stamps as an npm ``postbuild`` step after ``tsc``),

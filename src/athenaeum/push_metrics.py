@@ -955,8 +955,8 @@ def record_hook_push(
     """Route one hook-path push into the durable ledger, tagged :data:`SOURCE_HOOK`
     (issue athenaeum#1478).
 
-    The per-turn ``UserPromptSubmit`` recall hook (``code-workspace-config#3227``,
-    a separate repo, out of this issue's scope) fires on EVERY prompt and
+    The per-turn ``UserPromptSubmit`` recall hook (a
+    separate repo, out of this issue's scope) fires on EVERY prompt and
     injects wiki content unbidden — the highest-frequency recall moment in
     the system, and, before this issue, the only one with no push instrument
     at all. This issue's own comparison, measured on the operator's host:

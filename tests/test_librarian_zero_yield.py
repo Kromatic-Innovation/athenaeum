@@ -4,7 +4,7 @@
 The 2026-08-14 intake-architecture review found 406 of 856 all-time runs
 processed zero files, and separately counted ~198 recent runs that hit their
 900s timeout having spent 5-14 LLM calls each and produced zero files. The
-adjacent instrumentation (athenaeum#669's entity-share yield, cron-fleet#94's
+adjacent instrumentation (athenaeum#669's entity-share yield, the
 fleet-level cap exemption) stops just short of naming this specific pattern —
 a run-level predicate at finalize that says "this run spent N calls and M
 seconds and committed nothing" — so it was only visible by reading log

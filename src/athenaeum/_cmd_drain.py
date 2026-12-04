@@ -50,8 +50,8 @@ def add_drain_subparser(subparsers: argparse._SubParsersAction) -> None:
             "Loop intake windows through the API + Batch path (issue athenaeum#236, 50% "
             "token discount) until the raw backlog empties or the cumulative "
             "--max-usd ceiling trips. Forces provider=api, batch mode, and an "
-            "unbounded run (batch block-polls; a finite deadline is the cwc#615 "
-            "failure mode). Requires ANTHROPIC_API_KEY in the environment "
+            "unbounded run (batch block-polls; a finite deadline kills the run "
+            "mid-batch). Requires ANTHROPIC_API_KEY in the environment "
             "(athenaeum performs no credential handling)."
         ),
     )
@@ -134,7 +134,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
         print(f"error: {err}", file=sys.stderr)
         return 1
 
-    # Pre-flight guard 2: batch mode + a finite deadline is the cwc#615 failure.
+    # Pre-flight guard 2: batch mode + a finite deadline wastes the submitted batch.
     runtime = drain.resolve_drain_runtime(config)
     err = drain.check_batch_deadline(max_runtime=runtime)
     if err:

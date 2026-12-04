@@ -85,9 +85,9 @@ The operator principle is that the restriction is on WRITING, not reading. An
 excluded surface is one more piece of the store, and the store has exactly one
 egress seam (`docs/design/one-way-in-one-way-out.md` §3): every read leaves through
 it, corpus or excluded, and a caller with a legitimate reason to read excluded
-facts is an AUTHORIZED reader, not an intruder. `maecenas#95`'s inert
-suppression gate, `maecenas#97`'s "never address a contact with no person
-record," and `maecenas#43`'s "stop globbing the wiki" are exactly this
+facts is an AUTHORIZED reader, not an intruder. One consumer's inert
+suppression gate, another's "never address a contact with no person
+record," and a third's "stop globbing the wiki" are exactly this
 population: three consumers with a real need to know deliverability,
 do-not-email state, and provenance for addresses they hold. Before athenaeum#851
 that need had no API to meet it — `DO_NOT_EMAIL_FIELD` existed on live records
@@ -143,7 +143,7 @@ The consequence a verifier needs to know before they go looking: `grep
 to find, because the fact was never written as one. `IdentifierValidity`'s own
 docstring names this directly — "**This type is the answer to the
 representation trap**" — and records that it has "already misled one
-verification lane, observed during maecenas#73's verification."
+verification lane, observed during a verification run."
 
 **The canonical statement of this trap is
 [`docs/design/deprecated-email-tracking.md` § "How to verify a mark — and the two
@@ -154,7 +154,7 @@ The mirror-image error is more dangerous because it looks corroborating:
 grepping the **wiki** surface for `bounced:` is a different surface entirely
 (written by a producer outside athenaeum — see
 [`docs/design/bounce-surface-convergence.md`](../design/bounce-surface-convergence.md)), where
-the field genuinely exists and consumers genuinely read it. The maecenas#73
+the field genuinely exists and consumers genuinely read it. The verification
 lane reported that grep returning 0 and concluded there were no bounce marks
 in the corpus at all; re-run against the same store on the same day it
 returned **189**. Confirmed still 189 on the live store on 2026-08-16, during
@@ -176,9 +176,9 @@ through `validity_for_value` instead of grepping for a field name.
 ## 3. The consumer-side eligibility pattern, documented once
 
 Three downstream consumers need the same underlying facts and would, without
-a shared pattern, each grow their own reading of them: `maecenas#95`'s inert
-suppression gate, `maecenas#97`'s "never address a contact with no person
-record," and `maecenas#43`'s "stop globbing the wiki." Three divergent
+a shared pattern, each grow their own reading of them: one consumer's inert
+suppression gate, another's "never address a contact with no person
+record," and a third's "stop globbing the wiki." Three divergent
 readings of identical facts is exactly the kind of fork
 `docs/design/one-way-in-one-way-out.md` warns against for the read seam itself
 (athenaeum#888 is consolidating a different such fork) — so this section writes
@@ -198,7 +198,7 @@ from athenaeum.pii import (
 )
 
 def eligible_for_campaign(knowledge_root, config, addresses):
-    """maecenas#95-shaped: which addresses may this campaign contact."""
+    """Suppression-gate-shaped: which addresses may this campaign contact."""
     try:
         facts_by_address = dict(
             read_identifier_facts(knowledge_root, config, addresses)
@@ -239,7 +239,7 @@ Three things in this example are load-bearing, not incidental style:
 - **`known=False` is its own branch, and it resolves to "not eligible," never
   falls through to a default of "eligible."** `IdentifierFacts.known`'s own
   docstring calls the opposite reading — inferring a stranger from an absence
-  — "the exact conflation athenaeum#851 (and `maecenas#97`, which joins on it)
+  — "the exact conflation athenaeum#851 (and any consumer that joins on it)
   exists to make impossible." Any consumer that skips this branch and treats
   a `known=False` result the same as a clean `known=True` result with no
   marks has silently reintroduced that conflation.
@@ -251,7 +251,7 @@ Three things in this example are load-bearing, not incidental style:
 - **Deliverability (`validity.closed`) and the operator mark
   (`do_not_email.marked`) are checked separately, not folded into one boolean
   by athenaeum.** They are different facts with different provenance, and a
-  consumer that needs one but not the other — `maecenas#43`'s "stop globbing
+  consumer that needs one but not the other — a consumer's "stop globbing
   the wiki" cares about identity and existence more than deliverability, for
   instance — reads only the field it needs rather than being handed a
   pre-mixed answer.
@@ -308,9 +308,9 @@ Two concrete reasons this was rejected rather than merely deferred:
 1. **It would move policy into storage.** A `may_email()` predicate baked
    into `pii.py` would encode one consumer's campaign policy (which usage
    classes count, whether a closed-but-old bounce still blocks, how a
-   `maecenas#97`-style "no person record" case is treated) as though it were a
+   "no person record" case is treated) as though it were a
    fact about the address, when it is really a choice about what one consumer
-   is willing to do. `maecenas#95`, `maecenas#97`, and `maecenas#43` do not
+   is willing to do. These consumers do not
    share one policy — that is exactly why §3 documents composition instead of
    a single answer function.
 2. **It would fork the read seam athenaeum#888 is consolidating.** Adding a

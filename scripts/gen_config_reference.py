@@ -141,7 +141,7 @@ def _strip_issue_refs_prose(text: str) -> str:
     block — see :func:`_strip_issue_refs`). Operates on the whole chunk, with
     ``\\s`` in the reference patterns matching a newline too, because the
     source wraps prose at arbitrary column widths and a citation like
-    "...fired on any of them; see\\n`repo#151`)." can have its "see" and its
+    "...fired on any of them; see\\n`athenaeum#151`)." can have its "see" and its
     backtick ref split across a line break — a per-line regex would never
     see the two halves together, and removing the match's own newline is
     exactly right here (it re-joins the sentence instead of leaving a

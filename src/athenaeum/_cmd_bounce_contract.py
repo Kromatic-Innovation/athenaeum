@@ -21,7 +21,7 @@ stays the generic error.
 
 Why a CLI is the shipped surface (the acceptance criterion lets the lane pick):
 the consumer of this contract is a producer in ANOTHER repository, and the
-nearest one (voltaire#117's backfill) is TypeScript. A Python function is not
+nearest one (an external backfill) is TypeScript. A Python function is not
 callable from there; a subprocess with ``--json`` is. The underlying function
 stays importable for a Python producer, but the CLI is the contract's portable
 surface and the one the contract document points at.
