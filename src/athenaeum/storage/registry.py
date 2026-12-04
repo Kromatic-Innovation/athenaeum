@@ -2587,6 +2587,22 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="undo-area",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage/undo.py UNDO_DIRNAME",
+        face="local",
+        kind="undo_area",
+        anchor="cache",
+        path="undo",
+        shape="dir",
+        private=True,
+        owners=(
+            "storage/undo.py:UNDO_DIRNAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="run-lockfile",
         persistence_class="operational",
         operational_scope="machine-local",

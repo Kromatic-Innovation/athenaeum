@@ -676,6 +676,9 @@ register_kind(
     apis=("area",),
 )
 register_kind("storage_moves", private=True, relpath="storage_moves", shape="dir", apis=("area",))
+# The shared rolling undo area (athenaeum#3617): copies kept so a delete or merge can be
+# reversed within the one undo window; private, never inside a store, purged by age.
+register_kind("undo_area", private=True, relpath="undo", shape="dir", apis=("area",))
 # Files under the home directory (schedule.py) and the operator's notify config.
 register_kind(
     "schedule_launchd_plist",

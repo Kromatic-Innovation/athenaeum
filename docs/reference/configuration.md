@@ -922,6 +922,25 @@ drafts a proposal to widen the corresponding
 `athenaeum.resolutions.resolve_auto_apply_threshold_for` floor.
 Clamped to ``[0.0, 1.0]`` -- this is a rate, not a count.
 
+### `resolve_auto_apply_proposals_enabled`
+
+- **YAML path:** `librarian.auto_apply_proposals.enabled`
+- **Environment variable:** `ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED`
+- **CLI flag:** —
+- **Default:** `False`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+``librarian.auto_apply_proposals.enabled`` (default False). DEFAULT OFF.
+
+: the switch for the auto-apply-threshold drafter and
+the attribution-threshold drafter that the nightly
+``auto_apply_proposals`` phase runs. Needs ``librarian.signal_mining.enabled``
+on as well (signal mining stays the master switch); with either off, neither
+drafter runs and no ledger is written. Env
+``ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED`` (``1``/``true``/``yes``/``on``,
+case-insensitive) > yaml ``librarian.auto_apply_proposals.enabled`` >
+default ``False``.
+
 ### `resolve_auto_apply_proposals_widen_step`
 
 - **YAML path:** `librarian.auto_apply_proposals.widen_step`
@@ -1389,8 +1408,9 @@ non-int values fall through to the default.
 
 's dry-run-listing AC (Plan step 2's
 remaining half): drafted proposals are computed and reported but never
-appended to ``_dimension_proposals.jsonl`` while this is true. Consulted
-only when `resolve_dimension_proposals_enabled` is True. Mirrors
+appended to ``_dimension_proposals.jsonl`` while this is true; OR'd with the
+run's own dry run and ``librarian.signal_mining.dry_run``.
+Consulted only when `resolve_dimension_proposals_enabled` is True. Mirrors
 `resolve_signal_mining_dry_run`'s env/yaml/default precedence.
 
 ### `resolve_dimension_proposals_enabled`
@@ -1403,10 +1423,11 @@ only when `resolve_dimension_proposals_enabled` is True. Mirrors
 
 ``librarian.dimension_proposals.enabled`` (default False). DEFAULT OFF.
 
- (Plan step 3): with this off, nothing
-about an existing deployment's behavior changes — the drafter
-(`athenaeum.dimension_proposals`) is not invoked by any nightly
-phase. Mirrors `resolve_signal_mining_enabled`'s shape exactly:
+ (Plan step 3), wired by:
+with this off the signal-mining phase drafts no dimension proposal and
+writes nothing to ``_dimension_proposals.jsonl``. Needs
+``librarian.signal_mining.enabled`` on as well (signal mining stays the
+master switch). Mirrors `resolve_signal_mining_enabled`'s shape exactly:
 env ``ATHENAEUM_DIMENSION_PROPOSALS_ENABLED``
 (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
 ``librarian.dimension_proposals.enabled`` > default ``False``.
@@ -3970,6 +3991,25 @@ case-insensitive) > yaml ``librarian.transcript_receipts_enabled`` >
 default ``False``. No seed in ``_DEFAULTS``.
 Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
 source.
+
+### `resolve_undo_window_days`
+
+- **YAML path:** `librarian.undo_window_days`
+- **Environment variable:** `ATHENAEUM_UNDO_WINDOW_DAYS`
+- **CLI flag:** —
+- **Default:** `7`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve the one undo window, in days.
+
+Every Athenaeum undo area reads this single setting; entries in the shared undo
+area (`athenaeum.storage.undo`) older than it are purged by the nightly run.
+See ``docs/design/undo-window.md``.
+
+Precedence: ``ATHENAEUM_UNDO_WINDOW_DAYS`` env > yaml
+``librarian.undo_window_days`` > ``7``. See `_resolve_positive_int_knob`
+for the coercion contract (``bool`` / non-int / ``<= 0`` values fall through to
+the default).
 
 ### `resolve_unmarked_sentence_max_ratio`
 

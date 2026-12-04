@@ -272,6 +272,26 @@ def _record_intake_roots(knowledge_root: Path) -> None:
         )
 
 
+def _purge_undo_area(knowledge_root: Path, cache_dir: Path | None) -> None:
+    """Purge undo entries older than the one undo window (athenaeum#3617).
+
+    Runs once per real (non-dry-run) ``athenaeum run``, under the run lock, after the
+    run. Never fails the run: a purge that cannot complete is logged and retried by the
+    next run, because the purge is idempotent.
+    """
+    import logging
+
+    from athenaeum.storage import load_config, purge_undo
+
+    try:
+        purged = purge_undo(load_config(knowledge_root), cache_dir=cache_dir)
+    except Exception as exc:  # noqa: BLE001 - a purge failure must not fail the run
+        logging.getLogger(__name__).warning("undo-area purge failed (non-fatal): %s", exc)
+        return
+    if purged:
+        logging.getLogger(__name__).info("purged %d expired undo entries", len(purged))
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, run
 
@@ -392,6 +412,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             lock=lock,
         )
         refresh_index_after_run(knowledge_root, wiki_root, cache_dir)
+        _purge_undo_area(knowledge_root, cache_dir)
         return rc
     finally:
         lock.release()
