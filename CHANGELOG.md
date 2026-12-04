@@ -88,6 +88,10 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 - Docs: remote mode passed its end-to-end smoke test on a public host with a public certificate, a hosted OIDC provider (Auth0), MCP Inspector and a Claude.ai connector, with six findings against the remote deployment guide (athenaeum#2389). Report: [Remote mode public-host smoke](docs/measurements/remote-mode-public-host-smoke-2026-12-04.md).
 - Docs: the upgrading guide gains a 0.33.0 section, "I want to upgrade to 0.33.0 and move my cache-dir data into the store" (athenaeum#3673): the `athenaeum storage migrate` dry run and `--apply`, the exit-2 refusal from `athenaeum run` before it, what to do when the apply stops on a private value or on an erasure key inside a store, and the `--cache-dir`, `storage.intake_roots` and `storage.git.hooks_and_signing` changes.
 
+### Fixed
+
+- A store transaction (`put`, `delete`, `move`) now accepts the cheaper `stat:` version token a listing reports for a file older than a few seconds, as `Meta` promises; before, its pre-commit check compared tokens as strings and refused it with `TransactionConflict` although the object was unchanged (athenaeum#3666).
+
 ## [0.33.0] - 2026-12-03
 
 **Summary.** 0.33.0 is about one storage module: every read and write of the
