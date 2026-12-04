@@ -537,8 +537,8 @@ operator opts into even the observe-mode model spend.
 Mirrors `resolve_rule_proposals_enabled`'s shape: env
 ``ATHENAEUM_ATTRIBUTION_ESCALATE`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.attribution.escalate`` > default
-``False``. Non-bool yaml values and unrecognized env strings fall
-through to off.
+``False``. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+the next source.
 
 ### `resolve_attribution_max_escalations_per_run`
 
@@ -629,8 +629,8 @@ Whole-domain relay entries for D1-domain.
 
 Read from ``librarian.attribution.relay_domains``. Logged as
 ``non-personal`` but OBSERVE-ONLY (design §5.1, D1-domain) — a
-whole-domain entry over-denies that domain's real employees
-(athenaeum-adapters#269), so unlike `resolve_relay_local_prefixes`
+whole-domain entry over-denies that domain's real employees, so unlike
+`resolve_relay_local_prefixes`
 and `resolve_operator_mailer_domains` this set is never enforced in
 this issue. DEFAULT-EMPTY: unconfigured, this check never fires. See
 `resolve_relay_local_prefixes` for why this inlines its own
@@ -2803,8 +2803,8 @@ moved, or exempted. This is the dimension a per-file-only limit cannot
 substitute for: it is what catches many individually-small files
 aggregating past a ceiling (the corpus that motivated this issue was
 943 MB across 2,247 files, ~420 KB average — a per-file threshold sized
-for git hygiene would not have fired on a single one of them). ``None`` (the default — key unset) DISABLES
-this check entirely.
+for git hygiene would not have fired on a single one of them).
+``None`` (the default — key unset) DISABLES this check entirely.
 
 Precedence: ``ATHENAEUM_RAW_RETENTION_MAX_SOURCE_BYTES`` env >
 ``librarian.raw_retention.max_source_bytes`` yaml > disabled. Same
@@ -2858,7 +2858,7 @@ default ``False``. No seed in ``_DEFAULTS``. Default OFF is
 deliberate: wiring the T1 screen changes what reaches the human merge
 queue, so it stays opt-in until an operator turns it on — production merge
 behavior is byte-identical to today until then. Non-bool yaml values and
-unrecognized env strings fall through to off.
+unrecognized env strings log a warning and fall through to the next source.
 
 ### `resolve_reasoning_tier_t2_auto_apply_enabled`
 
@@ -2888,7 +2888,7 @@ No seed in ``_DEFAULTS``. **Default OFF regardless of
 the T1 key's value (AC3)** — an operator who already
 has ``reasoning_tier_auditing_enabled: true`` in a live config does NOT
 get T2 auto-apply for free; it must be armed explicitly. Non-bool yaml
-values and unrecognized env strings fall through to off.
+values and unrecognized env strings log a warning and fall through to the next source.
 
 ### `resolve_reasoning_trigger_backlog_bytes`
 
@@ -3300,8 +3300,8 @@ own rationale: flipping this changes what reaches the live corpus with no
 human in the loop, so it stays opt-in until an operator has watched the
 evidence/queue path's proposals for a while and decides to arm it
 deliberately — production behavior is byte-identical to pre-
-until then. Non-bool yaml values and unrecognized env strings fall
-through to off.
+until then. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+the next source.
 
 ### `resolve_rule_proposals_enabled`
 
@@ -3326,8 +3326,8 @@ case-insensitive) > yaml ``librarian.rule_proposals.enabled`` > default
 language-model call to the nightly run -- real recurring spend an
 operator must opt into rather than discover behind a detector issue (see
 's own text). Set ``librarian.rule_proposals.enabled: true``
-(or the env var) to turn it on. Non-bool yaml values and unrecognized env
-strings fall through to off.
+(or the env var) to turn it on. Non-bool yaml values and unrecognized env strings log a warning
+and fall through to the next source.
 
 ### `resolve_rule_proposals_exemplar_count`
 
@@ -3479,8 +3479,8 @@ month" with nothing in config to show for it.
 Mirrors `resolve_rule_proposals_enabled`'s shape: env
 ``ATHENAEUM_SHAPE_RULES_LOG_NO_MATCH`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.shape_rules.log_no_match`` > default
-``False``. Non-bool yaml values and unrecognized env strings fall through
-to off.
+``False``. Non-bool yaml values and unrecognized env strings log a warning and fall through to
+the next source.
 
 ### `resolve_shape_rules_max_records_per_run`
 
@@ -3968,7 +3968,8 @@ Mirrors `resolve_verdict_ledger_enabled`'s shape exactly: env
 ``ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.transcript_receipts_enabled`` >
 default ``False``. No seed in ``_DEFAULTS``.
-Non-bool yaml values and unrecognized env strings fall through to off.
+Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+source.
 
 ### `resolve_unmarked_sentence_max_ratio`
 
@@ -4020,8 +4021,8 @@ deliberate — the comparator that would populate the ledger with real
 verdicts does not exist yet (a separate, future child of);
 turning this on before then only exercises the store/schema/epoch
 machinery via the merge approve/reject decisions the pipeline already
-makes. Non-bool yaml values and unrecognized env strings fall through to
-off.
+makes. Non-bool yaml values and unrecognized env strings log a warning and fall through to the
+next source.
 
 ### `resolve_wiki_dedupe_min_body_chars`
 
@@ -4176,7 +4177,8 @@ Mirrors `resolve_transcript_receipts_enabled`'s shape exactly: env
 ``ATHENAEUM_WITNESS_ATTESTATION_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.witness_attestation_enabled`` >
 default ``False``. No seed in ``_DEFAULTS``.
-Non-bool yaml values and unrecognized env strings fall through to off.
+Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+source.
 
 ### `resolve_witness_ledger_enabled`
 
@@ -4200,17 +4202,16 @@ flag that defaults off, and rollback is turning the flag off.
 **One knob, two readers.** ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` is the
 SAME env var the ``UserPromptSubmit`` hook reads
 (``athenaeum.claude_code_adapter._witness_ledger_enabled``) — the
-witness ledger being on is one fact, not two. The hook reads it with an
-exact ``== "true"`` match because it never loads ``athenaeum.yaml`` at
-all and must not grow a second failure mode per prompt; this resolver
-accepts the usual vocabulary and adds the yaml home the nightly needs.
+witness ledger being on is one fact, not two. Both read it through `env_bool`, so ``1``
+and ``true`` arm the hook and the nightly run alike; this resolver adds
+the yaml home the nightly needs (the hook never loads ``athenaeum.yaml``).
 An operator who sets ``true`` (the documented value) gets both.
 
 Precedence: ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` env
 (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
 ``librarian.witness_ledger_enabled`` > default ``False``. No seed in
 ``_DEFAULTS``. Non-bool yaml values and
-unrecognized env strings fall through to off, exactly like
+unrecognized env strings log a warning and fall through to the next source, exactly like
 `resolve_witness_attestation_enabled`.
 
 ### `resolve_writer_identity_enforced`
@@ -4245,7 +4246,8 @@ Mirrors `resolve_transcript_receipts_enabled`'s shape exactly: env
 ``ATHENAEUM_WRITER_IDENTITY_ENFORCED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``librarian.writer_identity_enforced`` >
 default ``False``. No seed in ``_DEFAULTS``.
-Non-bool yaml values and unrecognized env strings fall through to off.
+Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
+source.
 
 ### `resolve_writer_registry_path`
 
@@ -4332,7 +4334,7 @@ to before this issue existed. Mirrors `resolve_verdict_ledger_enabled`'s
 shape exactly: env ``ATHENAEUM_OFF_CORPUS_ENABLED`` (``1``/``true``/``yes``/``on``,
 case-insensitive) > yaml ``off_corpus.enabled`` > default ``False``. No seed
 in ``_DEFAULTS`` ('s precedent). Non-bool yaml values and
-unrecognized env strings fall through to off.
+unrecognized env strings log a warning and fall through to the next source.
 
 ## `owner`
 

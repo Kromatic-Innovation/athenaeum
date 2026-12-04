@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Dual-write raw-intake reconcile (issue athenaeum#1143 / athenaeum-adapters#154).
+"""Dual-write raw-intake reconcile (issue athenaeum#1143).
 
 L4 domain/pipeline.
 
 Contract: on 2026-04-16 the ``streak-to-wiki`` producer (an
-``athenaeum-adapters`` adapter, tracked on that repo) dual-wrote — for a large
+external source adapter) dual-wrote — for a large
 fraction of the entities it exported, it wrote BOTH a Lane A raw-intake file
 under ``raw/<source>/`` AND the compiled wiki page directly, instead of
 letting the raw file flow through the normal tiered compile. The raw copies

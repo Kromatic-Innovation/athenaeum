@@ -569,7 +569,7 @@ def test_empty_env_falls_through_to_default(monkeypatch: pytest.MonkeyPatch, val
     assert resolve_decision_provider(None, "resolve").redact_outbound is True
 
 
-@pytest.mark.parametrize("value", ["on", "enabled", "y", "off", "2", "maybe"])
+@pytest.mark.parametrize("value", ["enabled", "y", "2", "maybe"])
 def test_unrecognised_env_redact_value_fails_closed(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:

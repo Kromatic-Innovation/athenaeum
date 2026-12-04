@@ -157,6 +157,7 @@ entity_rename 6 routines
 entity_resolution 6 routines
 entity_schema 4 records
 enumeration 5 recall
+env_flags 0 foundation
 ephemeral 0 foundation
 erasure 4 records
 field_constraints 4 records

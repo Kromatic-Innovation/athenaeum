@@ -46,6 +46,7 @@ import threading
 from collections.abc import Mapping
 from typing import Literal, cast, overload
 
+from athenaeum.env_flags import env_bool
 from athenaeum.storage import paths
 
 __all__ = [
@@ -71,9 +72,6 @@ _REAP_TIMEOUT: float = 5.0
 
 #: Environment override for the hooks-and-signing switch (wins over the config).
 ENV_HOOKS_AND_SIGNING = "ATHENAEUM_GIT_HOOKS_AND_SIGNING"
-
-_TRUE = frozenset({"1", "true", "yes", "on"})
-_FALSE = frozenset({"0", "false", "no", "off", ""})
 
 #: Repository root (resolved) -> the hooks-and-signing setting its store was opened
 #: with. A store opened without a config (``open_store(None, ...)``) registers
@@ -154,14 +152,9 @@ def hooks_and_signing_enabled(
     environment value raises :class:`ValueError` rather than guessing in the
     permissive direction.
     """
-    raw = os.environ.get(ENV_HOOKS_AND_SIGNING)
-    if raw is not None:
-        value = raw.strip().lower()
-        if value in _TRUE:
-            return True
-        if value in _FALSE:
-            return False
-        raise ValueError(f"{ENV_HOOKS_AND_SIGNING} must be 1/0/true/false, got {raw!r}")
+    from_env = env_bool(ENV_HOOKS_AND_SIGNING, None, strict=True)
+    if from_env is not None:
+        return from_env
     if override is not None:
         return override
     return bool(_registered(repo))
