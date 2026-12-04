@@ -6,7 +6,7 @@ This page is GENERATED from `athenaeum.cli.build_parser()`'s and `promptwitness.
 python scripts/gen_cli_reference.py
 ```
 
-`athenaeum` and `promptwitness` (issue athenaeum#2147) are two SEPARATE console scripts with two separate `argparse` trees, documented together on this one page. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
+`athenaeum` and `promptwitness` (issue athenaeum#2147) are two SEPARATE console scripts with two separate `argparse` trees, documented together on this one page. Every `athenaeum` subcommand is registered top-level on one `parser.add_subparsers()` in `cli.py` — there is no `query` group. The following top-level commands (`attribution`, `authority`, `axiom`, `calibration`, `decisions`, `dedupe`, `description`, `dimensions`, `drops`, `entity`, `intake`, `measure`, `memory-class`, `owner`, `provenance`, `push-metrics`, `receipts`, `recompile`, `relevance-policy`, `schedule`, `schema`, `storage`, `store`, `store`, `triage`, `verdicts`) have their own nested sub-subcommands, listed under their own section below.
 
 ## Command index
 
@@ -82,6 +82,8 @@ python scripts/gen_cli_reference.py
 - [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md
 - [`athenaeum ingest-merges`](#athenaeum-ingest-merges) (command) — Archive resolved pending merges from wiki/_pending_merges.md
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
+- [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check.
+- [`athenaeum intake check`](#athenaeum-intake-check) (command) — Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
 - [`athenaeum machine-local-check`](#athenaeum-machine-local-check) (command) — Read-only: list machine-local files (per the artifact registry) that a shared repository tracks. Exit 2 when one is found. Changes nothing.
 - [`athenaeum measure`](#athenaeum-measure) (group) — v6 memory-model measurement pack: shadow-mode complete-linkage population, backlog price sheet, ordinary-night steady-state table, C4-vs-comparator shadow parity, coordinate-coverage.
 - [`athenaeum measure backlog-price`](#athenaeum-measure-backlog-price) (command) — Backlog price sheet with a decision-inflow sensitivity table.
@@ -1087,6 +1089,27 @@ Initialize a new knowledge directory
 | `--templates-dest` | — | — | Override the templates destination directory (default: <path>/templates). |
 | `--with-rules` | off (flag absent) | — | Also copy bundled EXAMPLE shape rules into <path>/rules/. Every example ships 'mode: observe' -- installing them changes nothing until you review wiki/_shape_rule_dispositions.jsonl and edit a copy to 'mode: live'. See docs/design/shape-rules.md. |
 | `--with-templates` | off (flag absent) | — | Also copy bundled entity-author templates (person/company/project/concept/source) into <path>/templates/. |
+
+## `athenaeum intake`
+
+Read-only checks on raw intake files. Modes: check.
+
+Subcommands:
+
+- `athenaeum intake check` — Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
+
+## `athenaeum intake check`
+
+Say whether the raw files a producer wrote will be recognised by the compile run, and which of their page types and fields this deployment does not know. Exit 1 on any error, 2 if it cannot run.
+
+**Positional arguments:**
+
+- `targets` — Raw file(s), or directories holding them, to check.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--json` | off (flag absent) | — | Emit one machine-readable JSON object instead of plain text. |
+| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 
 ## `athenaeum machine-local-check`
 

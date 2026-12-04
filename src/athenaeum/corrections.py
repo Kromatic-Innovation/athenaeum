@@ -482,6 +482,10 @@ ALLOWED_RECORD_KEYS: frozenset[str] = frozenset(
     }
 )
 
+#: The ``op`` values a correction record may carry (§3.2). Shared by the processor
+#: and ``athenaeum intake check``.
+CORRECTION_OPS: tuple[str, ...] = ("set", "add", "remove")
+
 #: Envelope ``defaults`` keys §3.2 permits to be hoisted into a record.
 HOISTABLE_DEFAULT_KEYS: frozenset[str] = frozenset({"source", "observed_at", "op", "field"})
 
@@ -1894,7 +1898,7 @@ def _process_correction_record(
         return _raised(f"unknown key(s) on correction record: {unknown_keys}")
     if not isinstance(target, dict) or not target:
         return _raised("missing or malformed target")
-    if op not in ("set", "add", "remove"):
+    if op not in CORRECTION_OPS:
         return _raised("missing or invalid op")
     if not isinstance(field_name, str) or not field_name.strip():
         return _raised("missing or invalid field")

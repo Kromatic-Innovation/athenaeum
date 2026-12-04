@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "athenaeum intake check --json output",
+  "type": "object",
+  "required": ["files", "summary", "contract"],
+  "additionalProperties": false,
+  "properties": {
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "shape", "shape_reason", "findings"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {"type": "string"},
+          "shape": {"enum": ["prose", "corrections-batch", "not-seen"]},
+          "shape_reason": {"type": "string"},
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["code", "severity", "path", "message", "record", "key"],
+              "additionalProperties": false,
+              "properties": {
+                "code": {"type": "string", "pattern": "^[a-z]+(-[a-z]+)+$"},
+                "severity": {"enum": ["error", "warning", "note"]},
+                "path": {"type": "string"},
+                "message": {"type": "string"},
+                "record": {"type": ["integer", "null"], "minimum": 0},
+                "key": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["files", "errors", "warnings", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "files": {"type": "integer", "minimum": 0},
+        "errors": {"type": "integer", "minimum": 0},
+        "warnings": {"type": "integer", "minimum": 0},
+        "notes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "contract": {
+      "type": "object",
+      "required": ["prose", "corrections"],
+      "additionalProperties": false,
+      "properties": {
+        "prose": {"type": "array", "items": {"type": "integer"}},
+        "corrections": {"type": "array", "items": {"type": "integer"}}
+      }
+    }
+  }
+}
