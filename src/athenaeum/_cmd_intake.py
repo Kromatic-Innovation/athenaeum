@@ -71,6 +71,7 @@ def cmd_intake(args: argparse.Namespace) -> int:
 
 def cmd_intake_check(args: argparse.Namespace) -> int:
     from athenaeum import intake_check, storage
+    from athenaeum.storage import local
 
     knowledge_root = _resolve_knowledge_root(args)
     try:
@@ -81,7 +82,13 @@ def cmd_intake_check(args: argparse.Namespace) -> int:
     except intake_check.IntakeCheckError as exc:
         print(f"intake check: {exc}", file=sys.stderr)
         return EXIT_COULD_NOT_RUN
-    except (OSError, ValueError, storage.StorageConfigError, storage.BackendKeyError) as exc:
+    except (
+        OSError,
+        ValueError,
+        local.LocalRefusal,
+        storage.StorageConfigError,
+        storage.BackendKeyError,
+    ) as exc:
         # unreadable configuration or a storage refusal
         print(f"intake check: could not run ({type(exc).__name__})", file=sys.stderr)
         return EXIT_COULD_NOT_RUN
