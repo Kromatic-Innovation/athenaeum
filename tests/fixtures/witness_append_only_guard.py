@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Clear the append-only flag promptwitness ledgers set on their own temp
+"""Clear the append-only flag athenaeum-witness ledgers set on their own temp
 files, and fail the session if any test leaves one behind (athenaeum#2335).
 
-``promptwitness.ledger.append_line`` applies best-effort append-only
+``athenaeum_witness.ledger.append_line`` applies best-effort append-only
 protection to the first partition file of every ledger it creates --
 ``chflags uappnd`` on macOS, ``chattr +a`` on Linux. On macOS an ordinary
 user process can set that flag and the kernel then enforces it, and the flag
@@ -15,7 +15,7 @@ one host held 3,344 of them.
 
 Two fixtures, with deliberately different jobs:
 
-``_clear_promptwitness_append_only`` (function-scoped, autouse) clears
+``_clear_witness_append_only`` (function-scoped, autouse) clears
 whatever the ledger protected during each test, via the library's own clear
 path. It is a fixture rather than per-test teardown code so that no test can
 forget it and -- because fixture finalisers run regardless of outcome -- so
@@ -74,14 +74,14 @@ def unprotect_for_tamper(path: Path) -> Path:
     Uses the library's own clear path; production protection is untouched.
     Returns *path* so it can be used inline.
     """
-    from promptwitness import ledger
+    from athenaeum_witness import ledger
 
     ledger.clear_append_only_protection(path)
     return path
 
 
 @pytest.fixture(autouse=True)
-def _clear_promptwitness_append_only() -> Iterator[None]:
+def _clear_witness_append_only() -> Iterator[None]:
     """Clear the append-only flag off every ledger file this test protected.
 
     Autouse and function-scoped so no test can opt out or forget, and so the
@@ -91,10 +91,10 @@ def _clear_promptwitness_append_only() -> Iterator[None]:
     into the next.
 
     Imported inside the body, not at module scope, so merely collecting the
-    suite does not import ``promptwitness``.
+    suite does not import ``athenaeum_witness``.
     """
     yield
-    from promptwitness import ledger
+    from athenaeum_witness import ledger
 
     for path in ledger.protected_paths():
         ledger.clear_append_only_protection(path)
@@ -115,7 +115,7 @@ def _no_protected_ledger_files_left_behind(
     """
     yield
 
-    from promptwitness import ledger
+    from athenaeum_witness import ledger
 
     basetemp = tmp_path_factory.getbasetemp()
     leaked = leaked_protected_files(basetemp, ledger.cleared_paths())
@@ -123,12 +123,12 @@ def _no_protected_ledger_files_left_behind(
         shown = "\n  ".join(leaked[:20])
         more = "" if len(leaked) <= 20 else f"\n  ... and {len(leaked) - 20} more"
         pytest.fail(
-            f"{len(leaked)} promptwitness ledger file(s) under {basetemp} were marked "
+            f"{len(leaked)} athenaeum-witness ledger file(s) under {basetemp} were marked "
             "append-only and never cleared. On macOS the flag blocks deletion, so "
             "pytest cannot remove these directories and they accumulate as "
             "undeletable `garbage-*` (athenaeum#2335). Clear them in the owning "
             "test's teardown with "
-            "`promptwitness.ledger.clear_append_only_protection_under(<dir>)` -- "
+            "`athenaeum_witness.ledger.clear_append_only_protection_under(<dir>)` -- "
             "needed when a CHILD process wrote the ledger, since this process's "
             f"registry cannot see those.\n  {shown}{more}",
             pytrace=False,

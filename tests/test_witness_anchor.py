@@ -353,7 +353,7 @@ def _install_fake_network_adapters(
 
     monkeypatch.setattr(anchor_mod, "OpenTimestampsAnchorer", _Ots)
     monkeypatch.setattr(anchor_rfc3161, "Rfc3161Anchorer", _Rfc)
-    monkeypatch.setenv("PROMPTWITNESS_RFC3161_URL", "https://tsa.example/tsr")
+    monkeypatch.setenv("ATHENAEUM_WITNESS_RFC3161_URL", "https://tsa.example/tsr")
     return calls
 
 
@@ -417,7 +417,7 @@ class TestDeadlineReEvaluatedPerAdapter:
         _write_receipts_partition(wiki_root, "2026-10", ["line one"])
         clock = _FakeClock()
         calls = _install_fake_network_adapters(monkeypatch, anchor_mod, clock, ots_cost=9.0)
-        monkeypatch.delenv("PROMPTWITNESS_RFC3161_URL")  # OTS only, so 1.0 s stays unspent
+        monkeypatch.delenv("ATHENAEUM_WITNESS_RFC3161_URL")  # OTS only, so 1.0 s stays unspent
 
         witness_anchor.run_session_end_anchor(
             ledger_dir, wiki_root, budget_seconds=10.0, monotonic=clock

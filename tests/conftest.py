@@ -961,7 +961,7 @@ def wiki_dir(tmp_path: Path) -> Path:
 # with the athenaeum#2183 guard, which a plugin registration does not do.
 pytest_plugins = [
     "tests.fixtures.default_root_guard",
-    "tests.fixtures.promptwitness_append_only_guard",
+    "tests.fixtures.witness_append_only_guard",
 ]
 
 

@@ -232,7 +232,7 @@ class TestSlashCommandHit:
     def _record_via_real_producer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> ledger.WitnessLine:
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path))
         monkeypatch.setattr(claude_code, "_probe_has_tty", lambda pid: True)
         raw = json.dumps({"prompt": self._PROMPT, "session_id": "s1", "prompt_id": "p1"})
         env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
@@ -1215,7 +1215,7 @@ class TestWitnessPaste:
     def _record(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str
     ) -> ledger.WitnessLine:
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path))
         monkeypatch.setattr(claude_code, "_probe_has_tty", lambda pid: True)
         raw = json.dumps({"prompt": prompt, "session_id": "s1", "prompt_id": "p1"})
         env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
@@ -1346,7 +1346,7 @@ class TestWitnessPaste:
 #: Prepended to every absence script: a meta-path finder that refuses every
 #: ``promptwitness`` import. Run in a fresh interpreter, so no module is
 #: already cached and every module-scope import really re-executes.
-PROMPTWITNESS_BLOCKER = """
+ATHENAEUM_WITNESS_BLOCKER = """
 import importlib.abc, sys
 
 class _Block(importlib.abc.MetaPathFinder):
@@ -1371,10 +1371,10 @@ def run_without_promptwitness(script: str, tmp_path: Path) -> dict[str, Any]:
     src = Path(__file__).resolve().parents[1] / "src"
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(src), env.get("PYTHONPATH", "")])
-    env["PROMPTWITNESS_DIR"] = str(tmp_path / "witness")
+    env["ATHENAEUM_WITNESS_DIR"] = str(tmp_path / "witness")
     env["ATHENAEUM_CACHE_DIR"] = str(tmp_path / "cache")
     proc = subprocess.run(
-        [sys.executable, "-c", PROMPTWITNESS_BLOCKER + script],
+        [sys.executable, "-c", ATHENAEUM_WITNESS_BLOCKER + script],
         capture_output=True,
         text=True,
         env=env,

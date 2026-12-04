@@ -154,7 +154,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         line = _append_witness_turn(witness_dir)
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
@@ -181,7 +181,7 @@ class TestIntakeSeam:
     ) -> None:
         """AC 6, end to end, on a fixture where all three numbers differ."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         line = _append_witness_turn(witness_dir)
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
@@ -203,7 +203,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root, turn=None)
@@ -218,7 +218,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root, source="user:sess1#turn3")
@@ -243,7 +243,7 @@ class TestIntakeSeam:
         also not a claim this pass gets to attribute.
         """
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)  # a genuine HIT is available
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root, source=declared)
@@ -262,7 +262,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)  # would hit if the flag were on
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
@@ -287,7 +287,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir, channel="headless")  # a MISS
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
@@ -304,7 +304,7 @@ class TestIntakeSeam:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         knowledge_root = _write_knowledge_root(tmp_path)
         member = _write_member(knowledge_root)
@@ -452,7 +452,7 @@ class TestRepairBackfillWitnessedBranch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         line = _append_witness_turn(witness_dir)
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(auto_memory_root)
@@ -488,7 +488,7 @@ class TestRepairBackfillWitnessedBranch:
         fails here.
         """
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         line = _append_witness_turn(witness_dir)
         projects_root = tmp_path / "projects"
         _write_transcript(projects_root)
@@ -523,7 +523,7 @@ class TestRepairBackfillWitnessedBranch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)  # would hit if the flag were on
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(auto_memory_root)
@@ -543,7 +543,7 @@ class TestRepairBackfillWitnessedBranch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir, channel="headless")  # a MISS
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(auto_memory_root)
@@ -576,7 +576,7 @@ class TestRepairBackfillWitnessedBranch:
         still short-circuits — even with a witness line that would hit.
         """
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(
@@ -596,7 +596,7 @@ class TestRepairBackfillWitnessedBranch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(auto_memory_root)
@@ -611,7 +611,7 @@ class TestRepairBackfillWitnessedBranch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         member = _write_backfill_memory(auto_memory_root)
@@ -634,7 +634,7 @@ class TestRepairBackfillWitnessedBranch:
         from athenaeum import witness_attestation
 
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         _append_witness_turn(witness_dir)
         auto_memory_root = tmp_path / "knowledge" / "raw" / "auto-memory"
         for i in range(4):

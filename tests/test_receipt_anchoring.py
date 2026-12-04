@@ -805,7 +805,7 @@ class TestSelectAnchorers:
     def test_rfc3161_is_dropped_with_no_tsa_configured(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("PROMPTWITNESS_RFC3161_URL", raising=False)
+        monkeypatch.delenv("ATHENAEUM_WITNESS_RFC3161_URL", raising=False)
         config = {"librarian": {"receipt_anchor": {"adapters": ["rfc3161", "local-clock"]}}}
         assert [a.source for a in select_anchorers(config, tmp_path)] == ["local-clock"]
 
@@ -908,7 +908,7 @@ class TestReceiptsAnchorCli:
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del wiki
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
 
         rc = main(["receipts", "anchor", "--path", str(knowledge_root), "--json"])
         assert rc == 0
@@ -928,7 +928,7 @@ class TestReceiptsAnchorCli:
         from athenaeum.cli import main
 
         knowledge_root, _wiki, ledger = _ledger_with_receipts(tmp_path)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         assert main(["receipts", "anchor", "--path", str(knowledge_root), "--json"]) == 0
 
         # A second acquisition must succeed: a command that leaked the lock
@@ -944,7 +944,7 @@ class TestReceiptsAnchorCli:
         from athenaeum.cli import main
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         assert main(["receipts", "anchor", "--path", str(knowledge_root)]) == 0
         out = capsys.readouterr().out
         assert f"anchored:  {MONTH}" in out
@@ -1029,7 +1029,7 @@ class TestLibrarianCallSite:
 
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
         del wiki
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(ledger))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(ledger))
         snapshots: list[str] = []
         monkeypatch.setattr(
             librarian.FilesystemStore,

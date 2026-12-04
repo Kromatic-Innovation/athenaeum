@@ -7,7 +7,7 @@ settings-file builder, the child-env builder (and its isolation from the
 test process's own ``os.environ``), the transcript-record field extractor,
 the observations JSON writer, the bridge-case skip decision, and the
 entry-path case table itself. Every live/pty-driving helper in the harness
-module is exercised only under ``PROMPTWITNESS_LIVE_CLAUDE=1`` (never here)
+module is exercised only under ``ATHENAEUM_WITNESS_LIVE_CLAUDE=1`` (never here)
 -- see that module's own docstring.
 """
 
@@ -159,9 +159,9 @@ class TestBuildChildEnv:
         child_env = build_child_env(base_env, promptwitness_dir=promptwitness_dir)
 
         assert child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] == "true"
-        assert child_env["PROMPTWITNESS_DIR"] == str(promptwitness_dir)
-        # PROMPTWITNESS_DIR must point INSIDE the pytest tmp dir.
-        assert Path(child_env["PROMPTWITNESS_DIR"]).is_relative_to(tmp_path)
+        assert child_env["ATHENAEUM_WITNESS_DIR"] == str(promptwitness_dir)
+        # ATHENAEUM_WITNESS_DIR must point INSIDE the pytest tmp dir.
+        assert Path(child_env["ATHENAEUM_WITNESS_DIR"]).is_relative_to(tmp_path)
 
     def test_never_mutates_the_passed_in_base_env(self, tmp_path: Path) -> None:
         base_env = {"PATH": "/usr/bin"}
@@ -169,7 +169,7 @@ class TestBuildChildEnv:
         build_child_env(base_env, promptwitness_dir=tmp_path / "pw")
 
         assert "ATHENAEUM_WITNESS_LEDGER_ENABLED" not in base_env
-        assert "PROMPTWITNESS_DIR" not in base_env
+        assert "ATHENAEUM_WITNESS_DIR" not in base_env
         assert base_env == {"PATH": "/usr/bin"}
 
     def test_never_appears_in_this_test_processs_own_os_environ(self, tmp_path: Path) -> None:
@@ -214,7 +214,7 @@ class TestBuildChildEnv:
 
         bare = build_child_env({}, promptwitness_dir=promptwitness_dir)
         assert "CLAUDE_CONFIG_DIR" not in bare
-        assert "PROMPTWITNESS_LAUNCHER" not in bare
+        assert "ATHENAEUM_WITNESS_LAUNCHER" not in bare
 
         full = build_child_env(
             {},
@@ -223,7 +223,7 @@ class TestBuildChildEnv:
             launcher="my-launcher",
         )
         assert full["CLAUDE_CONFIG_DIR"] == str(claude_config_dir)
-        assert full["PROMPTWITNESS_LAUNCHER"] == "my-launcher"
+        assert full["ATHENAEUM_WITNESS_LAUNCHER"] == "my-launcher"
 
 
     def test_isolates_the_athenaeum_cache_dir_and_turns_off_auto_recall(

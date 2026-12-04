@@ -301,7 +301,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     wiki = knowledge / "wiki"
     witness = tmp_path / "witness"
     cache = tmp_path / "cache"
-    monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness))
+    monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
     return {"knowledge": knowledge, "wiki": wiki, "witness": witness, "cache": cache}
 

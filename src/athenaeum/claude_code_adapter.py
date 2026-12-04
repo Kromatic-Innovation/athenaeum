@@ -98,7 +98,7 @@ core already rendered, and does nothing to it beyond wrapping.
 
 **Witness ledger wiring (issue athenaeum#2149).** :func:`main` reads stdin
 exactly ONCE, before anything else, and passes the raw text to
-:func:`promptwitness.harness.claude_code.record_turn` inside its own
+:func:`athenaeum_witness.record_turn` inside its own
 ``try``/``except`` — BEFORE both the ``AUTO_RECALL`` gate and the
 ``len(prompt) < 8`` early return, so a witness line is appended even on a
 turn the recall path itself would skip. Gated on
@@ -106,18 +106,20 @@ turn the recall path itself would skip. Gated on
 default off), read after :func:`_load_config_env` — the same precedence as
 ``AUTO_RECALL``. The call is a single delegation with no arithmetic of its
 own (AC2 forbids ``ast.BinOp`` in this module wholesale, and this call is no
-exception): any exception the witness path raises — including a
-``promptwitness`` that fails to import in a stale editable install — is
-caught here and appended as ``{ts, error: <ExceptionClassName>}`` to
-``<cache_dir>/witness_hook_errors.jsonl`` by :func:`_log_witness_error`,
-with no text and no stderr, so a witness failure can NEVER surface as
-session noise or change this adapter's stdout. :func:`witness_session_end`
-is the equivalent in-process call for the ``SessionEnd`` hook, invoked by
+exception): any exception the witness path raises — including an
+``athenaeum_witness`` that is not installed — is caught here and appended
+as ``{ts, error: <ExceptionClassName>}`` to
+``<cache_dir>/witness_hook_errors.jsonl`` by :func:`_log_witness_error`
+(an import failure at most once per UTC day, issue athenaeum#3308, since it
+would otherwise repeat on every prompt), with no text and no stderr, so a
+witness failure can NEVER surface as session noise or change this
+adapter's stdout. :func:`witness_session_end` is the equivalent in-process
+call for the ``SessionEnd`` hook, invoked by
 :func:`athenaeum._cmd_index.cmd_session_end` rather than from this module's
 own ``main`` (``SessionEnd`` has a different entry point entirely —
 ``athenaeum session-end``, not this console script).
 
-``promptwitness`` is imported lazily, function-local to the ``try`` block
+``athenaeum_witness`` is imported lazily, function-local to the ``try`` block
 that calls it — never at this module's top level — so a bare
 ``import athenaeum.claude_code_adapter`` (what
 ``tests/test_import_budget.py``'s pinned set for this module measures)
@@ -490,38 +492,31 @@ def _witness_anchor_interval_minutes() -> int:
     return value if value >= 0 else _WITNESS_ANCHOR_INTERVAL_MINUTES_DEFAULT
 
 
-def _spawn_detached_anchor(ledger_dir: Path) -> None:
-    """Spawn a fully detached ``promptwitness anchor`` process anchoring
-    the current witness chain head only (issue athenaeum#2156; one
-    subject, no Merkle batching, no per-turn proofs). Zero added prompt
-    latency: stdio is closed (no pipe for this process to ever read or
-    flush), ``start_new_session=True`` detaches the child into its own
-    session, and this function never calls ``.wait()``/``.communicate()``
-    on the returned :class:`subprocess.Popen` -- it is discarded
-    immediately, so the caller can return without waiting on it. This
-    process itself does no network I/O; any network call the child makes
-    happens entirely after this function has already returned.
+def _check_and_spawn_periodic_anchor() -> None:
+    """The periodic in-session anchor check (issue athenaeum#2156): start
+    at most one detached ``athenaeum-witness anchor`` process per interval,
+    across concurrent sessions, when the newest anchor activity is at least
+    that old. A single delegation to ``Ledger.spawn_anchor_if_due`` (issue
+    athenaeum#3308) -- no arithmetic of its own beyond reading the interval,
+    matching this module's AC2 guard. Zero added prompt latency: the child
+    is detached with its stdio closed and never waited on.
     """
-    local.spawn(
-        [sys.executable, "-m", "promptwitness.cli", "anchor", "--dir", str(ledger_dir)],
-        detach=True,
-    )
-
-
-def _check_and_spawn_periodic_anchor(ledger_dir: Path) -> None:
-    """The periodic in-session anchor check (issue athenaeum#2156):
-    compare the age of the newest anchor activity with the configured
-    interval, and spawn at most one detached anchor process per interval
-    across concurrent sessions. A single delegation to
-    :func:`promptwitness.anchor_schedule.claim_periodic_anchor_slot` plus
-    :func:`_spawn_detached_anchor` -- no arithmetic of its own beyond
-    reading the interval, matching this module's AC2 guard.
-    """
-    from promptwitness.anchor_schedule import claim_periodic_anchor_slot
+    import athenaeum_witness
 
     interval = _witness_anchor_interval_minutes()
-    if claim_periodic_anchor_slot(ledger_dir, interval):
-        _spawn_detached_anchor(ledger_dir)
+    athenaeum_witness.open_ledger().spawn_anchor_if_due(interval)
+
+
+def _import_error_logged_today(cache_dir: Path, today: str) -> bool:
+    """Whether ``witness_hook_errors.jsonl`` already holds an import-failure
+    record dated *today* (``YYYY-MM-DD``, UTC). Read only on the import
+    failure path, so a working install never pays for it."""
+    records = local.ledger("witness_hook_errors", cache_dir=cache_dir).read(tolerant=True)
+    for record in records:
+        ts = str(record.get("ts", ""))
+        if record.get("import_error") is True and ts[:10] == today:
+            return True
+    return False
 
 
 def _log_witness_error(cache_dir: Path, exc: BaseException) -> None:
@@ -529,10 +524,19 @@ def _log_witness_error(cache_dir: Path, exc: BaseException) -> None:
     ``<cache_dir>/witness_hook_errors.jsonl`` (issue athenaeum#2149's silent
     no-op guard). Never raises itself — logging a witness failure must
     never become a second failure that reaches this adapter's own
-    ``except Exception`` and gets swallowed with no trace at all."""
+    ``except Exception`` and gets swallowed with no trace at all.
+
+    An :class:`ImportError` (``athenaeum-witness`` not installed) is logged
+    at most once per UTC day (issue athenaeum#3308), marked
+    ``import_error: true``: it would otherwise add a line on every prompt."""
     try:
-        ts = datetime.now(timezone.utc).isoformat()
-        record = json.dumps({"ts": ts, "error": type(exc).__name__})
+        now = datetime.now(timezone.utc)
+        entry: dict[str, Any] = {"ts": now.isoformat(), "error": type(exc).__name__}
+        if isinstance(exc, ImportError):
+            if _import_error_logged_today(cache_dir, now.date().isoformat()):
+                return
+            entry["import_error"] = True
+        record = json.dumps(entry)
         local.ledger("witness_hook_errors", cache_dir=cache_dir).append_line(f"{record}\n")
     except Exception:  # noqa: BLE001 - logging a failure must never itself raise
         pass
@@ -603,11 +607,11 @@ def _recall_for_turn(
 
 def _witness_turn(cache_dir: Path, raw: str) -> None:
     """Gate, import, and delegate to
-    :func:`promptwitness.harness.claude_code.record_turn` for one
+    :func:`athenaeum_witness.record_turn` for one
     ``UserPromptSubmit`` turn, then run the periodic in-session anchor
     check (issue athenaeum#2156) AFTER that ledger line has been appended
     -- the age comparison is always against the chain this very turn just
-    extended. Any exception from either step — including ``promptwitness``
+    extended. Any exception from either step — including ``athenaeum_witness``
     failing to import — is caught and logged via :func:`_log_witness_error`;
     this function itself never raises, and a periodic-anchor failure can
     no more block a prompt than the witness write it follows.
@@ -615,11 +619,10 @@ def _witness_turn(cache_dir: Path, raw: str) -> None:
     if not _witness_ledger_enabled():
         return
     try:
-        from promptwitness import ledger as pw_ledger
-        from promptwitness.harness.claude_code import record_turn
+        import athenaeum_witness
 
-        record_turn(raw, os.environ)
-        _check_and_spawn_periodic_anchor(pw_ledger.resolve_ledger_dir("claude-code"))
+        athenaeum_witness.record_turn(raw, os.environ)
+        _check_and_spawn_periodic_anchor()
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block a prompt
         _log_witness_error(cache_dir, exc)
 
@@ -654,18 +657,18 @@ def witness_session_end(cache_dir: Path) -> None:
         _load_config_env(cache_dir)
         if not _witness_ledger_enabled():
             return
-        from promptwitness.harness.claude_code import session_close
+        import athenaeum_witness
 
-        session_close(os.environ)
+        athenaeum_witness.close_session(os.environ)
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block SessionEnd
         _log_witness_error(cache_dir, exc)
 
 
-def witness_session_end_anchor(cache_dir: Path, wiki_root: Path) -> None:
+def witness_session_end_anchor(cache_dir: Path) -> None:
     """The SessionEnd anchor step (issue athenaeum#2156): anchors the
-    current witness chain head, plus every receipt partition under
-    *wiki_root* that changed since its own last anchor, as ``anchor``
-    lines in the local witness ledger. Takes NO run lock — mirrors the
+    current witness chain head as ``anchor`` lines in the local witness
+    ledger (receipt partitions are anchored by the nightly pass, issue
+    athenaeum#3307). Takes NO run lock — mirrors the
     design's lock rule that the hook path and SessionEnd both record
     anchors lock-free — and is self-gated/guarded exactly like
     :func:`witness_session_end`: ``ATHENAEUM_WITNESS_LEDGER_ENABLED`` (read
@@ -674,8 +677,8 @@ def witness_session_end_anchor(cache_dir: Path, wiki_root: Path) -> None:
     :func:`_log_witness_error` rather than ever affecting SessionEnd's own
     exit code.
 
-    The actual work -- budget/deadline tracking, receipt-partition
-    digesting, and the anchor calls themselves -- lives in
+    The actual work -- budget/deadline tracking and the anchor calls
+    themselves -- lives in
     :mod:`athenaeum.witness_anchor`, a SEPARATE module from this one,
     deliberately: this module's own AC2 guard
     (``tests/test_claude_code_adapter.py::TestAC2NoRetrievalLogic``)
@@ -696,9 +699,9 @@ def witness_session_end_anchor(cache_dir: Path, wiki_root: Path) -> None:
         if not _witness_ledger_enabled():
             return
         from athenaeum.witness_anchor import run_session_end_anchor
-        from promptwitness import ledger as pw_ledger
+        from athenaeum.witness_attestation import resolve_default_witness_dir
 
-        run_session_end_anchor(pw_ledger.resolve_ledger_dir("claude-code"), wiki_root)
+        run_session_end_anchor(resolve_default_witness_dir())
     except Exception as exc:  # noqa: BLE001 - a witness failure must never block SessionEnd
         _log_witness_error(cache_dir, exc)
 
@@ -762,7 +765,7 @@ def _safe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     athenaeum#2204 AC9).
 
     Function-local import, matching this module's existing deferral of
-    :mod:`athenaeum.context`/``promptwitness`` -- keeps a plain
+    :mod:`athenaeum.context`/``athenaeum_witness`` -- keeps a plain
     ``import athenaeum.claude_code_adapter`` from paying for
     :mod:`athenaeum.hook_status` (``tests/test_import_budget.py``'s pinned
     set for this module). Wrapped in its own ``try``/``except``, same

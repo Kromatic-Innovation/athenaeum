@@ -2556,7 +2556,7 @@ class TestSessionEndDryRunDoesNotTouchTheWitnessLedger:
 
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-dry-run")
 
@@ -2603,7 +2603,7 @@ class TestSessionEndAnchorsBothModes:
 
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-anchor-compile")
 
@@ -2640,7 +2640,7 @@ class TestSessionEndAnchorsBothModes:
 
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-anchor-refonly")
 
@@ -2680,7 +2680,7 @@ class TestSessionEndAnchorsBothModes:
 
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-anchor-dry-run")
 

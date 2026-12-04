@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from athenaeum.config import WITNESS_KEY_STRENGTHS, resolve_witness_keys
-from promptwitness.signing import STRENGTHS as PROMPTWITNESS_STRENGTHS
+from promptwitness.signing import STRENGTHS as ATHENAEUM_WITNESS_STRENGTHS
 
 
 def _raw_public_key_b64() -> str:
@@ -44,7 +44,7 @@ def test_strengths_match_promptwitness_signing() -> None:
     "duplicate + parity test" discipline against
     ``athenaeum.receipt_sealers.derive_key_id``): the duplicated tuple in
     ``athenaeum.config`` must never drift from the real vocabulary."""
-    assert WITNESS_KEY_STRENGTHS == PROMPTWITNESS_STRENGTHS
+    assert WITNESS_KEY_STRENGTHS == ATHENAEUM_WITNESS_STRENGTHS
 
 
 class TestYamlKeyIsRead:

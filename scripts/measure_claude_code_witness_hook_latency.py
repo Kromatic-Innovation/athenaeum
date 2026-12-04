@@ -88,7 +88,7 @@ def _measure_subprocess(
         "ATHENAEUM_CACHE_DIR": str(cache_dir),
         "ATHENAEUM_WITNESS_LEDGER_ENABLED": "true" if witness_enabled else "false",
         "AUTO_RECALL": "false",
-        "PROMPTWITNESS_DIR": str(ledger_dir),
+        "ATHENAEUM_WITNESS_DIR": str(ledger_dir),
     }
     stdin_payload = json.dumps(
         {"prompt": "measure the witness hook latency for this turn", "session_id": "lat-sess"}

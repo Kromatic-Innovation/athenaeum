@@ -106,23 +106,26 @@ maya-eval = [
 signing = [
     "cryptography>=42,<51",
 ]
-# Issue athenaeum#2147: promptwitness signing (athenaeum#2150) and anchoring
-# (athenaeum#2151) adapters. Both are lazy imports -- promptwitness is
-# stdlib-only at import time -- so a plain `pip install athenaeum` never
-# needs either. Deliberately separate from the `signing` extra above:
-# `signing` is athenaeum's OWN receipt sealer (a different key, a different
-# protocol, a different call site); promptwitness does not reuse it (the
-# epic's own "relationship to athenaeum's seam" note -- per-turn `op read`
-# latency and network dependency make the 1Password sealer unsuitable for a
-# per-prompt hook path). NOT in `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py)
-# -- the deploy worktree installs `mcp,vector` only.
+# athenaeum#3307: the witness ledger is the separate `athenaeum-witness`
+# distribution (import package `athenaeum_witness`), no longer a second
+# package inside this wheel. An OPT-IN extra: every `athenaeum_witness`
+# import in `src/athenaeum` is function-local, so a plain `pip install
+# athenaeum` never needs it and the witness features report themselves
+# unavailable instead. The `athenaeum-witness` console script comes from
+# that distribution. Pinned to the 0.2.0 release candidate until 0.2.0
+# itself is published; the released range is `>=0.2,<0.3`. NOT in
+# `DIRECT_EXTRAS` (tests/test_ci_lock_parity.py) -- the deploy worktree
+# installs `mcp,vector` only.
+witness = [
+    "athenaeum-witness[anchor]==0.2.0rc1",
+]
+# Kept as aliases of `witness` so an existing `athenaeum[witness-sign]` or
+# `athenaeum[witness-anchor]` install line keeps working.
 witness-sign = [
-    "cryptography>=42,<51",
+    "athenaeum[witness]",
 ]
 witness-anchor = [
-    # Capped at the next major boundary like every runtime dependency above
-    # (athenaeum#3080); 0.5.0 is the newest release as of 2026-11.
-    "opentimestamps>=0.4,<1",
+    "athenaeum[witness]",
 ]
 # athenaeum#3498: the macOS Keychain erasure key source. An OPT-IN extra:
 # `athenaeum.storage.local.keychain` imports `keyring` lazily, inside the
@@ -157,6 +160,10 @@ dev = [
     "cryptography>=42,<51",
     # The keychain extra above, so the athenaeum#3498 source tests run in CI.
     "keyring>=25.0,<26",
+    # athenaeum#3307: the witness extra above (without `[anchor]`: the
+    # anchoring tests stub OpenTimestamps), so the witness tests run in CI.
+    # Kept identical to the `witness` pin.
+    "athenaeum-witness==0.2.0rc1",
     "pytest-cov>=5.0",
     # CI runs the suite across the runner's cores (`-n auto --dist loadfile`
     # on ci.yml's `Run tests` step). Deliberately NOT in `addopts`: a plain
@@ -233,12 +240,6 @@ athenaeum-claude-hook = "athenaeum.claude_code_adapter:main"
 # console script with a subcommand per hook, for the same reason as
 # `athenaeum-claude-hook` above (no `build_parser()` import cost at hook time).
 athenaeum-claude-lifecycle = "athenaeum.claude_code_lifecycle:main"
-# athenaeum#2147: the promptwitness ledger's own console script. A separate
-# top-level script (not an `athenaeum` subcommand) because promptwitness is
-# a standalone package with zero `athenaeum` imports (see
-# src/promptwitness/__init__.py's module docstring) and athenaeum#2162 may
-# extract it to its own repository later.
-promptwitness = "promptwitness.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Kromatic-Innovation/athenaeum"
@@ -246,18 +247,13 @@ Repository = "https://github.com/Kromatic-Innovation/athenaeum"
 Issues = "https://github.com/Kromatic-Innovation/athenaeum/issues"
 
 [tool.hatch.build.targets.wheel]
-# athenaeum#2147: `src/promptwitness` is a second, independent top-level
-# package in the same wheel -- NOT force-included (unlike `skills`/
-# `examples` below), because it already lives under `src/`, which hatchling
-# packages the normal way when listed here, same as `src/athenaeum`.
-packages = ["src/athenaeum", "src/promptwitness"]
+packages = ["src/athenaeum"]
 # Non-Python artefacts we ship in the wheel. Current hatchling defaults
 # already pick these up, but declaring them explicitly protects against
 # future default-include shifts that would silently break `athenaeum init`
 # (schema templates) or type-checker discovery (PEP 561 marker).
 include = [
     "src/athenaeum/py.typed",
-    "src/promptwitness/py.typed",
     "src/athenaeum/schema/**/*.md",
     "src/athenaeum/templates/**/*.md",
     # Packaged shape-rule examples (issue athenaeum#901) -- copied into
@@ -363,14 +359,20 @@ select = ["E", "F", "I", "W", "RUF100", "BLE001"]
 # Strictness is intentionally still incremental here — tighten `[tool.mypy]`
 # (e.g. `disallow_untyped_defs`) in a follow-up, keeping the check green.
 python_version = "3.13"
-# athenaeum#2147: promptwitness ships its own `py.typed` marker and is
-# type-checked by the same blocking `types` CI job as athenaeum.
-files = ["src/athenaeum", "src/promptwitness"]
+files = ["src/athenaeum"]
 warn_unused_ignores = true
 # Third-party deps ship without stubs (anthropic, chromadb, fastmcp, …);
 # silence import-not-found so the sizing measures athenaeum's own
 # annotations, not missing upstream stubs.
 ignore_missing_imports = true
+
+# athenaeum#3307: `athenaeum_witness` 0.2.0rc1 exposes its public API through a
+# module `__getattr__` with no type-checking re-exports, so mypy types every
+# public name as `object`. Skip following it (its names are then `Any`) until
+# the package declares those names for type checkers.
+[[tool.mypy.overrides]]
+module = ["athenaeum_witness", "athenaeum_witness.*"]
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

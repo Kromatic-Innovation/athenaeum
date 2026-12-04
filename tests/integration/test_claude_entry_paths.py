@@ -10,7 +10,7 @@ produced transcript + ledger.
 
 **This module is never run here.** It is marked :func:`pytest.mark.live`
 (registered, NOT in ``addopts``'s deselect list -- see ``pyproject.toml``)
-plus a module-level ``skipif`` gated on ``PROMPTWITNESS_LIVE_CLAUDE=1``, so
+plus a module-level ``skipif`` gated on ``ATHENAEUM_WITNESS_LIVE_CLAUDE=1``, so
 the default CI job COLLECTS and SKIPS every case here rather than hiding
 them (the mistake a ``rollout`` marker would have made). Running this
 against the real binary, the claude.ai bridge case, recording observations
@@ -118,7 +118,7 @@ from promptwitness import canon, ledger
 from promptwitness.harness import claude_code
 
 __all__ = [
-    "PROMPTWITNESS_LIVE_CLAUDE_ENV",
+    "ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV",
     "CLAUDE_AI_BRIDGE_LIVE_ENV",
     "HOOK_COMMAND_NAME",
     "EntryPathCase",
@@ -155,21 +155,21 @@ __all__ = [
 
 #: Set to ``"1"`` to actually spawn the real ``claude`` binary. Never set by
 #: this lane, never set in CI -- the live run belongs to athenaeum#2161.
-PROMPTWITNESS_LIVE_CLAUDE_ENV = "PROMPTWITNESS_LIVE_CLAUDE"
+ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV = "ATHENAEUM_WITNESS_LIVE_CLAUDE"
 
 #: The claude.ai-bridge row cannot be driven from a local pty at all (no
 #: local process carries ``CLAUDE_CODE_BRIDGE_SESSION_ID`` on its own), so it
 #: is always skipped with a recorded reason (athenaeum#2588). Setting this is
 #: acknowledged in that reason but does not change the outcome.
-CLAUDE_AI_BRIDGE_LIVE_ENV = "PROMPTWITNESS_LIVE_CLAUDE_AI_BRIDGE"
+CLAUDE_AI_BRIDGE_LIVE_ENV = "ATHENAEUM_WITNESS_LIVE_CLAUDE_AI_BRIDGE"
 
 pytestmark = [
     pytest.mark.live,
     pytest.mark.skipif(
-        os.environ.get(PROMPTWITNESS_LIVE_CLAUDE_ENV) != "1",
+        os.environ.get(ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV) != "1",
         reason=(
             f"live claude-binary harness (athenaeum#2235); set "
-            f"{PROMPTWITNESS_LIVE_CLAUDE_ENV}=1 to run it -- the real run "
+            f"{ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV}=1 to run it -- the real run "
             "against the real binary is athenaeum#2161's operator step, "
             "never this lane's"
         ),
@@ -278,7 +278,7 @@ _OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 _API_KEY_ENV = "ANTHROPIC_API_KEY"
 
 #: Env var naming the host config dir to copy ``.credentials.json`` from.
-HOST_CONFIG_DIR_ENV = "PROMPTWITNESS_LIVE_CLAUDE_HOST_CONFIG_DIR"
+HOST_CONFIG_DIR_ENV = "ATHENAEUM_WITNESS_LIVE_CLAUDE_HOST_CONFIG_DIR"
 _CREDENTIALS_FILENAME = ".credentials.json"
 
 
@@ -315,14 +315,14 @@ def build_child_env(
     - ``ATHENAEUM_WITNESS_LEDGER_ENABLED=true`` (:func:`athenaeum.
       claude_code_adapter._witness_ledger_enabled`'s exact-string gate,
       default off);
-    - ``PROMPTWITNESS_DIR`` to *promptwitness_dir* (:func:`promptwitness.
+    - ``ATHENAEUM_WITNESS_DIR`` to *promptwitness_dir* (:func:`promptwitness.
       ledger.resolve_ledger_dir`'s override precedent);
     - ``CLAUDE_CONFIG_DIR`` to *claude_config_dir* when given, so the
       session transcript this harness needs to read
       (:func:`athenaeum.transcript_verify.default_projects_root`, issue
       athenaeum#723) lands inside the same tmp tree instead of the
       operator's real ``~/.claude``;
-    - ``PROMPTWITNESS_LAUNCHER`` to *launcher* when given (athenaeum#2172,
+    - ``ATHENAEUM_WITNESS_LAUNCHER`` to *launcher* when given (athenaeum#2172,
       a free-text label only -- never affects classification);
     - ``ATHENAEUM_CACHE_DIR`` to *athenaeum_cache_dir*, defaulting to an
       ``athenaeum-cache-dir`` sibling of *promptwitness_dir* -- ALWAYS set,
@@ -346,11 +346,11 @@ def build_child_env(
     child_env = scrub_inherited_claude_env(base_env)
     child_env["TERM"] = "xterm-256color"
     child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] = "true"
-    child_env["PROMPTWITNESS_DIR"] = str(promptwitness_dir)
+    child_env["ATHENAEUM_WITNESS_DIR"] = str(promptwitness_dir)
     if claude_config_dir is not None:
         child_env["CLAUDE_CONFIG_DIR"] = str(claude_config_dir)
     if launcher is not None:
-        child_env["PROMPTWITNESS_LAUNCHER"] = launcher
+        child_env["ATHENAEUM_WITNESS_LAUNCHER"] = launcher
     if athenaeum_cache_dir is None:
         athenaeum_cache_dir = promptwitness_dir.parent / "athenaeum-cache-dir"
     child_env["ATHENAEUM_CACHE_DIR"] = str(athenaeum_cache_dir)
@@ -1044,7 +1044,7 @@ assert len({c.id for c in ENTRY_PATH_CASES}) == 10, "case ids must be unique"
 
 # ---------------------------------------------------------------------------
 # Fixture plumbing (live-only; these two functions ARE exercised once the
-# gate opens, but never under PROMPTWITNESS_LIVE_CLAUDE unset)
+# gate opens, but never under ATHENAEUM_WITNESS_LIVE_CLAUDE unset)
 # ---------------------------------------------------------------------------
 
 

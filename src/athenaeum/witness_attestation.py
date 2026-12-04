@@ -5,8 +5,8 @@
 A ``user-stated`` classification (:func:`athenaeum.transcript_verify.
 classify_backfill_records`) has no witness outside the session transcript,
 which the model's own Bash tool can edit. This module cross-checks such a
-claim against the hash-chained ``promptwitness`` ledger (``promptwitness.
-ledger``, written by the ``UserPromptSubmit`` hook at a layer the Bash tool
+claim against the hash-chained witness ledger (the ``athenaeum-witness``
+package, written by the ``UserPromptSubmit`` hook at a layer the Bash tool
 does not normally touch — see ``docs/design/witness-ledger.md``'s security
 boundary, reproduced in ``docs/design/conflict-resolution.md`` §14) and
 upgrades the receipt's channel to ``witnessed`` on a hit.
@@ -38,21 +38,21 @@ human-and-interactive (``transcript_origin == "human"`` and
 3. ``channel == "interactive"``;
 4. the line's ``session`` matches the claim's origin session;
 5. digest equality — ``human``: ``prompt_digest == "sha256:" +
-   utterance_digest`` (normalized, matching :func:`promptwitness.harness.
-   claude_code.record_turn`'s own ``prompt_digest`` formula); ``slash-command``:
+   utterance_digest`` (normalized, matching
+   :func:`athenaeum_witness.record_turn`'s own ``prompt_digest`` formula); ``slash-command``:
    the ``slash-args`` segment's digest equals the digest
-   :func:`promptwitness.harness.claude_code.slash_args_segment` computes
+   :func:`athenaeum_witness.slash_args_segment` computes
    when re-run on the TRANSCRIPT record's own text — called directly, never
    re-derived (see "Known deviation" below) — and the claim lies inside
    that span (so a claim that only appears in expanded skill boilerplate
    outside ``<command-args>`` does not attest);
 6. the hash chain is intact through that line's ``seq``: no break was
    found, or the line sits before the first break AND is not the line
-   physically preceding it (:attr:`promptwitness.ledger.ChainVerification.
-   first_break_prev_seq`). A content edit to line N surfaces as a break at
+   physically preceding it (the chain report's ``first_break_prev_seq``).
+   A content edit to line N surfaces as a break at
    N+1, so N itself must count as broken; the predecessor is taken from
    on-disk order rather than ``seq + 1`` so a deleted line's gap is handled
-   too. Same rule as :func:`promptwitness.verify.verify_transcript`. Known
+   too. Same rule as the witness package's own transcript verifier. Known
    limit: an edit to the ledger's very LAST line has no successor to
    expose it, so the chain alone reports it intact; tail tamper-evidence
    is what anchoring provides (``witness_anchored`` on the outcome);
@@ -73,18 +73,19 @@ One exception, additive (issue athenaeum#2333): ``witness-strength-mismatch``
 can be reported ALONGSIDE a hit rather than in place of one — see
 :class:`AttestationOutcome`'s own docstring.
 
-**``promptwitness`` is optional (issue athenaeum#3306).** Every
-``promptwitness`` import is function-local, so this module — and the core
+**``athenaeum_witness`` is optional (issue athenaeum#3306).** Every
+``athenaeum_witness`` import is function-local, so this module — and the core
 modules that import it at module scope (:mod:`athenaeum.transcript_receipts`,
 :mod:`athenaeum.corrections`) — loads without the package. When it cannot be
 imported, :meth:`AttestationIndex.load` returns an UNAVAILABLE index
 (``available is False``): every :func:`attest` call misses with
 ``witness-unavailable``, the claim keeps its unwitnessed source type, nothing
 is ever reported witnessed or chain-intact, and one WARNING is logged per
-process (:func:`promptwitness_available`), not one per claim.
+process (:func:`witness_available`), not one per claim.
 
-Layering: L2. Imports :mod:`promptwitness` (``ledger``, ``canon``,
-``harness.claude_code``, all lazily) and :mod:`athenaeum.config`, nothing heavier — no
+Layering: L2. Imports the :mod:`athenaeum_witness` public API (only names in
+its ``__all__``, lazily; issue athenaeum#3307) and :mod:`athenaeum.config`,
+nothing heavier — no
 ``athenaeum.transcript_verify``, no ``athenaeum.models``. Callers hand this
 module plain strings/primitives already extracted from a transcript record
 (never a raw record ``dict``), which is what keeps that boundary real
@@ -94,7 +95,7 @@ rather than aspirational.
 entrypoint`` has no defined source in the issue text beyond "a label fed to
 the readout". This module derives it from the WITNESS line's own
 ``signals.entrypoint`` (the same ``CLAUDE_CODE_ENTRYPOINT`` signal
-``promptwitness.harness.claude_code.detect_channel`` already records) when
+witness hook already records) when
 a witness line was found, and ``None`` otherwise — never from the
 transcript record, which carries no such field. If a future issue defines
 a different source, this is the one place to change.
@@ -103,11 +104,8 @@ a different source, this is the one place to change.
 — flagged to the epic owner, not a judgment call this module gets to make
 silently).** The issue specifies the slash-command digest check as
 ``sha256(_normalize(<command-args> text))`` — NORMALIZED. The SHIPPED
-producer, ``promptwitness.harness.claude_code.slash_args_segment``
-(athenaeum#2149, pinned by
-``tests/test_promptwitness_harness_claude_code.py::
-TestSlashArgsSegment::test_command_args_present_yields_one_segment_with_its_own_digest``),
-computes ``canon.digest(content)`` over the RAW, un-normalized
+producer, :func:`athenaeum_witness.slash_args_segment` (athenaeum#2149),
+computes ``digest(content)`` over the RAW, un-normalized
 ``<command-args>`` span — unlike ``record_turn``'s own ``prompt_digest``
 field, which IS normalized. Implementing the issue's literal formula would
 make the slash-args hit path unreachable for almost every real slash
@@ -130,13 +128,12 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from re import compile as _compile
 from typing import TYPE_CHECKING, Any
 
 from athenaeum import config as config_mod
 
 if TYPE_CHECKING:
-    from promptwitness import ledger
+    import athenaeum_witness
 
 log = logging.getLogger(__name__)
 
@@ -146,8 +143,9 @@ __all__ = [
     "AttestationOutcome",
     "AttestationIndex",
     "attest",
-    "promptwitness_available",
+    "claimed_strength",
     "resolve_default_witness_dir",
+    "witness_available",
 ]
 
 #: The fixed miss vocabulary (issue athenaeum#2158; extended by issue
@@ -175,28 +173,21 @@ MISS_REASONS: frozenset[str] = frozenset(
 )
 
 #: The only harness this module resolves a witness ledger for today —
-#: mirrors the only harness :mod:`promptwitness.harness.claude_code` adapts.
+#: mirrors the only harness the witness package's hook adapts.
 DEFAULT_HARNESS = "claude-code"
 
-#: ``witness:<ledger_id>:<seq>`` — the anchor subject format
-#: ``promptwitness.cli``'s ``anchor``/``anchor --upgrade`` commands write
-#: (see ``promptwitness/cli.py::_WITNESS_SUBJECT_RE``). Duplicated here
-#: (not imported) because that name is private to ``cli.py``.
-_WITNESS_SUBJECT_RE = _compile(r"^witness:(?P<ledger_id>[^:]+):(?P<seq>\d+)$")
-
-
-#: Returned by :func:`resolve_default_witness_dir` when ``promptwitness``
+#: Returned by :func:`resolve_default_witness_dir` when ``athenaeum_witness``
 #: cannot be imported (issue athenaeum#3306). Never read: :meth:`AttestationIndex.
 #: load` checks availability first and returns an unavailable index without
-#: touching its argument. A placeholder rather than a copy of
-#: ``promptwitness.ledger.resolve_ledger_dir``'s precedence rules.
-_UNAVAILABLE_WITNESS_DIR = Path("promptwitness-unavailable")
+#: touching its argument. A placeholder rather than a copy of the package's
+#: own ledger-directory precedence rules.
+_UNAVAILABLE_WITNESS_DIR = Path("athenaeum-witness-unavailable")
 
 _unavailable_warned = False
 
 
-def promptwitness_available() -> bool:
-    """Whether the ``promptwitness`` modules this module uses import.
+def witness_available() -> bool:
+    """Whether the ``athenaeum_witness`` package imports.
 
     Logs ONE WARNING per process the first time the import fails (issue
     athenaeum#3306), so an unavailable index costs one log line per run, not
@@ -204,13 +195,12 @@ def promptwitness_available() -> bool:
     """
     global _unavailable_warned
     try:
-        from promptwitness import canon, ledger  # noqa: F401
-        from promptwitness.harness import claude_code  # noqa: F401
+        import athenaeum_witness  # noqa: F401
     except ImportError as exc:
         if not _unavailable_warned:
             _unavailable_warned = True
             log.warning(
-                "witness_attestation: promptwitness is not installed (%s); witness "
+                "witness_attestation: athenaeum-witness is not installed (%s); witness "
                 "attestation is unavailable and every claim stays unwitnessed",
                 exc,
             )
@@ -221,16 +211,33 @@ def promptwitness_available() -> bool:
 def resolve_default_witness_dir() -> Path:
     """The witness ledger directory for :data:`DEFAULT_HARNESS`.
 
-    Thin wrapper over :func:`promptwitness.ledger.resolve_ledger_dir` so
-    every athenaeum caller shares one harness-name literal. Returns the
-    unread :data:`_UNAVAILABLE_WITNESS_DIR` placeholder when
-    ``promptwitness`` is not installed (issue athenaeum#3306).
+    Thin wrapper over :func:`athenaeum_witness.open_ledger` so every
+    athenaeum caller shares one harness-name literal. Returns the unread
+    :data:`_UNAVAILABLE_WITNESS_DIR` placeholder when ``athenaeum_witness``
+    is not installed (issue athenaeum#3306).
     """
-    if not promptwitness_available():
+    if not witness_available():
         return _UNAVAILABLE_WITNESS_DIR
-    from promptwitness import ledger
+    import athenaeum_witness
 
-    return ledger.resolve_ledger_dir(DEFAULT_HARNESS)
+    return Path(athenaeum_witness.open_ledger(harness=DEFAULT_HARNESS).path)
+
+
+def claimed_strength(line: athenaeum_witness.WitnessLine) -> str:
+    """The storage tier *line* CLAIMS for the device key behind its
+    signature: ``key.cert.storage.tier`` (record format v2, issue
+    athenaeum#3307), or ``"none"`` when the line carries no certificate
+    (an unsigned line, or a v1 line). Self-asserted and unverified — see
+    :meth:`AttestationIndex.verified_strength` for the checked figure.
+    """
+    cert = line.key.cert
+    if not isinstance(cert, Mapping):
+        return "none"
+    storage = cert.get("storage")
+    if not isinstance(storage, Mapping):
+        return "none"
+    tier = storage.get("tier")
+    return tier if isinstance(tier, str) and tier else "none"
 
 
 @dataclass(frozen=True)
@@ -246,11 +253,11 @@ class AttestationOutcome:
     be non-``None`` on a miss.
 
     **Signature-strength verification (issue athenaeum#2333, additive).**
-    ``witness_strength`` stays exactly what it always was — the line's
-    SELF-ASSERTED ``key.strength``, unverified. ``witness_strength_verified``
+    ``witness_strength`` is the line's SELF-ASSERTED device-key tier
+    (:func:`claimed_strength`: ``key.cert.storage.tier``), unverified. ``witness_strength_verified``
     is the NEW, verified figure: ``"none"`` unless the line's signature
-    verifies under a key registered in ``librarian.witness.keys`` whose own
-    registered strength is at least the claimed ``witness_strength`` (see
+    verifies under a device key registered in ``librarian.witness.keys``
+    whose registered tier is at least the claimed ``witness_strength`` (see
     :meth:`AttestationIndex.verified_strength`). ``witness_anchor_source``
     is the best non-``local-clock`` source among the anchor lines covering
     this line's sequence, or ``"local-clock"`` when only the mandatory
@@ -297,39 +304,101 @@ class AttestationOutcome:
     witness_paste: str | None = None
 
 
+class _TurnIndex:
+    """``turn`` lines by ``prompt_id`` and by ``(session, prompt_digest)``,
+    built in the same single ledger pass as the anchor scan.
+
+    The witness package's ``Ledger.find`` rescans the whole ledger per call,
+    and this index answers one lookup per claim, so a per-claim ``find``
+    would make a run's cost grow with claims x ledger size (issue
+    athenaeum#2158's read-budget AC). :meth:`resolve` applies the package's
+    documented lookup rule: the ``prompt_id`` is a hint, not a key, because
+    the harness reuses the previous prompt's id for a prompt typed while a
+    turn is still running.
+    """
+
+    def __init__(self) -> None:
+        self._by_prompt_id: dict[str, list[athenaeum_witness.WitnessLine]] = {}
+        self._by_session_digest: dict[tuple[str, str], list[athenaeum_witness.WitnessLine]] = {}
+
+    def add(self, line: athenaeum_witness.WitnessLine) -> None:
+        if line.kind != "turn":
+            return
+        if line.prompt_id:
+            self._by_prompt_id.setdefault(line.prompt_id, []).append(line)
+        if line.session and line.prompt_digest:
+            key = (line.session, line.prompt_digest)
+            self._by_session_digest.setdefault(key, []).append(line)
+
+    def resolve(
+        self, prompt_id: str | None, session: str | None, prompt_digest: str
+    ) -> athenaeum_witness.WitnessLine | None:
+        """No line for the id (or no id): the first ``(session,
+        prompt_digest)`` match. Exactly one line for the id: that line (an
+        edited prompt still reports a digest mismatch downstream). Several:
+        the first whose ``prompt_digest`` matches, else the last."""
+        lines = self._by_prompt_id.get(prompt_id) if prompt_id else None
+        if lines:
+            if len(lines) == 1:
+                return lines[0]
+            for line in lines:
+                if line.prompt_digest == prompt_digest:
+                    return line
+            return lines[-1]
+        if session:
+            matches = self._by_session_digest.get((session, prompt_digest))
+            if matches:
+                return matches[0]
+        return None
+
+
+def _trusted_keys(registered: Mapping[str, Mapping[str, Any]]) -> list[Any]:
+    """The operator-declared key registry as the witness package's
+    ``TrustedKey`` objects: each entry is an enrolled Ed25519 device key at
+    its registered storage tier."""
+    import athenaeum_witness
+
+    return [
+        athenaeum_witness.TrustedKey(
+            key_id=key_id,
+            alg="ed25519",
+            public_key=entry["public_key"],
+            storage=entry["strength"],
+        )
+        for key_id, entry in registered.items()
+    ]
+
+
 class AttestationIndex:
     """One-run index over a witness ledger directory (issue athenaeum#2158).
 
     Built ONCE per run by :meth:`load` and held by the caller (mirrors how
     :class:`athenaeum.transcript_receipts.ReceiptRun` already holds the
-    receipt ledger's own index) — never rebuilt per memory. Wraps
-    :class:`promptwitness.ledger.LedgerIndex` (the ``prompt_id`` /
-    ``(session, digest)`` lookup) and :func:`promptwitness.ledger.
-    verify_chain` (the hash-chain + signature check), plus a small
-    anchor-coverage scan this module owns (the public ``ledger`` API has no
-    "does an anchor cover seq N" query).
+    receipt ledger's own index) — never rebuilt per memory. Holds the
+    ``prompt_id`` / ``(session, digest)`` lookup, the hash-chain and
+    signature result of ``Ledger.verify``, and the anchor coverage read
+    from the ledger's own ``anchor`` lines.
     """
 
     def __init__(
         self,
         *,
-        ledger_index: ledger.LedgerIndex | None,
+        turn_index: _TurnIndex | None,
         ledger_present: bool,
         chain_ok: bool,
         first_break_seq: int | None,
         anchored_through: Mapping[str, int],
         first_break_prev_seq: int | None = None,
-        registered_strengths: Mapping[str, str] | None = None,
-        invalid_signature_seqs: frozenset[int] = frozenset(),
+        verdicts: Mapping[int, Any] | None = None,
         anchor_records: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None,
         ledger_id: str | None = None,
         available: bool = True,
     ) -> None:
-        #: ``False`` only for :meth:`unavailable` (``promptwitness`` not
+        #: ``False`` only for :meth:`unavailable` (``athenaeum_witness`` not
         #: installed, issue athenaeum#3306). Every query on such an index
         #: answers in the unwitnessed direction.
         self.available = available
-        self._ledger_index = ledger_index
+        self._turn_index = turn_index
         self.ledger_present = ledger_present
         self.chain_ok = chain_ok
         self.first_break_seq = first_break_seq
@@ -346,17 +415,10 @@ class AttestationIndex:
         #: numbering reads as "intact" against a chain it never named.
         self.ledger_id = ledger_id
         self._anchored_through: dict[str, int] = dict(anchored_through)
-        #: ``{key_id: registered strength}`` (issue athenaeum#2333) — only for
-        #: keys :func:`athenaeum.config.resolve_witness_keys` accepted
-        #: (valid base64, exactly 32 bytes, in-vocabulary strength). Keys by
-        #: this map's membership are the SAME keys passed as
-        #: :func:`~promptwitness.ledger.verify_chain`'s ``public_keys``.
-        self._registered_strengths: dict[str, str] = dict(registered_strengths or {})
-        #: ``seq`` of every signed line whose key WAS supplied to
-        #: ``verify_chain`` but whose signature did not verify against it
-        #: (:attr:`promptwitness.ledger.ChainVerification.
-        #: invalid_signature_seqs`) — tampering/forgery, never "unknown key".
-        self._invalid_signature_seqs: frozenset[int] = invalid_signature_seqs
+        #: ``{seq: LineVerdict}`` from ``Ledger.verify`` against the
+        #: registered keys (issue athenaeum#2333; empty when no key is
+        #: registered, the default).
+        self._verdicts: dict[int, Any] = dict(verdicts or {})
         #: ``{ledger_id: ((subject_seq, source, status), ...)}`` — every
         #: ``kind == "anchor"`` line's own ``extra.attestation`` payload,
         #: collected in the SAME scan :meth:`load` already runs for
@@ -367,75 +429,68 @@ class AttestationIndex:
 
     @classmethod
     def load(cls, witness_dir: Path, *, config: dict[str, Any] | None = None) -> AttestationIndex:
-        """Build the index: one :class:`~promptwitness.ledger.LedgerIndex`
-        pass, one :func:`~promptwitness.ledger.verify_chain` pass, one
-        anchor-coverage pass — each a single read per existing partition,
-        and none of the three scales with how many memories this run
+        """Build the index: one ledger pass for the lookup and the anchor
+        coverage, and one ``Ledger.verify`` for the hash chain and the
+        signatures. Neither scales with how many memories this run
         processes (issue athenaeum#2158's read-budget AC).
 
         **Signature verification (issue athenaeum#2333, additive).**
         *config* resolves the operator-declared key registry
         (:func:`athenaeum.config.resolve_witness_keys`, ``librarian.
-        witness.keys``) into the ``public_keys`` map
-        :func:`~promptwitness.ledger.verify_chain` already accepts. With
-        *config* omitted or the registry empty (today's universal default),
-        ``public_keys`` is ``None`` — :func:`~promptwitness.ledger.
-        verify_chain`'s own documented "no signature checking" default, so
-        this is a strictly additive change: nothing about ``chain_ok``,
-        ``first_break_seq`` or any EXISTING caller's behaviour moves.
+        witness.keys``) into the enrolled device keys ``Ledger.verify``
+        checks each line against. With *config* omitted or the registry
+        empty (the default), no signature is checked and every line's
+        verified strength is ``"none"``; ``chain_ok`` and
+        ``first_break_seq`` do not depend on it.
 
         Returns :meth:`unavailable` without reading *witness_dir* when
-        ``promptwitness`` cannot be imported (issue athenaeum#3306).
+        ``athenaeum_witness`` cannot be imported (issue athenaeum#3306).
         """
-        if not promptwitness_available():
+        if not witness_available():
             return cls.unavailable()
-        from promptwitness import ledger
+        import athenaeum_witness
 
-        partitions = ledger.list_partitions(witness_dir)
-        ledger_index = ledger.LedgerIndex.build(witness_dir)
+        ledger = athenaeum_witness.open_ledger(witness_dir)
         registered = config_mod.resolve_witness_keys(config)
-        public_keys = {key_id: entry["public_key"] for key_id, entry in registered.items()}
-        verification = ledger.verify_chain(witness_dir, public_keys=public_keys or None)
+        report = ledger.verify(_trusted_keys(registered))
+        turn_index = _TurnIndex()
         anchored_through: dict[str, int] = {}
         anchor_records: dict[str, list[tuple[int, str, str]]] = {}
         local_ledger_id: str | None = None
-        for line in ledger.iter_lines(witness_dir):
+        for line in ledger.lines():
             if local_ledger_id is None:
                 local_ledger_id = line.ledger_id
+            turn_index.add(line)
             if line.kind != "anchor":
                 continue
             subject = line.extra.get("subject") if isinstance(line.extra, Mapping) else None
-            if not isinstance(subject, str):
+            named = _witness_subject_seq(subject)
+            if named is None:
                 continue
-            match = _WITNESS_SUBJECT_RE.match(subject)
-            if not match:
-                continue
-            lid = match.group("ledger_id")
-            seq = int(match.group("seq"))
+            lid, seq = named
             if seq > anchored_through.get(lid, -1):
                 anchored_through[lid] = seq
             source, status = _anchor_source_and_status(line)
             anchor_records.setdefault(lid, []).append((seq, source, status))
         return cls(
-            ledger_index=ledger_index,
-            ledger_present=bool(partitions),
-            chain_ok=verification.ok,
-            first_break_seq=verification.first_break_seq,
+            turn_index=turn_index,
+            ledger_present=local_ledger_id is not None,
+            chain_ok=report.chain.ok,
+            first_break_seq=report.first_break_seq,
             anchored_through=anchored_through,
-            first_break_prev_seq=verification.first_break_prev_seq,
-            registered_strengths={k: v["strength"] for k, v in registered.items()},
-            invalid_signature_seqs=frozenset(verification.invalid_signature_seqs),
+            first_break_prev_seq=report.chain.first_break_prev_seq,
+            verdicts=report.verdicts,
             anchor_records={k: tuple(v) for k, v in anchor_records.items()},
             ledger_id=local_ledger_id,
         )
 
     @classmethod
     def unavailable(cls) -> AttestationIndex:
-        """The index used when ``promptwitness`` is not installed (issue
+        """The index used when ``athenaeum_witness`` is not installed (issue
         athenaeum#3306): no ledger, chain not ok, nothing anchored, every
         lookup empty, and :meth:`chain_intact_through` always ``False``."""
         return cls(
-            ledger_index=None,
+            turn_index=None,
             ledger_present=False,
             chain_ok=False,
             first_break_seq=None,
@@ -445,14 +500,14 @@ class AttestationIndex:
 
     def lookup(
         self, prompt_id: str | None, origin_session_id: str, utterance_digest_sha: str
-    ) -> ledger.WitnessLine | None:
-        """Delegates to :meth:`promptwitness.ledger.LedgerIndex.resolve`;
+    ) -> athenaeum_witness.WitnessLine | None:
+        """The witness ``turn`` line for a claim (:meth:`_TurnIndex.resolve`);
         ``None`` on an unavailable index."""
-        if self._ledger_index is None:
+        if self._turn_index is None:
             return None
         # Bound first: the index's lookup is named like ``Path.resolve``, which the storage
         # boundary lint reports as a call on a path.
-        find = self._ledger_index.resolve
+        find = self._turn_index.resolve
         return find(prompt_id, origin_session_id, utterance_digest_sha)
 
     def chain_intact_through(self, seq: int) -> bool:
@@ -480,34 +535,30 @@ class AttestationIndex:
         """
         return dict(self._anchored_through)
 
-    def verified_strength(self, line: ledger.WitnessLine) -> str:
+    def verified_strength(self, line: athenaeum_witness.WitnessLine) -> str:
         """Effective signing strength for *line* (issue athenaeum#2333).
 
-        ``"none"`` unless *line*'s signature verifies under a key
-        registered (``librarian.witness.keys``) with a registered strength
-        at least *line*'s own CLAIMED strength (``line.key.strength``) —
-        the issue's "none unless the signature verifies under a key whose
-        registered strength is at least the claimed strength" rule exactly.
-        A claim of ``"none"`` (the common case: no key provider signed the
-        line at all) is trivially satisfied and returns ``"none"`` with no
-        lookup. Never raises: an unrecognized claimed or registered
-        strength string, or a key id ``verify_chain`` was never asked to
-        check, is treated as unverifiable, same as "no key".
+        ``"none"`` unless *line* verifies (``Ledger.verify``'s verdict for
+        its ``seq`` is ``ok``: a session certificate signed by a REGISTERED
+        device key, and the line signed by that session's key) and the
+        device key's REGISTERED tier is at least the tier the line CLAIMS
+        (:func:`claimed_strength`). A claim of ``"none"`` (no key signed the
+        line at all) returns ``"none"`` with no lookup. Never raises: an
+        unrecognized claimed or registered tier, or a line with no verdict
+        (no key registered), is treated as unverifiable.
         """
-        claimed = line.key.strength
-        if claimed == "none" or claimed not in config_mod.WITNESS_KEY_STRENGTHS:
+        claimed = claimed_strength(line)
+        strengths = config_mod.WITNESS_KEY_STRENGTHS
+        if claimed == "none" or claimed not in strengths:
             return "none"
         if line.sig is None:
             return "none"
-        key_id = line.key.id
-        if not isinstance(key_id, str) or key_id not in self._registered_strengths:
+        verdict = self._verdicts.get(line.seq)
+        if verdict is None or not verdict.ok:
             return "none"
-        if line.seq in self._invalid_signature_seqs:
+        registered = verdict.storage_enrolled
+        if not isinstance(registered, str) or registered not in strengths:
             return "none"
-        registered = self._registered_strengths[key_id]
-        if registered not in config_mod.WITNESS_KEY_STRENGTHS:
-            return "none"
-        strengths = config_mod.WITNESS_KEY_STRENGTHS
         if strengths.index(registered) < strengths.index(claimed):
             return "none"
         return claimed
@@ -536,20 +587,28 @@ class AttestationIndex:
         return best[1]
 
 
-def _anchor_source_and_status(line: ledger.WitnessLine) -> tuple[str, str]:
+def _witness_subject_seq(subject: object) -> tuple[str, int] | None:
+    """``(ledger_id, seq)`` named by a ``witness:<ledger_id>:<seq>`` anchor
+    subject, or ``None`` for any other subject. The seq the anchor covers is
+    the one its subject names, not the ``anchor`` line's own position."""
+    if not isinstance(subject, str) or not subject.startswith("witness:"):
+        return None
+    ledger_id, sep, seq_text = subject[len("witness:") :].rpartition(":")
+    if not sep or not ledger_id or ":" in ledger_id or not seq_text.isdigit():
+        return None
+    return ledger_id, int(seq_text)
+
+
+def _anchor_source_and_status(line: athenaeum_witness.WitnessLine) -> tuple[str, str]:
     """``(source, status)`` for one ``kind == "anchor"`` line (issue
     athenaeum#2333).
 
-    Reads the ``attestation`` payload ``promptwitness.cli``'s
-    ``_append_anchor_line`` records verbatim (``Attestation.to_dict()``:
-    ``source``/``status``/``claimed_time``/``proof_path``/``detail``).
-    ``detail.verify_source`` — never populated by any shipped writer today
-    (``promptwitness verify``'s ``VerifyResult`` is printed to stdout, not
-    persisted to the ledger) — overrides ``source`` when a FUTURE writer
-    ever does persist it, per the issue's "and the verify_source where
-    available" hedge. Falls back to ``("local-clock", "")`` for a
-    malformed or pre-athenaeum#2150 anchor line — the weakest source,
-    never a crash.
+    Reads the ``attestation`` payload the witness package records on every
+    ``anchor`` line (``source``/``status``/``claimed_time``/``proof_path``/
+    ``detail``). ``detail.verify_source`` — never populated by any shipped
+    writer today — overrides ``source`` when a FUTURE writer ever does
+    persist it. Falls back to ``("local-clock", "")`` for a malformed
+    anchor line — the weakest source, never a crash.
     """
     attestation = line.extra.get("attestation") if isinstance(line.extra, Mapping) else None
     if not isinstance(attestation, Mapping):
@@ -643,11 +702,11 @@ def attest(
         return AttestationOutcome(hit=False, miss_reason="flag-off")
     if not index.available:
         # Issue athenaeum#3306: no per-claim WARNING -- the import failure
-        # was already logged once for this process by promptwitness_available.
+        # was already logged once for this process by witness_available.
         return AttestationOutcome(hit=False, miss_reason="witness-unavailable")
 
     def miss(
-        reason: str, line: ledger.WitnessLine | None, entrypoint: str | None
+        reason: str, line: athenaeum_witness.WitnessLine | None, entrypoint: str | None
     ) -> AttestationOutcome:
         witness_ref = f"{line.ledger_id}:{line.seq}" if line is not None else None
         _log_miss(
@@ -696,16 +755,15 @@ def attest(
         # shipped producer's RAW digest, via the producer function itself
         # -- never a re-derived formula -- so this stays correct if the
         # producer's own formula ever changes.
-        from promptwitness import canon
-        from promptwitness.harness import claude_code
+        import athenaeum_witness
 
-        record_segment = claude_code.slash_args_segment(matched_record_text)
+        record_segment = athenaeum_witness.slash_args_segment(matched_record_text)
         if record_segment is None:
             return miss("digest-mismatch", line, entrypoint)
         if slash_segment.digest != record_segment.digest:
             return miss("digest-mismatch", line, entrypoint)
         args_text = matched_record_text[record_segment.start : record_segment.end]
-        if canon.normalize(claim) not in canon.normalize(args_text):
+        if athenaeum_witness.normalize(claim) not in athenaeum_witness.normalize(args_text):
             return miss("digest-mismatch", line, entrypoint)
         witness_tag = "slash-args"
     else:
@@ -749,11 +807,11 @@ def attest(
     # never by turning the hit into a miss (see AttestationOutcome's own
     # docstring for why: the default, empty key registry must not silently
     # flip every already-hit line to a miss).
-    claimed_strength = line.key.strength
+    claimed = claimed_strength(line)
     verified_strength = index.verified_strength(line)
     mismatch_reason: str | None = None
-    if claimed_strength != "none" and verified_strength == "none":
-        mismatch_reason = f"witness-strength-mismatch:{claimed_strength}"
+    if claimed != "none" and verified_strength == "none":
+        mismatch_reason = f"witness-strength-mismatch:{claimed}"
         _log_miss(
             mismatch_reason,
             witness_ref=f"{line.ledger_id}:{line.seq}",
@@ -766,7 +824,7 @@ def attest(
         hit=True,
         witness_tag=witness_tag,
         witness_ref=f"{line.ledger_id}:{line.seq}",
-        witness_strength=line.key.strength,
+        witness_strength=claimed,
         witness_anchored=index.is_anchored(line.ledger_id, line.seq),
         transcript_entrypoint=entrypoint,
         miss_reason=mismatch_reason,

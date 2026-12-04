@@ -486,7 +486,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text)
 
@@ -521,7 +521,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text, channel="headless")
 
@@ -550,7 +550,7 @@ class TestWitnessAttestationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         _append_witness_turn(witness_dir, _text=text)  # would hit if the flag were on
 
@@ -687,7 +687,7 @@ class TestWitnessSignatureVerificationIntegration:
         registered still attests (provenance succeeds, channel upgrades to
         ``witnessed``), but the receipt carries the incident."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         provider = _stub_signing_provider("os-keystore")
         _append_witness_turn(witness_dir, _text=text, key_provider=provider)
@@ -719,7 +719,7 @@ class TestWitnessSignatureVerificationIntegration:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         provider = _stub_signing_provider("os-keystore")
         _append_witness_turn(witness_dir, _text=text, key_provider=provider)
@@ -769,7 +769,7 @@ class TestWitnessSignatureVerificationIntegration:
         local-clock-only anchor additionally yields
         ``witness_anchor_source == "local-clock"``."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         line = _append_witness_turn(witness_dir, _text=text)
         ledger.append_line(
@@ -1453,7 +1453,7 @@ class TestGateFlagOffByteIdentical:
         world with NO witness ledger configured at all, even when a witness
         ledger sitting on disk WOULD have produced a "witnessed" hit."""
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "the user literally said: the winning claim, right here"
         ledger.append_line(
             witness_dir,
@@ -1476,8 +1476,8 @@ class TestGateFlagOffByteIdentical:
         _write_transcript(pr, "scopeA", "sess1", [_witnessable_human_record(text)])
 
         no_ledger_dir = tmp_path / "definitely-absent"
-        monkeypatch.delenv("PROMPTWITNESS_DIR", raising=False)
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(no_ledger_dir))
+        monkeypatch.delenv("ATHENAEUM_WITNESS_DIR", raising=False)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(no_ledger_dir))
         lock_a = RunLock(tmp_path / "a")
         with lock_a:
             without_ledger = write_receipt_for_origin(
@@ -1491,7 +1491,7 @@ class TestGateFlagOffByteIdentical:
                 now="2026-10-28T00:00:00Z",
             )
 
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))  # the matching ledger is back
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))  # the matching ledger is back
         lock_b = RunLock(tmp_path / "b")
         with lock_b:
             with_ledger_flag_off = write_receipt_for_origin(
@@ -1986,7 +1986,7 @@ class TestRunReadBudget:
         exists to catch for the receipt ledger."""
         n = 12
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         pr = tmp_path / "projects"
         wiki = tmp_path / "wiki"
         files = []
@@ -2199,7 +2199,7 @@ class TestWitnessPasteReceipt:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         witness_dir = tmp_path / "witness"
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(witness_dir))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
         text = "see: <pasted_content id=1>the winning claim, pasted</pasted_content> ok"
         _append_witness_turn(
             witness_dir,

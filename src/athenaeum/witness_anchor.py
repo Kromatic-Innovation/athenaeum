@@ -4,10 +4,10 @@ nightly (issue athenaeum#2040).
 
 Layering: L4 (domain/pipeline). Imports :mod:`athenaeum.receipt_sealers`
 (L2) for receipt-partition digesting, the anchorer selection seam and the
-anchor-record store, and ``promptwitness.*`` directly (anchoring + ledger
-primitives). Deliberately kept OUT of
-:mod:`athenaeum.claude_code_adapter` (L5), which calls into this module
-with a single delegation: that module's own AC2 guard
+anchor-record store, and the ``athenaeum_witness`` public API (issue
+athenaeum#3307: only names in ``athenaeum_witness.__all__``). Deliberately
+kept OUT of :mod:`athenaeum.claude_code_adapter` (L5), which calls into this
+module with a single delegation: that module's own AC2 guard
 (``tests/test_claude_code_adapter.py::TestAC2NoRetrievalLogic``) forbids
 any arithmetic expression (``ast.BinOp``) anywhere in its source, and a
 wall-clock deadline computation — the whole point of
@@ -19,62 +19,45 @@ by what they are allowed to write, not by what they anchor:
 
 - :func:`run_session_end_anchor` (and the hook's detached spawn) hold NO
   run lock, so they record anchors ONLY as ``anchor`` lines in the local
-  witness ledger, under a hard 10 second wall-clock budget.
+  witness ledger, under a hard 10 second wall-clock budget. They anchor
+  the witness chain head.
 - :func:`run_nightly_anchor` holds the run lock, so it is the one path
   that may write into ``wiki/``: the anchor-record store
   (``_transcript_receipts/_seals/anchors/``) and the off-machine mirror
   (``_witness_anchors/``, :func:`mirror_witness_anchors`) — the only
   defence against deleting the whole ledger, because those records leave
-  the machine with the pushed knowledge repo. It also imports, rather
-  than re-stamps, an attestation the lock-free paths already obtained for
-  the same digest, and upgrades pending OpenTimestamps proofs.
+  the machine with the pushed knowledge repo. It anchors the receipt
+  partitions, the chain head, and upgrades pending OpenTimestamps proofs.
 
-**What this answers.** Both ``session-end`` modes in ``_cmd_index.py`` run
-an anchor step, before either branch, that anchors two subjects as
-``anchor`` lines in the local witness ledger (see
-``docs/design/witness-ledger.md`` "Anchoring" and the epic's own
-Subject/Digest/When table):
-
-- ``witness:<ledger_id>:<seq>`` — the chain head, every SessionEnd.
-- ``receipts:<YYYY-MM>:<line_count>`` — each receipt partition's
-  ``receipt_sealers.lines_digest`` over ALL complete lines, read-only,
-  only when it changed since its own last anchor.
-
-No run lock is taken by THAT step (the design's lock rule: the hook path
-and SessionEnd both record anchors lock-free). Nothing under ``wiki/`` is
-written by it — every receipt-partition read is a plain
-read through the directory view and the digest is computed purely in memory. The
-nightly step below is the one that writes, and it requires the lock.
+**Receipt partitions are anchored by the nightly pass only** (issue
+athenaeum#3307). The witness package's public API writes an ``anchor``
+line only for a subject it can resolve itself (a ledger line, or a label it
+hashes), so a receipt partition's content digest is timestamped with
+``timestamp_digest`` and recorded in the anchor-record store, which needs
+the run lock. SessionEnd therefore no longer anchors receipt partitions.
 
 **The 10 second budget.** :func:`run_session_end_anchor` takes a
 :func:`time.monotonic`-based deadline and never lets network-bound work
 start once it has passed: if there is no budget at all
-(``budget_seconds <= 0``), the whole job is handed off to a detached
-``promptwitness anchor`` process instead (safe for the head subject only —
-see :func:`_spawn_detached_head_anchor`'s docstring for why receipts
-anchoring is simply skipped, never detached, in the same situation). A
-hung calendar cannot push SessionEnd past the budget either way: the
-remaining budget is re-read from the deadline before EACH network adapter
-call (not once per subject), a network adapter whose worst case no longer
-fits in what remains is skipped rather than started, and the loop re-checks
-the deadline before starting each subsequent subject. OpenTimestamps tries
-its calendars one after another with the same per-call *timeout*, so it is
+(``budget_seconds <= 0``), the job is handed off to a detached
+``athenaeum-witness anchor`` process instead. OpenTimestamps tries its
+calendars one after another with the same per-call *timeout*, so it is
 handed the remaining budget divided by its calendar count — its worst case
-(every calendar hanging) then still ends at the deadline.
+(every calendar hanging) then still ends at the deadline — and is skipped
+when that share falls below :data:`_MIN_ADAPTER_TIMEOUT_SECONDS`.
 """
 
 from __future__ import annotations
 
 import json
-import re
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from athenaeum.storage import BackendError, dir_view, local, read_file
+from athenaeum.config import DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS
+from athenaeum.storage import BackendError, dir_view, local
 
 #: SessionEnd anchor step's total wall-clock budget, in seconds (issue
 #: athenaeum#2156). The step takes no run lock, so this bound is the ONLY
@@ -117,159 +100,34 @@ def _read_ledger_text(wiki_root: Path, path: Path) -> str | None:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _spawn_detached_head_anchor(ledger_dir: Path) -> None:
-    """Spawn a fully detached ``promptwitness anchor`` process anchoring
-    the current chain head (issue athenaeum#2156). Mirrors
-    ``athenaeum.claude_code_adapter._spawn_detached_anchor`` exactly —
-    duplicated rather than imported, since that module must not be
-    imported FROM here (it already imports this module the other way;
-    see this module's own docstring). Safe to delegate for the head
-    subject specifically: ``promptwitness anchor`` with no ``--subject``
-    recomputes the SAME digest (the head line's own hash) this module
-    would have computed itself. It is NOT safe to delegate a receipts
-    subject this way — see :func:`run_session_end_anchor`'s docstring.
-    """
-    local.spawn(
-        [sys.executable, "-m", "promptwitness.cli", "anchor", "--dir", str(ledger_dir)],
-        detach=True,
-    )
+#: The interval, in minutes, handed to ``Ledger.spawn_anchor_if_due`` when
+#: :func:`run_session_end_anchor` has no budget at all: hand the head off to
+#: the package's own detached ``anchor`` process, at most one per minute.
+_NO_BUDGET_SPAWN_INTERVAL_MINUTES = 1
+
+#: OpenTimestamps calendars the lock-free SessionEnd path submits to. The
+#: hook path never loads athenaeum.yaml, so it uses the default list rather
+#: than ``librarian.receipt_anchor.ots_calendars``.
+_SESSION_END_OTS_CALENDARS: tuple[str, ...] = tuple(DEFAULT_RECEIPT_ANCHOR_OTS_CALENDARS)
 
 
-def _head_subject_and_digest(ledger_dir: Path) -> tuple[str, str] | tuple[None, None]:
-    """``(subject, digest)`` for the current witness chain head, or
-    ``(None, None)`` for an empty ledger.
+def _open_ledger(ledger_dir: Path) -> Any:
+    """``athenaeum_witness.open_ledger`` for *ledger_dir* (the witness
+    package is optional, so it is imported here, not at module load)."""
+    import athenaeum_witness
 
-    Mirrors ``promptwitness.cli._resolve_subject_and_digest``'s default
-    (no explicit ``--subject``) branch exactly: the subject is
-    ``witness:<ledger_id>:<seq>`` and the digest is that line's own
-    ``line_hash()``. Duplicated rather than imported from ``cli.py`` — a
-    presentation-layer promptwitness module this one, a domain module,
-    should not reach into.
-    """
-    from promptwitness import ledger as pw_ledger
+    return athenaeum_witness.open_ledger(ledger_dir)
 
-    head: pw_ledger.WitnessLine | None = None
-    for line in pw_ledger.iter_lines(ledger_dir):
+
+def _head_subject(ledger: Any) -> str | None:
+    """``witness:<ledger_id>:<seq>`` for the current chain head, or ``None``
+    for an empty ledger."""
+    head = None
+    for line in ledger.lines():
         head = line
     if head is None:
-        return None, None
-    return "witness:{}:{}".format(head.ledger_id, head.seq), head.line_hash()
-
-
-def _append_anchor_line(
-    ledger_dir: Path, *, subject: str, digest: str, attestation: Any, op: str
-) -> None:
-    """Append one ``kind="anchor"`` witness-ledger line — the exact shape
-    ``promptwitness.cli._append_anchor_line`` writes for the
-    ``promptwitness anchor`` CLI command, duplicated here for the same
-    layering reason as :func:`_head_subject_and_digest`.
-    """
-    from promptwitness import __version__ as pw_version
-    from promptwitness import ledger as pw_ledger
-
-    pw_ledger.append_line(
-        ledger_dir,
-        kind="anchor",
-        harness="claude-code",
-        harness_version="",
-        hook_version="promptwitness {}".format(pw_version),
-        extra={
-            "subject": subject,
-            "digest": digest,
-            "op": op,
-            "attestation": attestation.to_dict(),
-        },
-    )
-
-
-def _anchor_subject_in_process(
-    ledger_dir: Path,
-    *,
-    subject: str,
-    digest: str,
-    deadline: float,
-    monotonic: Callable[[], float],
-) -> None:
-    """Anchor *subject* (a ``"sha256:<hex>"`` *digest* it commits to) with
-    every adapter promptwitness itself knows how to offer: the mandatory
-    ``LocalClockAnchorer`` (always, never fails), ``OpenTimestampsAnchorer``,
-    and ``Rfc3161Anchorer`` when a TSA URL resolves.
-
-    Deadline-based, not timeout-based: each network adapter's *timeout* is
-    computed from ``deadline - monotonic()`` immediately before that
-    adapter starts (:func:`_adapter_timeout`), so time a slow OpenTimestamps
-    pass spent is no longer available to RFC 3161 after it. An adapter that
-    no longer fits is skipped and writes no line. The local-clock anchorer
-    does no I/O and always runs.
-
-    Adapter selection and config come from promptwitness's OWN env-based
-    resolvers (``anchor.resolve_block_source``,
-    ``anchor_rfc3161.resolve_rfc3161_url``) — the same ones the
-    ``promptwitness anchor`` CLI command uses — never from
-    ``athenaeum.config``'s ``librarian.receipt_anchor.*`` yaml resolvers,
-    which are the NIGHTLY anchoring path's config surface (athenaeum#2040),
-    a separate, out-of-scope caller.
-    """
-    from promptwitness import anchor as anchor_mod
-    from promptwitness import anchor_rfc3161
-
-    digest_bytes = anchor_mod.digest_bytes(digest)
-
-    local = anchor_mod.LocalClockAnchorer()
-    local_att = local.anchor(digest_bytes, subject, timeout=_MIN_ADAPTER_TIMEOUT_SECONDS)
-    _append_anchor_line(
-        ledger_dir, subject=subject, digest=digest, attestation=local_att, op="anchor"
-    )
-
-    # OpenTimestampsAnchorer.anchor() tries each calendar in turn, each with
-    # the full per-call timeout, so its worst case is timeout x calendars.
-    ots_timeout = _adapter_timeout(
-        deadline, monotonic, sequential_calls=len(anchor_mod.DEFAULT_CALENDARS)
-    )
-    if ots_timeout is not None:
-        ots = anchor_mod.OpenTimestampsAnchorer(
-            ledger_dir, block_source=anchor_mod.resolve_block_source()
-        )
-        ots_att = ots.anchor(digest_bytes, subject, timeout=ots_timeout)
-        _append_anchor_line(
-            ledger_dir, subject=subject, digest=digest, attestation=ots_att, op="anchor"
-        )
-
-    rfc3161_url = anchor_rfc3161.resolve_rfc3161_url(None)
-    if rfc3161_url:
-        rfc_timeout = _adapter_timeout(deadline, monotonic, sequential_calls=1)
-        if rfc_timeout is None:
-            return
-        rfc = anchor_rfc3161.Rfc3161Anchorer(
-            ledger_dir,
-            tsa_url=rfc3161_url,
-            ca_bundle=anchor_rfc3161.resolve_rfc3161_ca_bundle(None),
-        )
-        rfc_att = rfc.anchor(digest_bytes, subject, timeout=rfc_timeout)
-        _append_anchor_line(
-            ledger_dir, subject=subject, digest=digest, attestation=rfc_att, op="anchor"
-        )
-
-
-def _receipts_partition_unchanged(ledger_dir: Path, month: str, digest: str) -> bool:
-    """``True`` when *digest* (this pass's freshly-computed, read-only
-    ``receipt_sealers.lines_digest`` over partition *month*) equals the
-    digest recorded by that partition's own most recent ``anchor`` line
-    (issue athenaeum#2156's "an unchanged receipt partition is not
-    re-anchored" AC). No prior anchor for this month at all counts as
-    "changed" (``False``) — there is nothing to compare against yet.
-    """
-    from promptwitness import ledger as pw_ledger
-
-    prefix = "receipts:{}:".format(month)
-    last_digest: str | None = None
-    for line in pw_ledger.iter_lines(ledger_dir):
-        if line.kind != "anchor":
-            continue
-        subject = line.extra.get("subject")
-        if isinstance(subject, str) and subject.startswith(prefix):
-            last_digest = line.extra.get("digest")
-    return last_digest == digest
+        return None
+    return "witness:{}:{}".format(head.ledger_id, head.seq)
 
 
 def _adapter_timeout(
@@ -292,78 +150,45 @@ def _adapter_timeout(
 
 def run_session_end_anchor(
     ledger_dir: Path,
-    wiki_root: Path,
     *,
     budget_seconds: float = SESSION_END_ANCHOR_BUDGET_SECONDS,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     """Run the SessionEnd anchor step (issue athenaeum#2156): anchor the
-    chain head, then every receipt partition under *wiki_root* whose
-    digest changed since its own last anchor — read-only; nothing under
-    ``wiki/`` is ever written.
+    witness chain head as ``anchor`` lines in the local witness ledger.
+    Nothing under ``wiki/`` is ever written, and no run lock is taken.
 
     Computes its own deadline, exactly *budget_seconds* (default
     :data:`SESSION_END_ANCHOR_BUDGET_SECONDS`) from the moment this
-    function starts, measured through *monotonic* (default
-    :func:`time.monotonic`; injectable so tests can drive a fake clock
-    deterministically — the acceptance criterion this exists for is "a
-    hung calendar does not push session-end past its budget", which needs
-    to be provable without an actual multi-second sleep in the test
-    suite). If there is no budget at all (``budget_seconds <= 0``), the
-    whole job is handed off to a detached ``promptwitness
-    anchor`` process instead (:func:`_spawn_detached_head_anchor`) — safe
-    here because the chain-head subject's digest is a pure function of
-    the subject string, recomputed identically by that CLI command.
-    Receipt-partition work past the deadline is simply SKIPPED for this
-    pass, never detached: the correct digest for a receipts subject can
-    only be computed here, where *wiki_root* is known, and a skip (unlike
-    an anchor) leaves nothing recorded to compare against, so it is
-    retried cleanly at the next SessionEnd.
+    function starts, measured through *monotonic* (injectable so tests can
+    drive a fake clock: the acceptance criterion this exists for is "a hung
+    calendar does not push session-end past its budget"). The local clock
+    always anchors; OpenTimestamps joins it only when its worst case (every
+    calendar timing out) still fits in what remains. With no budget at all
+    (``budget_seconds <= 0``) the head is handed off to the package's own
+    detached ``anchor`` process instead (``Ledger.spawn_anchor_if_due``).
     """
+    ledger = _open_ledger(ledger_dir)
     if budget_seconds <= 0:
-        _spawn_detached_head_anchor(ledger_dir)
+        ledger.spawn_anchor_if_due(_NO_BUDGET_SPAWN_INTERVAL_MINUTES)
         return
     deadline = monotonic() + budget_seconds
 
-    head_subject, head_digest = _head_subject_and_digest(ledger_dir)
-    if head_subject is not None and head_digest is not None:
-        _anchor_subject_in_process(
-            ledger_dir,
-            subject=head_subject,
-            digest=head_digest,
-            deadline=deadline,
-            monotonic=monotonic,
-        )
-
-    from athenaeum import receipt_sealers
-    from promptwitness import anchor as anchor_mod
-
-    n_calendars = len(anchor_mod.DEFAULT_CALENDARS)
-    for month in receipt_sealers.iter_months(wiki_root):
-        # Stop once OpenTimestamps would no longer fit, not merely once the
-        # deadline has passed: a receipts subject that got only its
-        # local-clock line would read as "unchanged" next SessionEnd and
-        # never be offered to OpenTimestamps at all.
-        if _adapter_timeout(deadline, monotonic, sequential_calls=n_calendars) is None:
-            break
-        partition = receipt_sealers.partition_path(wiki_root, month)
-        text = _read_ledger_text(wiki_root, partition)
-        if text is None:
-            continue
-        lines = text.splitlines()
-        if not lines:
-            continue
-        digest = "sha256:{}".format(receipt_sealers.lines_digest(lines))
-        if _receipts_partition_unchanged(ledger_dir, month, digest):
-            continue
-        subject = "receipts:{}:{}".format(month, len(lines))
-        _anchor_subject_in_process(
-            ledger_dir,
-            subject=subject,
-            digest=digest,
-            deadline=deadline,
-            monotonic=monotonic,
-        )
+    subject = _head_subject(ledger)
+    if subject is None:
+        return
+    ots_timeout = _adapter_timeout(
+        deadline, monotonic, sequential_calls=len(_SESSION_END_OTS_CALENDARS)
+    )
+    if ots_timeout is None:
+        ledger.anchor_head(["local-clock"], subject=subject)
+        return
+    ledger.anchor_head(
+        ["local-clock", "opentimestamps"],
+        subject=subject,
+        timeout=ots_timeout,
+        calendars=_SESSION_END_OTS_CALENDARS,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -376,14 +201,25 @@ def run_session_end_anchor(
 #: stays detectable, so they must not live inside either of them.
 WITNESS_ANCHORS_DIRNAME = "_witness_anchors"
 
-#: ``witness:<ledger_id>:<seq>`` -- the chain-head anchor subject format.
-#: Duplicated rather than imported for the same reason
-#: ``athenaeum.witness_attestation`` duplicates it: the producer
-#: (``promptwitness.cli._WITNESS_SUBJECT_RE``) is private to a
-#: presentation-layer module this one must not reach into.
-_WITNESS_SUBJECT_RE = re.compile(r"^witness:(?P<ledger_id>[^:]+):(?P<seq>\d+)$")
+def witness_subject_seq(subject: object) -> tuple[str, int] | None:
+    """``(ledger_id, seq)`` named by a ``witness:<ledger_id>:<seq>`` anchor
+    subject, or ``None`` for any other subject.
 
-#: Proof files (``.ots`` / ``.tsr``) copied alongside the mirror, by their
+    The seq an anchor COVERS is the one its subject names: the anchor commits
+    to that line's hash, and the hash chain covers every line before it. An
+    attestation's ``ledger_seq`` is where the ``anchor`` line itself sits,
+    which can be later than the subject when another line was appended in
+    between, so it is not used for coverage.
+    """
+    if not isinstance(subject, str) or not subject.startswith("witness:"):
+        return None
+    ledger_id, sep, seq_text = subject[len("witness:") :].rpartition(":")
+    if not sep or not ledger_id or ":" in ledger_id or not seq_text.isdigit():
+        return None
+    return ledger_id, int(seq_text)
+
+
+#: Proof files (``.ots``) copied alongside the mirror, by their
 #: own basename, so an attestation's ``proof_path`` resolves here too.
 WITNESS_ANCHOR_PROOFS_DIRNAME = "proofs"
 
@@ -436,135 +272,37 @@ class NightlyAnchorReport:
         }
 
 
-def _ledger_attestations_by_digest(ledger_dir: Path) -> dict[str, list[dict[str, Any]]]:
-    """Every NON-``failed`` attestation the LOCAL witness ledger holds,
-    grouped by the digest it commits to, newest-per-source (issue
-    athenaeum#2040's import path).
-
-    The in-session and SessionEnd paths (issue athenaeum#2156) anchor a
-    receipt partition's digest without any lock and record the result ONLY
-    as ``anchor`` lines in the witness ledger. When the nightly then finds
-    an attestation for the SAME digest, re-stamping it would spend a
-    calendar round trip to learn something already known AND record a
-    later ``claimed_time`` for content demonstrably older than that --
-    strictly worse evidence. So the nightly imports instead.
-
-    Keyed on the DIGEST, not the subject: that is what the attestation
-    actually commits to, and it is identical across the two paths because
-    both derive it through
-    :func:`athenaeum.receipt_sealers.partition_digest`. Built in ONE ledger
-    pass for the whole run rather than one pass per partition -- the
-    ledger is append-only and grows for the life of the machine, so a
-    per-partition scan would make the nightly's cost quadratic in a file
-    nobody ever truncates.
-    """
-    from promptwitness import ledger as pw_ledger
-
-    newest: dict[str, dict[str, dict[str, Any]]] = {}
-    for line in pw_ledger.iter_lines(ledger_dir):
-        if line.kind != "anchor":
-            continue
-        digest = line.extra.get("digest")
-        raw_att = line.extra.get("attestation")
-        if not isinstance(digest, str) or not isinstance(raw_att, dict):
-            continue
-        source = str(raw_att.get("source", ""))
-        if not source or str(raw_att.get("status", "")) == "failed":
-            # A FAILED attempt is not evidence of anything, so importing it
-            # would be importing nothing -- and would mark the digest as
-            # handled, which is how an offline night's failure becomes
-            # permanent (Seer review on PR athenaeum#2185, finding 2, one
-            # layer over from :func:`_anchored_sources`).
-            continue
-        newest.setdefault(digest, {})[source] = dict(raw_att)
-    return {digest: list(by_source.values()) for digest, by_source in newest.items()}
-
-
-def _anchor_subject_with(
-    ledger_dir: Path,
-    anchorers: list[Any],
-    *,
-    subject: str,
-    digest: str,
-    timeout: float,
-) -> list[dict[str, Any]]:
-    """Anchor *subject* with each of *anchorers* and append one witness
-    ``anchor`` line per attestation. Returns the attestations.
-
-    The nightly's counterpart to :func:`_anchor_subject_in_process`, which
-    the lock-free SessionEnd path uses: that one selects adapters from
-    promptwitness's own env resolvers under a wall-clock deadline, this
-    one takes the adapter list ``librarian.receipt_anchor.adapters``
-    configured for the nightly
-    (:func:`athenaeum.receipt_sealers.select_anchorers`) and bounds each
-    call with a plain per-adapter *timeout* -- the nightly holds the run
-    lock, so a slow calendar costs the run time it is budgeted for, not
-    SessionEnd's 10 seconds.
-    """
-    from promptwitness import anchor as anchor_mod
-
-    digest_raw = anchor_mod.digest_bytes(digest)
-    out: list[dict[str, Any]] = []
-    for anchorer in anchorers:
-        att = anchorer.anchor(digest_raw, subject, timeout=timeout)
-        _append_anchor_line(
-            ledger_dir, subject=subject, digest=digest, attestation=att, op="anchor"
-        )
-        out.append(att.to_dict())
-    return out
-
-
-def _upgrade_pending(
-    ledger_dir: Path, anchorers: list[Any]
-) -> list[str]:
-    """Upgrade every still-``pending`` attestation in the witness ledger
-    whose source one of *anchorers* can speak for, and return the subjects
-    upgraded.
+def _upgrade_pending(ledger: Any, *, timeout: float, calendars: tuple[str, ...]) -> list[str]:
+    """Upgrade every subject whose newest OpenTimestamps attestation in the
+    witness ledger is still ``pending``, and return the subjects whose status
+    changed.
 
     OpenTimestamps is ``pending`` from submission until its calendar's
     Bitcoin transaction confirms -- hours, routinely. Upgrading is
     therefore a nightly job rather than part of the anchoring pass that
-    created the pending stamp: this is the only place in athenaeum that
-    turns a submitted stamp into a complete Bitcoin attestation. Status is
-    LAST-WRITE-WINS per ``(subject, source)``, so a subject already
-    upgraded on an earlier run is not re-offered.
+    created the pending stamp. Status is LAST-WRITE-WINS per subject, so a
+    subject already upgraded on an earlier run is not re-offered. Each
+    upgrade attempt writes an ``anchor`` line (``op: "upgrade"``) even when
+    the calendar still reports ``pending``: ``Ledger.anchor_head`` records
+    every attempt.
     """
-    from promptwitness import anchor as anchor_mod
-    from promptwitness import ledger as pw_ledger
-
-    by_source = {getattr(a, "source", ""): a for a in anchorers}
-    latest: dict[tuple[str, str], tuple[str, anchor_mod.Attestation]] = {}
-    for line in pw_ledger.iter_lines(ledger_dir):
-        if line.kind != "anchor":
-            continue
-        subject = line.extra.get("subject")
-        digest = line.extra.get("digest")
-        raw_att = line.extra.get("attestation")
-        if not isinstance(subject, str) or not isinstance(digest, str):
-            continue
-        if not isinstance(raw_att, dict):
-            continue
-        source = str(raw_att.get("source", ""))
-        latest[(subject, source)] = (digest, anchor_mod.Attestation.from_dict(raw_att))
-
+    latest: dict[str, Any] = {}
+    for attestation in ledger.attestations():
+        if attestation.source == "opentimestamps":
+            latest[attestation.subject] = attestation
     upgraded: list[str] = []
-    for (subject, source), (digest, att) in sorted(latest.items()):
-        if att.status != "pending":
+    for subject, attestation in sorted(latest.items()):
+        if attestation.status != "pending":
             continue
-        anchorer = by_source.get(source)
-        if anchorer is None:
-            continue
-        new_att = anchorer.upgrade(att)
-        if new_att.status == att.status:
-            # Still pending. Append NOTHING: a line per nightly per
-            # not-yet-confirmed stamp would grow the ledger (and the
-            # off-machine mirror) without recording anything new, and a
-            # calendar can legitimately stay pending for hours.
-            continue
-        _append_anchor_line(
-            ledger_dir, subject=subject, digest=digest, attestation=new_att, op="upgrade"
+        results = ledger.anchor_head(
+            ["opentimestamps"],
+            subject=subject,
+            upgrade=True,
+            timeout=timeout,
+            calendars=calendars,
         )
-        upgraded.append(subject)
+        if any(result.status != "pending" for result in results):
+            upgraded.append(subject)
     return upgraded
 
 
@@ -606,7 +344,6 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
     re-run mirrors nothing new.
     """
     from athenaeum.receipt_sealers import require_lock
-    from promptwitness import ledger as pw_ledger
 
     require_lock(lock)
 
@@ -632,8 +369,12 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
                 seen.add((str(record.get("ledger_id", "")), int(record.get("seq", -1))))
         existing[PurePosixPath(meta.key.name).stem] = seen
 
+    ledger = _open_ledger(ledger_dir)
+    proofs: dict[int, Any] = {
+        att.ledger_seq: att for att in ledger.attestations() if att.ledger_seq is not None
+    }
     written = 0
-    for line in pw_ledger.iter_lines(ledger_dir):
+    for line in ledger.lines():
         if line.kind != "anchor":
             continue
         raw_att = line.extra.get("attestation")
@@ -649,32 +390,31 @@ def mirror_witness_anchors(ledger_dir: Path, wiki_root: Path, *, lock: Any) -> i
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
         )
         existing.setdefault(month, set()).add((line.ledger_id, line.seq))
-        _copy_proof(ledger_dir, wiki_root, raw_att.get("proof_path"))
+        _copy_proof(wiki_root, proofs.get(line.seq))
         written += 1
     return written
 
 
-def _copy_proof(ledger_dir: Path, wiki_root: Path, proof_path: Any) -> None:
-    """Copy one attestation's proof file under ``_witness_anchors/proofs/``.
+def _copy_proof(wiki_root: Path, attestation: Any) -> None:
+    """Copy one attestation's proof under ``_witness_anchors/proofs/``.
 
-    *proof_path* is ledger-relative (``anchors/<subject-safe>.ots``) and is
-    copied by BASENAME, leaving the attestation's own recorded
-    ``proof_path`` untouched -- the attestation is evidence and is
-    mirrored verbatim; rewriting a field inside it to suit the mirror's
-    layout would make the mirrored copy differ from the one the local
-    ledger recorded. Best-effort: a proof that is missing (the stamp
-    failed, or it is a ``local-clock`` attestation, which has none) leaves
-    the record itself perfectly valid.
+    The proof bytes come from the witness package (``Attestation.proof``)
+    and are written by the BASENAME of the attestation's own recorded
+    ``proof_path``, leaving that field untouched -- the attestation is
+    evidence and is mirrored verbatim. An attestation with no proof (the
+    stamp failed, or it is ``local-clock``, which has none) leaves the
+    record itself perfectly valid.
     """
+    if attestation is None or attestation.proof is None:
+        return
+    proof_path = attestation.proof_path
     if not isinstance(proof_path, str) or not proof_path:
         return
-    src = Path(ledger_dir) / proof_path
-    dest = witness_anchor_proofs_dir(wiki_root) / Path(proof_path).name
+    dest = witness_anchor_proofs_dir(wiki_root) / PurePosixPath(proof_path).name
     try:
-        data = read_file(src)
-        if data is None:
-            return
-        dir_view(wiki_root).files.put(dest.relative_to(wiki_root).as_posix(), data, mode=0o644)
+        dir_view(wiki_root).files.put(
+            dest.relative_to(wiki_root).as_posix(), attestation.proof, mode=0o644
+        )
     except _LEDGER_READ_ERRORS:
         return
 
@@ -708,24 +448,16 @@ def _anchored_sources(wiki_root: Path, month: str, digest: str) -> set[str]:
     return covered
 
 
-def _head_and_new_content(ledger_dir: Path) -> tuple[str | None, str | None, bool]:
-    """``(subject, digest, has_new_content)`` for the current chain head.
+def _head_and_new_content(ledger: Any) -> tuple[str | None, bool]:
+    """``(subject, has_new_content)`` for the current chain head.
 
     *has_new_content* is ``True`` when a NON-``anchor`` line exists whose
     ``seq`` is past the highest head seq any ``anchor`` line has ever
     committed to — i.e. there is witness content (a turn, a session close,
-    a key rotation, a gap) that no anchor yet bounds.
-
-    **Measured against the anchored HEAD SEQ, not against "the newest
-    anchor line".** Those differ, and the difference is the whole
-    criterion: anchoring a ``witness:<ledger_id>:<seq>`` subject bounds
-    every line up to that ``seq`` (that is what a hash chain buys), while
-    a ``receipts:<YYYY-MM>:<n>`` anchor line bounds a receipt partition
-    and says nothing about any witness line. Step 1 of the nightly writes
-    exactly those receipt anchor lines, so a "newer than the last anchor
-    line" test would read a genuine day of turns as already covered the
-    moment step 1 ran. Same derivation as
-    ``athenaeum.witness_attestation.AnchorIndex``'s ``anchored_through``.
+    a key rotation, a gap) that no anchor yet bounds. Measured against the
+    anchored HEAD SEQ (:func:`witness_subject_seq`), not against "the newest
+    anchor line": an anchor line for any other subject says nothing about
+    any witness line.
 
     Why the nightly gates head anchoring on it (Seer review on PR
     athenaeum#2185, finding 1): anchoring is how a line is shown to have
@@ -734,34 +466,26 @@ def _head_and_new_content(ledger_dir: Path) -> tuple[str | None, str | None, boo
     produced an ``anchor`` line, a mirror record, a commit and a push
     carrying no information — and since anchoring itself appends lines, the
     head always *looks* different from the one anchored last night even when
-    no session ever ran. Computed in the SAME pass as the head read rather
-    than a second scan, for the reason
-    :func:`_ledger_attestations_by_digest` gives.
+    no session ever ran.
     """
-    from promptwitness import ledger as pw_ledger
-
     head: Any = None
     anchored_through: dict[str, int] = {}
     last_content: dict[str, int] = {}
-    for line in pw_ledger.iter_lines(ledger_dir):
+    for line in ledger.lines():
         head = line
         if line.kind == "anchor":
-            match = _WITNESS_SUBJECT_RE.match(str(line.extra.get("subject", "")))
-            if match is None:
-                continue
-            lid = match.group("ledger_id")
-            seq = int(match.group("seq"))
-            if seq > anchored_through.get(lid, -1):
-                anchored_through[lid] = seq
+            named = witness_subject_seq(line.extra.get("subject"))
+            if named is not None and named[1] > anchored_through.get(named[0], -1):
+                anchored_through[named[0]] = named[1]
         elif line.seq > last_content.get(line.ledger_id, -1):
             last_content[line.ledger_id] = line.seq
     if head is None:
-        return None, None, False
+        return None, False
     subject = "witness:{}:{}".format(head.ledger_id, head.seq)
     new_content = last_content.get(head.ledger_id, -1) > anchored_through.get(
         head.ledger_id, -1
     )
-    return subject, head.line_hash(), new_content
+    return subject, new_content
 
 
 def run_nightly_anchor(
@@ -781,71 +505,51 @@ def run_nightly_anchor(
        current :func:`~athenaeum.receipt_sealers.partition_digest` is
        anchored once, through
        :class:`~athenaeum.receipt_sealers.AnchoringSealer`, which records
-       each attestation in BOTH stores (the anchor record under
-       ``_seals/anchors/`` and an ``anchor`` line in the witness ledger).
-       A partition that has not changed and whose stamps all landed is
-       left alone, so a re-run makes no new stamp; one whose calendar
-       attempt FAILED is retried, because digest equality alone would make
-       an offline night's failure permanent (:func:`_anchored_sources`).
-       When the local witness ledger already holds an attestation for that
-       exact digest -- the in-session/SessionEnd path (issue
-       athenaeum#2156) got there first -- it is IMPORTED rather than
-       re-stamped (:func:`_ledger_attestations_by_digest`).
+       the attestations (OpenTimestamps proof included) under
+       ``_seals/anchors/``. A partition that has not changed and whose
+       stamps all landed is left alone, so a re-run makes no new stamp; one
+       whose calendar attempt FAILED is retried, because digest equality
+       alone would make an offline night's failure permanent
+       (:func:`_anchored_sources`).
     2. **The witness chain head**, once per pass, with the configured
        adapters, and only when there is new witness content to bound
        (:func:`_head_and_new_content`). Read after step 1, so a turn the
        (lock-free) hook appended while step 1 ran is covered; read ONCE,
        because anchoring appends ``anchor`` lines and therefore moves the
        head, and a loop that re-read it would chase its own tail forever.
-    3. **Pending OpenTimestamps proofs** are upgraded
-       (:func:`_upgrade_pending`) -- the one place in athenaeum that turns
-       a submitted stamp into a complete Bitcoin attestation.
+    3. **Pending OpenTimestamps proofs** in the witness ledger are upgraded
+       (:func:`_upgrade_pending`) when OpenTimestamps is configured -- the
+       one place in athenaeum that turns a submitted stamp into a complete
+       Bitcoin attestation.
     4. **The off-machine mirror** (:func:`mirror_witness_anchors`), LAST,
        so it carries this pass's own new anchor lines too.
 
-    Never raises on a network failure: every promptwitness anchorer
+    Never raises on a network failure: the witness package's timestamping
     degrades to a ``failed`` attestation, and ``local-clock`` cannot fail.
     It DOES raise :class:`~athenaeum.transcript_receipts.LockNotHeld` when
     *lock* is not acquired -- that is a programming error, not a runtime
     condition, and silently skipping the writes would hide it.
     """
     from athenaeum import receipt_sealers
-    from athenaeum.config import resolve_receipt_anchor_timeout_seconds
+    from athenaeum.config import (
+        resolve_receipt_anchor_ots_calendars,
+        resolve_receipt_anchor_timeout_seconds,
+    )
 
     receipt_sealers.require_lock(lock)
-
     timeout = resolve_receipt_anchor_timeout_seconds(config)
-    anchorers = receipt_sealers.select_anchorers(config, ledger_dir)
-
-    def _record(subject: str, digest: str, attestation: Any) -> None:
-        """Every attestation the sealer obtains also becomes an ``anchor``
-        line in the local witness ledger — the same shape the lock-free
-        athenaeum#2156 paths write. Two consequences, both wanted: the
-        off-machine mirror (step 4) carries receipt anchors as well as
-        chain-head ones, and a later pass can FIND this attestation by its
-        digest (:func:`_ledger_attestations_by_digest`) instead of
-        re-stamping it.
-        """
-        _append_anchor_line(
-            ledger_dir, subject=subject, digest=digest, attestation=attestation, op="anchor"
-        )
-
+    calendars = tuple(resolve_receipt_anchor_ots_calendars(config))
+    anchorers = receipt_sealers.select_anchorers(config)
     sealer = receipt_sealers.AnchoringSealer(
         anchorers=anchorers,
         lock=lock,
         wiki_root=wiki_root,
         timeout=timeout,
-        record_attestation=_record,
     )
-
     report = NightlyAnchorReport()
-    configured_sources = {getattr(a, "source", "") for a in anchorers}
+    configured_sources = [getattr(a, "source", "") for a in anchorers]
 
-    # 1. Receipt partitions. The attestation map is read BEFORE any
-    #    anchoring appends to the ledger: this pass's own stamps are
-    #    stamps, not imports.
-    attestations_by_digest = _ledger_attestations_by_digest(ledger_dir)
-
+    # 1. Receipt partitions.
     for month in receipt_sealers.iter_months(wiki_root):
         partition = receipt_sealers.partition_path(wiki_root, month)
         text = _read_ledger_text(wiki_root, partition)
@@ -856,45 +560,29 @@ def run_nightly_anchor(
             continue
         digest = receipt_sealers.partition_digest(lines)
         covered = _anchored_sources(wiki_root, month, digest)
-        if covered and configured_sources <= covered:
+        if covered and set(configured_sources) <= covered:
             report.unchanged.append(month)
             continue
-        imported = attestations_by_digest.get(digest) or []
-        if configured_sources <= {str(att.get("source", "")) for att in imported}:
-            # Import only when the held attestations cover EVERY configured
-            # source. A partial import (say local-clock only, because the
-            # lock-free pass's calendar call failed) would record the
-            # digest as handled and the missing source would never be
-            # attempted again.
-            sealer.seal_with_op(
-                partition, 1, len(lines), lines, op="import", attestations=imported
-            )
-            report.imported.append(month)
-        else:
-            sealer.seal(partition, 1, len(lines), lines)
-            report.anchored.append(month)
+        sealer.seal(partition, 1, len(lines), lines)
+        report.anchored.append(month)
 
     # 2. The witness chain head, read HERE rather than at the top of the
     #    pass: the hook appends turns lock-free, so a turn that arrived
-    #    while step 1 ran is covered by anchoring the head now and would
-    #    not be by anchoring a head read earlier. Read ONCE either way —
-    #    anchoring appends lines and so moves the head, and a loop that
-    #    re-read it would chase its own tail forever. Skipped entirely when
+    #    while step 1 ran is covered by anchoring the head now. Read ONCE --
+    #    anchoring appends lines and so moves the head. Skipped entirely when
     #    no non-anchor line was appended since the last anchor: there is
     #    then nothing new to bound.
-    head_subject, head_digest, new_content = _head_and_new_content(ledger_dir)
-    if head_subject is not None and head_digest is not None and new_content:
-        _anchor_subject_with(
-            ledger_dir,
-            anchorers,
-            subject=head_subject,
-            digest=head_digest,
-            timeout=timeout,
+    ledger = _open_ledger(ledger_dir)
+    head_subject, new_content = _head_and_new_content(ledger)
+    if head_subject is not None and new_content:
+        ledger.anchor_head(
+            configured_sources, subject=head_subject, timeout=timeout, calendars=calendars
         )
         report.head_subject = head_subject
 
     # 3. Pending OpenTimestamps proofs.
-    report.upgraded.extend(_upgrade_pending(ledger_dir, anchorers))
+    if "opentimestamps" in configured_sources:
+        report.upgraded.extend(_upgrade_pending(ledger, timeout=timeout, calendars=calendars))
 
     # 4. The off-machine mirror, last.
     report.mirrored = mirror_witness_anchors(ledger_dir, wiki_root, lock=lock)

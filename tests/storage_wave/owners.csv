@@ -546,7 +546,7 @@ wa2-models,tests/test_prompt_safety.py
 wx-shared,tests/test_promptwitness_anchor.py
 wx-shared,tests/test_promptwitness_anchor_rfc3161.py
 wx-shared,tests/test_promptwitness_anchor_schedule.py
-wx-shared,tests/test_promptwitness_append_only_guard.py
+wx-shared,tests/test_witness_append_only_guard.py
 wx-shared,tests/test_promptwitness_boundary.py
 wx-shared,tests/test_promptwitness_canon.py
 wx-shared,tests/test_promptwitness_cli.py

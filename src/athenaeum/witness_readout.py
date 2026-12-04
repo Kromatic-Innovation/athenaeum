@@ -31,7 +31,7 @@ run appears in either rendering.
    ``channel-not-interactive:<ch>``, ``transcript-promptsource:<value>``)
    and an unbucketed breakdown would have unboundedly many keys;
 4. provenance incidents — every MISS other than ``flag-off`` (and other than
-   ``witness-unavailable`` while ``promptwitness`` itself cannot be imported
+   ``witness-unavailable`` while ``athenaeum_witness`` itself cannot be imported
    here, issue athenaeum#3306), each with its
    full reason, its session and its ``witness_ref``. A miss whose receipt
    carries ``transcript_origin == "human"`` and
@@ -63,7 +63,7 @@ run appears in either rendering.
    died mid-append must not crash a readout;
 7. the ``session-close`` deficit, per ENDED session (one that has a
    ``kind="session-close"`` witness line, written by
-   :func:`promptwitness.harness.claude_code.session_close`): the number of
+   :func:`athenaeum_witness.close_session`): the number of
    that session's witness-ELIGIBLE turn lines minus the number that are
    witnessABLE-human. Readable from the ledger alone, which is why
    "hook-eligible transcript records minus witnessed turns" needs no
@@ -92,9 +92,9 @@ conservative direction for a provenance report and matches
 never speak for another.
 
 *``turns - turns_witnessed`` is not the deficit.*
-:func:`~promptwitness.harness.claude_code.session_close` counts ``turns``
+:func:`~athenaeum_witness.close_session` counts ``turns``
 as EVERY ``kind="turn"`` line for the session and ``turns_witnessed`` as
-the :meth:`~promptwitness.ledger.LedgerIndex.is_witnessable_human` subset
+the ``Ledger.is_witnessable_human`` subset
 of the same lines, so their difference is "turn lines that are not
 interactive-and-human" — which a healthy session routinely has:
 ``record_turn`` writes a line for every ``UserPromptSubmit``, including a
@@ -137,8 +137,8 @@ partition). No second derivation is invented here.
 
 Layering: L3 service. Imports :mod:`athenaeum.transcript_receipts` (L2),
 :mod:`athenaeum.witness_attestation` (L2), :mod:`athenaeum.config` (L2) and
-:mod:`promptwitness.ledger` / :mod:`promptwitness.harness.claude_code`
-(for the ``WRAPPERS`` kind table; both imported lazily, so the module
+:mod:`athenaeum_witness` (its public API only, issue athenaeum#3307: ``open_ledger``
+and the ``PROMPT_KINDS`` table; imported lazily, so the module
 loads and the readout reports "not installed" without them — issue
 athenaeum#3306), and nothing above — which is what lets both
 the L5 CLI (``athenaeum receipts attest-readout``) and the L4 nightly
@@ -157,9 +157,9 @@ from athenaeum.config import resolve_cache_dir
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    # Issue athenaeum#3306: promptwitness is optional, so it is imported
+    # Issue athenaeum#3306: athenaeum_witness is optional, so it is imported
     # function-locally at runtime; this block is for annotations only.
-    from promptwitness import ledger
+    import athenaeum_witness
 
 __all__ = [
     "HOOK_ERROR_FILENAME",
@@ -221,7 +221,7 @@ HOOK_ERROR_FILENAME = "witness_hook_errors.jsonl"
 #: turned off, so there was never a check to miss.
 _NOT_AN_INCIDENT = "flag-off"
 
-#: The ``promptwitness`` package could not be imported while attestation was
+#: The ``athenaeum_witness`` package could not be imported while attestation was
 #: ON (issue athenaeum#3306). Like any other miss it is a provenance incident
 #: -- EXCEPT while the package is still missing in the process building this
 #: readout: then the readout reports ``witness_available=False`` instead and
@@ -235,23 +235,24 @@ _WITNESS_UNAVAILABLE = "witness-unavailable"
 #: line carrying one is **not** witness-eligible and must not count toward
 #: the ``session-close`` deficit (review of PR athenaeum#2186, finding 1b).
 #:
-#: Derived from :data:`promptwitness.harness.claude_code.WRAPPERS`' own
-#: ``human=False`` rows rather than retyped, plus the two override kinds
-#: :func:`~promptwitness.harness.claude_code.classify_prompt_kind` applies
-#: ahead of that table (``launch-argument``, ``subagent``). ``unknown`` is
+#: Derived from the non-human kinds in :data:`athenaeum_witness.PROMPT_KINDS`
+#: rather than retyped (that table includes the two override kinds the
+#: classifier applies ahead of the wrapper rows, ``launch-argument`` and
+#: ``subagent``). ``unknown`` is
 #: deliberately ABSENT: an interactive prompt the classifier could not
 #: recognise is exactly a turn that should have been witnessed and was not,
 #: which is the failure shape the deficit exists to surface.
 #:
 #: Computed on first access (module ``__getattr__``), not at import, so this
-#: module loads without ``promptwitness`` (issue athenaeum#3306).
+#: module loads without ``athenaeum_witness`` (issue athenaeum#3306).
 @cache
 def _never_witnessed_kinds() -> frozenset[str]:
-    from promptwitness.harness import claude_code
+    import athenaeum_witness
 
     return frozenset(
-        {rule.kind for rule in claude_code.WRAPPERS if not rule.human}
-        | {"launch-argument", "subagent"}
+        kind
+        for kind, human in athenaeum_witness.PROMPT_KINDS.items()
+        if not human and kind != "unknown"
     )
 
 
@@ -358,7 +359,7 @@ class ReadoutSummary:
     session_close_turns_witnessed: int = 0
     superseded_receipt_lines: int = 0
     incidents: tuple[Incident, ...] = ()
-    #: ``False`` when ``promptwitness`` is not installed (issue
+    #: ``False`` when ``athenaeum_witness`` is not installed (issue
     #: athenaeum#3306): the witness-side counts are then zero because nothing
     #: was read, not because the ledger is empty.
     witness_available: bool = True
@@ -468,7 +469,7 @@ def _receipt_side(
 ) -> tuple[int, int, dict[str, int], dict[str, int], list[Incident], int]:
     """Receipt-ledger half: totals, tag split, miss breakdown, incidents.
 
-    *witness_available* is whether ``promptwitness`` imports in THIS process;
+    *witness_available* is whether ``athenaeum_witness`` imports in THIS process;
     see :data:`_WITNESS_UNAVAILABLE` for the one reason it changes.
 
     Counts the CURRENT receipt per memory, never every historical line —
@@ -529,12 +530,11 @@ def _receipt_side(
     return user_stated, witnessed, by_tag, miss_counts, incidents, superseded
 
 
-def _is_witness_eligible(line: ledger.WitnessLine) -> bool:
+def _is_witness_eligible(line: athenaeum_witness.WitnessLine) -> bool:
     """Was the witness design in a position to attest this turn at all?
 
     ``interactive`` channel (headless and bridge are never human — the
-    operator ruling :meth:`~promptwitness.ledger.LedgerIndex.
-    is_witnessable_human` cites) and a kind outside
+    operator ruling ``Ledger.is_witnessable_human`` cites) and a kind outside
     :data:`NEVER_WITNESSED_KINDS`. Strictly WIDER than
     ``is_witnessable_human``, by exactly one case: ``prompt_kind ==
     "unknown"`` — an interactive prompt whose leading ``<tag`` the
@@ -562,7 +562,7 @@ def _witness_side(
     cumulative snapshot and adding two of them double-counts a resumed
     session.
     """
-    from promptwitness import ledger
+    import athenaeum_witness
 
     index = witness_attestation.AttestationIndex.load(witness_dir)
     anchored_through = index.anchored_through()
@@ -574,7 +574,7 @@ def _witness_side(
     # session -> (seq of the close line this snapshot came from, turns, witnessed)
     snapshots: dict[str, tuple[int, int, int]] = {}
 
-    for line in ledger.iter_lines(witness_dir):
+    for line in athenaeum_witness.open_ledger(witness_dir).lines():
         if not _in_window(str(line.ts)[:7], since):
             continue
         total += 1
@@ -586,7 +586,7 @@ def _witness_side(
         if line.kind == "turn" and session:
             if _is_witness_eligible(line):
                 eligible[session] = eligible.get(session, 0) + 1
-            if ledger.LedgerIndex.is_witnessable_human(line):
+            if athenaeum_witness.Ledger.is_witnessable_human(line):
                 witnessable[session] = witnessable.get(session, 0) + 1
             continue
         if line.kind != "session-close" or not session:
@@ -656,9 +656,9 @@ def build_readout(
     )
     resolved_cache = cache_dir if cache_dir is not None else resolve_cache_dir(None)
 
-    # Issue athenaeum#3306: without promptwitness there is no witness index
+    # Issue athenaeum#3306: without athenaeum_witness there is no witness index
     # to read; report that instead of raising.
-    witness_available = witness_attestation.promptwitness_available()
+    witness_available = witness_attestation.witness_available()
     user_stated, witnessed, by_tag, miss_counts, incidents, superseded = _receipt_side(
         wiki_root, since, witness_available=witness_available
     )
@@ -723,7 +723,7 @@ def render_text(summary: ReadoutSummary) -> str:
     lines.append(f"witness attest-readout ({window})")
     if not summary.witness_available:
         lines.append(
-            "  witness package (promptwitness) is not installed: "
+            "  witness package (athenaeum-witness) is not installed: "
             "witness-side counts were not read"
         )
     lines.append(f"  user-stated:      {summary.user_stated_total}")

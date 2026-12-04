@@ -27,7 +27,7 @@ periodic-anchor variable differs):
   proof that spawning does not block the parent, not a measurement of the
   child's own (unbounded, network-dependent) runtime.
 
-  **Both sides use a FRESH ``PROMPTWITNESS_DIR`` for every sample** —
+  **Both sides use a FRESH ``ATHENAEUM_WITNESS_DIR`` for every sample** —
   not just the 'due' set. A ledger directory that has never seen a turn
   before pays `record_turn`'s own first-turn
   (`promptwitness.harness.claude_code._is_launch_argument`) ``ps`` probe
@@ -96,7 +96,7 @@ def _measure_subprocess(
             "ATHENAEUM_CACHE_DIR": str(cache_dir),
             "ATHENAEUM_WITNESS_LEDGER_ENABLED": "true",
             "AUTO_RECALL": "false",
-            "PROMPTWITNESS_DIR": str(ledger_dir),
+            "ATHENAEUM_WITNESS_DIR": str(ledger_dir),
             "ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES": str(anchor_interval_minutes),
         }
         start = time.perf_counter()

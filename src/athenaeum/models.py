@@ -126,7 +126,7 @@ def generate_uid() -> str:
 #   ``document``        — permanent document (PDF, spec, contract).
 #   ``witnessed``       — issue athenaeum#2158: a ``user-stated`` utterance that
 #                         additionally matched a hash-chained line in the
-#                         ``promptwitness`` witness ledger (opt-in,
+#                         ``athenaeum-witness`` ledger (opt-in,
 #                         ``librarian.witness_attestation_enabled``). Shares
 #                         tier 1 with ``user-stated`` in the resolver's
 #                         source-precedence taxonomy (no rank change,

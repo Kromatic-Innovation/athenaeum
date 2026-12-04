@@ -1111,7 +1111,7 @@ def subprocess_witness_dir(tmp_path: Path) -> Iterator[Path]:
     (``chflags uappnd`` on macOS, ``chattr +a`` on Linux), and on macOS that
     flag blocks *deleting* the file, so pytest cannot remove the directory
     afterwards. The autouse teardown in
-    ``tests/fixtures/promptwitness_append_only_guard.py`` clears whatever the
+    ``tests/fixtures/witness_append_only_guard.py`` clears whatever the
     ledger protected *in this process*, which is not these tests: ``_run_adapter``
     runs the adapter in a CHILD process, so the protected path was recorded in
     that child's registry and died with it. Walking the tree is the only way
@@ -1152,7 +1152,7 @@ class TestWitnessLedgerWiring:
         result = _run_adapter(
             stdin_payload,
             cache_dir=tmp_path,
-            extra_env={"PROMPTWITNESS_DIR": str(witness_dir), "AUTO_RECALL": "false"},
+            extra_env={"ATHENAEUM_WITNESS_DIR": str(witness_dir), "AUTO_RECALL": "false"},
         )
         assert result.returncode == 0
         assert result.stdout == ""
@@ -1169,7 +1169,7 @@ class TestWitnessLedgerWiring:
             stdin_payload,
             cache_dir=tmp_path,
             extra_env={
-                "PROMPTWITNESS_DIR": str(witness_dir),
+                "ATHENAEUM_WITNESS_DIR": str(witness_dir),
                 "ATHENAEUM_WITNESS_LEDGER_ENABLED": "true",
                 "AUTO_RECALL": "false",
             },
@@ -1196,7 +1196,7 @@ class TestWitnessLedgerWiring:
             stdin_payload,
             cache_dir=tmp_path,
             extra_env={
-                "PROMPTWITNESS_DIR": str(witness_dir),
+                "ATHENAEUM_WITNESS_DIR": str(witness_dir),
                 "ATHENAEUM_WITNESS_LEDGER_ENABLED": "true",
             },
         )
@@ -1339,7 +1339,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
         monkeypatch.setattr(
             sys,
             "stdin",
@@ -1380,7 +1380,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
         monkeypatch.setattr(
             sys,
             "stdin",
@@ -1407,7 +1407,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
         monkeypatch.setenv("ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES", "0")
         monkeypatch.setattr(
             sys,
@@ -1435,7 +1435,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
         monkeypatch.setattr(
             sys,
             "stdin",
@@ -1463,7 +1463,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
 
         for session_id in ("s1", "s2"):
             monkeypatch.setattr(
@@ -1498,7 +1498,7 @@ class TestPeriodicAnchorSpawn:
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
-        monkeypatch.setenv("PROMPTWITNESS_DIR", str(tmp_path / "witness"))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
         monkeypatch.setattr(
             sys,
             "stdin",
