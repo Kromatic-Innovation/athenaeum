@@ -1,0 +1,70 @@
+# Allow-list for tests/test_unreferenced_definitions.py (issue athenaeum#3382).
+#
+# One `name, reason` per line; the reason is everything after the first comma
+# and may not be empty. A name matches that definition in any module. An entry
+# for a name that is no longer flagged fails the test, so delete a line when
+# its definition is removed or gains a real caller.
+#
+# Not listed here, because the test allows them by rule: names in the package
+# root's __all__, names documented under docs/extending/, every definition in a
+# default-off module (see DEFAULT_OFF_MODULES), the storage package and
+# recall_metrics. What a listed definition uses is kept with it.
+#
+# Reasons:
+#   open issue athenaeum#N        an open issue plans to use or move it
+#   planned federation work       kept for the federation work (stores, raise protocol)
+#   drift guard                   its own test is the intended reader (documented contract)
+#   pending removal               dead code; its tests need rewriting, removal is queued
+
+# --- an open issue mentions the name ---
+retire_operator_dimension, open issue athenaeum#3343
+restore_operator_dimension, open issue athenaeum#3343
+resolve_dimension_proposals_enabled, open issue athenaeum#3647
+resolve_dimension_proposals_dry_run, open issue athenaeum#3647
+retire_batch, open issue athenaeum#3582
+REMOTE_PROFILE_ENABLED_MUTATORS, open issue athenaeum#3691
+TRANSIENT_ERRORS, open issue athenaeum#3383
+
+# --- kept for planned federation work ---
+resolve_writer_registry_path, planned federation work (writer_registry)
+mint_raise_id, planned federation work (raise protocol identifiers)
+mint_message_id, planned federation work (raise protocol identifiers)
+render_batch, planned federation work (raise protocol messages)
+list_surface_derived_data, planned federation work (index separable by surface)
+remove_surface_derived_data, planned federation work (index separable by surface)
+store_raw_dir, planned federation work (per-store intake)
+stores_with_queue, planned federation work (per-store decision queues)
+
+# --- pins a documented contract; the test that reads it is the point ---
+READER_CONTRACT_FIELDS, drift guard (spend reader contract in docs/reference/data-formats.md)
+SCHEMA_HISTORY, drift guard (sidecar envelope version snapshots)
+DIAGNOSTIC_FIELDS, drift guard (sidecar envelope contract)
+_LIBRARIAN_INDEPENDENTLY_ROUTED_KNOBS, drift guard (every prompt knob has an explicit routing decision)
+
+# --- dead code whose tests need rewriting; removal queued past the 800-line cap ---
+resolve_uids, pending removal
+RECALL_TOOL_INPUT_SCHEMA, pending removal
+READ_ENTITY_TOOL_INPUT_SCHEMA, pending removal
+erase_contact_record, pending removal
+read_reconcile_ledger, pending removal
+read_rename_provenance, pending removal
+read_sweep_ledger, pending removal
+compute_transcript_prefix, pending removal
+register_step, pending removal
+parse_golden, pending removal
+read_skip_records, pending removal
+STRICT_CONTRACTS, pending removal
+DETECTOR_VERDICTS, pending removal
+COMPARATOR_VERDICTS, pending removal
+reset_run_index, pending removal
+RESOLUTION_REASONS, pending removal
+clear_entity_class_cache, pending removal
+REVERSIBILITY_CLASSES, pending removal
+invalidate_cached_record, pending removal
+load_contact_index, pending removal
+store_path, pending removal
+PER_FILE_TOKENS, pending removal
+REDACTED_VALUE_PLACEHOLDER, pending removal
+RUN_TYPE_LIBRARIAN_NIGHTLY, pending removal
+SPEND_CEILING_ENV, pending removal
+_VECTOR_WRITE_LOCK, pending removal

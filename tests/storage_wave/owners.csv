@@ -791,6 +791,7 @@ wb21-storage-ops,tests/test_undeclared_vault_data.py
 wx-shared,tests/test_underdetermined_scoring.py
 wx-shared,tests/test_underdetermined_sentence_split.py
 wb11-fold-repair,tests/test_unfold.py
+wx-shared,tests/test_unreferenced_definitions.py
 wb24-metrics,tests/test_usage_report.py
 wb24-metrics,tests/test_usage_report_cli.py
 wa2-models,tests/test_validate_declared_types.py
