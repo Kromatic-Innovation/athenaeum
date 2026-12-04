@@ -103,7 +103,10 @@ def _master_config(
     section: dict = {"enabled": enabled}
     if dry_run is not None:
         section["dry_run"] = dry_run
-    librarian_cfg: dict = {"signal_mining": section}
+    librarian_cfg: dict = {
+        "signal_mining": section,
+        "auto_apply_proposals": {"enabled": True},
+    }
     if extra:
         librarian_cfg.update(extra)
     return {"librarian": librarian_cfg}
@@ -438,6 +441,7 @@ def _attribution_threshold_config(question_class: str, threshold: float) -> dict
     return {
         "librarian": {
             "signal_mining": {"enabled": True, "dry_run": False},
+            "auto_apply_proposals": {"enabled": True},
             "attribution": {
                 "accuracy_floor": 0.95,
                 "thresholds": {question_class: threshold},
@@ -545,7 +549,12 @@ class TestAttributionThresholdPhaseRoundTrip:
         # below, specifically BECAUSE an approval there never takes
         # effect).
         _patch_calibration_record(monkeypatch, question_class=question_class, threshold=0.9)
-        config = {"librarian": {"signal_mining": {"enabled": True, "dry_run": False}}}
+        config = {
+            "librarian": {
+                "signal_mining": {"enabled": True, "dry_run": False},
+                "auto_apply_proposals": {"enabled": True},
+            }
+        }
 
         # 0/10 overturned -> 0.0, strictly below the 0.05 target (1 -
         # accuracy_floor) -> the real sampler + the real phase should widen.
@@ -652,7 +661,12 @@ class TestAttributionThresholdPhasePinnedByConfig:
 
         # Run 1, unpinned: a real draft, which we approve for realism.
         _patch_calibration_record(monkeypatch, question_class=question_class, threshold=0.9)
-        unpinned_config = {"librarian": {"signal_mining": {"enabled": True, "dry_run": False}}}
+        unpinned_config = {
+            "librarian": {
+                "signal_mining": {"enabled": True, "dry_run": False},
+                "auto_apply_proposals": {"enabled": True},
+            }
+        }
         ctx1 = _make_ctx(tmp_path, wiki_root=wiki_root, config=unpinned_config)
         _run_auto_apply_proposals_phase(ctx1)
         summary1 = ctx1.attribution_threshold_proposals_summary
@@ -677,3 +691,53 @@ class TestAttributionThresholdPhasePinnedByConfig:
         # The ledger is byte-for-byte unchanged -- no duplicate proposal
         # record for the already-approved id.
         assert read_auto_apply_proposals_ledger(wiki_root) == ledger_after_approval
+
+
+class TestAutoApplyOwnSwitch:
+    """athenaeum#3647: the phase needs its own switch on top of signal mining."""
+
+    def test_own_switch_off_runs_neither_drafter(self, tmp_path: Path) -> None:
+        wiki_root = tmp_path / "knowledge" / "wiki"
+        config = _master_config(enabled=True, dry_run=False)
+        config["librarian"]["auto_apply_proposals"] = {"enabled": False}
+        ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
+        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)
+
+        _run_auto_apply_proposals_phase(ctx)
+
+        assert ctx.auto_apply_proposals_summary is None
+        assert ctx.attribution_threshold_proposals_summary is None
+        assert read_auto_apply_proposals_ledger(wiki_root) == []
+
+    def test_own_switch_default_is_off(self, tmp_path: Path) -> None:
+        config = {"librarian": {"signal_mining": {"enabled": True, "dry_run": False}}}
+        ctx = _make_ctx(tmp_path, config=config)
+        _run_auto_apply_proposals_phase(ctx)
+        assert ctx.auto_apply_proposals_summary is None
+        assert ctx.attribution_threshold_proposals_summary is None
+
+    def test_signal_mining_off_runs_nothing_even_with_own_switch_on(
+        self, tmp_path: Path
+    ) -> None:
+        wiki_root = tmp_path / "knowledge" / "wiki"
+        config = {
+            "librarian": {
+                "signal_mining": {"enabled": False},
+                "auto_apply_proposals": {"enabled": True},
+            }
+        }
+        ctx = _make_ctx(tmp_path, wiki_root=wiki_root, config=config)
+        _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)
+
+        _run_auto_apply_proposals_phase(ctx)
+
+        assert ctx.auto_apply_proposals_summary is None
+        assert ctx.attribution_threshold_proposals_summary is None
+        assert read_auto_apply_proposals_ledger(wiki_root) == []
+
+    def test_env_var_turns_own_switch_on(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv("ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED", "true")
+        config = {"librarian": {"signal_mining": {"enabled": True}}}
+        ctx = _make_ctx(tmp_path, config=config)
+        _run_auto_apply_proposals_phase(ctx)
+        assert ctx.auto_apply_proposals_summary is not None

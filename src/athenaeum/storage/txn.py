@@ -579,12 +579,22 @@ class Transaction:
             current = None if meta is None else meta.version
             if step.kind == "put" and step.phase == _VAULT_PUT:
                 continue  # create-only and content addressed: a repeat is harmless
-            if step.kind == "put" and current != step.expect:
-                stale.append(step.label())
-            elif step.kind == "delete" and current != step.expect:
+            if current != step.expect and not self._same_object(step, current):
                 stale.append(step.label())
         if stale:
             raise TransactionConflict(stale)
+
+    def _same_object(self, step: Step, current: str | None) -> bool:
+        """Whether *step*'s expected version names the object now at its key.
+
+        A backend may report a cheaper token from ``list`` than from ``stat``; ``put``
+        and ``delete`` accept either while the object is unchanged, so the pre-check
+        asks the backend instead of comparing strings (athenaeum#3666).
+        """
+        if current is None or step.expect is None:
+            return False
+        check = getattr(self._backends[step.location], "version_matches", None)
+        return bool(check is not None and check(step.key, step.expect))
 
     def _commit_under(self, steps: list[Step], lease: LeaseHandle) -> Result:
         home = self._backends[self._home]

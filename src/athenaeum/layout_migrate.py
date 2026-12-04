@@ -31,8 +31,9 @@ and optionally ``finish(ctx, pending) -> None``.
   at all. Append-only data is merged with what the target already holds, never
   overwritten. ``move`` must not write outside *txn*. Take each ``expect``
   version from ``store.<namespace>.stat(...)`` (spelled ``.meta(...)`` outside the
-  storage package, the same call, so the storage boundary lint passes): a transaction refuses the
-  cheaper version token a listing reports for a file older than a few seconds.
+  storage package, the same call, so the storage boundary lint passes). The cheaper
+  version token a listing reports for an older file works too (athenaeum#3666), but
+  ``stat`` is the strongest token and stays the convention.
 * ``finish`` runs after the location's transaction committed. It removes a
   source the store transaction cannot reach (a file in the machine-local cache).
   It must be idempotent: if the process dies between the commit and ``finish``,
