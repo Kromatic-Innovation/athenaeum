@@ -209,8 +209,9 @@ reports the same file as `unsupported-version` and prints the accepted versions.
 | Prose (`.md`) | `intake_format` in frontmatter; absent means `1` | `1` | `1` | Version 1 is the shape described in section 2. The key is the engine's own: it is read and never copied onto a compiled page. |
 | Corrections batch (`.jsonl`) | `schema_version` on the first line | `1` | `1` | Version 1 is the shape described in the corrections design document. |
 
-For a batch, "declares" means the first line is a JSON object with a `schema_version`
-key whose value is not accepted. A batch header that fails for any other reason
+For a batch, "declares" means the first line is a JSON object with `"record": "batch"`
+and a `schema_version` key whose value is not accepted. A `.jsonl` file whose first
+line is not a batch header is ordinary intake, whatever keys it carries. A batch header that fails for any other reason
 (for example a missing `batch_id`) is still compiled as ordinary prose.
 
 ---
