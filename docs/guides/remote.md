@@ -545,6 +545,30 @@ from loading again at the next boot. Re-enable with `launchctl enable` followed 
 `bootstrap`. To cut off remote access without touching the server, stop the tunnel
 connector instead.
 
+### A restart ends every MCP session
+
+Each connected MCP client holds a session, identified by the `Mcp-Session-Id` header,
+and the server keeps those sessions in process memory. Any restart of `athenaeum serve`
+drops all of them: the `kickstart -k` above, the launchd or systemd unit restarting a
+crashed process, and the restart that revoking an identity or rotating a key calls for.
+Nothing is written to the store, and a client's access token is not affected: the same
+token is still accepted after the restart.
+
+The server answers a request that carries a session id it does not know with
+`404 Not Found` and the JSON-RPC error `-32600`, `Session not found`. That is the status
+the MCP streamable HTTP transport specifies for a session the server no longer holds, and
+`tests/test_serve_unknown_session.py` pins it. The same transport expects the client to
+respond by starting a new session: send a fresh `initialize` request with no
+`Mcp-Session-Id` header, then carry on with the new id. A client that does this
+reconnects on its own, with no new sign-in.
+
+Not every client does. MCP Inspector, in the public-host smoke test, kept sending the old
+id and failed every call with `Session not found` until it was disconnected and
+reconnected by hand. If a connector stops answering after you restart the server, have the
+user disconnect and reconnect it. Plan restarts accordingly: a restart interrupts any call
+in flight and any connected session, so do it when no one is mid-conversation, and expect
+some clients to need a manual reconnect.
+
 ## Keeping the corpus fresh on a server
 
 On a workstation, Claude Code's hooks compile and reindex around each session. **No

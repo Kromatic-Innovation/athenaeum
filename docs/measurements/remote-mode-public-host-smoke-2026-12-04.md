@@ -135,6 +135,18 @@ not.
    reconnecting fixed it, and the stored token was still accepted. A scheduled restart, or
    the launchd job restarting the process, will interrupt connected remote sessions. The
    guide should say so and say what clients are expected to do.
+
+   **Follow-up measurement (unknown session id).** A local `athenaeum serve --transport
+   http` (athenaeum 0.33.0 source tree, fastmcp 4.1.2, mcp 2.3.0, unauthenticated on
+   loopback, throwaway store) was sent a `POST /mcp` with `Accept: application/json,
+   text/event-stream`, `Content-Type: application/json` and a made-up `Mcp-Session-Id`.
+   It answered **`404 Not Found`** with body
+   `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Session not found"}}`.
+   A `GET` and a `DELETE` with the same unknown id gave the same `404` and body, and an
+   `initialize` with no session id gave `200` and a new `mcp-session-id`. That is the
+   status the MCP streamable HTTP transport specifies for an unknown session, so no
+   server change is needed; the guide now says what clients are expected to do. The
+   behaviour is pinned by `tests/test_serve_unknown_session.py`.
 5. **Behind cloudflared, the origin's access log does show a client address.** The guide's
    tunnel section says the origin "has no meaningful access log and no client address to
    attribute". In this run uvicorn's access line recorded a public, non-loopback address for
