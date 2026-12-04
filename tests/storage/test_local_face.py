@@ -2491,6 +2491,7 @@ _TABLE = {
     "hook_notice_shown": ("cache", "hook_notice_shown", "dir", False),
     "live_session_markers": ("cache", "live-session-markers", "dir", True),
     "storage_moves": ("cache", "storage_moves", "dir", True),
+    "undo_area": ("cache", "undo", "dir", True),
     "wiki_vectors_generation": ("cache", "wiki-vectors/.generation", "file", False),
     "quiesce_marker": ("root", ".athenaeum-quiesce", "file", False),
     "authority_manifest": ("root", "authority-manifest.yaml", "file", False),

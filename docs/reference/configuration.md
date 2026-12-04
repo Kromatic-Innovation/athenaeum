@@ -3971,6 +3971,25 @@ default ``False``. No seed in ``_DEFAULTS``.
 Non-bool yaml values and unrecognized env strings log a warning and fall through to the next
 source.
 
+### `resolve_undo_window_days`
+
+- **YAML path:** `librarian.undo_window_days`
+- **Environment variable:** `ATHENAEUM_UNDO_WINDOW_DAYS`
+- **CLI flag:** —
+- **Default:** `7`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Resolve the one undo window, in days.
+
+Every Athenaeum undo area reads this single setting; entries in the shared undo
+area (`athenaeum.storage.undo`) older than it are purged by the nightly run.
+See ``docs/design/undo-window.md``.
+
+Precedence: ``ATHENAEUM_UNDO_WINDOW_DAYS`` env > yaml
+``librarian.undo_window_days`` > ``7``. See `_resolve_positive_int_knob`
+for the coercion contract (``bool`` / non-int / ``<= 0`` values fall through to
+the default).
+
 ### `resolve_unmarked_sentence_max_ratio`
 
 - **YAML path:** `librarian.unmarked_sentence_max_ratio`

@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The shared rolling undo area (athenaeum#3617): one window, private, never in a store."""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import _cmd_run
+from athenaeum.config import resolve_undo_window_days
+from athenaeum.request_context import Caller, acting_as
+from athenaeum.storage import local, undo
+from athenaeum.storage.facade import StorageFacade, open_store
+from athenaeum.storage.routing import Ref
+from tests.storage.facade_support import _store_locations  # noqa: F401
+
+DAY = 86400.0
+NOW = 1_800_000_000.0
+SECRET = b"UNDO-MARKER-the-bytes-that-must-stay-out-of-the-store\n"
+PAGE = Ref("raw", "auto-memory/proj/note.md")
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    with acting_as(Caller.system("cli")):
+        yield
+
+
+def _open(tmp_path: Path, history: str) -> tuple[StorageFacade, Path, Path]:
+    root = tmp_path / "knowledge"
+    cache = tmp_path / "cache"
+    store = open_store({"storage": {"history": history}}, root, create=True, cache_dir=cache)
+    return store, root, cache
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _area_dir(cache: Path) -> Path:
+    return cache / "undo"
+
+
+def _files_with(base: Path, marker: bytes) -> list[Path]:
+    found = []
+    for dirpath, _dirs, names in os.walk(base):
+        for name in names:
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
+            if marker in path.read_bytes():
+                found.append(path)
+    return found
+
+
+# -- the window key ---------------------------------------------------------------------
+
+
+def test_window_key_defaults_to_seven_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ATHENAEUM_UNDO_WINDOW_DAYS", raising=False)
+    assert resolve_undo_window_days(None) == 7
+    assert resolve_undo_window_days({"librarian": {"undo_window_days": 3}}) == 3
+    assert resolve_undo_window_days({"librarian": {"undo_window_days": True}}) == 7
+    assert resolve_undo_window_days({"librarian": {"undo_window_days": 0}}) == 7
+    monkeypatch.setenv("ATHENAEUM_UNDO_WINDOW_DAYS", "2")
+    assert resolve_undo_window_days({"librarian": {"undo_window_days": 3}}) == 2
+
+
+def test_policy_doc_names_the_key() -> None:
+    text = (Path(__file__).parents[2] / "docs/design/undo-window.md").read_text()
+    assert "librarian.undo_window_days" in text
+
+
+# -- put and restore --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_put_and_restore_round_trip_keeps_mode(tmp_path: Path, history: str) -> None:
+    store, root, cache = _open(tmp_path, history)
+    store.put(PAGE, SECRET)
+    on_disk = root / "raw/auto-memory/proj/note.md"
+    os.chmod(on_disk, 0o640)
+
+    undo_id = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+    store.delete(PAGE)
+    assert not on_disk.exists()
+
+    assert undo.restore_undo(store, undo_id, cache_dir=cache) == PAGE
+    assert store.read(PAGE) == SECRET
+    assert stat.S_IMODE(on_disk.stat().st_mode) == 0o640
+
+
+def test_entry_records_original_path_and_time(tmp_path: Path) -> None:
+    store, root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    undo_id = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+    header, data = undo._read_entry(undo_id, cache)
+    assert data == SECRET
+    assert header["path"] == str(root / "raw/auto-memory/proj/note.md")
+    assert header["time"] == NOW
+    assert header["ref"]["name"] == PAGE.name
+
+
+def test_restore_of_an_unknown_or_malformed_id_is_refused(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    for bad in ("../../etc/passwd", "x", "000000000000001-zzzzzzzz", ""):
+        with pytest.raises(undo.UndoError):
+            undo.restore_undo(store, bad, cache_dir=cache)
+    with pytest.raises(undo.UndoError):
+        undo.restore_undo(store, "000000000000001-00000000", cache_dir=cache)
+
+
+# -- location, modes, and never in the store --------------------------------------------
+
+
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_undo_copy_is_only_in_the_shared_area_and_never_in_store_history(
+    tmp_path: Path, history: str
+) -> None:
+    store, root, cache = _open(tmp_path, history)
+    store.put(PAGE, SECRET)
+    undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+
+    area = _area_dir(cache)
+    inside = _files_with(area, SECRET)
+    assert len(inside) == 1
+    # The only copy of the bytes outside the store's own object is in the area.
+    holders = _files_with(tmp_path, SECRET)
+    allowed = {root / "raw/auto-memory/proj/note.md", *inside}
+    stray = [p for p in holders if p not in allowed and ".git/objects" not in p.as_posix()]
+    assert stray == []
+    if history == "git":
+        _git(root, "add", "-A")
+        assert "undo" not in _git(root, "ls-files")
+        assert _git(root, "status", "--porcelain").count(".undo") == 0
+        for blob in _git(root, "rev-list", "--objects", "--all").splitlines():
+            assert ".undo" not in blob
+
+
+def test_area_modes_are_private(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    undo.put_undo(store, PAGE, cache_dir=cache, now=NOW)
+    area = _area_dir(cache)
+    assert stat.S_IMODE(area.stat().st_mode) == 0o700
+    entries = list(area.iterdir())
+    assert entries and all(stat.S_IMODE(e.stat().st_mode) == 0o600 for e in entries)
+
+
+def test_area_inside_a_store_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    store = open_store(
+        {"storage": {"history": "none"}}, root, create=True, cache_dir=root / "inner-cache"
+    )
+    store.put(PAGE, SECRET)
+    with pytest.raises(local.LocalRefusal):
+        undo.put_undo(store, PAGE, cache_dir=root / "inner-cache", now=NOW)
+    assert _files_with(root, SECRET) == [root / "raw/auto-memory/proj/note.md"]
+
+
+def test_undo_area_kind_is_private_cache_dir_kind() -> None:
+    kind = local.kind(undo.UNDO_AREA_KIND)
+    assert (kind.private, kind.anchor, kind.shape, kind.relpath) == (True, "cache", "dir", "undo")
+
+
+# -- purge -------------------------------------------------------------------------------
+
+
+def test_purge_removes_only_entries_older_than_the_window_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    old = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW - 8 * DAY)
+    edge = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW - 7 * DAY + 60)
+    new = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW - 60)
+
+    assert undo.purge_undo(None, cache_dir=cache, now=NOW) == [old]
+    assert undo.purge_undo(None, cache_dir=cache, now=NOW) == []
+    remaining = {p.name for p in _area_dir(cache).iterdir()}
+    assert remaining == {edge + ".undo", new + ".undo"}
+
+
+def test_purge_uses_the_configured_window(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    a = undo.put_undo(store, PAGE, cache_dir=cache, now=NOW - 2 * DAY)
+    cfg = {"librarian": {"undo_window_days": 1}}
+    assert undo.purge_undo(cfg, cache_dir=cache, now=NOW) == [a]
+
+
+def test_purge_leaves_foreign_names_and_never_leaves_the_area(tmp_path: Path) -> None:
+    store, _root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    undo.put_undo(store, PAGE, cache_dir=cache, now=NOW - 30 * DAY)
+    area = _area_dir(cache)
+    (area / "notes.txt").write_text("keep")
+    outside = tmp_path / "outside.undo"
+    outside.write_text("keep")
+    (area / "000000000000001-deadbeef.undo").symlink_to(outside)
+
+    assert len(undo.purge_undo(None, cache_dir=cache, now=NOW)) == 2
+    assert (area / "notes.txt").exists()
+    assert outside.read_text() == "keep"
+
+
+def test_purge_rejects_a_nonsense_window(tmp_path: Path) -> None:
+    with pytest.raises(undo.UndoError):
+        undo.purge_undo(None, window_days=0, cache_dir=tmp_path / "cache", now=NOW)
+
+
+def test_purge_with_no_area_is_a_noop(tmp_path: Path) -> None:
+    assert undo.purge_undo(None, cache_dir=tmp_path / "cache", now=NOW) == []
+
+
+# -- nightly wiring ----------------------------------------------------------------------
+
+
+def test_nightly_run_purges_the_area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, root, cache = _open(tmp_path, "none")
+    store.put(PAGE, SECRET)
+    undo.put_undo(store, PAGE, cache_dir=cache, now=time.time() - 30 * DAY)
+    kept = undo.put_undo(store, PAGE, cache_dir=cache)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    _cmd_run._purge_undo_area(root, cache)
+    assert [p.name for p in _area_dir(cache).iterdir()] == [kept + ".undo"]
+
+
+def test_nightly_purge_failure_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(undo, "purge_undo", boom)
+    _cmd_run._purge_undo_area(tmp_path, tmp_path / "cache")
+
+
+def test_no_module_writes_an_undo_copy_outside_the_shared_area() -> None:
+    """Nothing but the storage module registers or writes the undo kind."""
+    src = Path(__file__).parents[2] / "src" / "athenaeum"
+    users = [
+        p.relative_to(src).as_posix()
+        for p in src.rglob("*.py")
+        if '"undo_area"' in p.read_text() or "UNDO_AREA_KIND" in p.read_text()
+    ]
+    assert sorted(users) == ["storage/local.py", "storage/registry.py", "storage/undo.py"]
