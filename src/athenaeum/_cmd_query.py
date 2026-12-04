@@ -368,6 +368,16 @@ def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "behavior). An unrecognized value prints the deployment's known "
         "classes instead of a bare 'no results'.",
     )
+    recall_parser.add_argument(
+        "--json",
+        dest="json",
+        action="store_true",
+        help="Issue athenaeum#3317: print a free-text query's hits as one JSON array "
+        "(one object per hit: score, filename, preview, uid, type, uncompiled) "
+        "instead of tab-separated lines. A handle-shaped query already prints "
+        "JSON and is unchanged. Sensitive fields (--include-sensitive) are not "
+        "joined into the array.",
+    )
     recall_parser.set_defaults(func=cmd_recall)
 
 
@@ -401,6 +411,11 @@ def cmd_recall(args: argparse.Namespace) -> int:
     ``recall`` tool makes, so the two entry points never drift. Detection is a
     complete no-op for an ordinary query: the tab-separated output below is
     unaffected by this branch existing.
+
+    **``--json`` (issue athenaeum#3317) changes only the free-text path**: it
+    prints one JSON array, one object per surviving hit (``score``,
+    ``filename``, ``preview``, ``uid``, ``type``, ``uncompiled``), after the
+    identical filters. Without the flag the output is byte-identical.
     """
     from athenaeum.config import resolve_audience, resolve_search_backend
     from athenaeum.models import (
@@ -591,6 +606,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # stays 0 for the owner, who never reaches that branch.
     withheld_access_count = 0
     printed_hits = 0
+    json_mode = bool(getattr(args, "json", False))
+    json_hits: list[dict[str, object]] = []
+    if json_mode and include_sensitive:
+        print(
+            "Note: --json does not include sensitive fields; "
+            "use `athenaeum entity --uid <uid> --include-sensitive`.",
+            file=sys.stderr,
+        )
     for filename, _name, score in hits:
         page_path, display_prefix = _resolve_hit_path(filename, wiki_root, indexed_roots)
         preview = ""
@@ -634,7 +657,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # and the flag can never be used to probe for a record behind a page
         # this caller may not read. Skipped entirely (zero scans) when unset.
         excluded_suffix = ""
-        if include_sensitive:
+        if include_sensitive and not json_mode:
             excluded_suffix = _excluded_suffix_for_hit(
                 page_path,
                 fm,
@@ -646,8 +669,27 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#3043: mark a raw-intake hit exactly as the MCP tool
         # does, via the SAME predicate. Prefixed onto the preview column so the
         # tab-separated column count and the filename column are unchanged.
-        if _is_uncompiled_display_prefix(display_prefix, indexed_roots):
+        uncompiled = _is_uncompiled_display_prefix(display_prefix, indexed_roots)
+        if uncompiled:
             preview = f"[uncompiled] {preview}".rstrip()
+        if json_mode:
+            # Issue athenaeum#3317: same hits, same filters, same rounding as the
+            # tab-separated line; `uid`/`type` come from the frontmatter this
+            # loop already read (null when the page has none).
+            uid_value = fm.get("uid")
+            type_value = fm.get("type")
+            json_hits.append(
+                {
+                    "score": float(f"{score:.2f}"),
+                    "filename": filename,
+                    "preview": preview,
+                    "uid": str(uid_value) if uid_value else None,
+                    "type": str(type_value) if type_value else None,
+                    "uncompiled": uncompiled,
+                }
+            )
+            printed_hits += 1
+            continue
         print(f"{score:.2f}\t{filename}\t{preview}{excluded_suffix}")
         printed_hits += 1
 
@@ -656,6 +698,9 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # contaminates the tab-separated stdout contract a shell caller parses.
     # Sibling to the MCP `recall` tool's identical line -- both render from
     # the SAME packaged template via `render_access_withheld_line`.
+    if json_mode:
+        print(json.dumps(json_hits, indent=2))
+
     from athenaeum.recall_overflow import render_access_withheld_line
 
     access_line = render_access_withheld_line(withheld_access_count)
