@@ -163,7 +163,7 @@ class TestWriteSnapshot:
         write_snapshot(result, docs_path=docs_path)
         text = docs_path.read_text(encoding="utf-8")
         assert SECTION_HEADING in text
-        assert "docs/memory-model.md" in text  # shared header's own promise
+        assert "never edit any other document" in text  # shared header's own promise
         assert "candidate_file_count: 4" in text
         assert "comparator_pair_count" not in text  # rendered as prose, not the dataclass repr
 

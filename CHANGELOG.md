@@ -66,6 +66,7 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ### Changed
 
+- The header of `docs/measurements/memory-model-measurements.md`, and the identical header the measurement commands write when they create that file, no longer cite a design document that is not in the repository; it now states the rule itself: the commands that write there never edit any other document (athenaeum#3397).
 - A raw file that declares a format version this build does not accept is now set aside instead of compiled (athenaeum#3316). A prose `.md` may carry `intake_format: <int>` in frontmatter (absent means `1`); a corrections batch declares `schema_version` on its first line. A file of either shape whose declared version is not accepted (only `1` is) stays on disk untouched, is not compiled, is left out of the work list, the backlog count and `athenaeum status`, and is counted as `unsupported_format` (with its file name) in the run summary on every run until it is removed or rewritten. A batch with an unaccepted `schema_version` used to be compiled as prose; a batch header that fails for any other reason still is. `intake_format` is dropped from compiled pages, and no other frontmatter key is.
 - `athenaeum intake check` reports a file with an unaccepted version as shape `unsupported-version`, finding `unsupported-version` (replacing `batch-schema-version-unknown`).
 
