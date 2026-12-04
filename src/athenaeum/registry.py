@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Source-handle registry builder (issue athenaeum#453, epic athenaeum#422).
 
-The fact-mining pipeline (``athenaeum-adapters``) needs a canonical mapping
+The fact-mining pipeline (the source adapters) needs a canonical mapping
 from a wiki entity to the corpus handles it resolves against — the domains,
 email aliases, Slack channels/user-ids, LinkedIn URL, partner domains, Drive
 folder ids and Mural board ids that identify the same real-world entity across

@@ -114,7 +114,7 @@ class TestUidBindPicksRightPage:
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: pat-002\nname: Pat\n"
-            "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
+            "source: script:example_producer.frontier_enrichment\n---\n\n"
             "Observed: Pat shipped the quarterly report early.\n",
             content_reader=content_reader,
         )
@@ -182,7 +182,7 @@ class TestUidBindUnknownFallsBack:
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: no-such-uid\nname: Nobody Indexed\n"
-            "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
+            "source: script:example_producer.frontier_enrichment\n---\n\n"
             "Observed: nothing in particular.\n",
             content_reader=content_reader,
         )
@@ -231,7 +231,7 @@ class TestUidBindNameMismatch:
         raw = _raw(
             tmp_path / "raw" / "frontier-enrichment",
             "---\nuid: pat-002\nname: Patricia\n"
-            "source: script:athenaeum_adapters.frontier_enrichment\n---\n\n"
+            "source: script:example_producer.frontier_enrichment\n---\n\n"
             "Observed: Patricia shipped the quarterly report early.\n",
             content_reader=content_reader,
         )

@@ -7,8 +7,8 @@
 > by this issue. The builder is designed so athenaeum#454 is **not** a precondition: it
 > emits a well-formed registry even when zero handles are populated. Part of
 > epic [#422](https://github.com/Kromatic-Innovation/athenaeum/issues/422);
-> consumed downstream by the prospector adapters
-> ([`athenaeum-adapters#51`](https://github.com/Kromatic-Innovation/athenaeum-adapters/issues/51)).
+> consumed downstream by source adapters that resolve entities against
+> external corpora.
 
 ## 1. Goal
 
@@ -19,7 +19,7 @@ partner domains, Drive folder ids and Mural board ids that the adapters resolve
 against.
 
 Those handles are **knowledge about the entity**, so they belong ON the entity
-page as frontmatter — owned by the wiki, consumed by `athenaeum-adapters`.
+page as frontmatter — owned by the wiki, consumed by source adapters.
 Athenaeum's tier0 passthrough already round-trips arbitrary custom-namespace
 frontmatter byte-for-byte (see `docs/why-athenaeum.md` and
 `athenaeum.librarian.tier0_passthrough`), so these keys survive compilation

@@ -57,8 +57,8 @@ questions" heading, so dropping them from decomposition loses nothing. The
 remaining dropped units named per-contact pipeline facts whose source could
 not be confirmed at a selectable level; recovering what is recoverable from
 the underlying export, where the entity page does not already carry it, is
-filed as a follow-up in the private adapters repo:
-Kromatic-Innovation/athenaeum-adapters#252.
+work for the source adapter that produced the export, outside this
+repository.
 
 ## Apply outcome
 

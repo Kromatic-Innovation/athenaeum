@@ -629,8 +629,8 @@ Whole-domain relay entries for D1-domain.
 
 Read from ``librarian.attribution.relay_domains``. Logged as
 ``non-personal`` but OBSERVE-ONLY (design §5.1, D1-domain) — a
-whole-domain entry over-denies that domain's real employees
-(athenaeum-adapters#269), so unlike `resolve_relay_local_prefixes`
+whole-domain entry over-denies that domain's real employees, so unlike
+`resolve_relay_local_prefixes`
 and `resolve_operator_mailer_domains` this set is never enforced in
 this issue. DEFAULT-EMPTY: unconfigured, this check never fires. See
 `resolve_relay_local_prefixes` for why this inlines its own
@@ -2803,8 +2803,8 @@ moved, or exempted. This is the dimension a per-file-only limit cannot
 substitute for: it is what catches many individually-small files
 aggregating past a ceiling (the corpus that motivated this issue was
 943 MB across 2,247 files, ~420 KB average — a per-file threshold sized
-for git hygiene would not have fired on a single one of them). ``None`` (the default — key unset) DISABLES
-this check entirely.
+for git hygiene would not have fired on a single one of them).
+``None`` (the default — key unset) DISABLES this check entirely.
 
 Precedence: ``ATHENAEUM_RAW_RETENTION_MAX_SOURCE_BYTES`` env >
 ``librarian.raw_retention.max_source_bytes`` yaml > disabled. Same

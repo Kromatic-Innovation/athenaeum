@@ -103,7 +103,7 @@ _ISSUE_SHORTHAND_RE = re.compile(r"(?<![A-Za-z0-9_])#\d+")
 # athenaeum#1023-athenaeum#1025 for the slices that do)" -> "(for the slices
 # that do)".
 _DANGLING_SEE_RE = re.compile(r"[;,]?\s*\bsee\s+(?=for\b|\))", re.IGNORECASE)
-# A cross-repo citation idiom this codebase uses, e.g. "see `athenaeum-adapters#151`"
+# A cross-repo citation idiom this codebase uses, e.g. "see `<other-repo>#<n>`"
 # — not caught by `_ISSUE_BARE_RE` (different repo name) or `_ISSUE_SHORTHAND_RE`
 # (the `#` is preceded by an alnum char, by design, to avoid eating unrelated
 # `word#N` tokens). Strip the whole "; see `<ref>`" / ", see `<ref>`" clause so
