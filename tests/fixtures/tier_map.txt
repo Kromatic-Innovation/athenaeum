@@ -44,6 +44,7 @@ _cmd_explain_routing 8 surfaces
 _cmd_fold_lint 8 surfaces
 _cmd_import_memory 8 surfaces
 _cmd_index 8 surfaces
+_cmd_intake 8 surfaces
 _cmd_lifecycle 8 surfaces
 _cmd_machine_local_check 8 surfaces
 _cmd_measure 8 surfaces
@@ -175,6 +176,7 @@ inference_blocks 0 foundation
 init 6 routines
 intake 6 routines
 intake_audit 7 orchestration
+intake_check 7 orchestration
 intake_decision 2 policy
 intake_destination 6 routines
 json_utils 0 foundation

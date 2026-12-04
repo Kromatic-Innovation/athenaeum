@@ -482,6 +482,10 @@ ALLOWED_RECORD_KEYS: frozenset[str] = frozenset(
     }
 )
 
+#: The ``op`` values a correction record may carry (§3.2). Shared by the processor
+#: and ``athenaeum intake check``.
+CORRECTION_OPS: tuple[str, ...] = ("set", "add", "remove")
+
 #: Envelope ``defaults`` keys §3.2 permits to be hoisted into a record.
 HOISTABLE_DEFAULT_KEYS: frozenset[str] = frozenset({"source", "observed_at", "op", "field"})
 
@@ -1739,6 +1743,78 @@ def process_correction_record(
     )
 
 
+def record_shape_problems(
+    raw_record: dict[str, Any], effective: dict[str, Any]
+) -> list[tuple[str, str]]:
+    """Every shape defect of one correction record, as ``(code, reason)`` in the
+    order the applier meets them (the first is the one it raises on).
+
+    Side-effect free and corpus-free: it reads only the record and its envelope
+    defaults (*effective* is :func:`hoist_record`'s output). The applier and
+    ``athenaeum intake check`` both call it, so neither restates a rule.
+    ``code`` is a stable slug the checker maps to its finding codes.
+    """
+    problems: list[tuple[str, str]] = []
+    if raw_record.get("record") != "correction":
+        problems.append(("record-kind", "record is not a valid correction record"))
+    unknown_keys = sorted(set(raw_record) - ALLOWED_RECORD_KEYS)
+    if unknown_keys:
+        problems.append(("unknown-keys", f"unknown key(s) on correction record: {unknown_keys}"))
+    target = effective.get("target")
+    if not isinstance(target, dict) or not target:
+        problems.append(("target", "missing or malformed target"))
+    if effective.get("op") not in CORRECTION_OPS:
+        problems.append(("op", "missing or invalid op"))
+    field_name = effective.get("field")
+    if not isinstance(field_name, str) or not field_name.strip():
+        problems.append(("field", "missing or invalid field"))
+    if "value" not in effective:
+        problems.append(("value", "missing value"))
+    observed_at = effective.get("observed_at")
+    if not isinstance(observed_at, str) or not observed_at.strip():
+        problems.append(("observed-at", "missing observed_at"))
+    try:
+        parsed_source = parse_source(effective.get("source"))
+    except ValueError:
+        # §8: NOT a fail-open downgrade to rank 9 -- the source is the
+        # authorization to write, so an unparseable source must reason,
+        # never silently default to the weakest rank.
+        problems.append(("source-unparseable", "unparseable source"))
+    else:
+        if parsed_source is None:
+            problems.append(("source-missing", "missing source"))
+    return problems
+
+
+def field_definition_problem(
+    field_name: Any,
+    op: Any,
+    submitter: Any,
+    fields_cfg: dict[str, dict[str, Any]],
+    *,
+    check_writer: bool = True,
+) -> tuple[str, str] | None:
+    """The first allowlist / writer / op-versus-shape defect for *field_name*,
+    as ``(code, reason)``, else ``None``. The field name is looked up as given
+    (no stripping), exactly as the applier does. Shared with ``intake check``."""
+    field_def = fields_cfg.get(field_name)
+    if not isinstance(field_def, dict):
+        return ("field-not-allowlisted", ALLOWLIST_REJECTION_REASON)
+    shape = field_def.get("shape")
+    writers = field_def.get("writers")
+    if not isinstance(writers, list):
+        return ("writer", f"writer {submitter!r} not permitted for field {field_name!r}")
+    if check_writer and submitter not in writers:
+        return ("writer", f"writer {submitter!r} not permitted for field {field_name!r}")
+    if shape == "scalar" and op != "set":
+        return ("op-shape", f"op {op!r} invalid for scalar attribute {field_name!r}")
+    if shape == "list" and op not in ("add", "remove"):
+        return ("op-shape", f"op {op!r} invalid for list attribute {field_name!r}")
+    if shape not in ("scalar", "list"):
+        return ("shape", f"unrecognized shape {shape!r} for attribute {field_name!r}")
+    return None
+
+
 def _process_correction_record(
     raw_record: dict[str, Any],
     envelope: dict[str, Any],
@@ -1888,52 +1964,22 @@ def _process_correction_record(
             unknown_keys=unknown_keys,
         )
 
-    if raw_record.get("record") != "correction":
-        return _raised("record is not a valid correction record")
-    if unknown_keys:
-        return _raised(f"unknown key(s) on correction record: {unknown_keys}")
-    if not isinstance(target, dict) or not target:
-        return _raised("missing or malformed target")
-    if op not in ("set", "add", "remove"):
-        return _raised("missing or invalid op")
-    if not isinstance(field_name, str) or not field_name.strip():
-        return _raised("missing or invalid field")
-    if "value" not in effective:
-        return _raised("missing value")
-    if not isinstance(observed_at, str) or not observed_at.strip():
-        return _raised("missing observed_at")
-
-    try:
-        parsed_source = parse_source(source)
-    except ValueError:
-        # §8: NOT a fail-open downgrade to rank 9 -- the source is the
-        # authorization to write, so an unparseable source must reason,
-        # never silently default to the weakest rank.
-        return _raised("unparseable source")
-    if parsed_source is None:
-        return _raised("missing source")
+    problems = record_shape_problems(raw_record, effective)
+    if problems:
+        return _raised(problems[0][1])
+    # record_shape_problems() found none, so these are strings (narrows for mypy).
+    assert isinstance(op, str) and isinstance(field_name, str)
+    assert isinstance(observed_at, str)
 
     fields_cfg = resolve_corrections_fields(config)
-    field_def = fields_cfg.get(field_name)
-    if not isinstance(field_def, dict):
-        return _raised(ALLOWLIST_REJECTION_REASON)
+    field_problem = field_definition_problem(
+        field_name, op, submitter, fields_cfg, check_writer=ratified_source is None
+    )
+    if field_problem is not None:
+        return _raised(field_problem[1])
+    field_def = fields_cfg[field_name]
     shape = field_def.get("shape")
-    writers = field_def.get("writers")
     monotone = bool(field_def.get("monotone", False))
-    if not isinstance(writers, list):
-        return _raised(f"writer {submitter!r} not permitted for field {field_name!r}")
-    # athenaeum#1850: ratified mode skips ONLY this membership check — see
-    # the ratified_source docstring above. writers must still be a
-    # structurally valid list (a malformed config still rejects); the
-    # operator's own approval stands in for batch-writer membership.
-    if ratified_source is None and submitter not in writers:
-        return _raised(f"writer {submitter!r} not permitted for field {field_name!r}")
-    if shape == "scalar" and op != "set":
-        return _raised(f"op {op!r} invalid for scalar attribute {field_name!r}")
-    if shape == "list" and op not in ("add", "remove"):
-        return _raised(f"op {op!r} invalid for list attribute {field_name!r}")
-    if shape not in ("scalar", "list"):
-        return _raised(f"unrecognized shape {shape!r} for attribute {field_name!r}")
 
     # athenaeum#3162: the destination comes from the one storage resolver,
     # ``route_for(page_type, field)``. The page type is only known once the

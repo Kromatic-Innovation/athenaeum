@@ -95,6 +95,7 @@ _SUBCOMMAND_LOADERS: dict[str, tuple[str, str]] = {
     "serve": ("athenaeum._cmd_serve", "add_serve_subparser"),
     "run": ("athenaeum._cmd_run", "add_run_subparser"),
     "doctor": ("athenaeum._cmd_doctor", "add_doctor_subparser"),
+    "intake": ("athenaeum._cmd_intake", "add_intake_subparser"),
     "test-mcp": ("athenaeum._cmd_query", "add_query_subparsers"),
     "entity": ("athenaeum._cmd_query", "add_query_subparsers"),
     "query-topics": ("athenaeum._cmd_query", "add_query_subparsers"),
@@ -248,7 +249,7 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Audit and verification",
-        ("audit", "attribution", "provenance", "receipts", "contact-surface-lint",
+        ("audit", "attribution", "provenance", "receipts", "contact-surface-lint", "intake",
          "outbound-lint", "surface-divergence", "bounce-contract", "store"),
     ),
     (
@@ -362,6 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     from athenaeum._cmd_fold_lint import add_fold_lint_subparser
     from athenaeum._cmd_import_memory import add_import_memory_subparser
     from athenaeum._cmd_index import add_index_subparsers
+    from athenaeum._cmd_intake import add_intake_subparser
     from athenaeum._cmd_lifecycle import add_lifecycle_subparsers
     from athenaeum._cmd_machine_local_check import add_machine_local_check_subparser
     from athenaeum._cmd_measure import add_measure_subparser
@@ -412,6 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_run_subparser(subparsers)  # run
     add_query_subparsers(subparsers)  # test-mcp, entity, query-topics, stopwords, recall
     add_doctor_subparser(subparsers)  # doctor (issue athenaeum#2298)
+    add_intake_subparser(subparsers)  # intake check (issue athenaeum#3315)
     add_enumerate_subparser(subparsers)  # enumerate (issue athenaeum#965)
     add_explain_routing_subparser(subparsers)  # explain-routing (issue athenaeum#1176)
     add_pending_subparsers(subparsers)  # ingest-answers, ingest-merges, reresolve-questions

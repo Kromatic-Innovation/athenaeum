@@ -407,6 +407,7 @@ wa1-config,tests/test_init_destination_and_hooks_notice.py
 wa1-config,tests/test_init_templates.py
 wb05-mcp-memory,tests/test_injection_hardening.py
 wb14-intake,tests/test_intake_audit.py
+wb14-intake,tests/test_intake_check.py
 wb14-intake,tests/test_intake_decision.py
 wb14-intake,tests/test_intake_destination.py
 wb14-intake,tests/test_intake_nested_subdirs.py
