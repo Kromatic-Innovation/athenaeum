@@ -5,7 +5,7 @@
 ## I want to upgrade to 0.33.0 and move my cache-dir data into the store
 
 0.33.0 moves ledgers and the drop quarantine that older releases kept in the machine
-cache dir into the knowledge store. After `pip install -U athenaeum`, a store that still
+cache dir into the knowledge store. After you upgrade, a store that still
 has data in the old form is refused: `athenaeum run` (with or without `--dry-run`)
 exits `2` and names `athenaeum storage migrate`. A fresh store, or one with nothing to
 move, is never refused. The full list of steps is the 0.33.0 "Upgrading from 0.32.0"
