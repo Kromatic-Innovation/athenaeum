@@ -1408,6 +1408,30 @@ class TestPeriodicAnchorSpawn:
         assert rc == 0
         assert calls == []
 
+    def test_interval_zero_never_asks_the_package(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        """athenaeum decides ``0`` itself (Sentry review on PR athenaeum#3709):
+        the package's ``spawn_anchor_if_due`` is not called at all, so the
+        setting keeps its meaning whatever the package does with ``0``."""
+        import athenaeum_witness
+
+        adapter, _context_mod = imported_adapter
+        called: list[int] = []
+        monkeypatch.setattr(
+            athenaeum_witness.Ledger,
+            "spawn_anchor_if_due",
+            lambda self, interval: called.append(interval) or True,
+        )
+        monkeypatch.setenv("ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES", "0")
+        adapter._check_and_spawn_periodic_anchor()
+        assert called == []
+        monkeypatch.setenv("ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES", "5")
+        adapter._check_and_spawn_periodic_anchor()
+        assert called == [5]
+
     def test_default_interval_spawns_on_a_real_fresh_ledger(
         self,
         tmp_path: Path,

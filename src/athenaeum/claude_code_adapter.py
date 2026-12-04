@@ -501,9 +501,14 @@ def _check_and_spawn_periodic_anchor() -> None:
     matching this module's AC2 guard. Zero added prompt latency: the child
     is detached with its stdio closed and never waited on.
     """
+    interval = _witness_anchor_interval_minutes()
+    if interval <= 0:
+        # ``0`` disables periodic anchoring. The package also never spawns for
+        # it, but deciding it here keeps the setting's meaning in athenaeum
+        # and skips opening the ledger at all.
+        return
     import athenaeum_witness
 
-    interval = _witness_anchor_interval_minutes()
     athenaeum_witness.open_ledger().spawn_anchor_if_due(interval)
 
 
