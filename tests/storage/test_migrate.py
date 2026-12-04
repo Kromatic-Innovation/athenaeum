@@ -21,6 +21,7 @@ import pytest
 from athenaeum import cli, layout_migrate, storage
 from athenaeum.init import init_knowledge_dir
 from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.storage import resolve as route
 
 LEGACY_PREFIX = "_legacy_migrate_test_"
 TARGET_PREFIX = "_migrated_test_"
@@ -366,3 +367,82 @@ class TestRegistration:
 
     def test_current_version_is_the_highest_registered(self, test_step: object) -> None:
         assert layout_migrate.current_layout_version() == 1
+
+
+CACHE_LEGACY_PREFIX = "_cache_legacy_"
+
+
+class TestTwoRootsShareOneCacheDir:
+    """The cache dir is machine-global (athenaeum#3678): named first; the first root takes all."""
+
+    @pytest.fixture
+    def cache_step(self) -> Iterator[None]:
+        def detect(ctx: layout_migrate.MigrateContext) -> list[layout_migrate.PendingMove]:
+            if not ctx.cache_dir.is_dir():
+                return []
+            return [
+                layout_migrate.PendingMove(location=p.name, summary=f"{p.name} -> state")
+                for p in sorted(ctx.cache_dir.glob(f"{CACHE_LEGACY_PREFIX}*.json"))
+            ]
+
+        def move(
+            ctx: layout_migrate.MigrateContext, txn: object, pending: layout_migrate.PendingMove
+        ) -> None:
+            src = ctx.cache_dir / pending.location
+            ((location, key),) = route(ctx.store.state.ref(pending.location), config=ctx.config)
+            txn.put(location, key, src.read_bytes(), expect=None)  # type: ignore[attr-defined]
+
+        def finish(ctx: layout_migrate.MigrateContext, pending: layout_migrate.PendingMove) -> None:
+            (ctx.cache_dir / pending.location).unlink()
+
+        remove = layout_migrate.register_step(
+            layout_migrate.MigrateStep(
+                name="cache-ledgers",
+                version=1,
+                description="move cached ledgers into the store",
+                detect=detect,
+                move=move,
+                finish=finish,
+            )
+        )
+        try:
+            yield
+        finally:
+            remove()
+
+    def test_paths_printed_and_second_root_has_nothing_to_move(
+        self,
+        tmp_path: Path,
+        knowledge: Path,
+        cache_step: None,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        second = tmp_path / "second"
+        init_knowledge_dir(second)
+        cache = tmp_path / "cache"
+        cache.mkdir(exist_ok=True)
+        (cache / f"{CACHE_LEGACY_PREFIX}x.json").write_text('{"n": 1}\n', encoding="utf-8")
+
+        def header(out: str) -> list[str]:
+            return out.splitlines()[:2]
+
+        assert _migrate(knowledge) == 0
+        out = capsys.readouterr().out
+        assert header(out) == [
+            f"storage migrate: knowledge root: {knowledge.resolve()}",
+            f"storage migrate: cache dir: {cache} (shared by every knowledge root)",
+        ]
+        assert "1 location(s) to move" in out
+
+        assert _migrate(knowledge, "--apply") == 0
+        out = capsys.readouterr().out
+        assert header(out)[0].endswith(str(knowledge.resolve()))
+        assert str(cache) in header(out)[1]
+        assert out.index("cache dir:") < out.index("moved [cache-ledgers]")
+
+        assert _migrate(second) == 0
+        out = capsys.readouterr().out
+        assert header(out)[0].endswith(str(second.resolve()))
+        assert str(cache) in header(out)[1]
+        assert "nothing to do" in out
+        assert "location(s) to move" not in out

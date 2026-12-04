@@ -8974,10 +8974,11 @@ def resolve_signal_mining_dry_run(config: dict[str, Any] | None) -> bool:
 def resolve_dimension_proposals_enabled(config: dict[str, Any] | None) -> bool:
     """``librarian.dimension_proposals.enabled`` (default False). DEFAULT OFF.
 
-    Issue athenaeum#2015 (athenaeum#719 Plan step 3): with this off, nothing
-    about an existing deployment's behavior changes — the drafter
-    (:mod:`athenaeum.dimension_proposals`) is not invoked by any nightly
-    phase. Mirrors :func:`resolve_signal_mining_enabled`'s shape exactly:
+    Issue athenaeum#2015 (athenaeum#719 Plan step 3), wired by athenaeum#3647:
+    with this off the signal-mining phase drafts no dimension proposal and
+    writes nothing to ``_dimension_proposals.jsonl``. Needs
+    ``librarian.signal_mining.enabled`` on as well (signal mining stays the
+    master switch). Mirrors :func:`resolve_signal_mining_enabled`'s shape exactly:
     env ``ATHENAEUM_DIMENSION_PROPOSALS_ENABLED``
     (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
     ``librarian.dimension_proposals.enabled`` > default ``False``.
@@ -9001,8 +9002,9 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
 
     Issue athenaeum#2015's dry-run-listing AC (athenaeum#719 Plan step 2's
     remaining half): drafted proposals are computed and reported but never
-    appended to ``_dimension_proposals.jsonl`` while this is true. Consulted
-    only when :func:`resolve_dimension_proposals_enabled` is True. Mirrors
+    appended to ``_dimension_proposals.jsonl`` while this is true; OR'd with the
+    run's own dry run and ``librarian.signal_mining.dry_run`` (athenaeum#3647).
+    Consulted only when :func:`resolve_dimension_proposals_enabled` is True. Mirrors
     :func:`resolve_signal_mining_dry_run`'s env/yaml/default precedence.
     """
     env_value = env_bool("ATHENAEUM_DIMENSION_PROPOSALS_DRY_RUN", None)
@@ -9017,6 +9019,32 @@ def resolve_dimension_proposals_dry_run(config: dict[str, Any] | None) -> bool:
                 if isinstance(raw, bool):
                     return raw
     return True
+
+
+def resolve_auto_apply_proposals_enabled(config: dict[str, Any] | None) -> bool:
+    """``librarian.auto_apply_proposals.enabled`` (default False). DEFAULT OFF.
+
+    Issue athenaeum#3647: the switch for the auto-apply-threshold drafter and
+    the attribution-threshold drafter that the nightly
+    ``auto_apply_proposals`` phase runs. Needs ``librarian.signal_mining.enabled``
+    on as well (signal mining stays the master switch); with either off, neither
+    drafter runs and no ledger is written. Env
+    ``ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED`` (``1``/``true``/``yes``/``on``,
+    case-insensitive) > yaml ``librarian.auto_apply_proposals.enabled`` >
+    default ``False``.
+    """
+    env_value = env_bool("ATHENAEUM_AUTO_APPLY_PROPOSALS_ENABLED", None)
+    if env_value is not None:
+        return env_value
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            section_cfg = cfg.get("auto_apply_proposals")
+            if isinstance(section_cfg, dict):
+                raw = section_cfg.get("enabled")
+                if isinstance(raw, bool):
+                    return raw
+    return False
 
 
 def resolve_rejected_merge_cooldown_days(config: dict[str, Any] | None) -> int:
