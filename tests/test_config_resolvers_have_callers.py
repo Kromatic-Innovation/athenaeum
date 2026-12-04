@@ -32,8 +32,6 @@ _CONFIG_FILES = (_SRC / "athenaeum" / "config.py",)
 # Each entry needs a reason; add one only when work that will call it is planned.
 _ALLOWED_UNCALLED = {
     "resolve_writer_registry_path": "planned writer-registry work reads it",
-    "resolve_dimension_proposals_enabled": "athenaeum#3647 wires it into the librarian",
-    "resolve_dimension_proposals_dry_run": "athenaeum#3647 wires it into the librarian",
 }
 
 

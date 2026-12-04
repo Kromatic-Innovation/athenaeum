@@ -150,10 +150,13 @@ from athenaeum.config import (
     resolve_attribution_max_escalations_per_run,
     resolve_audit_on_touch_freshness_hours,
     resolve_authority_manifest_path,
+    resolve_auto_apply_proposals_enabled,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
     resolve_delta_max_affected_clusters,
     resolve_delta_max_affected_members,
+    resolve_dimension_proposals_dry_run,
+    resolve_dimension_proposals_enabled,
     resolve_drop_action,
     resolve_drop_log,
     resolve_extra_intake_roots,
@@ -8673,6 +8676,10 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     """
     if not resolve_signal_mining_enabled(ctx.config):
         return
+    # athenaeum#3647: dimension proposals have their own switch; signal mining
+    # stays the master gate above.
+    if not resolve_dimension_proposals_enabled(ctx.config):
+        return
     if ctx.deadline_tripped or ctx.deadline_exceeded():
         ctx.signal_mining_summary = {"skipped_deadline_tripped": True}
         return
@@ -8698,7 +8705,11 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         # backing resolution is later revoked (issue athenaeum#2017 AC5).
         coord_origins_by_pair = coord_origins_for_decision_shapes(decision_shapes)
 
-        dry_run = bool(ctx.dry_run) or resolve_signal_mining_dry_run(ctx.config)
+        dry_run = (
+            bool(ctx.dry_run)
+            or resolve_signal_mining_dry_run(ctx.config)
+            or resolve_dimension_proposals_dry_run(ctx.config)
+        )
         summary = run_dimension_proposal_drafting(
             shapes,
             wiki_root=ctx.wiki_root,
@@ -8818,12 +8829,12 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
 
     **Config-gated OFF by default**
     (:func:`~athenaeum.config.resolve_signal_mining_enabled`, the master
-    key). Unlike the tier-movement sibling, this module has NO gate of its
-    own at all --
-    :func:`athenaeum.auto_apply_proposals.run_auto_apply_proposal_detection`
-    checks nothing before drafting -- so the master key IS this phase's
-    ONLY gate; this phase must apply it directly rather than delegate to
-    the drafter, which is exactly why the master key matters here.
+    key) AND by its own switch
+    (:func:`~athenaeum.config.resolve_auto_apply_proposals_enabled`,
+    ``librarian.auto_apply_proposals.enabled``, athenaeum#3647). The drafters
+    (:func:`athenaeum.auto_apply_proposals.run_auto_apply_proposal_detection`)
+    check nothing before drafting, so this phase applies both gates directly
+    rather than delegating to them.
 
     The *actions* list passed to the drafter is
     ``sorted(athenaeum.resolutions.DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION)``
@@ -8867,6 +8878,9 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
     athenaeum#2219 AC5).
     """
     if not resolve_signal_mining_enabled(ctx.config):
+        return
+    # athenaeum#3647: this phase has its own switch on top of the master one.
+    if not resolve_auto_apply_proposals_enabled(ctx.config):
         return
     if ctx.deadline_tripped or ctx.deadline_exceeded():
         ctx.auto_apply_proposals_summary = {"skipped_deadline_tripped": True}
