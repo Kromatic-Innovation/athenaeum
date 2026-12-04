@@ -20,9 +20,9 @@ import textwrap
 import time
 from pathlib import Path
 
+import athenaeum_witness
 import pytest
 
-from promptwitness import canon
 from tests.integration import test_claude_entry_paths as harness
 from tests.integration.test_claude_entry_paths import (
     CLAUDE_AI_BRIDGE_LIVE_ENV,
@@ -35,7 +35,6 @@ from tests.integration.test_claude_entry_paths import (
     claude_ai_bridge_skip_reason,
     find_transcript_record,
     find_transcript_record_by_text,
-    promptwitness_hook_settings,
     resolve_hook_command,
     scrub_inherited_claude_env,
     seed_isolated_config_dir,
@@ -44,6 +43,7 @@ from tests.integration.test_claude_entry_paths import (
     transcript_has_prompt,
     transcript_record_fields,
     wait_for_transcript_prompt,
+    witness_hook_settings,
     write_observations,
     write_settings_file,
 )
@@ -53,15 +53,15 @@ from tests.integration.test_claude_entry_paths import (
 # ---------------------------------------------------------------------------
 
 
-class TestPromptwitnessHookSettings:
+class TestWitnessHookSettings:
     def test_registers_a_user_prompt_submit_hook_command(self) -> None:
-        payload = promptwitness_hook_settings("/fake/bin/athenaeum-claude-hook")
+        payload = witness_hook_settings("/fake/bin/athenaeum-claude-hook")
         hook_entries = payload["hooks"]["UserPromptSubmit"][0]["hooks"]
         assert hook_entries[0]["command"] == "/fake/bin/athenaeum-claude-hook"
         assert hook_entries[0]["type"] == "command"
 
     def test_custom_timeout_is_honored(self) -> None:
-        payload = promptwitness_hook_settings("/fake/bin/athenaeum-claude-hook", timeout=42)
+        payload = witness_hook_settings("/fake/bin/athenaeum-claude-hook", timeout=42)
         hook_entries = payload["hooks"]["UserPromptSubmit"][0]["hooks"]
         assert hook_entries[0]["timeout"] == 42
 
@@ -152,21 +152,21 @@ class TestWriteSettingsFile:
 
 
 class TestBuildChildEnv:
-    def test_sets_witness_ledger_enabled_and_promptwitness_dir(self, tmp_path: Path) -> None:
-        promptwitness_dir = tmp_path / "pw"
+    def test_sets_witness_ledger_enabled_and_witness_dir(self, tmp_path: Path) -> None:
+        witness_dir = tmp_path / "pw"
         base_env = {"PATH": "/usr/bin"}
 
-        child_env = build_child_env(base_env, promptwitness_dir=promptwitness_dir)
+        child_env = build_child_env(base_env, witness_dir=witness_dir)
 
         assert child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] == "true"
-        assert child_env["ATHENAEUM_WITNESS_DIR"] == str(promptwitness_dir)
+        assert child_env["ATHENAEUM_WITNESS_DIR"] == str(witness_dir)
         # ATHENAEUM_WITNESS_DIR must point INSIDE the pytest tmp dir.
         assert Path(child_env["ATHENAEUM_WITNESS_DIR"]).is_relative_to(tmp_path)
 
     def test_never_mutates_the_passed_in_base_env(self, tmp_path: Path) -> None:
         base_env = {"PATH": "/usr/bin"}
 
-        build_child_env(base_env, promptwitness_dir=tmp_path / "pw")
+        build_child_env(base_env, witness_dir=tmp_path / "pw")
 
         assert "ATHENAEUM_WITNESS_LEDGER_ENABLED" not in base_env
         assert "ATHENAEUM_WITNESS_DIR" not in base_env
@@ -199,7 +199,7 @@ class TestBuildChildEnv:
             "itself a build_child_env bug"
         )
 
-        child_env = build_child_env(os.environ, promptwitness_dir=tmp_path / "pw")
+        child_env = build_child_env(os.environ, witness_dir=tmp_path / "pw")
 
         assert child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] == "true"
         assert "ATHENAEUM_WITNESS_LEDGER_ENABLED" not in os.environ, (
@@ -209,22 +209,21 @@ class TestBuildChildEnv:
         )
 
     def test_claude_config_dir_and_launcher_are_optional(self, tmp_path: Path) -> None:
-        promptwitness_dir = tmp_path / "pw"
+        witness_dir = tmp_path / "pw"
         claude_config_dir = tmp_path / "claude-config"
 
-        bare = build_child_env({}, promptwitness_dir=promptwitness_dir)
+        bare = build_child_env({}, witness_dir=witness_dir)
         assert "CLAUDE_CONFIG_DIR" not in bare
         assert "ATHENAEUM_WITNESS_LAUNCHER" not in bare
 
         full = build_child_env(
             {},
-            promptwitness_dir=promptwitness_dir,
+            witness_dir=witness_dir,
             claude_config_dir=claude_config_dir,
             launcher="my-launcher",
         )
         assert full["CLAUDE_CONFIG_DIR"] == str(claude_config_dir)
         assert full["ATHENAEUM_WITNESS_LAUNCHER"] == "my-launcher"
-
 
     def test_isolates_the_athenaeum_cache_dir_and_turns_off_auto_recall(
         self, tmp_path: Path
@@ -238,7 +237,7 @@ class TestBuildChildEnv:
 
         child_env = build_child_env(
             base_env,
-            promptwitness_dir=harness_tmp / "pw",
+            witness_dir=harness_tmp / "pw",
             athenaeum_cache_dir=harness_cache,
         )
 
@@ -249,7 +248,7 @@ class TestBuildChildEnv:
     def test_cache_dir_defaults_under_the_harness_tmp_tree(self, tmp_path: Path) -> None:
         base_env = {"ATHENAEUM_CACHE_DIR": "/var/empty/not-the-harness", "AUTO_RECALL": "true"}
 
-        child_env = build_child_env(base_env, promptwitness_dir=tmp_path / "pw")
+        child_env = build_child_env(base_env, witness_dir=tmp_path / "pw")
 
         cache_dir = Path(child_env["ATHENAEUM_CACHE_DIR"])
         assert cache_dir.is_relative_to(tmp_path)
@@ -261,9 +260,7 @@ class TestBuildChildEnv:
     ) -> None:
         # The live-only glue must pass a tmp-rooted cache dir that exists.
         monkeypatch.setattr(harness, "resolve_hook_command", lambda: "true")
-        monkeypatch.setattr(
-            harness, "seed_isolated_config_dir", lambda *_a, **_k: "api-key-env"
-        )
+        monkeypatch.setattr(harness, "seed_isolated_config_dir", lambda *_a, **_k: "api-key-env")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "real-cache"))
         monkeypatch.setenv("AUTO_RECALL", "true")
 
@@ -381,19 +378,21 @@ class TestFindTranscriptRecordAndFields:
         for record in records:
             text = record["message"]["content"]
             found = find_transcript_record_by_text(
-                session_jsonl, prompt_digest=canon.digest(canon.normalize(text))
+                session_jsonl,
+                prompt_digest=athenaeum_witness.digest(athenaeum_witness.normalize(text)),
             )
             assert found == record
 
         assert (
             find_transcript_record_by_text(
-                session_jsonl, prompt_digest=canon.digest(canon.normalize("never typed"))
+                session_jsonl,
+                prompt_digest=athenaeum_witness.digest(athenaeum_witness.normalize("never typed")),
             )
             is None
         )
         assert (
             find_transcript_record_by_text(
-                tmp_path / "absent.jsonl", prompt_digest=canon.digest("x")
+                tmp_path / "absent.jsonl", prompt_digest=athenaeum_witness.digest("x")
             )
             is None
         )
@@ -521,7 +520,7 @@ class TestEntryPathCaseTable:
         # agree on which digest function backs "prompt_digest parity" --
         # not a live assertion, just confirms the import is live code, not
         # a typo'd dead import.
-        assert canon.digest("x") == canon.digest("x")
+        assert athenaeum_witness.digest("x") == athenaeum_witness.digest("x")
 
 
 # ---------------------------------------------------------------------------
@@ -554,7 +553,7 @@ class TestEnvScrub:
     def test_build_child_env_never_forwards_the_bridge_session_id(self, tmp_path: Path) -> None:
         child = build_child_env(
             {"CLAUDE_CODE_BRIDGE_SESSION_ID": "abc", "CLAUDECODE": "1"},
-            promptwitness_dir=tmp_path / "pw",
+            witness_dir=tmp_path / "pw",
         )
         assert not [k for k in child if k.startswith("CLAUDE_CODE_") or k == "CLAUDECODE"]
         assert child["TERM"] == "xterm-256color"

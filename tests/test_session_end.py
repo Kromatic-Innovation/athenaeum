@@ -30,8 +30,10 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
+import athenaeum_witness
 import pytest
 
 from athenaeum.cli import EXIT_LOCK_HELD, main
@@ -42,6 +44,7 @@ from athenaeum.cli import EXIT_LOCK_HELD, main
 # new one. Aliased to avoid colliding with this file's own tier0-oriented
 # `_seed_knowledge_root` (no wiki/_schema — process_one is stubbed, so schema
 # validity is irrelevant here, exactly as in the deadline suite).
+from tests import witness_helpers
 from tests.test_librarian_deadline import (
     _FakeClock,
     _last_subject,
@@ -68,9 +71,7 @@ def _seed_knowledge_root(tmp_path: Path) -> Path:
     (root / "wiki" / "_schema" / "types.md").write_text(
         "# Types\n\n| Type |\n|------|\n| person |\n"
     )
-    (root / "wiki" / "_schema" / "tags.md").write_text(
-        "# Tags\n\n| Tag |\n|-----|\n| active |\n"
-    )
+    (root / "wiki" / "_schema" / "tags.md").write_text("# Tags\n\n| Tag |\n|-----|\n| active |\n")
     (root / "wiki" / "_schema" / "access-levels.md").write_text(
         "# Access\n\n| Level |\n|-------|\n| internal |\n"
     )
@@ -114,9 +115,7 @@ def _write_tier0_raw(
     return path
 
 
-def _assert_deferred_then_rebuilt(
-    result: object, root: Path, cache: Path, backend: str
-) -> None:
+def _assert_deferred_then_rebuilt(result: object, root: Path, cache: Path, backend: str) -> None:
     """athenaeum#3320: a session end that found a full rebuild owed skipped it
     and left the marker; ``reindex`` (the rebuild's owner) then runs it and
     clears the marker."""
@@ -387,9 +386,7 @@ class TestSessionEndComposition:
         # Any attempt to open chromadb or build the embedding function on the
         # dry-run path fails the test immediately.
         def _no_chromadb(*_a: object, **_k: object) -> object:
-            raise AssertionError(
-                "chromadb.PersistentClient must not be opened on a dry-run"
-            )
+            raise AssertionError("chromadb.PersistentClient must not be opened on a dry-run")
 
         def _no_ef(*_a: object, **_k: object) -> object:
             raise AssertionError("embedding function must not be built on a dry-run")
@@ -438,9 +435,7 @@ class TestSessionEndComposition:
         cache = tmp_path / "cache"
         # Pre-seed an ingest stamp so an incremental run WOULD no-op.
         cache.mkdir()
-        (cache / "ingest-manifest.json").write_text(
-            json.dumps({"version": 1, "hashes": {}})
-        )
+        (cache / "ingest-manifest.json").write_text(json.dumps({"version": 1, "hashes": {}}))
 
         run_calls: list[bool] = []
         reindex_modes: list[bool] = []
@@ -1422,9 +1417,7 @@ class TestReindexGateOnStaleness:
             backend="vector",
         )
         assert first.reindexed is True and first.backend == "vector"
-        default_model = json.loads(
-            (cache / "vector-manifest.json").read_text()
-        )["embedding_model"]
+        default_model = json.loads((cache / "vector-manifest.json").read_text())["embedding_model"]
 
         # Control: nothing is stale, so the settled preview reports zero. Any
         # non-zero below is therefore attributable to the model, not to drift.
@@ -1441,9 +1434,7 @@ class TestReindexGateOnStaleness:
 
         configured = "sentence-transformers/all-mpnet-base-v2"
         assert configured != default_model
-        (root / "athenaeum.yaml").write_text(
-            f"vector:\n  embedding_model: {configured}\n"
-        )
+        (root / "athenaeum.yaml").write_text(f"vector:\n  embedding_model: {configured}\n")
 
         def _boom(*_a: object, **_k: object) -> object:
             raise AssertionError(
@@ -1639,9 +1630,7 @@ class TestCrossAgentRecall:
             "---\n\n"
             "Marie Curie pioneered research on radioactivity.\n"
         )
-        msg = remember_write(
-            root / "raw", content, source="sess-A", sources="user-stated:e2e"
-        )
+        msg = remember_write(root / "raw", content, source="sess-A", sources="user-stated:e2e")
         assert msg.startswith("Saved to")
         # Pre-condition (the gap): raw file exists, but NO compiled wiki page.
         assert list((root / "raw" / "sess-A").glob("*.md"))
@@ -1967,7 +1956,7 @@ class TestSessionEndReferencesOnly:
                 backend="fts5",
                 hits=[
                     ("f.md", {"uid": uid}, push_metrics.estimate_tokens("b")),
-                ]
+                ],
             ),
             cache_dir=cache,
         )
@@ -2203,9 +2192,7 @@ class TestSessionEndQuiesceGuard:
         )
 
         def _fail_session_end(*_a: object, **_k: object) -> None:
-            raise AssertionError(
-                "athenaeum.librarian.session_end must not run while quiesced"
-            )
+            raise AssertionError("athenaeum.librarian.session_end must not run while quiesced")
 
         monkeypatch.setattr(lib, "session_end", _fail_session_end)
 
@@ -2426,7 +2413,7 @@ class TestSessionEndLiveness:
             backend="fts5",
             hits=[
                 ("f.md", {"uid": "u-sc"}, push_metrics.estimate_tokens("b")),
-            ]
+            ],
         )
         sidecar_record.source = "sidecar"
         push_metrics.record_push(sidecar_record, cache_dir=cache)
@@ -2545,15 +2532,6 @@ class TestSessionEndDryRunDoesNotTouchTheWitnessLedger:
         mock_anthropic: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import sys
-
-        src = str(Path(__file__).resolve().parent.parent / "src")
-        sys.path.insert(0, src)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(src)
-
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
@@ -2571,13 +2549,26 @@ class TestSessionEndDryRunDoesNotTouchTheWitnessLedger:
         ]
 
         assert main([*argv, "--dry-run"]) == 0
-        assert pw_ledger.list_partitions(witness_dir) == []
+        assert witness_helpers.list_partitions(witness_dir) == []
 
         # Positive control: the same invocation WITHOUT --dry-run does write,
         # so the assertion above is about the dry-run gate and not about the
         # witness being disabled or misconfigured in this fixture.
         assert main(argv) == 0
-        assert pw_ledger.list_partitions(witness_dir) != []
+        assert witness_helpers.list_partitions(witness_dir) != []
+
+
+@pytest.fixture
+def local_clock_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the SessionEnd anchor step off the network: ``anchor_head`` is
+    narrowed to the local clock, whatever methods the caller asks for."""
+    real = athenaeum_witness.Ledger.anchor_head
+
+    def _local_only(self: Any, methods: Any = (), **kwargs: Any) -> Any:
+        kwargs.pop("calendars", None)
+        return real(self, ["local-clock"], **kwargs)
+
+    monkeypatch.setattr(athenaeum_witness.Ledger, "anchor_head", _local_only)
 
 
 class TestSessionEndAnchorsBothModes:
@@ -2588,19 +2579,11 @@ class TestSessionEndAnchorsBothModes:
 
     def test_compile_mode_anchors_the_head(
         self,
+        local_clock_only: None,
         tmp_path: Path,
         mock_anthropic: MagicMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import sys
-
-        src = str(Path(__file__).resolve().parent.parent / "src")
-        sys.path.insert(0, src)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(src)
-
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
@@ -2620,24 +2603,18 @@ class TestSessionEndAnchorsBothModes:
         )
 
         assert rc == 0
-        anchor_lines = [line for line in pw_ledger.iter_lines(witness_dir) if line.kind == "anchor"]
+        anchor_lines = [
+            line for line in witness_helpers.iter_lines(witness_dir) if line.kind == "anchor"
+        ]
         assert anchor_lines
         assert any(line.extra.get("subject", "").startswith("witness:") for line in anchor_lines)
 
     def test_references_only_mode_also_anchors_the_head(
         self,
+        local_clock_only: None,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import sys
-
-        src = str(Path(__file__).resolve().parent.parent / "src")
-        sys.path.insert(0, src)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(src)
-
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
@@ -2657,7 +2634,9 @@ class TestSessionEndAnchorsBothModes:
         )
 
         assert rc == 0
-        anchor_lines = [line for line in pw_ledger.iter_lines(witness_dir) if line.kind == "anchor"]
+        anchor_lines = [
+            line for line in witness_helpers.iter_lines(witness_dir) if line.kind == "anchor"
+        ]
         assert anchor_lines
         assert any(line.extra.get("subject", "").startswith("witness:") for line in anchor_lines)
 
@@ -2669,15 +2648,6 @@ class TestSessionEndAnchorsBothModes:
     ) -> None:
         """The anchor step rides the SAME `--dry-run` exemption as the
         session-close line (both are ledger writes)."""
-        import sys
-
-        src = str(Path(__file__).resolve().parent.parent / "src")
-        sys.path.insert(0, src)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(src)
-
         root = _seed_knowledge_root(tmp_path)
         witness_dir = tmp_path / "witness"
         monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness_dir))
@@ -2698,7 +2668,7 @@ class TestSessionEndAnchorsBothModes:
         )
 
         assert rc == 0
-        assert pw_ledger.list_partitions(witness_dir) == []
+        assert witness_helpers.list_partitions(witness_dir) == []
 
 
 # ---------------------------------------------------------------------------

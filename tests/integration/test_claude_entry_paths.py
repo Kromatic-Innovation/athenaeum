@@ -3,7 +3,7 @@
 (issue athenaeum#2235, split from athenaeum#2161, epic athenaeum#2144).
 
 Drives the REAL ``claude`` binary across every entry path in the table
-below and asserts the promptwitness hook's (athenaeum#2149) classification
+below and asserts the athenaeum-witness hook's (athenaeum#2149) classification
 plus the witness ledger line it writes, and the athenaeum intake verdict
 (athenaeum#2158, :func:`athenaeum.witness_attestation.attest`) over the
 produced transcript + ledger.
@@ -20,7 +20,7 @@ make repeatable, not something this lane does.
 
 **Verified vs assumed (read this before running athenaeum#2161).** Every
 row's expected ``prompt_kind``/``channel`` is taken directly from
-``promptwitness.harness.claude_code`` and ``docs/design/witness-ledger.md``
+``athenaeum_witness.harness.claude_code`` and ``docs/design/witness-ledger.md``
 -- those are VERIFIED against the shipped classifier. What is NOT verified
 (no real ``claude`` binary was ever run to build this module) is whether
 each driver below actually PRODUCES the entry path it claims to -- the
@@ -34,7 +34,7 @@ actually fires the hook at all (the issue's own open question -- see rows
 live run found). A case failing for one of these reasons is an
 athenaeum#2161 finding about the DRIVER, not necessarily about the
 adapter -- read the assertion that failed before filing anything against
-``claude_code_adapter.py`` or ``promptwitness.harness.claude_code``.
+``claude_code_adapter.py`` or ``athenaeum_witness.harness.claude_code``.
 
 **Authenticated, hook-isolated sessions (athenaeum#2588).** Every interactive
 row runs under an ISOLATED ``CLAUDE_CONFIG_DIR`` (so the host's own
@@ -106,6 +106,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import athenaeum_witness
 import pytest
 
 from athenaeum.transcript_verify import (
@@ -114,8 +115,7 @@ from athenaeum.transcript_verify import (
     _user_authored_text,
 )
 from athenaeum.witness_attestation import AttestationIndex, AttestationOutcome, attest
-from promptwitness import canon, ledger
-from promptwitness.harness import claude_code
+from tests import witness_helpers
 
 __all__ = [
     "ATHENAEUM_WITNESS_LIVE_CLAUDE_ENV",
@@ -125,7 +125,7 @@ __all__ = [
     "ENTRY_PATH_CASES",
     "EntryPathObservations",
     "PtySession",
-    "promptwitness_hook_settings",
+    "witness_hook_settings",
     "write_settings_file",
     "resolve_hook_command",
     "build_child_env",
@@ -195,10 +195,10 @@ HOOK_COMMAND_NAME = "athenaeum-claude-hook"
 _DEFAULT_HOOK_TIMEOUT_SECONDS = 15
 
 
-def promptwitness_hook_settings(
+def witness_hook_settings(
     hook_command: str, *, timeout: int = _DEFAULT_HOOK_TIMEOUT_SECONDS
 ) -> dict[str, Any]:
-    """Build the ``--settings`` payload registering ONLY the promptwitness
+    """Build the ``--settings`` payload registering ONLY the athenaeum-witness
     ``UserPromptSubmit`` hook (``hook_command``, normally
     :func:`resolve_hook_command`'s return value) -- no SessionStart/recall
     hooks from ``examples/claude-code/settings-snippet.json`` are included,
@@ -224,14 +224,14 @@ def promptwitness_hook_settings(
 def write_settings_file(
     tmp_path: Path, hook_command: str, *, timeout: int = _DEFAULT_HOOK_TIMEOUT_SECONDS
 ) -> Path:
-    """Write :func:`promptwitness_hook_settings`'s payload to
+    """Write :func:`witness_hook_settings`'s payload to
     ``<tmp_path>/claude-settings.json`` and return its path.
 
     Always derived from *tmp_path* -- never a hardcoded operator-home-style
     absolute literal -- so this satisfies ``public-safe-lint.sh``'s
     absolute-path rejection even though it IS a synthetic fixture path.
     """
-    payload = promptwitness_hook_settings(hook_command, timeout=timeout)
+    payload = witness_hook_settings(hook_command, timeout=timeout)
     settings_path = tmp_path / "claude-settings.json"
     settings_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     return settings_path
@@ -301,7 +301,7 @@ def scrub_inherited_claude_env(base_env: Mapping[str, str]) -> dict[str, str]:
 def build_child_env(
     base_env: Mapping[str, str],
     *,
-    promptwitness_dir: Path,
+    witness_dir: Path,
     claude_config_dir: Path | None = None,
     launcher: str | None = None,
     athenaeum_cache_dir: Path | None = None,
@@ -315,7 +315,7 @@ def build_child_env(
     - ``ATHENAEUM_WITNESS_LEDGER_ENABLED=true`` (:func:`athenaeum.
       claude_code_adapter._witness_ledger_enabled`'s exact-string gate,
       default off);
-    - ``ATHENAEUM_WITNESS_DIR`` to *promptwitness_dir* (:func:`promptwitness.
+    - ``ATHENAEUM_WITNESS_DIR`` to *witness_dir* (`athenaeum_witness.
       ledger.resolve_ledger_dir`'s override precedent);
     - ``CLAUDE_CONFIG_DIR`` to *claude_config_dir* when given, so the
       session transcript this harness needs to read
@@ -325,7 +325,7 @@ def build_child_env(
     - ``ATHENAEUM_WITNESS_LAUNCHER`` to *launcher* when given (athenaeum#2172,
       a free-text label only -- never affects classification);
     - ``ATHENAEUM_CACHE_DIR`` to *athenaeum_cache_dir*, defaulting to an
-      ``athenaeum-cache-dir`` sibling of *promptwitness_dir* -- ALWAYS set,
+      ``athenaeum-cache-dir`` sibling of *witness_dir* -- ALWAYS set,
       overriding any inherited value (athenaeum#2709). Without it the child's
       hook resolves the operator's REAL cache dir: it reads the real
       ``config.env`` and writes ``witness_hook_errors.jsonl``, hook-health
@@ -346,13 +346,13 @@ def build_child_env(
     child_env = scrub_inherited_claude_env(base_env)
     child_env["TERM"] = "xterm-256color"
     child_env["ATHENAEUM_WITNESS_LEDGER_ENABLED"] = "true"
-    child_env["ATHENAEUM_WITNESS_DIR"] = str(promptwitness_dir)
+    child_env["ATHENAEUM_WITNESS_DIR"] = str(witness_dir)
     if claude_config_dir is not None:
         child_env["CLAUDE_CONFIG_DIR"] = str(claude_config_dir)
     if launcher is not None:
         child_env["ATHENAEUM_WITNESS_LAUNCHER"] = launcher
     if athenaeum_cache_dir is None:
-        athenaeum_cache_dir = promptwitness_dir.parent / "athenaeum-cache-dir"
+        athenaeum_cache_dir = witness_dir.parent / "athenaeum-cache-dir"
     child_env["ATHENAEUM_CACHE_DIR"] = str(athenaeum_cache_dir)
     child_env["AUTO_RECALL"] = "false"
     return child_env
@@ -571,7 +571,7 @@ def spawn_claude_pty(argv: list[str], *, env: Mapping[str, str], cwd: Path) -> P
     had stdin on a tty yet ``tty_nr == 0`` in ``/proc/<pid>/stat`` and the
     hook classified every interactive row as ``unknown`` (athenaeum#2161 live
     run, Linux container) --
-    :func:`promptwitness.harness.claude_code._probe_has_tty` reads the
+    :func:`athenaeum_witness.harness.claude_code._probe_has_tty` reads the
     CHILD's ``/proc/<pid>/stat`` tty field, not this process's. It also
     makes the child the leader of its own process group, which is exactly
     what lets :meth:`PtySession.close` ``killpg`` the whole group (the
@@ -709,7 +709,7 @@ def find_transcript_record_by_text(
     session_jsonl: Path, *, prompt_digest: str
 ) -> dict[str, Any] | None:
     """Find the record in *session_jsonl* whose user-authored text hashes to
-    *prompt_digest* (``canon.digest(canon.normalize(text))``) -- how intake
+    *prompt_digest* (``athenaeum_witness.digest(athenaeum_witness.normalize(text))``) -- how intake
     finds a record, by what was typed rather than by id. The hook's
     ``prompt_id`` is a hint the harness does not keep unique (a queued prompt
     reuses the id of the turn it queued behind), so it cannot name one record.
@@ -725,7 +725,10 @@ def find_transcript_record_by_text(
         if not isinstance(record, dict):
             continue
         record_text = _user_authored_text(record)
-        if record_text and canon.digest(canon.normalize(record_text)) == prompt_digest:
+        if (
+            record_text
+            and athenaeum_witness.digest(athenaeum_witness.normalize(record_text)) == prompt_digest
+        ):
             return record
     return None
 
@@ -859,8 +862,8 @@ class EntryPathCase:
     """One row of the issue's entry-path table.
 
     ``expected_prompt_kind``/``expected_channel``/``expected_segment_kinds``
-    are the three ledger-line fields :func:`promptwitness.harness.
-    claude_code.record_turn` would write for this entry path (names and
+    are the three ledger-line fields `athenaeum_witness.harness.claude_code.
+    record_turn` would write for this entry path (names and
     values taken from that module, never guessed -- see the module
     docstring). ``expect_resumed`` is checked against the line's own
     ``resumed`` field. ``intake_hit`` plus ``intake_miss_reason_prefix``
@@ -1050,7 +1053,7 @@ assert len({c.id for c in ENTRY_PATH_CASES}) == 10, "case ids must be unique"
 
 @dataclass
 class _LiveHarnessPaths:
-    promptwitness_dir: Path
+    witness_dir: Path
     claude_config_dir: Path
     settings_path: Path
     child_env: dict[str, str]
@@ -1061,8 +1064,8 @@ def _build_live_harness_paths(tmp_path: Path) -> _LiveHarnessPaths:
     """Assemble every tmp-rooted path and the child env for one live case,
     using ONLY the unit-tested helpers above -- this function is itself
     thin glue, not a fourth place that invents env/settings shape."""
-    promptwitness_dir = tmp_path / "promptwitness-dir"
-    promptwitness_dir.mkdir()
+    witness_dir = tmp_path / "witness-dir"
+    witness_dir.mkdir()
     claude_config_dir = tmp_path / "claude-config-dir"
     claude_config_dir.mkdir()
     athenaeum_cache_dir = tmp_path / "athenaeum-cache-dir"
@@ -1072,13 +1075,13 @@ def _build_live_harness_paths(tmp_path: Path) -> _LiveHarnessPaths:
     auth_method = seed_isolated_config_dir(claude_config_dir, workdir=tmp_path, env=os.environ)
     child_env = build_child_env(
         os.environ,
-        promptwitness_dir=promptwitness_dir,
+        witness_dir=witness_dir,
         claude_config_dir=claude_config_dir,
         launcher="athenaeum-2235-entry-path-harness",
         athenaeum_cache_dir=athenaeum_cache_dir,
     )
     return _LiveHarnessPaths(
-        promptwitness_dir=promptwitness_dir,
+        witness_dir=witness_dir,
         claude_config_dir=claude_config_dir,
         settings_path=settings_path,
         child_env=child_env,
@@ -1086,16 +1089,16 @@ def _build_live_harness_paths(tmp_path: Path) -> _LiveHarnessPaths:
     )
 
 
-def _ledger_lines_since(promptwitness_dir: Path, since_seq: int) -> list[ledger.WitnessLine]:
+def _ledger_lines_since(witness_dir: Path, since_seq: int) -> list[athenaeum_witness.WitnessLine]:
     return [
         line
-        for line in ledger.iter_lines(promptwitness_dir)
+        for line in witness_helpers.iter_lines(witness_dir)
         if line.kind == "turn" and line.seq > since_seq
     ]
 
 
-def _max_seq(promptwitness_dir: Path) -> int:
-    return max((line.seq for line in ledger.iter_lines(promptwitness_dir)), default=0)
+def _max_seq(witness_dir: Path) -> int:
+    return max((line.seq for line in witness_helpers.iter_lines(witness_dir)), default=0)
 
 
 def _find_session_jsonl(claude_config_dir: Path, session_id: str) -> Path | None:
@@ -1112,7 +1115,7 @@ def _find_session_jsonl(claude_config_dir: Path, session_id: str) -> Path | None
 
 
 def _attest_line(
-    paths: _LiveHarnessPaths, line: ledger.WitnessLine
+    paths: _LiveHarnessPaths, line: athenaeum_witness.WitnessLine
 ) -> tuple[AttestationOutcome, dict[str, Any]]:
     """Resolve the matching transcript record for *line* and run
     :func:`athenaeum.witness_attestation.attest` over it -- the "athenaeum
@@ -1127,15 +1130,15 @@ def _attest_line(
         if record is None:
             record = find_transcript_record(session_jsonl, prompt_id=line.prompt_id)
     fields = transcript_record_fields(record)
-    index = AttestationIndex.load(paths.promptwitness_dir)
-    utterance_digest = canon.digest(canon.normalize(fields["matched_record_text"])).removeprefix(
-        "sha256:"
-    )
+    index = AttestationIndex.load(paths.witness_dir)
+    utterance_digest = athenaeum_witness.digest(
+        athenaeum_witness.normalize(fields["matched_record_text"])
+    ).removeprefix("sha256:")
     claim = fields["matched_record_text"]
     if line.prompt_kind == "slash-command":
         # A memory quotes what the human typed, which for a slash command is
         # its args -- intake checks the claim against the args span.
-        args_segment = claude_code.slash_args_segment(claim)
+        args_segment = athenaeum_witness.slash_args_segment(claim)
         if args_segment is not None:
             claim = claim[args_segment.start : args_segment.end]
     outcome = attest(
@@ -1157,7 +1160,9 @@ def _attest_line(
 # ---------------------------------------------------------------------------
 
 
-def _drive_interactive_typed(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
+def _drive_interactive_typed(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
     session = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path)],
         env=paths.child_env,
@@ -1165,17 +1170,19 @@ def _drive_interactive_typed(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger
     )
     try:
         read_pty_until_idle(session.master_fd)  # banner/startup
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(session, paths.claude_config_dir, _ACK_PROMPT, needle=_ACK_PROMPT)
         read_pty_until_idle(session.master_fd, idle_seconds=3.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 1, f"expected exactly one new turn line, got {len(lines)}"
     return lines[0]
 
 
-def _drive_queued_while_turn_runs(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
+def _drive_queued_while_turn_runs(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
     session = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path)],
         env=paths.child_env,
@@ -1183,7 +1190,7 @@ def _drive_queued_while_turn_runs(paths: _LiveHarnessPaths, tmp_path: Path) -> l
     )
     try:
         read_pty_until_idle(session.master_fd)
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(
             session, paths.claude_config_dir, _QUEUED_FIRST_PROMPT, needle=_QUEUED_FIRST_PROMPT
         )
@@ -1202,7 +1209,7 @@ def _drive_queued_while_turn_runs(paths: _LiveHarnessPaths, tmp_path: Path) -> l
         read_pty_until_idle(session.master_fd, idle_seconds=4.0, overall_timeout=90.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 2, f"expected two turn lines (initial + queued), got {len(lines)}"
     queued = lines[1]
     assert queued.prompt_id, "the queued turn is expected to carry a prompt_id"
@@ -1212,7 +1219,9 @@ def _drive_queued_while_turn_runs(paths: _LiveHarnessPaths, tmp_path: Path) -> l
     return queued
 
 
-def _drive_slash_command_with_args(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
+def _drive_slash_command_with_args(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
     command_dir = paths.claude_config_dir / "commands"
     command_dir.mkdir(parents=True, exist_ok=True)
     (command_dir / f"{_SLASH_COMMAND_NAME}.md").write_text(
@@ -1225,19 +1234,21 @@ def _drive_slash_command_with_args(paths: _LiveHarnessPaths, tmp_path: Path) -> 
     )
     try:
         read_pty_until_idle(session.master_fd)
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(
             session, paths.claude_config_dir, _SLASH_COMMAND_LINE, needle=_SLASH_NEEDLE
         )
         read_pty_until_idle(session.master_fd, idle_seconds=4.0, overall_timeout=90.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 1, f"expected exactly one new turn line, got {len(lines)}"
     return lines[0]
 
 
-def _drive_pasted_content(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
+def _drive_pasted_content(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
     session = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path)],
         env=paths.child_env,
@@ -1245,7 +1256,7 @@ def _drive_pasted_content(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.Wi
     )
     try:
         read_pty_until_idle(session.master_fd)
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(
             session,
             paths.claude_config_dir,
@@ -1259,13 +1270,15 @@ def _drive_pasted_content(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.Wi
         read_pty_until_idle(session.master_fd, idle_seconds=4.0, overall_timeout=90.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 1, f"expected exactly one new turn line, got {len(lines)}"
     return lines[0]
 
 
-def _drive_headless_claude_p(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
-    before = _max_seq(paths.promptwitness_dir)
+def _drive_headless_claude_p(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
+    before = _max_seq(paths.witness_dir)
     subprocess.run(
         ["claude", "--settings", str(paths.settings_path), "-p", _HEADLESS_PROMPT],
         env=paths.child_env,
@@ -1277,12 +1290,14 @@ def _drive_headless_claude_p(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger
     assert wait_for_transcript_prompt(paths.claude_config_dir, _HEADLESS_PROMPT, timeout=10.0), (
         "the headless prompt left no transcript record"
     )
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 1, f"expected exactly one new turn line, got {len(lines)}"
     return lines[0]
 
 
-def _drive_resumed_session(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
+def _drive_resumed_session(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
     first = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path)],
         env=paths.child_env,
@@ -1290,16 +1305,16 @@ def _drive_resumed_session(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.W
     )
     try:
         read_pty_until_idle(first.master_fd)
-        before_first = _max_seq(paths.promptwitness_dir)
+        before_first = _max_seq(paths.witness_dir)
         submit_and_confirm(first, paths.claude_config_dir, _ACK_PROMPT, needle=_ACK_PROMPT)
         read_pty_until_idle(first.master_fd, idle_seconds=3.0)
     finally:
         first.close()
-    first_lines = _ledger_lines_since(paths.promptwitness_dir, before_first)
+    first_lines = _ledger_lines_since(paths.witness_dir, before_first)
     assert len(first_lines) == 1
     session_id = str(first_lines[0].session)
 
-    before_resume = _max_seq(paths.promptwitness_dir)
+    before_resume = _max_seq(paths.witness_dir)
     second = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path), "--resume", session_id],
         env=paths.child_env,
@@ -1313,14 +1328,14 @@ def _drive_resumed_session(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.W
         read_pty_until_idle(second.master_fd, idle_seconds=3.0)
     finally:
         second.close()
-    resumed_lines = _ledger_lines_since(paths.promptwitness_dir, before_resume)
+    resumed_lines = _ledger_lines_since(paths.witness_dir, before_resume)
     assert len(resumed_lines) == 1
     return resumed_lines[0]
 
 
 def _drive_subagent_agent_tool(
     paths: _LiveHarnessPaths, tmp_path: Path
-) -> ledger.WitnessLine | None:
+) -> athenaeum_witness.WitnessLine | None:
     """Returns the sub-agent's own witness line if the hook fired for it,
     or ``None`` if it did not -- the issue's own open question
     (:data:`EntryPathObservations.subagent_fires_hook` records which)."""
@@ -1331,14 +1346,14 @@ def _drive_subagent_agent_tool(
     )
     try:
         read_pty_until_idle(session.master_fd)
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(
             session, paths.claude_config_dir, _SUBAGENT_TRIGGER_PROMPT, needle=_SUBAGENT_NEEDLE
         )
         read_pty_until_idle(session.master_fd, idle_seconds=5.0, overall_timeout=120.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     # The top-level turn line is always present; a second line means the
     # sub-agent's own prompt also fired the hook.
     subagent_lines = [line for line in lines if line.prompt_kind == "subagent"]
@@ -1347,7 +1362,7 @@ def _drive_subagent_agent_tool(
 
 def _drive_background_task_notification(
     paths: _LiveHarnessPaths, tmp_path: Path
-) -> ledger.WitnessLine:
+) -> athenaeum_witness.WitnessLine:
     session = spawn_claude_pty(
         ["claude", "--settings", str(paths.settings_path)],
         env=paths.child_env,
@@ -1358,7 +1373,7 @@ def _drive_background_task_notification(
         # Captured BEFORE the trigger prompt: the notification can land while
         # the trigger turn is still settling, so a marker taken after it
         # races the very line this row asserts on (athenaeum#2161 live run).
-        before = _max_seq(paths.promptwitness_dir)
+        before = _max_seq(paths.witness_dir)
         submit_and_confirm(
             session,
             paths.claude_config_dir,
@@ -1370,7 +1385,7 @@ def _drive_background_task_notification(
         read_pty_until_idle(session.master_fd, idle_seconds=6.0, overall_timeout=45.0)
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     notifications = [ln for ln in lines if ln.prompt_kind == "task-notification"]
     assert notifications, (
         "expected the background task's completion to fire the hook; "
@@ -1379,8 +1394,10 @@ def _drive_background_task_notification(
     return notifications[-1]
 
 
-def _drive_launch_argument(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.WitnessLine:
-    before = _max_seq(paths.promptwitness_dir)
+def _drive_launch_argument(
+    paths: _LiveHarnessPaths, tmp_path: Path
+) -> athenaeum_witness.WitnessLine:
+    before = _max_seq(paths.witness_dir)
     session = spawn_claude_pty(
         [
             "claude",
@@ -1399,12 +1416,12 @@ def _drive_launch_argument(paths: _LiveHarnessPaths, tmp_path: Path) -> ledger.W
         )
     finally:
         session.close()
-    lines = _ledger_lines_since(paths.promptwitness_dir, before)
+    lines = _ledger_lines_since(paths.witness_dir, before)
     assert len(lines) == 1, f"expected exactly one new turn line, got {len(lines)}"
     return lines[0]
 
 
-_DRIVERS: dict[str, Callable[[_LiveHarnessPaths, Path], ledger.WitnessLine | None]] = {
+_DRIVERS: dict[str, Callable[[_LiveHarnessPaths, Path], athenaeum_witness.WitnessLine | None]] = {
     "interactive-typed": _drive_interactive_typed,
     "queued-while-turn-runs": _drive_queued_while_turn_runs,
     "slash-command-with-args": _drive_slash_command_with_args,
@@ -1429,7 +1446,7 @@ def _clear_child_written_ledger_protection(tmp_path: Path) -> Any:
     case's tmp dir at teardown or the append-only guard (athenaeum#2335)
     errors every live row."""
     yield
-    ledger.clear_append_only_protection_under(tmp_path)
+    witness_helpers.clear_append_only_protection_under(tmp_path)
 
 
 @pytest.mark.parametrize("case", ENTRY_PATH_CASES, ids=[c.id for c in ENTRY_PATH_CASES])
@@ -1466,13 +1483,13 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
             # proving the parent session really submitted a turn, so a dead
             # session cannot pass on "no line" (athenaeum#2588).
             assert_parent_turn_submitted(paths.claude_config_dir, _SUBAGENT_NEEDLE)
-            index = AttestationIndex.load(paths.promptwitness_dir)
+            index = AttestationIndex.load(paths.witness_dir)
             outcome = attest(
                 index,
                 prompt_id=None,
                 origin_session_id="unknown",
                 claim="",
-                utterance_digest=canon.digest("").removeprefix("sha256:"),
+                utterance_digest=athenaeum_witness.digest("").removeprefix("sha256:"),
                 matched_record_text="",
                 transcript_origin_kind=None,
                 transcript_prompt_source=None,
@@ -1515,7 +1532,9 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
     # prompt_digest parity with the transcript record").
     if case.id != "queued-while-turn-runs":
         assert line.prompt_id == fields["prompt_id"]
-    expected_digest = canon.digest(canon.normalize(fields["matched_record_text"]))
+    expected_digest = athenaeum_witness.digest(
+        athenaeum_witness.normalize(fields["matched_record_text"])
+    )
     # Not for slash commands: the hook sees the raw ``/name args`` line while
     # the transcript holds the expanded ``<command-*>`` text, so the two
     # digests differ by construction (athenaeum#2161). Not for the queued row
@@ -1530,7 +1549,7 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
         # the transcript's own ``promptId`` differs from the hook's.
         earlier_lines = [
             other
-            for other in _ledger_lines_since(paths.promptwitness_dir, 0)
+            for other in _ledger_lines_since(paths.witness_dir, 0)
             if other.session == line.session and other.seq < line.seq
         ]
         assert earlier_lines, "expected the earlier prompt's line in the same session"
@@ -1539,7 +1558,7 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
         write_observations(
             observations_path,
             EntryPathObservations(
-                claude_version=str(line.harness_version),
+                claude_version=str(line.host.version),
                 child_session_top_level=None,
                 subagent_fires_hook=None,
                 notes={
@@ -1555,7 +1574,7 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
         write_observations(
             observations_path,
             EntryPathObservations(
-                claude_version=str(line.harness_version),
+                claude_version=str(line.host.version),
                 child_session_top_level=line.signals.get("child_session")
                 if isinstance(line.signals, Mapping)
                 else None,
@@ -1564,7 +1583,7 @@ def test_entry_path(case: EntryPathCase, tmp_path: Path) -> None:
                 # the version through (athenaeum#2760); empty when none.
                 notes={
                     "entry_path": case.id,
-                    "harness_version": line.harness_version,
+                    "harness_version": line.host.version,
                     "harness_version_source": line.signals.get("harness_version_source")
                     if isinstance(line.signals, Mapping)
                     else None,

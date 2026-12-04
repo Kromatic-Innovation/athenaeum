@@ -12,8 +12,40 @@ than re-deriving the design from the epic thread.
 
 Companion to [`docs/design/security-posture.md`](security-posture.md) (athenaeum's
 general sensitivity/audience posture — a different boundary from the one this
-page states) and [`docs/reference/cli.md`](../reference/cli.md) (the generated
-`promptwitness status` reference).
+page states).
+
+> **Current state (athenaeum#3307, athenaeum#3308).** The witness package this
+> page designs as `src/promptwitness/` no longer lives in this repository. It
+> was extracted and renamed: it is now the separate `athenaeum-witness`
+> distribution (import package `athenaeum_witness`, console script
+> `athenaeum-witness`), installed with the `witness` extra
+> (`pip install "athenaeum[witness]"`; `witness-sign` and `witness-anchor` are
+> kept as aliases of it). Its own documentation covers the ledger record
+> format, the signing tiers and the CLI; where this page disagrees with it, the
+> package's documentation wins. What changed relative to the sections below:
+>
+> - **Record format v2.** Lines are signed by a per-session key whose
+>   certificate the device key signs; a line's claimed strength is the
+>   certificate's storage tier (`key.cert.storage.tier`: `file`, `keychain` or
+>   `hardware`), not `key.strength`. `librarian.witness.keys` enrols DEVICE
+>   keys at one of those tiers. v1 lines are still read but never
+>   signature-verified.
+> - **athenaeum uses only the package's public API** (`athenaeum_witness.__all__`;
+>   enforced by `tests/test_witness_public_api_only.py`).
+> - **RFC 3161 anchoring is removed.** OpenTimestamps plus the mandatory
+>   local clock are the only anchor sources; `rfc3161` is no longer an accepted
+>   `librarian.receipt_anchor.adapters` entry.
+> - **Receipt partitions are anchored by the nightly pass only**, through the
+>   package's `timestamp_digest`, with the OpenTimestamps proof stored inside
+>   the anchor record. SessionEnd anchors the witness chain head only.
+> - **Environment variables** are `ATHENAEUM_WITNESS_*` (was `PROMPTWITNESS_*`,
+>   no longer read), and the ledger directory is the package's own
+>   (`$XDG_STATE_HOME/athenaeum-witness/<harness>/` by default). An existing
+>   ledger under the old `promptwitness` directory is not migrated: move it by
+>   hand to keep it.
+>
+> The sections below are kept as the design record and still name the old
+> package and modules.
 
 ---
 

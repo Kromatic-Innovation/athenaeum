@@ -79,7 +79,9 @@ def test_imports_and_attribute_reads_are_public(name: str) -> None:
             elif node.module == "athenaeum_witness":
                 for alias in node.names:
                     if alias.name not in PUBLIC:
-                        problems.append(f"{node.lineno}: from athenaeum_witness import {alias.name}")
+                        problems.append(
+                            f"{node.lineno}: from athenaeum_witness import {alias.name}"
+                        )
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)

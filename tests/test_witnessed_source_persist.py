@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,7 +36,8 @@ from athenaeum.intake import (
 )
 from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import iter_receipts, write_receipts_for_files
-from promptwitness import canon, ledger
+from tests import witness_helpers
+from tests.witness_helpers import canon
 
 # The three numbers that must never be confused (AC 6).
 MEMORY_ORIGIN_TURN = 3  # what `#turn<N>` must follow
@@ -93,12 +95,12 @@ def _write_transcript(projects_root: Path) -> Path:
     return path
 
 
-def _append_witness_turn(witness_dir: Path, **overrides: object) -> ledger.WitnessLine:
+def _append_witness_turn(witness_dir: Path, **overrides: object) -> Any:
     defaults: dict[str, object] = {
         "kind": "turn",
         "harness": "claude-code",
         "harness_version": "2.1.308",
-        "hook_version": "promptwitness 0.1.0",
+        "hook_version": witness_helpers.HOOK_VERSION,
         "session": "sess1",
         # Deliberately NOT the memory's originTurn (AC 6).
         "turn": LEDGER_TURN,
@@ -112,7 +114,7 @@ def _append_witness_turn(witness_dir: Path, **overrides: object) -> ledger.Witne
         "signals": {"entrypoint": "cli"},
     }
     defaults.update(overrides)
-    return ledger.append_line(witness_dir, **defaults)  # type: ignore[arg-type]
+    return witness_helpers.append_line(witness_dir, **defaults)  # type: ignore[arg-type]
 
 
 def _run_intake(

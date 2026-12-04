@@ -224,9 +224,10 @@ what leaves your machine, and each remote tool call is written to an audit log
 compatibility promise: flags and keys may change in a minor release.
 → [guides/remote](docs/guides/remote.md)
 
-**Transcript authorship can be attested (experimental).** `promptwitness` is a separate
-package and console script that keeps a hash-chained ledger recording that a human typed
-each prompt, with no prompt text stored, so a transcript can later be checked against it.
+**Transcript authorship can be attested (experimental).** The separate `athenaeum-witness`
+package (the `witness` extra, which also provides the `athenaeum-witness` command; see
+[install](docs/guides/install.md)) keeps a hash-chained ledger recording that a human typed each
+prompt, with no prompt text stored, so a transcript can later be checked against it.
 Experimental, and not part of `athenaeum.__all__`: its CLI and formats may change in a
 minor release. → [design/witness-ledger](docs/design/witness-ledger.md)
 
@@ -240,7 +241,8 @@ minor release. → [design/witness-ledger](docs/design/witness-ledger.md)
   and each CLI flag, config key and file format not documented as stable, is
   internal and may change.
 - **Experimental surfaces** are marked as such where they are documented (remote
-  serving with OIDC auth, `promptwitness`, and the source trust graph). They sit
+  serving with OIDC auth, the `athenaeum-witness` integration, and the source trust
+  graph). They sit
   outside `athenaeum.__all__` and may change in any minor release without a
   deprecation cycle.
 - **Removed surfaces.** 0.24.0 removed `athenaeum merges` and `athenaeum questions`

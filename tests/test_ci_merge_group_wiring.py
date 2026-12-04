@@ -241,6 +241,7 @@ _GREEN = {
     "STORAGE_PATHS_CHANGES_RESULT": "success",
     "STORAGE_PATHS_NEEDED": "false",
     "STORAGE_PATHS_MACOS_RESULT": "skipped",
+    "WITNESS_UPGRADE_RESULT": "success",
 }
 
 

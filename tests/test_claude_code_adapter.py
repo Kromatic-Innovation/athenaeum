@@ -17,7 +17,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,13 @@ SRC = str(_REPO / "src")
 ADAPTER_PY = _REPO / "src" / "athenaeum" / "claude_code_adapter.py"
 
 _BASE_ENV = {"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_witness_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process hook runs sign through ``athenaeum_witness``, which keeps its
+    device key under the user config dir; point that at ``tmp_path``."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
 
 
 def _build_index(
@@ -82,6 +91,9 @@ def _run_adapter(
 ) -> subprocess.CompletedProcess:
     env = dict(_BASE_ENV)
     env["ATHENAEUM_CACHE_DIR"] = str(cache_dir)
+    # The witness hook mints a device key under the user config dir; keep a
+    # child process from writing one into the real account (athenaeum#3307).
+    env["XDG_CONFIG_HOME"] = str(cache_dir / "xdg-config")
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -557,9 +569,7 @@ class TestAutoRecallKillSwitch:
         _build_index(tmp_path / "wiki-index.db", 0, extra_rows=[extra_row])
         stdin_payload = json.dumps({"prompt": "autorecall page lookup", "session_id": "s"})
 
-        result = _run_adapter(
-            stdin_payload, cache_dir=tmp_path, extra_env={"AUTO_RECALL": "false"}
-        )
+        result = _run_adapter(stdin_payload, cache_dir=tmp_path, extra_env={"AUTO_RECALL": "false"})
         assert result.returncode == 0
         assert result.stdout == ""
         assert result.stderr == ""
@@ -864,9 +874,7 @@ class TestRecallCapCeilingPassthrough:
         ceiling of 5 and 10 matching pages available, the rendered bullet
         count must be 5, not the core's own n=3 default."""
         _build_index(tmp_path / "wiki-index.db", 10)
-        stdin_payload = json.dumps(
-            {"prompt": "filler page description records", "session_id": "s"}
-        )
+        stdin_payload = json.dumps({"prompt": "filler page description records", "session_id": "s"})
 
         result = _run_adapter(
             stdin_payload,
@@ -1107,7 +1115,7 @@ def subprocess_witness_dir(tmp_path: Path) -> Iterator[Path]:
     """The ledger directory the adapter subprocess writes, cleared of
     append-only protection at teardown (athenaeum#2335).
 
-    ``promptwitness.ledger`` flags a new ledger's first partition append-only
+    ``athenaeum_witness`` flags a new ledger's first partition append-only
     (``chflags uappnd`` on macOS, ``chattr +a`` on Linux), and on macOS that
     flag blocks *deleting* the file, so pytest cannot remove the directory
     afterwards. The autouse teardown in
@@ -1127,13 +1135,9 @@ def subprocess_witness_dir(tmp_path: Path) -> Iterator[Path]:
     """
     witness_dir = tmp_path / "witness"
     yield witness_dir
-    sys.path.insert(0, SRC)
-    try:
-        from promptwitness import ledger as pw_ledger
+    from tests import witness_helpers
 
-        pw_ledger.clear_append_only_protection_under(witness_dir)
-    finally:
-        sys.path.remove(SRC)
+    witness_helpers.clear_append_only_protection_under(witness_dir)
 
 
 class TestWitnessLedgerWiring:
@@ -1146,9 +1150,7 @@ class TestWitnessLedgerWiring:
         self, tmp_path: Path, subprocess_witness_dir: Path
     ) -> None:
         witness_dir = subprocess_witness_dir
-        stdin_payload = json.dumps(
-            {"prompt": "a sufficiently long test prompt", "session_id": "s"}
-        )
+        stdin_payload = json.dumps({"prompt": "a sufficiently long test prompt", "session_id": "s"})
         result = _run_adapter(
             stdin_payload,
             cache_dir=tmp_path,
@@ -1178,12 +1180,9 @@ class TestWitnessLedgerWiring:
         assert result.stdout == ""  # AUTO_RECALL=false still suppresses the recall push
         assert result.stderr == ""
 
-        sys.path.insert(0, SRC)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(SRC)
-        assert pw_ledger.list_partitions(witness_dir) != []
+        from tests import witness_helpers
+
+        assert witness_helpers.list_partitions(witness_dir) != []
 
     def test_enabled_writes_a_line_for_a_three_char_prompt(
         self, tmp_path: Path, subprocess_witness_dir: Path
@@ -1204,12 +1203,9 @@ class TestWitnessLedgerWiring:
         assert result.stdout == ""  # too short for recall, but the witness still fires
         assert result.stderr == ""
 
-        sys.path.insert(0, SRC)
-        try:
-            from promptwitness import ledger as pw_ledger
-        finally:
-            sys.path.remove(SRC)
-        assert pw_ledger.list_partitions(witness_dir) != []
+        from tests import witness_helpers
+
+        assert witness_helpers.list_partitions(witness_dir) != []
 
     def test_a_malformed_config_env_cannot_abort_session_end(self, tmp_path: Path) -> None:
         """`witness_session_end` must swallow EVERYTHING, including the
@@ -1246,12 +1242,12 @@ class TestWitnessLedgerWiring:
         monkeypatch: pytest.MonkeyPatch,
         imported_adapter: tuple[object, object],
     ) -> None:
-        """A ``promptwitness`` that fails to import (e.g. a stale editable
+        """An ``athenaeum_witness`` that fails to import (e.g. a stale editable
         install) must never surface as hook noise -- it degrades to exactly
         one line in the hook's own error log, with stdout byte-identical to
         the no-witness-at-all path."""
         adapter, _context_mod = imported_adapter
-        monkeypatch.setitem(sys.modules, "promptwitness.harness.claude_code", None)
+        monkeypatch.setitem(sys.modules, "athenaeum_witness", None)
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setenv("AUTO_RECALL", "false")
@@ -1272,7 +1268,7 @@ class TestWitnessLedgerWiring:
         lines = [ln for ln in error_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert len(lines) == 1
         record = json.loads(lines[0])
-        assert set(record.keys()) == {"ts", "error"}
+        assert set(record.keys()) == {"ts", "error", "import_error"}
         # CPython raises the concrete `ModuleNotFoundError` subclass for a
         # `None`-in-sys.modules import failure, not the bare `ImportError`
         # base class -- `_log_witness_error` records the exact class name.
@@ -1298,7 +1294,7 @@ class _FakeAnchorProcess:
 
 
 def _fake_popen(calls: list[dict]):
-    """Intercept ONLY the ``promptwitness.cli anchor`` spawn shape and
+    """Intercept ONLY the ``athenaeum_witness.cli anchor`` spawn shape and
     record it; every other ``Popen`` call (e.g. ``record_turn``'s own
     ``ps`` probes, via ``subprocess.run``) passes through to the REAL
     ``subprocess.Popen`` untouched -- this helper patches the process-wide
@@ -1307,7 +1303,7 @@ def _fake_popen(calls: list[dict]):
     real_popen = subprocess.Popen
 
     def _popen(argv: list[str], **kwargs: object):
-        if list(argv)[:3] == [sys.executable, "-m", "promptwitness.cli"]:
+        if list(argv)[:3] == [sys.executable, "-m", "athenaeum_witness.cli"]:
             calls.append({"argv": list(argv), "kwargs": dict(kwargs)})
             return _FakeAnchorProcess()
         return real_popen(argv, **kwargs)
@@ -1327,14 +1323,10 @@ class TestPeriodicAnchorSpawn:
         imported_adapter: tuple[object, object],
     ) -> None:
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.anchor_schedule as sched_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness.anchor_schedule as sched_mod
 
         calls: list[dict] = []
-        monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: True)
+        monkeypatch.setattr(sched_mod, "_claim_periodic_anchor_slot", lambda *a, **k: True)
         monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
@@ -1351,7 +1343,7 @@ class TestPeriodicAnchorSpawn:
         assert rc == 0
         assert len(calls) == 1
         argv = calls[0]["argv"]
-        assert argv[:4] == [sys.executable, "-m", "promptwitness.cli", "anchor"]
+        assert argv[:4] == [sys.executable, "-m", "athenaeum_witness.cli", "anchor"]
         assert "--dir" in argv
         kwargs = calls[0]["kwargs"]
         assert kwargs["stdin"] is subprocess.DEVNULL
@@ -1368,14 +1360,10 @@ class TestPeriodicAnchorSpawn:
         imported_adapter: tuple[object, object],
     ) -> None:
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.anchor_schedule as sched_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness.anchor_schedule as sched_mod
 
         calls: list[dict] = []
-        monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: False)
+        monkeypatch.setattr(sched_mod, "_claim_periodic_anchor_slot", lambda *a, **k: False)
         monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
@@ -1487,13 +1475,9 @@ class TestPeriodicAnchorSpawn:
         raises if `.wait()`/`.communicate()` is ever called on it. A clean
         `main()` return proves neither was."""
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.anchor_schedule as sched_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness.anchor_schedule as sched_mod
 
-        monkeypatch.setattr(sched_mod, "claim_periodic_anchor_slot", lambda *a, **k: True)
+        monkeypatch.setattr(sched_mod, "_claim_periodic_anchor_slot", lambda *a, **k: True)
         monkeypatch.setattr(subprocess, "Popen", _fake_popen([]))
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
@@ -1704,15 +1688,14 @@ class TestGrokHostGuardMain:
         stdout/exit-code -- each as its own spy, so a regression that
         reaches any ONE of them is caught independently rather than only
         via the end-state stdout check."""
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: dict[str, list] = {"witness": [], "push": [], "seen": []}
         monkeypatch.setattr(
-            cc_mod, "record_turn", lambda *a, **k: calls["witness"].append((a, k))
+            cc_mod,
+            "record_turn",
+            lambda *a, **k: calls["witness"].append((a, k)),
+            raising=False,
         )
         monkeypatch.setattr(
             context_mod,
@@ -1768,9 +1751,7 @@ class TestGrokHostGuardMain:
         monkeypatch.setenv("GROK_HOOK_EVENT", "SessionStart")
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
-        monkeypatch.setattr(
-            sys, "stdin", io.StringIO(json.dumps({"sessionId": "grok-session-2"}))
-        )
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"sessionId": "grok-session-2"})))
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -1831,9 +1812,7 @@ class TestGrokHostGuardMain:
         the gap the brief warns a pure end-state test leaves open."""
         adapter, _context_mod = imported_adapter
         reached: list[bool] = []
-        monkeypatch.setattr(
-            adapter, "_witness_turn", lambda *a, **k: reached.append(True)
-        )
+        monkeypatch.setattr(adapter, "_witness_turn", lambda *a, **k: reached.append(True))
         monkeypatch.setenv("GROK_HOOK_EVENT", "UserPromptSubmit")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setattr(
@@ -1929,14 +1908,12 @@ class TestGrokHostGuardSessionEnd:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, imported_adapter
     ) -> None:
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: list[object] = []
-        monkeypatch.setattr(cc_mod, "session_close", lambda *a, **k: calls.append(True))
+        monkeypatch.setattr(
+            cc_mod, "close_session", lambda *a, **k: calls.append(True), raising=False
+        )
         monkeypatch.setenv("GROK_HOOK_EVENT", "SessionEnd")
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
 
@@ -1962,7 +1939,7 @@ class TestGrokHostGuardSessionEnd:
         monkeypatch.setenv("GROK_HOOK_EVENT", "SessionEnd")
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
 
-        adapter.witness_session_end_anchor(tmp_path, tmp_path / "wiki")
+        adapter.witness_session_end_anchor(tmp_path)
 
         assert calls == []
         assert not (tmp_path / "witness_hook_errors.jsonl").exists()
@@ -1974,14 +1951,12 @@ class TestGrokHostGuardSessionEnd:
         `witness_session_end` still reaches `session_close` -- proving the
         no-op above is the guard, not an unrelated break."""
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: list[object] = []
-        monkeypatch.setattr(cc_mod, "session_close", lambda *a, **k: calls.append(True))
+        monkeypatch.setattr(
+            cc_mod, "close_session", lambda *a, **k: calls.append(True), raising=False
+        )
         monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
 
@@ -2036,15 +2011,14 @@ class TestCursorHostGuardMain:
         module's existing convention of duplicating small fixture-shaped
         helpers across independent guard-test classes rather than factoring
         them into shared state."""
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: dict[str, list] = {"witness": [], "push": [], "seen": []}
         monkeypatch.setattr(
-            cc_mod, "record_turn", lambda *a, **k: calls["witness"].append((a, k))
+            cc_mod,
+            "record_turn",
+            lambda *a, **k: calls["witness"].append((a, k)),
+            raising=False,
         )
         monkeypatch.setattr(
             context_mod,
@@ -2122,9 +2096,7 @@ class TestCursorHostGuardMain:
             "stdin",
             io.StringIO(
                 json.dumps(
-                    _cursor_shaped_payload(
-                        marker_key=marker_key, hook_event_name=hook_event_name
-                    )
+                    _cursor_shaped_payload(marker_key=marker_key, hook_event_name=hook_event_name)
                 )
             ),
         )
@@ -2147,9 +2119,7 @@ class TestCursorHostGuardMain:
         identical."""
         adapter, _context_mod = imported_adapter
         reached: list[bool] = []
-        monkeypatch.setattr(
-            adapter, "_witness_turn", lambda *a, **k: reached.append(True)
-        )
+        monkeypatch.setattr(adapter, "_witness_turn", lambda *a, **k: reached.append(True))
         monkeypatch.setenv("CURSOR_VERSION", "1.2.3")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setattr(
@@ -2243,14 +2213,12 @@ class TestCursorHostGuardSessionEnd:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, imported_adapter
     ) -> None:
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: list[object] = []
-        monkeypatch.setattr(cc_mod, "session_close", lambda *a, **k: calls.append(True))
+        monkeypatch.setattr(
+            cc_mod, "close_session", lambda *a, **k: calls.append(True), raising=False
+        )
         monkeypatch.setenv("CURSOR_VERSION", "1.2.3")
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
 
@@ -2276,7 +2244,7 @@ class TestCursorHostGuardSessionEnd:
         monkeypatch.setenv("CURSOR_VERSION", "1.2.3")
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
 
-        adapter.witness_session_end_anchor(tmp_path, tmp_path / "wiki")
+        adapter.witness_session_end_anchor(tmp_path)
 
         assert calls == []
         assert not (tmp_path / "witness_hook_errors.jsonl").exists()
@@ -2288,14 +2256,12 @@ class TestCursorHostGuardSessionEnd:
         `witness_session_end` still reaches `session_close` -- proving the
         no-op above is the guard, not an unrelated break."""
         adapter, _context_mod = imported_adapter
-        sys.path.insert(0, SRC)
-        try:
-            import promptwitness.harness.claude_code as cc_mod
-        finally:
-            sys.path.remove(SRC)
+        import athenaeum_witness as cc_mod
 
         calls: list[object] = []
-        monkeypatch.setattr(cc_mod, "session_close", lambda *a, **k: calls.append(True))
+        monkeypatch.setattr(
+            cc_mod, "close_session", lambda *a, **k: calls.append(True), raising=False
+        )
         monkeypatch.delenv("CURSOR_VERSION", raising=False)
         monkeypatch.delenv("GROK_HOOK_EVENT", raising=False)
         monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
@@ -2303,3 +2269,152 @@ class TestCursorHostGuardSessionEnd:
         adapter.witness_session_end(tmp_path)
 
         assert calls == [True]
+
+
+# ---------------------------------------------------------------------------
+# Issue athenaeum#3308 -- an unimportable athenaeum_witness is logged once
+# per UTC day; other failures keep logging every call; no DeprecationWarning
+# escapes the hook or receipt-sealer paths.
+# ---------------------------------------------------------------------------
+
+
+def _error_records(cache_dir: Path) -> list[dict]:
+    path = cache_dir / "witness_hook_errors.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+class TestImportErrorLoggedOncePerUtcDay:
+    """Counter-example this defeats: a missing ``athenaeum-witness`` that
+    appends a line to the hook error log on EVERY prompt."""
+
+    _RAW = json.dumps({"prompt": "whatever happens here", "session_id": "s"})
+
+    def test_many_calls_on_one_utc_day_append_exactly_one_record(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+        monkeypatch.setitem(sys.modules, "athenaeum_witness", None)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+
+        for _ in range(5):
+            adapter._witness_turn(tmp_path, self._RAW)
+
+        records = _error_records(tmp_path)
+        assert len(records) == 1
+        assert records[0]["error"] in {"ImportError", "ModuleNotFoundError"}
+        assert records[0]["import_error"] is True
+
+    def test_a_call_on_the_next_utc_day_appends_a_second_record(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+        monkeypatch.setitem(sys.modules, "athenaeum_witness", None)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+
+        adapter._witness_turn(tmp_path, self._RAW)
+        adapter._witness_turn(tmp_path, self._RAW)
+        assert len(_error_records(tmp_path)) == 1
+
+        real_datetime = adapter.datetime
+
+        class _Tomorrow(real_datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[no-untyped-def]
+                return real_datetime.now(tz) + timedelta(days=1)
+
+        monkeypatch.setattr(adapter, "datetime", _Tomorrow)
+        adapter._witness_turn(tmp_path, self._RAW)
+        adapter._witness_turn(tmp_path, self._RAW)
+
+        records = _error_records(tmp_path)
+        assert len(records) == 2
+        assert records[0]["ts"][:10] != records[1]["ts"][:10]
+        assert all(r["import_error"] is True for r in records)
+
+    def test_a_non_import_exception_is_still_logged_on_every_call(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        import athenaeum_witness
+
+        adapter, _context_mod = imported_adapter
+
+        def _boom(*_a: object, **_k: object) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(athenaeum_witness, "record_turn", _boom, raising=False)
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+
+        for _ in range(3):
+            adapter._witness_turn(tmp_path, self._RAW)
+
+        records = _error_records(tmp_path)
+        assert len(records) == 3
+        assert all(r["error"] == "RuntimeError" for r in records)
+        assert all("import_error" not in r for r in records)
+
+
+class TestNoDeprecationWarningFromAthenaeumWitness:
+    """athenaeum#3308: the hook path and the receipt-sealer path must not
+    raise a ``DeprecationWarning`` from the witness package."""
+
+    def test_hook_path_raises_no_deprecation_warning(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        import athenaeum_witness.api as witness_api
+
+        adapter, _context_mod = imported_adapter
+        spawned: list[object] = []
+        monkeypatch.setattr(witness_api, "_spawn_detached", lambda argv: spawned.append(argv))
+        monkeypatch.setenv("ATHENAEUM_WITNESS_LEDGER_ENABLED", "true")
+        monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(tmp_path / "witness"))
+        raw = json.dumps({"prompt": "whatever happens here", "session_id": "s"})
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            adapter._witness_turn(tmp_path, raw)
+
+        # A DeprecationWarning raised inside the hook would be swallowed into
+        # the error log, so the log being absent is the real assertion.
+        assert _error_records(tmp_path) == []
+        assert len(spawned) == 1
+
+    def test_receipt_sealer_anchor_raises_no_deprecation_warning(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum.receipt_sealers import AnchorMethod
+
+        digest = "sha256:" + "ab" * 32
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            try:
+                from opentimestamps.calendar import RemoteCalendar
+            except ImportError:  # the library absent degrades to a "failed" record
+                pass
+            else:
+
+                def _no_network(*_a: object, **_k: object) -> None:
+                    raise OSError("network stubbed")
+
+                monkeypatch.setattr(RemoteCalendar, "submit", _no_network)
+            local = AnchorMethod("local-clock").anchor(digest, "subject-a", timeout=1.0)
+            ots = AnchorMethod("opentimestamps", calendars=("https://calendar.invalid",)).anchor(
+                digest, "subject-b", timeout=1.0
+            )
+
+        assert local["status"] == "complete"
+        assert ots["status"] == "failed"

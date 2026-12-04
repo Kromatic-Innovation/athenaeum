@@ -17,8 +17,8 @@ periodic-anchor variable differs):
   guard file.
 * **due**: default interval (15) — a ledger with no prior anchor activity
   at all is due immediately (see
-  ``promptwitness.anchor_schedule.periodic_anchor_due``), so every sample
-  in this set spawns a REAL detached ``promptwitness anchor`` child
+  ``athenaeum_witness.anchor_schedule.periodic_anchor_due``), so every sample
+  in this set spawns a REAL detached ``athenaeum-witness anchor`` child
   process. The measured subprocess never waits on that child
   (``subprocess.Popen`` with closed stdio, discarded immediately — the
   structural property
@@ -30,7 +30,7 @@ periodic-anchor variable differs):
   **Both sides use a FRESH ``ATHENAEUM_WITNESS_DIR`` for every sample** —
   not just the 'due' set. A ledger directory that has never seen a turn
   before pays `record_turn`'s own first-turn
-  (`promptwitness.harness.claude_code._is_launch_argument`) ``ps`` probe
+  (`athenaeum_witness.harness.claude_code._is_launch_argument`) ``ps`` probe
   subprocess cost; reusing one dir across samples would let the 'not due'
   set skip that cost from sample 2 onward while the 'due' set (which must
   stay fresh every sample to stay due) kept paying it on every single

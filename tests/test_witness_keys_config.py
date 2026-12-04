@@ -24,11 +24,11 @@ import base64
 import logging
 
 import pytest
+from athenaeum_witness.signing import TIERS as ATHENAEUM_WITNESS_TIERS
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from athenaeum.config import WITNESS_KEY_STRENGTHS, resolve_witness_keys
-from promptwitness.signing import STRENGTHS as ATHENAEUM_WITNESS_STRENGTHS
 
 
 def _raw_public_key_b64() -> str:
@@ -39,12 +39,13 @@ def _raw_public_key_b64() -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-def test_strengths_match_promptwitness_signing() -> None:
-    """Parity pin (mirrors ``promptwitness.signing.derive_key_id``'s own
-    "duplicate + parity test" discipline against
+def test_strengths_match_witness_tiers() -> None:
+    """Parity pin (same "duplicate + parity test" discipline as
     ``athenaeum.receipt_sealers.derive_key_id``): the duplicated tuple in
-    ``athenaeum.config`` must never drift from the real vocabulary."""
-    assert WITNESS_KEY_STRENGTHS == ATHENAEUM_WITNESS_STRENGTHS
+    ``athenaeum.config`` is ``none`` plus the storage tiers
+    ``athenaeum_witness.signing.TIERS`` and must never drift from them."""
+    assert WITNESS_KEY_STRENGTHS[0] == "none"
+    assert WITNESS_KEY_STRENGTHS[1:] == ATHENAEUM_WITNESS_TIERS
 
 
 class TestYamlKeyIsRead:
@@ -61,7 +62,7 @@ class TestYamlKeyIsRead:
                     "keys": {
                         "ed25519:abcdef0123456789": {
                             "public_key": pub_b64,
-                            "strength": "os-keystore",
+                            "strength": "keychain",
                         }
                     }
                 }
@@ -72,7 +73,7 @@ class TestYamlKeyIsRead:
         entry = resolved["ed25519:abcdef0123456789"]
         assert entry["public_key"] == base64.b64decode(pub_b64)
         assert len(entry["public_key"]) == 32
-        assert entry["strength"] == "os-keystore"
+        assert entry["strength"] == "keychain"
 
     def test_reads_multiple_entries(self) -> None:
         pub1, pub2 = _raw_public_key_b64(), _raw_public_key_b64()
@@ -80,16 +81,16 @@ class TestYamlKeyIsRead:
             "librarian": {
                 "witness": {
                     "keys": {
-                        "k1": {"public_key": pub1, "strength": "software-file"},
-                        "k2": {"public_key": pub2, "strength": "hardware-presence"},
+                        "k1": {"public_key": pub1, "strength": "file"},
+                        "k2": {"public_key": pub2, "strength": "hardware"},
                     }
                 }
             }
         }
         resolved = resolve_witness_keys(config)
         assert set(resolved) == {"k1", "k2"}
-        assert resolved["k1"]["strength"] == "software-file"
-        assert resolved["k2"]["strength"] == "hardware-presence"
+        assert resolved["k1"]["strength"] == "file"
+        assert resolved["k2"]["strength"] == "hardware"
 
 
 class TestDefensiveParsing:
@@ -114,7 +115,7 @@ class TestDefensiveParsing:
         assert resolve_witness_keys(config) == {}
 
     def test_entry_missing_public_key_is_dropped(self) -> None:
-        config = {"librarian": {"witness": {"keys": {"k1": {"strength": "os-keystore"}}}}}
+        config = {"librarian": {"witness": {"keys": {"k1": {"strength": "keychain"}}}}}
         assert resolve_witness_keys(config) == {}
 
     def test_entry_missing_strength_is_dropped(self) -> None:
@@ -135,7 +136,7 @@ class TestDefensiveParsing:
         config = {
             "librarian": {
                 "witness": {
-                    "keys": {"k1": {"public_key": "not!base64!!", "strength": "os-keystore"}}
+                    "keys": {"k1": {"public_key": "not!base64!!", "strength": "keychain"}}
                 }
             }
         }
@@ -145,7 +146,7 @@ class TestDefensiveParsing:
         short = base64.b64encode(b"short").decode("ascii")
         config = {
             "librarian": {
-                "witness": {"keys": {"k1": {"public_key": short, "strength": "os-keystore"}}}
+                "witness": {"keys": {"k1": {"public_key": short, "strength": "keychain"}}}
             }
         }
         assert resolve_witness_keys(config) == {}
@@ -156,9 +157,9 @@ class TestDefensiveParsing:
             "librarian": {
                 "witness": {
                     "keys": {
-                        "good": {"public_key": good, "strength": "os-keystore"},
-                        "bad": {"public_key": "not!base64!!", "strength": "os-keystore"},
-                        "also-bad": {"strength": "os-keystore"},
+                        "good": {"public_key": good, "strength": "keychain"},
+                        "bad": {"public_key": "not!base64!!", "strength": "keychain"},
+                        "also-bad": {"strength": "keychain"},
                     }
                 }
             }
@@ -197,7 +198,7 @@ class TestTrailingWhitespaceAndLoudDrops:
         for padded in (pub_b64 + "\n", pub_b64 + " ", f"  {pub_b64}  \n", pub_b64 + "\r\n"):
             config = {
                 "librarian": {
-                    "witness": {"keys": {"k1": {"public_key": padded, "strength": "os-keystore"}}}
+                    "witness": {"keys": {"k1": {"public_key": padded, "strength": "keychain"}}}
                 }
             }
             resolved = resolve_witness_keys(config)
@@ -226,7 +227,7 @@ class TestTrailingWhitespaceAndLoudDrops:
     def test_missing_public_key_warns_naming_the_key_id(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = {"librarian": {"witness": {"keys": {"no-pubkey": {"strength": "os-keystore"}}}}}
+        config = {"librarian": {"witness": {"keys": {"no-pubkey": {"strength": "keychain"}}}}}
         with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
             resolve_witness_keys(config)
         messages = [r.getMessage() for r in caplog.records]
@@ -284,7 +285,7 @@ class TestTrailingWhitespaceAndLoudDrops:
             "librarian": {
                 "witness": {
                     "keys": {
-                        "fine": {"public_key": _raw_public_key_b64(), "strength": "os-keystore"}
+                        "fine": {"public_key": _raw_public_key_b64(), "strength": "keychain"}
                     }
                 }
             }

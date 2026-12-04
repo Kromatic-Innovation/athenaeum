@@ -36,7 +36,7 @@ composed. See the PR body for this same disclosure.
   latency. That delta, not either raw absolute number, is what the AC's
   25 ms figure is measured against.
 * The signing delta is a separate in-process timer around
-  ``promptwitness.ledger.append_line`` directly (unsigned vs. signed, same
+  ``athenaeum_witness.ledger.append_line`` directly (unsigned vs. signed, same
   arguments otherwise), because isolating the signing cost from fork/exec
   noise entirely is the whole point of that second delta.
 * Reported per sample set: n, mean, p50, p95, min, max (milliseconds).
@@ -126,7 +126,7 @@ def _real_software_file_provider(key_dir: Path) -> object:
     ``TemporaryDirectory`` and is destroyed with it; no key material and no PEM
     banner is ever written into the repository or to stdout/stderr.
     """
-    from promptwitness import signing
+    from athenaeum_witness import signing
 
     return signing.generate_and_write_key(key_dir / "ed25519.pem")
 
@@ -134,11 +134,11 @@ def _real_software_file_provider(key_dir: Path) -> object:
 def _measure_append_line(
     n: int, ledger_dir: Path, *, signed: bool, key_dir: Path | None = None
 ) -> list[float]:
-    """In-process timer around ``promptwitness.ledger.append_line`` alone,
+    """In-process timer around ``athenaeum_witness.ledger.append_line`` alone,
     isolating the signing cost from fork/exec noise."""
     sys.path.insert(0, SRC)
     try:
-        from promptwitness import ledger
+        from athenaeum_witness import ledger
 
         key_provider = None
         if signed:
@@ -150,9 +150,9 @@ def _measure_append_line(
             ledger.append_line(
                 ledger_dir,
                 kind="turn",
-                harness="claude-code",
-                harness_version="",
-                hook_version="promptwitness measurement-harness",
+                host_app="claude-code",
+                host_version="",
+                hook_version="athenaeum-witness measurement-harness",
                 key_provider=key_provider,
                 session="lat-sess",
                 turn=i,

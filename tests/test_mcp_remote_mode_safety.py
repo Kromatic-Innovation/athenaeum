@@ -32,7 +32,7 @@ acceptance criterion:
   the defaults, never the tool schema" constraint, as a test: the two
   transports serve byte-identical ``tools/list`` payloads.
 
-Threads, never ``fork()``: ``tests/test_promptwitness_ledger.py``'s
+Threads, never ``fork()``: the athenaeum-witness ledger's
 eight-appender test is flaky under ``fork()`` from a multi-threaded parent,
 and every assertion here is on a durable artifact (files on disk, manifest
 contents, what ``recall`` returns) rather than on a process exit code or a

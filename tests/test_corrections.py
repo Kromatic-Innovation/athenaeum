@@ -5245,7 +5245,7 @@ class TestDecideVerdictAttestationPlacement:
                 observed_at="2026-08-01",
                 existing_updated="2026-08-06",
                 attestation=(
-                    AttestedClaim(effective_strength="hardware-nonexportable"),
+                    AttestedClaim(effective_strength="hardware"),
                     NO_ATTESTATION,
                 ),
             )
@@ -5267,7 +5267,7 @@ class TestDecideVerdictAttestationPlacement:
                 existing_updated="2026-08-01",
                 attestation=(
                     NO_ATTESTATION,
-                    AttestedClaim(effective_strength="hardware-presence"),
+                    AttestedClaim(effective_strength="hardware"),
                 ),
             )
         )
@@ -5304,7 +5304,7 @@ class TestDecideVerdictAttestationPlacement:
             op="set",
             existing_updated="2020-01-01",
             attestation=(
-                AttestedClaim(effective_strength="hardware-presence"),
+                AttestedClaim(effective_strength="hardware"),
                 NO_ATTESTATION,
             ),
         )
@@ -5325,7 +5325,7 @@ class TestDecideVerdictAttestationPlacement:
             op="set",
             existing_updated="2026-08-01",
             attestation=(
-                AttestedClaim(effective_strength="hardware-presence"),
+                AttestedClaim(effective_strength="hardware"),
                 NO_ATTESTATION,
             ),
         )
@@ -5334,13 +5334,14 @@ class TestDecideVerdictAttestationPlacement:
 
 
 def _append_witness_line(d: Path, **overrides: object) -> Any:
-    from promptwitness import canon, ledger
+    from tests import witness_helpers
+    from tests.witness_helpers import canon
 
     defaults: dict[str, object] = {
         "kind": "turn",
         "harness": "claude-code",
         "harness_version": "1.0.0",
-        "hook_version": "promptwitness 0.1.0",
+        "hook_version": witness_helpers.HOOK_VERSION,
         "session": "s1",
         "turn": 1,
         "prompt_id": "p1",
@@ -5353,7 +5354,7 @@ def _append_witness_line(d: Path, **overrides: object) -> Any:
         "signals": {"entrypoint": "cli"},
     }
     defaults.update(overrides)
-    return ledger.append_line(d, **defaults)  # type: ignore[arg-type]
+    return witness_helpers.append_line(d, **defaults)  # type: ignore[arg-type]
 
 
 def _tamper_witness_line(d: Path, position: int) -> None:
@@ -5361,10 +5362,11 @@ def _tamper_witness_line(d: Path, position: int) -> None:
     `tests/test_witness_attestation.py::_edit_content`/`_rewrite` use --
     which surfaces as a chain break at `position + 1` (a content edit to
     line N breaks the chain AT N+1, never at N itself)."""
-    from promptwitness import canon, ledger
+    from tests import witness_helpers
     from tests.fixtures.witness_append_only_guard import unprotect_for_tamper
+    from tests.witness_helpers import canon
 
-    names = ledger.list_partitions(d)
+    names = witness_helpers.list_partitions(d)
     assert len(names) == 1
     partition = unprotect_for_tamper(d / names[0])
     lines = [ln for ln in partition.read_bytes().split(b"\n") if ln.strip()]
@@ -5443,7 +5445,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5535,7 +5537,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5616,7 +5618,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5670,7 +5672,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
@@ -5722,7 +5724,7 @@ class TestAttestationEndToEnd:
         _write_receipt(
             wiki,
             witness_ref=witness_ref,
-            witness_strength_verified="hardware-nonexportable",
+            witness_strength_verified="hardware",
             witness_anchor_source="sentry",
         )
 
