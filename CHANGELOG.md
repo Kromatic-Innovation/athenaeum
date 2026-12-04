@@ -64,6 +64,11 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Added
+
+- `athenaeum recall <text> --json` prints a free-text query's hits as one JSON array (athenaeum#3317). Each object carries `score`, `filename`, `preview`, `uid` (null when the page has none), `type` and `uncompiled`, for the same hits as the tab-separated form after the same filters. Without the flag the output is byte-identical, a handle-shaped query prints the same JSON document as before, and `--include-sensitive` values are not joined into the array.
+- Docs: the adapter contract gains a "Reading back" section showing how a producer asks whether a page already exists (handle lookup, text search, a full read by uid, and a list by type) without opening files under the wiki directory (athenaeum#3317). A test pins the handle document's `resolved`, `reason`, `uid` and `candidate_uids` keys.
+
 ## [0.33.0] - 2026-12-03
 
 **Summary.** 0.33.0 is about one storage module: every read and write of the
