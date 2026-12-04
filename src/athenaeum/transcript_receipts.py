@@ -691,19 +691,6 @@ def append_receipt(
     return path
 
 
-def verify_seals(
-    wiki_root: Path,
-    month: str,
-    start_line: int,
-    end_line: int,
-    seal: SealRecord | None,
-    *,
-    sealer: Sealer = DEFAULT_SEALER,
-) -> bool:
-    """Delegate seal verification for partition ``month``, lines
-    ``start_line``..``end_line``, to *sealer*."""
-    return sealer.verify(partition_path(wiki_root, month), start_line, end_line, seal)
-
 
 # ---------------------------------------------------------------------------
 # Reader — all partitions, lookup by (origin_scope, memory_digest)

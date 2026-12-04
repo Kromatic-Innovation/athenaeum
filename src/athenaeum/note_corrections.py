@@ -529,9 +529,6 @@ def _parse_sections(body: str) -> dict[str, SectionSpan]:
 # --- ledger -----------------------------------------------------------------
 
 
-def default_note_corrections_ledger_path(wiki_root: Path) -> Path:
-    return wiki_root / NOTE_CORRECTIONS_LEDGER_FILENAME
-
 
 def previously_applied(wiki_root: Path, batch_id: str) -> bool:
     """True when *batch_id* already has a ledger line (issue athenaeum#1976

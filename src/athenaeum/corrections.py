@@ -3646,9 +3646,6 @@ def previously_handed_off_refs(
 PARKED_CORRECTIONS_FILENAME = "_corrections_parked.json"
 
 
-def default_parked_corrections_path(wiki_root: Path) -> Path:
-    return wiki_root / PARKED_CORRECTIONS_FILENAME
-
 
 def load_parked_corrections(wiki_root: Path) -> dict[str, dict[str, Any]]:
     """Load the parked-corrections store. Missing/corrupt -> empty, the same
@@ -3664,19 +3661,6 @@ def load_parked_corrections(wiki_root: Path) -> dict[str, dict[str, Any]]:
         return {}
     return raw if isinstance(raw, dict) else {}
 
-
-def save_parked_corrections(wiki_root: Path, store: dict[str, dict[str, Any]]) -> None:
-    """Persist the parked-corrections store, or remove it when empty --
-    mirrors :func:`athenaeum.stuck_ledger.write_stuck_ledger`'s "no stale
-    file left behind" rule."""
-    files = dir_view(wiki_root).files
-    if not store:
-        files.delete(PARKED_CORRECTIONS_FILENAME)
-        return
-    files.put(
-        PARKED_CORRECTIONS_FILENAME,
-        (json.dumps(store, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-    )
 
 
 def _update_parked_corrections(
@@ -3927,7 +3911,7 @@ def retry_parked_corrections(
                 # idempotency check on exactly that list. Leaving the
                 # disposition as "parked" here made this expiry handoff
                 # invisible to that dedup, so a crash between this handoff
-                # write and the end-of-loop `save_parked_corrections` (the
+                # write and the end-of-loop `_update_parked_corrections` (the
                 # row's deletion is batched, not persisted per-record) would
                 # re-emit a second, differently-named handoff file for the
                 # same correction on the next run.
@@ -4572,21 +4556,6 @@ def description_value_views(
             shown = repr(resolved.value)
     return {m.group(2): shown for m in _VALUE_REF_LINE_RE.finditer(description)}
 
-
-def resolve_description_refs(
-    description: str,
-    knowledge_root: Path,
-    config: dict[str, Any] | None,
-    *,
-    include_sensitive: bool,
-) -> str:
-    """*description* with its reference replaced (see :func:`description_value_views`)."""
-    views = description_value_views(
-        description, knowledge_root, config, include_sensitive=include_sensitive
-    )
-    if not views:
-        return description
-    return _VALUE_REF_LINE_RE.sub(lambda m: f"{m.group(1)}{views[m.group(2)]}", description)
 
 
 # ---------------------------------------------------------------------------

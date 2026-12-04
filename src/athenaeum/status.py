@@ -1193,7 +1193,7 @@ def format_status(info: StatusInfo, *, verbose: bool = False) -> str:
     # this line's whole reason for existing is that a run that refused all
     # work on an exhausted budget must NOT read as healthy even once; the
     # issue's motivation is exactly a single such run reading as healthy.
-    # The prefix mirrors ``run_summary_log.REFUSAL_ALERT_PREFIX`` so a grep
+    # The prefix mirrors ``run_summary_log``'s ``librarian-run-refusal`` alert prefix so a grep
     # for that token also finds this line.
     librarian_refusal_consecutive = info.get("librarian_refusal_consecutive", 0)
     if librarian_refusal_consecutive:

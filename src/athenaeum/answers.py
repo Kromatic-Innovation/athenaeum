@@ -207,8 +207,6 @@ _MALFORMED_BLOCK_WARNED: set[str] = set()
 
 # Checkbox grammar — ``- [ ]`` or ``- [x]`` (case-insensitive on ``x``).
 _CHECKBOX_RE = re.compile(r"^- \[(?P<state>[ xX])\]\s*(?P<question>.*)$")
-# Lines we strip when extracting the user's answer body.
-_META_PREFIXES = ("**Conflict type**:", "**Description**:")
 
 # Issue athenaeum#912: single-line provenance-metadata tag recognized on a
 # pending-question block, mirroring the existing ``**Fingerprint**:`` /

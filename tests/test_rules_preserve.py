@@ -30,7 +30,6 @@ from athenaeum.intake import discover_raw_files
 from athenaeum.intake_audit import discover_unclaimed_shape_rule_candidates
 from athenaeum.rules import (
     PRESERVED_LOG_SOURCE_SCHEME,
-    TERMINAL_DISPOSITIONS,
     PreserveViaStoreOutcome,
     ShapeRule,
     default_shape_rule_dispositions_path,
@@ -405,9 +404,6 @@ class TestUnclaimedPreserve:
 class TestPreserveLedger:
     """AC3: the move is a terminal disposition in the audit ledger and
     participates in the athenaeum#903 denominator invariant."""
-
-    def test_preserve_is_a_terminal_disposition(self) -> None:
-        assert "preserve" in TERMINAL_DISPOSITIONS
 
     def test_move_is_ledgered(self, tmp_path: Path) -> None:
         _write_rule(tmp_path / "rules", "r1.yaml", _preserve_rule())

@@ -30,7 +30,6 @@ from athenaeum.corrections import find_correction_batches
 from athenaeum.intake import discover_raw_files
 from athenaeum.intake_audit import discover_unclaimed_shape_rule_candidates
 from athenaeum.rules import (
-    TERMINAL_DISPOSITIONS,
     ShapeRule,
     append_shape_rule_disposition_row,
     default_shape_rule_dispositions_path,
@@ -276,16 +275,6 @@ class TestDispositionSchema:
         )
         with pytest.raises(PydanticValidationError, match="must not carry an 'of'"):
             ShapeRule.model_validate(bad)
-
-    def test_terminal_disposition_vocabulary_stays_in_sync(self) -> None:
-        # Same discipline athenaeum#901 applies to KNOWN_FUNCTIONS/_FUNCTIONS: the
-        # documented vocabulary and the schema's own Literal are asserted in
-        # sync, so adding a disposition to one without the other fails here
-        # rather than drifting silently.
-        from typing import get_args
-
-        literal = set(get_args(ShapeRule.model_fields["disposition"].annotation))
-        assert literal == set(TERMINAL_DISPOSITIONS)
 
     def test_unknown_disposition_is_rejected(self) -> None:
         with pytest.raises(PydanticValidationError):

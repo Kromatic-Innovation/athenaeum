@@ -1233,7 +1233,6 @@ CONTRACT_VERSION = 1
 
 STATE_PENDING = "pending"
 STATE_HELD = "held"
-STATE_STALE = "stale"
 
 #: ``presentation.framed_by.method`` for deterministic template framing, the
 #: only method this slice produces (design ruling D3: no LLM framing).

@@ -5,8 +5,7 @@ Covers:
 - ``memory_class:`` validation on ``WikiBase`` / ``validate_wiki_meta``:
   each of the 7 recognized values accepted; an unknown value flagged via
   ``UserWarning`` (not silently accepted); an absent value tolerated and
-  reported as "untyped" via ``schemas.is_untyped_memory_class`` /
-  ``_lint.lint_untyped_memory_class``.
+  reported as "untyped" via ``schemas.is_untyped_memory_class``.
 - The existing ``type:`` (entity schema, athenaeum#93) and ``memory_type:`` (intake)
   axes are BYTE-IDENTICAL — unchanged by this issue.
 - ``## Inference`` block schema + parser: valid blocks parse to addressable
@@ -26,7 +25,6 @@ import warnings
 import pytest
 from pydantic import ValidationError
 
-from athenaeum._lint import lint_untyped_memory_class
 from athenaeum.inference_blocks import InferenceBlock, parse_inference_blocks
 from athenaeum.models import parse_frontmatter, parse_observed_at, render_frontmatter
 from athenaeum.schemas import (
@@ -110,21 +108,6 @@ class TestUntypedSurfacing:
         # Even an invalid-but-present value is not "untyped" — it's a
         # different lint condition (flagged separately via UserWarning).
         assert is_untyped_memory_class({"memory_class": "bogus"}) is False
-
-    def test_lint_untyped_memory_class_reports_absent(self) -> None:
-        msg = lint_untyped_memory_class({"uid": "a", "type": "concept", "name": "X"})
-        assert msg is not None
-        assert "untyped" in msg
-
-    def test_lint_untyped_memory_class_names_file_when_given(self) -> None:
-        from pathlib import Path
-
-        msg = lint_untyped_memory_class({}, Path("/wiki/legacy-page.md"))
-        assert msg is not None
-        assert "legacy-page.md" in msg
-
-    def test_lint_untyped_memory_class_silent_when_present(self) -> None:
-        assert lint_untyped_memory_class({"memory_class": "fact"}) is None
 
 
 # ---------------------------------------------------------------------------

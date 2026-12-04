@@ -6500,7 +6500,7 @@ class RunContext:
     batch_classify: bool = True
     batch_write: bool = True
     # Issue athenaeum#1146 AC7: every pending-batch reconciliation outcome this run
-    # reached, counted by reason (``athenaeum.batch.RECONCILE_REASONS``). None
+    # reached, counted by reason (``BatchCollectResult.reconciliation``). None
     # of them is silent: the map is rendered in the run summary and exported
     # as run state, so "3 kept in flight, 1 retired past retention, 2 refs
     # discarded as mutated" is readable without grepping the log.

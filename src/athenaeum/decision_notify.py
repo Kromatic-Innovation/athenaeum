@@ -62,7 +62,6 @@ TRIGGERS = ("digest_change", "daily", "both")
 PAYLOADS = ("full", "counts")
 
 DEFAULT_MIN_INTERVAL_MINUTES = 120
-DEFAULT_DAILY_AT = "09:00"
 #: Floor on the wait after a failed send, whatever ``min_interval_minutes`` says.
 FAILURE_BACKOFF_MINUTES = 15
 #: Wall-clock cap on one notifier command.

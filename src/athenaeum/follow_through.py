@@ -156,11 +156,6 @@ PUSHED_PAGE_CLASSES: tuple[str, ...] = (
     CLASS_NEITHER,
 )
 
-#: A fourth, structurally separate class: an id opened in a session that
-#: never pushed it. Its denominator is "ids opened", not "ids pushed", so it
-#: is tallied and reported alongside, never folded into the three above.
-CLASS_OPENED_WITHOUT_PUSH = "opened_without_push"
-
 #: Session-length buckets, by USER TURNS (see module docstring
 #: "Segmentation" and :func:`_count_user_turns`). Upper-exclusive: a session
 #: with exactly ``SHORT_SESSION_MAX_USER_TURNS`` user turns is ``medium``,
@@ -319,7 +314,7 @@ def _looks_like_wiki_page_filename(name: str) -> bool:
     non-empty "opened id" via
     :func:`athenaeum.push_metrics.opaque_push_id_from_filename` (which
     returns any non-matching filename UNCHANGED, by design, for its own
-    caller) and inflate :data:`CLASS_OPENED_WITHOUT_PUSH`. A file read is
+    caller) and inflate the ``opened_without_push`` class. A file read is
     only ever a page-open SIGNAL for a filename this corpus could plausibly
     have produced.
     """
@@ -578,7 +573,7 @@ def build_follow_through_report(
     here without a full, unbounded scan of *projects_root* (which could
     include sessions wholly unrelated to this instrument). A session with
     zero push records is therefore out of scope; its opens, if any, are
-    never counted — not even as :data:`CLASS_OPENED_WITHOUT_PUSH`, which
+    never counted — not even as ``opened_without_push``, which
     is scoped to ids opened in a session that DID push at least one other
     id. This is a stated limitation, not a silent gap.
 

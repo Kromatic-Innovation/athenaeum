@@ -17,9 +17,9 @@ once it stops being current:
   not yet passed) is retained. Removal is a two-commit `git rm` (a provenance
   snapshot, then the removal), never a bare `unlink` — the module refuses
   outright when `knowledge_root` is not a git repository.
-- **Ephemeral-intake classification** (`athenaeum.ephemeral.classify_ephemeral_page`)
+- **Ephemeral-intake classification** (`athenaeum.ephemeral.classify_ephemeral`)
   — identifies operational/throwaway auto-memory content (an explicit
-  `ephemeral: true` flag, every origin scope matching a configured
+  `ephemeral: true` flag, a scope matching a configured
   ephemeral-scope glob, or a multi-signal operational-marker match) at
   intake time, before it is ever compiled into a `wiki/auto-*.md` page.
 - **The `preserve` disposition** (`athenaeum.rules`, part of the shape-rules
@@ -261,7 +261,7 @@ librarian:
 | Decay sweep aborts before `git rm` | The sweep ledger write fails — a page can never be archived without a durable record of why. |
 | A page is retained, not archived | `bucket: daily` with no `valid_until`, or one not yet passed (fail-open: absent `valid_until` means "currently valid"). |
 | A page is retained, not archived | Unreadable page content — retained for safety rather than assumed expired. |
-| Ephemeral-intake classification reports no ephemeral signal | The page is not `type: auto-memory`, or `classify_ephemeral_page` finds no ephemeral/operational signal — a page mixing one throwaway origin scope with one real one classifies as retained. |
+| Ephemeral-intake classification reports no ephemeral signal | The page is not `type: auto-memory`, or `classify_ephemeral` finds no ephemeral/operational signal. |
 | `preserve` disposition tallies `preserve-unconfigured`, raw file untouched | Neither `preserved_log_dir` nor `preserved_log_adapter` is configured — the feature is opt-in twice over (the area AND a matching rule). |
 | `preserved_log_dir` value ignored, with a warning | The value is absolute, or escapes the knowledge root via `..` — that key's contract is "a directory under the knowledge root"; an operator who needs to land outside it must use `preserved_log_adapter`. |
 | `preserve` raises `StorageConfigError` | `preserved_log_adapter` names an adapter that is not registered — never a silent fallback to the local directory. |

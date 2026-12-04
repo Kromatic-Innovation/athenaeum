@@ -2282,9 +2282,6 @@ _VECTOR_GENERATION = ".generation"
 # write path therefore holds an exclusive ``flock`` on this file, in the cache
 # dir, for its whole write section (see ``_vector_write_lock``).
 _VECTOR_WRITE_LOCK = ".vector-write.lock"
-# Sibling dir prefixes used by the full-rebuild swap (build-aside, rename-over).
-_VECTOR_TMP_PREFIX = f"{_VECTOR_DIR}.tmp-"
-_VECTOR_OLD_PREFIX = f"{_VECTOR_DIR}.old-"
 # Runaway-size guard: HNSW never reclaims tombstoned elements, and a corrupted
 # segment's ``link_lists.bin`` balloons far past ``data_level0.bin``. In a
 # healthy segment the link lists are a small fraction of the level-0 data.

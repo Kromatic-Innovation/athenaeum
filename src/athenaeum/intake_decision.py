@@ -57,17 +57,6 @@ REASON_PATH = "path"
 #: The page type is discarded by a ``storage.routes`` rule with ``to: []``
 #: (athenaeum#3168); the decision's ``discard_rule`` names the rule.
 REASON_DISCARD = "discard"
-REASONS: tuple[str, ...] = (
-    REASON_RULE,
-    REASON_MAPPING,
-    REASON_EXPLICIT,
-    REASON_DEFAULT,
-    REASON_UNSURE,
-    REASON_NO_GRANT,
-    REASON_STORE_REFUSES,
-    REASON_PATH,
-    REASON_DISCARD,
-)
 
 _WRITE_RIGHTS = frozenset({"compile", "propose"})
 

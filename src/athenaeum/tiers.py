@@ -657,14 +657,6 @@ def resolve_type_gate_excluded_keys(config: dict[str, Any] | None = None) -> set
     return None
 
 
-#: Sentinel documenting the issue athenaeum#1169 policy decision: a page with no
-#: ``type:`` frontmatter is always KEPT/matchable by the type gate below,
-#: never silently dropped. Referenced from :func:`_passes_type_gate`'s
-#: docstring rather than compared against directly -- the branch itself
-#: tests ``entry_type is None`` explicitly (see that function).
-UNTYPED_PAGES_ARE_KEPT = True
-
-
 def _passes_type_gate(
     name_key: str,
     entry_type: str | None,
@@ -680,7 +672,7 @@ def _passes_type_gate(
     2. *allowed_types* -- when configured, keeps only keys whose type is in
        the set -- with ONE explicit exception, below.
 
-    UNTYPED KEYS ARE ALWAYS KEPT (:data:`UNTYPED_PAGES_ARE_KEPT`): when
+    UNTYPED KEYS ARE ALWAYS KEPT (issue athenaeum#1169): when
     *entry_type* is ``None`` (the page carries no ``type:`` frontmatter),
     this always returns ``True`` for the allowed_types check, even with an
     allow-list configured -- an absent ``type:`` must never silently remove

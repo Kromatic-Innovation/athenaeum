@@ -110,9 +110,6 @@ DISCOVERY_TIMEOUT = 5.0
 #: Largest discovery document read; a larger body is treated as unavailable.
 _DISCOVERY_MAX_BYTES = 1_000_000
 
-#: How the key-set location was chosen, for the ``[auth]`` startup line.
-JWKS_SOURCES: tuple[str, ...] = ("configured", "discovered", "derived")
-
 #: A callable that GETs *url* and returns the decoded JSON object, or ``None``
 #: when the document is unavailable (network error, non-200, non-JSON, not an
 #: object). Injected so discovery is testable without a socket.

@@ -81,7 +81,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
@@ -165,26 +165,6 @@ def _append_bytes(path: Path, payload: bytes) -> None:
     """Append *payload* to *path* exactly as given (no screening of the text)."""
     _files_of(path).append(path.name, payload)
 
-#: Registered decision types. ``proposed-rule`` is registered per athenaeum#908's
-#: D6 — schema-only, fails closed on apply. ``coordinate`` (issue athenaeum#1993)
-#: writes a comparator coordinate and triggers a mechanical re-compare — see
-#: :func:`_apply_coordinate_answer`. ``auto-apply-threshold`` (issue athenaeum#2018)
-#: is proposal-only — see :func:`_apply_auto_apply_threshold_proposal_answer`.
-#: ``dimension-proposal`` (issue athenaeum#2016) ratifies/renames/rejects a
-#: drafted dimension proposal (athenaeum#2015) — see
-#: :func:`_apply_dimension_proposal_answer`. See module docstring.
-DecisionType = Literal[
-    "question",
-    "merge",
-    "audit",
-    "proposed-rule",
-    "coordinate",
-    "auto-apply-threshold",
-    "dimension-proposal",
-    "page-recompile",
-    "relevance-policy-edit",
-    "quarantine",
-]
 VALID_DECISION_TYPES: frozenset[str] = frozenset(
     (
         "question",

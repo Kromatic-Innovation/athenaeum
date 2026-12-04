@@ -62,7 +62,6 @@ from athenaeum.config import (
     resolve_non_intake_sources,
     resolve_raw_file_max_bytes,
     resolve_sensitivity_routing,
-    resolve_storage_history,
     resolve_storage_mapping,
 )
 from athenaeum.models import parse_frontmatter
@@ -827,9 +826,3 @@ def install_raw_hold(config: dict[str, Any] | None, knowledge_root: Path) -> Non
     hold = make_raw_hold(knowledge_root, config) if hold_active(config) else None
     set_raw_hold(knowledge_root, hold)
 
-
-def history_is_none(config: dict[str, Any] | None) -> bool:
-    try:
-        return resolve_storage_history(config) == "none"
-    except StorageConfigError:
-        return False
