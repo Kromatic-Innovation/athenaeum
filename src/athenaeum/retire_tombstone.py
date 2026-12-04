@@ -73,9 +73,6 @@ from athenaeum.verdicts import page_id_for_path
 
 log = logging.getLogger(__name__)
 
-MODE_ARCHIVE = "archive"
-MODE_TOMBSTONE = "tombstone"
-
 _KEY_LINE = re.compile(r"^(status|embedded)\s*:")
 _OWN_KEYS = ("retired_reason", "retired_at", "retired_prior")
 _OWN_LINE = re.compile(r"^(" + "|".join(_OWN_KEYS) + r")\s*:")

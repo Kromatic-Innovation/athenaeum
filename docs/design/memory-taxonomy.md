@@ -53,8 +53,7 @@ them.
   validator emits a `UserWarning` (matching the existing `type:` /
   `KNOWN_TYPES` precedent from issue athenaeum#93) — recoverable, not a hard raise.
 - **Absent** `memory_class` → **tolerated**. Legacy/untyped pages must not
-  fail to validate. `athenaeum.schemas.is_untyped_memory_class` and
-  `athenaeum._lint.lint_untyped_memory_class` are the predicates a
+  fail to validate. `athenaeum.schemas.is_untyped_memory_class` is the predicate a
   lint/report pass calls to surface these pages as "untyped" rather than
   letting them disappear silently.
 
@@ -73,7 +72,7 @@ writer is required to set it. The sequence this axis moves through is:
    field to existing pages that lack it. Running it against the live store is
    an operator act, tracked separately.
 3. **Enforced** (NOT scheduled) — a future decision could make the field
-   required at write time or make `_lint.lint_untyped_memory_class` fail a
+   required at write time or make `schemas.is_untyped_memory_class` fail a
    gate. Nothing does that today; do not write code that assumes the field is
    present.
 

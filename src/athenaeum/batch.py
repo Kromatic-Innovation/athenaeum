@@ -2851,7 +2851,8 @@ class BatchCollectResult:
     retired_handles: list[str] = field(default_factory=list)
     kept_handles: list[str] = field(default_factory=list)
     #: Issue athenaeum#1146 AC7: every reconciliation outcome, counted by reason.
-    #: Keys are drawn from :data:`RECONCILE_REASONS`. None of these is silent —
+    #: Keys are reconciliation reasons (``collected``, ``in-flight``,
+    #: ``raw-mutated``, …). None of these is silent —
     #: the run summary renders the whole map, so an operator sees "3 handles
     #: kept in flight, 1 retired past retention, 2 refs discarded as mutated"
     #: without reading the log.
@@ -2867,28 +2868,6 @@ class BatchCollectResult:
 #: retrieve attempt (issue athenaeum#1146 AC3).
 BATCH_RETENTION_DAYS: float = 29.0
 
-#: The reconciliation vocabulary (issue athenaeum#1146 AC7). Every terminal a
-#: handle or one of its refs can reach has a name here, and every one is
-#: counted — the point of the enumeration is that no outcome is silent.
-RECONCILE_REASONS = (
-    # Handle-level
-    "collected",  # results applied, handle retired
-    "in-flight",  # batch had not ended; handle kept, lease extended
-    "unretrievable",  # retrieve 404'd; handle retired, refs released
-    "retention-expired",  # older than BATCH_RETENTION_DAYS; retired
-    "retrieve-error",  # transient failure; handle KEPT, nothing decided
-    "results-unreadable",  # batch ended but results failed to read; kept
-    "no-context",  # nothing applicable on the handle; retired uncollected
-    "unknown-knob",  # handle knob is not classify/write; retired
-    # Ref-level
-    "raw-missing",  # leased raw file gone from disk; result discarded
-    "raw-mutated",  # leased raw file changed under us; result discarded
-    "relevance-policy",  # athenaeum#2644: a `never` rule now covers the whole raw
-    "request-expired",  # per-request expired — NOT billed, ordinary retry
-    "request-errored",
-    "request-canceled",
-)
-
 
 def _raw_file_from_record(
     record: batch_state.RefRecord, reader: ContentReader
@@ -2896,7 +2875,7 @@ def _raw_file_from_record(
     """Rebuild the :class:`RawFile` a ref record points at, or say why not.
 
     Returns ``(raw, None)`` when the file is present AND unchanged since claim
-    time, else ``(None, reason)`` with a :data:`RECONCILE_REASONS` member.
+    time, else ``(None, reason)`` with a reconciliation reason.
 
     Two distinct discards, with the same remedy and different causes
     (athenaeum#1146 AC4/AC5):

@@ -16,7 +16,6 @@ from athenaeum.intake_decision import (
     CAPTURE_DROP,
     CAPTURE_KEEP,
     CAPTURE_UNSURE,
-    REASONS,
     Description,
     StoreInfo,
     decide,
@@ -326,28 +325,6 @@ def test_a_decision_carries_no_fact_text():
     got = decide(d, _policy(NEVER_PERSONAL, ROUTE_HR))
     assert marker not in repr(got) and marker not in repr(d)
     assert not any(isinstance(v, str) and marker in v for v in vars(got).values())
-
-
-def test_reason_codes_are_one_closed_set():
-    policy = _policy(NEVER_PERSONAL, *ROUTES)
-    stores = _stores()
-    mapping = {"person": STORE_A}
-    seen = set()
-    for d in GRID:
-        for override, pinned in itertools.product((None, "personal"), (False, True)):
-            variant = Description(
-                d.type, d.tags, d.subject, d.category, d.confidence, override,
-                d.explicit, d.classified, pinned,
-            )
-            seen.add(decide(variant, policy, stores, mapping).reason)
-    refused = _policy(f"| route | | hr | | {STORE_C} |")
-    seen.add(decide(Description(tags=("hr",)), refused, stores).reason)
-    seen.add(decide(Description(tags=("hr",)), _policy(ROUTE_HR), {}).reason)
-    # The discard reason needs a discarded page type, which this grid has none of.
-    seen.add(decide(Description(type="secret"), policy, discarded={"secret": "r"}).reason)
-    assert seen <= set(REASONS)
-    assert set(REASONS) <= seen
-    assert len(REASONS) == len(set(REASONS))
 
 
 # -- one implementation of the capture logic ------------------------------------

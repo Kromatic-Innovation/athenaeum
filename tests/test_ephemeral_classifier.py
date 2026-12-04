@@ -1,8 +1,6 @@
 """Unit tests for the ephemeral/operational classifier (issue athenaeum#278).
 
-Covers :func:`athenaeum.ephemeral.classify_ephemeral` (raw intake),
-:func:`athenaeum.ephemeral.classify_ephemeral_page` (compiled wiki page),
-and the config resolvers
+Covers :func:`athenaeum.ephemeral.classify_ephemeral` (raw intake) and the config resolvers
 :func:`athenaeum.config.resolve_ephemeral_scopes` /
 :func:`athenaeum.config.resolve_operational_markers`.
 
@@ -17,7 +15,7 @@ from athenaeum.config import (
     resolve_ephemeral_scopes,
     resolve_operational_markers,
 )
-from athenaeum.ephemeral import classify_ephemeral, classify_ephemeral_page
+from athenaeum.ephemeral import classify_ephemeral
 
 LEGIT_SCOPE = "-Users-alice-Code-projectx"
 EPHEMERAL_SCOPE = "-private-tmp-claude-cctest-abc123"
@@ -124,91 +122,4 @@ class TestClassifyEphemeralRaw:
                 operational_markers=[],
             )
             is None
-        )
-
-
-class TestClassifyEphemeralPage:
-    def _scopes(self) -> list[str]:
-        return list(_DEFAULT_EPHEMERAL_SCOPES)
-
-    def test_all_origin_scopes_ephemeral_killed(self) -> None:
-        meta = {
-            "type": "auto-memory",
-            "origin_scopes": [EPHEMERAL_SCOPE, "-private-tmp-claude-cctest-xyz"],
-        }
-        reason = classify_ephemeral_page(
-            meta, "body", ephemeral_scopes=self._scopes(), operational_markers=[]
-        )
-        assert reason is not None
-        assert "all origin scopes ephemeral" in reason
-
-    def test_mixed_scopes_retained(self) -> None:
-        # One throwaway + one real scope -> conservative RETAIN.
-        meta = {
-            "type": "auto-memory",
-            "origin_scopes": [EPHEMERAL_SCOPE, LEGIT_SCOPE],
-        }
-        assert (
-            classify_ephemeral_page(
-                meta, "body", ephemeral_scopes=self._scopes(), operational_markers=[]
-            )
-            is None
-        )
-
-    def test_legit_page_retained(self) -> None:
-        meta = {"type": "auto-memory", "origin_scopes": [LEGIT_SCOPE]}
-        assert (
-            classify_ephemeral_page(
-                meta,
-                "Recall architecture details.",
-                ephemeral_scopes=self._scopes(),
-                operational_markers=[],
-            )
-            is None
-        )
-
-    def test_page_marker_branch_kills_on_multi_signal(self) -> None:
-        # Legit scope (so the scope branch does NOT fire) but >= 2 configured
-        # markers in name/body -> killed via the marker branch.
-        meta = {
-            "type": "auto-memory",
-            "origin_scopes": [LEGIT_SCOPE],
-            "name": "staging deploy worktree boilerplate",
-        }
-        reason = classify_ephemeral_page(
-            meta,
-            "Ran the staging deploy on the worktree again.",
-            ephemeral_scopes=self._scopes(),
-            operational_markers=["deploy", "worktree", "install-token"],
-        )
-        assert reason is not None
-        assert "operational markers" in reason
-
-    def test_page_single_marker_retained(self) -> None:
-        meta = {
-            "type": "auto-memory",
-            "origin_scopes": [LEGIT_SCOPE],
-            "name": "deploy notes",
-        }
-        assert (
-            classify_ephemeral_page(
-                meta,
-                "We deploy on Fridays.",
-                ephemeral_scopes=self._scopes(),
-                operational_markers=["deploy", "worktree", "install-token"],
-            )
-            is None
-        )
-
-    def test_page_flag_authoritative(self) -> None:
-        meta = {
-            "type": "auto-memory",
-            "origin_scopes": [LEGIT_SCOPE],
-            "ephemeral": True,
-        }
-        assert (
-            classify_ephemeral_page(
-                meta, "body", ephemeral_scopes=self._scopes(), operational_markers=[]
-            )
-            is not None
         )

@@ -1935,15 +1935,6 @@ def tier0_passthrough(
 PERSON_OBSERVATION_MAX_FANOUT = 5
 
 
-#: How many non-blank lines :func:`is_structured_jsonl_raw_file` reads
-#: before giving up trying to positively confirm "not prose" (issue
-#: athenaeum#1684). Only the first non-blank line is actually used today —
-#: this constant exists so a future widening (checking more than one line)
-#: has a named knob rather than a magic number, mirroring
-#: :func:`_is_claimed_correction_batch`'s own single-line-read precedent
-#: immediately above.
-PERSON_ATTRIBUTION_JSONL_SHAPE_SAMPLE_LINES = 1
-
 
 def is_structured_jsonl_raw_file(raw: RawFile) -> bool:
     """True when *raw* is a `.jsonl` file shaped as structured JSON records

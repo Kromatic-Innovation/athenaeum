@@ -707,14 +707,6 @@ _CORRECTION_REQUIRED: frozenset[str] = frozenset({"emit", "rollup"})
 #: with none).
 _CORRECTION_OPTIONAL: frozenset[str] = frozenset({"preserve"})
 
-#: Every terminal disposition a matched record can reach. `transform-error` is
-#: NOT here: it is a degradation of `emit` to fallthrough, tallied under its own
-#: name so a rule failing to resolve is visible rather than hidden inside the
-#: fallthrough count (issue athenaeum#901).
-TERMINAL_DISPOSITIONS: frozenset[str] = frozenset(
-    {"emit", "fallthrough", "drop", "retain", "rollup", "preserve"}
-)
-
 
 class RollupSpec(BaseModel):
     """The `rollup` disposition's aggregation (issue athenaeum#903).

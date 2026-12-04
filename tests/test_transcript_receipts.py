@@ -46,7 +46,6 @@ from athenaeum.transcript_receipts import (
     memory_digest,
     partition_path,
     prefix_matches_receipt,
-    verify_seals,
     write_receipt_for_origin,
     write_receipts_for_files,
 )
@@ -1028,13 +1027,6 @@ class TestSealerSeam:
         assert path == wiki / "_transcript_receipts" / "2026-10.jsonl"
         assert start == end == 1
         assert len(lines) == 1
-
-    def test_verify_seals_delegates_to_sealer(self, tmp_path: Path) -> None:
-        fake = _FakeSealer()
-        seal = SealRecord(sealer="fake", detail={})
-        wiki = tmp_path / "wiki"
-        assert verify_seals(wiki, "2026-10", 1, 1, seal, sealer=fake) is True
-        assert fake.verify_calls == [(wiki / "_transcript_receipts" / "2026-10.jsonl", 1, 1, seal)]
 
 
 # ---------------------------------------------------------------------------

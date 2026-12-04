@@ -9,13 +9,9 @@ auto-memory compile pipeline was content-agnostic: every file under
 clustered and materialized into a permanent ``type: auto-memory``
 ``wiki/auto-*.md`` page. This module supplies the missing classifier.
 
-Two entry points, sharing one precision order:
-
-* :func:`classify_ephemeral` -- for a RAW intake file (one scope string +
-  its frontmatter + body). Used at the discover choke point and as a
-  secondary guard at merge.
-* :func:`classify_ephemeral_page` -- for a COMPILED ``wiki/auto-*.md`` page
-  (its ``origin_scopes`` LIST + body). Used by the prune driver.
+One entry point, :func:`classify_ephemeral`, for a RAW intake file (one scope
+string + its frontmatter + body). Used at the discover choke point and as a
+secondary guard at merge.
 
 Precision order (most authoritative first):
 
@@ -124,47 +120,3 @@ def classify_ephemeral(
         return f"operational markers matched ({', '.join(hits)})"
     return None
 
-
-def classify_ephemeral_page(
-    meta: dict[str, Any] | None,
-    body: str,
-    *,
-    ephemeral_scopes: list[str],
-    operational_markers: list[str],
-) -> str | None:
-    """Classify a COMPILED ``wiki/auto-*.md`` page (issue athenaeum#278, prune driver).
-
-    Same precision order as :func:`classify_ephemeral`, but the scope signal
-    reads the page's ``origin_scopes`` LIST: the page is classified ephemeral
-    only when it carries at least one origin scope AND **every** origin scope
-    is ephemeral. A page mixing a throwaway scope with a real one is RETAINED
-    -- the conservative call, so the kill-list never removes a page that also
-    captured legitimate knowledge.
-
-    Returns a kill-reason string when the page is operational/ephemeral, else
-    ``None``.
-    """
-    if _flag_is_ephemeral(meta):
-        return "explicit ephemeral:true frontmatter flag"
-
-    scopes_raw = meta.get("origin_scopes") if isinstance(meta, dict) else None
-    scope_list = (
-        [str(s) for s in scopes_raw if str(s).strip()]
-        if isinstance(scopes_raw, list)
-        else []
-    )
-    if scope_list and ephemeral_scopes:
-        matched: list[str] = []
-        for s in scope_list:
-            glob = _scope_matches(s, ephemeral_scopes)
-            if glob is None:
-                matched = []
-                break
-            matched.append(s)
-        if matched:
-            return f"all origin scopes ephemeral ({', '.join(matched)})"
-
-    hits = _marker_hits(meta, body, operational_markers)
-    if len(hits) >= _MIN_MARKER_SIGNALS:
-        return f"operational markers matched ({', '.join(hits)})"
-    return None

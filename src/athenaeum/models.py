@@ -2564,7 +2564,7 @@ def estimate_prompt_tokens(text: str) -> int:
     return int(len(text) / _CHARS_PER_TOKEN_LOWER_BOUND)
 
 
-#: The six non-batched surfaces ``batch.py``'s module docstring declares out
+#: The non-batched surfaces ``batch.py``'s module docstring declares out
 #: of scope for the Batch API transport (issue athenaeum#1148's citation;
 #: this issue, athenaeum#1289, is the instrumentation it asked for). Each
 #: string is a value a call site passes as :meth:`TokenUsage.add`/
@@ -2574,13 +2574,9 @@ def estimate_prompt_tokens(text: str) -> int:
 #: though the two calls resolve to different ``knob`` values (``classify``
 #: vs ``resolve``) — see ``contradictions.detect_contradictions`` and
 #: ``resolutions.propose_resolution``'s call sites for the two functions
-#: sharing this tag. ``tier0_passthrough`` and ``tier1_programmatic_match``
-#: are zero-LLM-call surfaces by construction (no ``usage`` accumulation
-#: point exists for either) and never appear as a key in
-#: :attr:`TokenUsage.per_surface` for that reason, not because they were
-#: skipped.
-SURFACE_TIER0_PASSTHROUGH = "tier0_passthrough"
-SURFACE_TIER1_PROGRAMMATIC_MATCH = "tier1_programmatic_match"
+#: sharing this tag. The two zero-LLM-call surfaces (``tier0_passthrough`` and
+#: ``tier1_programmatic_match``) have no ``usage`` accumulation point and never
+#: appear as a key in :attr:`TokenUsage.per_surface`; they have no constant here.
 SURFACE_C4_CONTRADICTION = "c4_contradiction"
 SURFACE_SAME_PAGE_MULTI_MERGE = "same_page_multi_merge"
 SURFACE_TIER2_TRUNCATION_RETRY = "tier2_truncation_retry"

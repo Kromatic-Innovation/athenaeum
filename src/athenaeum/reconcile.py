@@ -95,17 +95,6 @@ WIKI_ABSENT_AT_IMPORT = "wiki_absent_at_import"  # wiki page didn't exist yet
 DIVERGED_AT_IMPORT = "diverged_at_import"  # raw != wiki bytes at import_commit
 NOT_VERSIONED = "not_versioned"  # knowledge_root has no git repo — refuse to remove
 
-_RETAINED_DISPOSITIONS = frozenset(
-    {
-        GENUINELY_NEW,
-        MODIFIED_SINCE_IMPORT,
-        NOT_IN_IMPORT_COMMIT,
-        WIKI_ABSENT_AT_IMPORT,
-        DIVERGED_AT_IMPORT,
-        NOT_VERSIONED,
-    }
-)
-
 
 @dataclass
 class ReconcileDisposition:

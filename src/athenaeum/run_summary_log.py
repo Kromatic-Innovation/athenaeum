@@ -1136,15 +1136,6 @@ def starvation_priority(history: "list[dict[str, Any]]") -> list[str]:
 #: see :func:`build_run_summary_ledger_record`'s *refusal* parameter.
 REFUSAL_FIELD = "refusal"
 
-#: Stable, greppable line prefix for the ``status.py`` render (issue
-#: athenaeum#1283) — mirrors :data:`STARVATION_ALERT_PREFIX` /
-#: :data:`REGRESSION_ALERT_PREFIX` above, so an operator's existing
-#: log/status sweep catches this without a new channel to watch. Unlike
-#: those two, this fires at streak 1 — see ``status.format_status``: a
-#: single refusal is already "status must not read healthy", not a
-#: threshold alarm.
-REFUSAL_ALERT_PREFIX = "librarian-run-refusal"
-
 
 def refusal_in_record(record: dict[str, Any]) -> bool | None:
     """This record's athenaeum#1135 refusal verdict — THREE outcomes, not two.
