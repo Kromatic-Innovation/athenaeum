@@ -220,6 +220,7 @@ wx-shared,tests/test_claude_code_readme_hook_count.py
 wx-shared,tests/test_claude_entry_paths_plumbing.py
 wx-shared,tests/test_clean_venv_ci_wiring.py
 wb27-cli-ledgers,tests/test_cli.py
+wb02-pii,tests/test_cli_readback.py
 wb27-cli-ledgers,tests/test_cli_shared.py
 wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
