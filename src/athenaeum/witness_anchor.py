@@ -448,13 +448,22 @@ def _anchored_sources(wiki_root: Path, month: str, digest: str) -> set[str]:
     return covered
 
 
+#: Line kinds that are not witness content for the nightly's "anything new to
+#: bound?" gate, besides ``anchor`` itself. A signed anchor pass appends a
+#: ``session-cert`` line for the anchoring session whenever its certificate
+#: has expired (every 12 hours), so counting it as content would make every
+#: nightly pass anchor again because the previous one did (athenaeum#3307).
+_NOT_CONTENT_KINDS = frozenset({"session-cert"})
+
+
 def _head_and_new_content(ledger: Any) -> tuple[str | None, bool]:
     """``(subject, has_new_content)`` for the current chain head.
 
     *has_new_content* is ``True`` when a NON-``anchor`` line exists whose
     ``seq`` is past the highest head seq any ``anchor`` line has ever
     committed to — i.e. there is witness content (a turn, a session close,
-    a key rotation, a gap) that no anchor yet bounds. Measured against the
+    a key rotation, a gap; not a ``session-cert``, see
+    :data:`_NOT_CONTENT_KINDS`) that no anchor yet bounds. Measured against the
     anchored HEAD SEQ (:func:`witness_subject_seq`), not against "the newest
     anchor line": an anchor line for any other subject says nothing about
     any witness line.
@@ -477,6 +486,8 @@ def _head_and_new_content(ledger: Any) -> tuple[str | None, bool]:
             named = witness_subject_seq(line.extra.get("subject"))
             if named is not None and named[1] > anchored_through.get(named[0], -1):
                 anchored_through[named[0]] = named[1]
+        elif line.kind in _NOT_CONTENT_KINDS:
+            continue
         elif line.seq > last_content.get(line.ledger_id, -1):
             last_content[line.ledger_id] = line.seq
     if head is None:

@@ -641,6 +641,26 @@ class TestAnchorsOnceThenNotAgain:
             "mirrored": 0,
         }
 
+    def test_a_quiet_night_stays_quiet_with_signing_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3307: with signing on (the package's default), anchoring
+        appends a ``session-cert`` line for the anchoring session. That line
+        is not witness content, so it must not make the next night anchor
+        again. Uses a real device key in a temporary config directory."""
+        monkeypatch.delenv("ATHENAEUM_WITNESS_KEY_PROVIDER", raising=False)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
+        _append_witness_turn(ledger, prompt_digest="sha256:" + "e" * 64)
+        first = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        assert first.head_subject is not None
+        kinds = [line.kind for line in athenaeum_witness.open_ledger(ledger).lines()]
+        assert "session-cert" in kinds, kinds
+
+        second = witness_anchor.run_nightly_anchor(ledger, wiki, config=None, lock=_HeldLock())
+        assert second.head_subject is None
+        assert second.mirrored == 0
+
     def test_a_turn_after_the_last_head_anchor_is_anchored_again(self, tmp_path: Path) -> None:
         """The gate is "content past the anchored head seq", not "newer than
         the last anchor LINE": a genuine day of turns must still get its head
