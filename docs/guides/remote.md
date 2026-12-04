@@ -163,7 +163,9 @@ first call, not at athenaeum startup.
   ID metadata document (a URL the host publishes, which the provider fetches), or it
   supports RFC 7591 dynamic client registration. A provider that only accepts
   hand-registered clients from its own console works only if the host lets you paste
-  a client id, and most do not.
+  a client id, and most do not. Registering is not always enough: a provider may also
+  require a per-client grant to the API before it issues that client a token for it.
+  Auth0 is the worked example (see [Auth0](#auth0-three-things-beyond-the-checklist)).
 - **An exact issuer match.** The `iss` claim on every token must equal
   `serve.auth.issuer` byte for byte. A trailing slash, `http` where you configured
   `https`, or a tenant alias instead of the canonical issuer are all total failures,
@@ -172,7 +174,9 @@ first call, not at athenaeum startup.
   RFC 8707 `resource=https://memory.example.net/mcp` when it requests a token; the
   provider must honour it and put that value in the token's `aud` claim. A provider
   that ignores `resource` and stamps its own default audience issues tokens
-  athenaeum rejects, and the rejection looks identical to a bad signature.
+  athenaeum rejects, and the rejection looks identical to a bad signature. Auth0 is an
+  example: it keys tokens on its own `audience` parameter, and accepts `resource` in its
+  place only while the tenant's Resource Parameter Compatibility Profile is on.
 - **The `openid` and `email` scopes enabled.** The allowlist matches on `sub`, or on
   `email` — and only when the same token carries `email_verified: true`. Without
   those scopes the token carries nothing to match, and every caller is refused.
@@ -207,6 +211,36 @@ limit). Further unknown-`kid` tokens inside the interval are refused without a f
 an unauthenticated caller cannot make the server hammer your provider's key endpoint. A
 newly rotated key is picked up on the first token that carries it once the interval has
 passed.
+
+### Auth0: three things beyond the checklist
+
+Auth0 was the provider in the public-host smoke test of this guide
+([report](../measurements/remote-mode-public-host-smoke-2026-12-04.md)). With the
+checklist above satisfied, three Auth0 behaviours still stopped a first-time setup. They
+are Auth0's, not athenaeum's, and other providers may differ.
+
+- **Each client registered by DCR needs its own grant to the API.** Auth0 treats clients
+  created by dynamic client registration as third-party. With the API set to
+  "user-delegated access: All apps allowed", every such client was still refused at
+  `/authorize`, with `Client "<id>" is not authorized to access resource server`. The fix
+  that worked was granting both `athenaeum:read` and `athenaeum:write` to that client in
+  the API's **Application Access** tab, where each new client listed 0 permissions. A
+  host that registers a fresh client on each connect attempt (Claude.ai did) needs the
+  grant again after every registration, and a failed first try leaves an unused client
+  behind. This guide does not say whether an Auth0 setting removes the per-client step;
+  that was not tested.
+- **The Resource Parameter Compatibility Profile must be on.** None of the clients in the
+  test sent `audience`; all sent only `resource`. That works only while this tenant
+  setting is on. It was on in the new tenant used for the test, although Auth0's help text
+  calls "disabled" the default, so read the setting rather than assume it. With it off,
+  tokens carry the wrong audience and athenaeum rejects them as described under
+  "The `resource` parameter" above.
+- **Third-party clients get a consent screen, and plain logout refuses them.** Every DCR
+  client showed a consent screen. Auth0's `/v2/logout` called without a `client_id`
+  failed with `This endpoint is not available for third-party clients`; it worked when
+  given the `client_id` of a first-party application in the tenant. This matters when you
+  test the allowlist with a second identity in the same browser, because you must log the
+  first identity out first.
 
 ## athenaeum's settings
 
