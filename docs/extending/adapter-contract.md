@@ -292,6 +292,58 @@ What this does not cover:
 
 ---
 
+## Reading back
+
+A producer often needs to know whether a page already exists for an address or
+handle before it writes, or to find pages by text. It asks athenaeum through
+the commands below. **A producer never opens files under the wiki directory**:
+the layout is not part of this contract, and the commands apply the read scope
+(`--audience`) and withhold sensitive values that a file read would not.
+
+Look up a handle (an email address or another exact identifier) with
+`recall`. A handle-shaped query is answered by exact reverse lookup and printed
+as one JSON document, with or without `--json`:
+
+```sh
+athenaeum recall sam@example.org
+```
+
+The keys to rely on are `resolved` (true when exactly one page matches),
+`uid` (that page's uid, else null), `reason` (null when resolved; otherwise
+`no-match`, `ambiguous` and so on) and `candidate_uids` (every uid that
+matched when `reason` is `ambiguous`). Under an `--audience` that cannot read
+the page the answer is `resolved: false` with `reason: no-match`. Sensitive
+values are withheld unless `--include-sensitive` is given.
+
+Search by text with `--json`, which prints an array with one object per hit:
+
+```sh
+athenaeum recall "zephyr gauges" --json
+```
+
+Each object has `score`, `filename`, `preview`, `uid` (null when the page has
+none), `type` and `uncompiled` (true for raw intake the librarian has not yet
+compiled). Without `--json` the same hits print as tab-separated lines.
+
+Read one entity in full by uid, using the `uid` from either call above (add
+`--class <type>` for a class other than `person`):
+
+```sh
+athenaeum entity --uid sam
+```
+
+List the entities of a type, with no query text:
+
+```sh
+athenaeum enumerate --type person --limit 20
+```
+
+All four accept `--path` for the knowledge directory, and `recall` and
+`enumerate` accept `--audience`; see
+[`docs/reference/cli.md`](../reference/cli.md) for every flag.
+
+---
+
 ## See also
 
 - [`skills/adapter-authoring/SKILL.md`](../../skills/adapter-authoring/SKILL.md) — the bundled, user-invocable adapter-authoring skill (the guided version of this contract).
