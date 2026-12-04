@@ -202,7 +202,7 @@ because a batch may carry thousands of records and the applier streams it.
 | Field | Required | Meaning |
 |---|---|---|
 | `record` | yes | Literal `"correction"`. |
-| `correction_id` | yes | Content hash (§5.2). |
+| `correction_id` | optional, ignored | Content hash (§5.2). The engine computes it for every record and ignores a supplied value, so a writer leaves it out. |
 | `target` | yes | Proposed destination entity (§3.3). A proposal — see §7. |
 | `op` | yes* | `set` \| `add` \| `remove` (§4). |
 | `field` | yes* | Proposed attribute. A proposal — see §7. |

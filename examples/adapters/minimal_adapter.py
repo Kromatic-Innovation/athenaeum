@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
 """Minimal synthetic source → raw-intake adapter (illustrative).
 
 This is a *generic, synthetic* worked example of the adapter contract
@@ -14,21 +13,25 @@ The example targets **Lane A** — the general entity-schema intake lane:
 
     <knowledge-root>/raw/<source>/<timestamp>-<uuid8>.md
 
-Run it against a throwaway knowledge root::
+It uses the Python standard library only and imports nothing from
+``athenaeum``: the contract is the file shape, spelled out in the document
+above, so an adapter needs no engine code and pins no engine version. Run it
+against a throwaway knowledge root::
 
     python -m athenaeum init --path /tmp/kb          # scaffold raw/ + wiki/
     python examples/adapters/minimal_adapter.py /tmp/kb
+    athenaeum intake check --path /tmp/kb /tmp/kb/raw/notes   # would the engine accept it?
     python -m athenaeum run --path /tmp/kb           # compile raw → wiki
 
-The public helper ``render_frontmatter`` used below is part of athenaeum's
-stable ``__all__`` surface, so an adapter built on it does not reach into
-internal modules. The intake filename suffix is 8 hex characters from the
-stdlib; it is not a page uid (``generate_uid`` mints 16-hex page uids).
+Screening: this adapter writes the file as given. Any sensitivity routing or
+discard rule the deployment configures is applied by the compile run, at the
+start of the run, before the file is processed.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import secrets
@@ -36,8 +39,6 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-
-from athenaeum import render_frontmatter
 
 # The intake filename convention the librarian recognises:
 #   <YYYYMMDDTHHMMSSZ>-<8 hex chars>.md or .jsonl, case-insensitive.
@@ -50,6 +51,18 @@ from athenaeum import render_frontmatter
 # different writer's job, but still a filename the librarian discovers.
 RAW_FILE_RE = re.compile(r"^(\d{8}T\d{6}Z?)-([0-9a-f]{8})\.(?:md|jsonl)$", re.IGNORECASE)
 _TIMESTAMP_FMT = "%Y%m%dT%H%M%SZ"
+
+
+def _render_frontmatter(meta: dict[str, str]) -> str:
+    """Render string-valued frontmatter by hand.
+
+    Every value is written as a double-quoted scalar. A JSON string is a valid
+    YAML double-quoted scalar, so ``json.dumps`` quotes colons, quotes, ``#``,
+    leading ``-`` and newlines correctly without a YAML library. Keys here are
+    fixed plain words.
+    """
+    lines = [f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in meta.items()]
+    return "---\n" + "\n".join(lines) + "\n---\n"
 
 
 def _sanitize_source(source: str) -> str:
@@ -114,17 +127,16 @@ def write_raw_intake(
     filename = f"{timestamp}-{secrets.token_hex(4)}.md"
     filepath = target_dir / filename
 
-    # Open-schema frontmatter (see athenaeum.models.parse_frontmatter). Only
-    # `source` is contract-critical here; `name`/`description` help the
-    # compiler and are optional.
-    meta: dict[str, object] = {}
+    # Open-schema frontmatter. Only `source` is contract-critical here;
+    # `name`/`description` help the compiler and are optional.
+    meta: dict[str, str] = {}
     if name is not None:
         meta["name"] = name
     if description is not None:
         meta["description"] = description
     meta["source"] = f"{source_type}:{source_ref}"
 
-    content = render_frontmatter(meta) + "\n" + body.rstrip() + "\n"
+    content = _render_frontmatter(meta) + "\n" + body.rstrip() + "\n"
 
     # Atomic same-dir temp + os.replace (POSIX + Windows atomic rename).
     fd, tmp_name = tempfile.mkstemp(dir=target_dir, suffix=".md.tmp")

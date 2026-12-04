@@ -1,6 +1,6 @@
 # The source → raw-intake adapter contract
 
-Athenaeum's raw-intake write API is the seam any external source uses to feed
+Athenaeum's raw-intake tree is the seam any external source uses to feed
 data into the wiki. The rule is structural, not trust-based (see
 [`docs/why-athenaeum.md`](../why-athenaeum.md)): **a source may only _append_ a
 raw file to the intake tree; a separate compiler — the librarian — is the only
@@ -9,10 +9,28 @@ external source (an API, an export file, a message feed, a scraper) into
 raw-intake files shaped so the librarian can compile them.
 
 This document is that contract. It is deliberately narrow and stable:
-athenaeum's OSS surface stops at **the on-disk raw-intake shape and the MCP
-write API** — everything downstream (clustering, merge, contradiction
-detection, retirement) is the librarian's job, not the adapter's (see
+athenaeum's OSS surface stops at **the on-disk raw-intake shape and the
+commands that read back from it** — everything downstream (clustering, merge,
+contradiction detection, retirement) is the librarian's job, not the adapter's (see
 [`docs/design/provenance-shape.md`](../design/provenance-shape.md) §6, "Enricher Protocol").
+
+## The contract in four statements
+
+1. **The whole contract is the file shape plus the deployment's vocabulary.**
+   Sections 1 to 3 below spell out both file shapes completely: the filename
+   pattern as a literal regular expression, every required and optional key, and
+   the version table (see "Format versions"). A producer in any language, with no
+   athenaeum code, can write them. The deployment's vocabulary (the page types it
+   declares and the fields its corrections allowlist accepts) is read from the
+   deployment, and `athenaeum intake check` tells you which of yours it does not know.
+2. **No engine import, no pinned version.** A producer does not import athenaeum
+   and does not depend on an athenaeum version to write a file. Engine helpers
+   exist for code that already lives inside the engine; they are not how a file is
+   written, and nothing here asks a producer to call one.
+3. **Test with `athenaeum intake check`** against the real configuration of the
+   deployment you write to: see "Checking what you wrote".
+4. **Read back through the CLI or MCP**, never by opening wiki files, and never
+   write under `wiki/`: see "Reading back".
 
 > **Want a guided walkthrough instead of a spec?** The bundled
 > [`adapter-authoring`](../../skills/adapter-authoring/SKILL.md) skill teaches an
@@ -28,14 +46,12 @@ There are two intake conventions. Pick the one that matches your source.
 | | **Lane A — entity intake** | **Lane B — auto-memory intake** |
 |---|---|---|
 | Path | `raw/<source>/<timestamp>-<uuid8>.md` | `raw/auto-memory/<scope>/<prefix>_<slug>.md` |
-| Discovered by | `athenaeum.discover_raw_files` | `athenaeum.librarian.discover_auto_memory_files` |
-| Record type | `athenaeum.RawFile` | `AutoMemoryFile` |
 | Compilation | tiered compile → entity wiki pages | cluster → merge → `wiki/auto-*.md` |
-| Write helper | MCP `remember` tool | none (direct file drop) |
+| Write path | direct file drop, or the MCP `remember` tool | direct file drop |
 | Best for | **most new adapters** — any external source of facts | agent session-memory bridges (e.g. Claude Code) |
 
-**If in doubt, use Lane A.** It is the general-purpose seam, it has a sanctioned
-write helper (the MCP `remember` tool), and it flows through the full tiered
+**If in doubt, use Lane A.** It is the general-purpose seam, it can be written
+by a plain file write or by the MCP `remember` tool, and it flows through the full tiered
 compile. Lane B is a specialised lane for bridging an agent runtime's own
 first-party memory directory; it is documented end to end, with a complete
 worked example, in
@@ -54,7 +70,7 @@ the tier ladder at its cheapest, LLM-free rung. See
 
 ---
 
-## 1. Location convention
+## 1. Location and filename
 
 Write each intake file to:
 
@@ -68,18 +84,23 @@ Write each intake file to:
   alphanumerics plus `-`/`_` (the MCP `remember` tool sanitises to exactly that
   set). Examples: `raw/press-releases/`, `raw/crm-export/`, `raw/notes/`.
 - **`<timestamp>`** is UTC, formatted `YYYYMMDDTHHMMSSZ`.
-- **`<uuid8>`** is 8 lowercase hexadecimal characters (use
-  `secrets.token_hex(4)`, or the first 8 chars of a `uuid4().hex`). Do not use
-  `athenaeum.generate_uid()` here: it mints 16-character page uids, which the
-  raw filename pattern does not accept.
+- **`<uuid8>`** is 8 lowercase hexadecimal characters, random per file (in
+  Python `secrets.token_hex(4)`; in a shell `openssl rand -hex 4`). It is not a
+  page uid: page uids are 16 characters and the filename pattern does not accept them.
 
-The canonical filename is matched by
-`athenaeum.librarian.RAW_FILE_RE = ^(\d{8}T\d{6}Z?)-([0-9a-f]{8})\.(?:md|jsonl)$`,
-case-insensitive. Files that do not match this pattern are still discovered
-(with an empty timestamp/uuid), but the canonical `<timestamp>-<uuid8>.md`
-(or `.jsonl`, for the batch-correction shape — see
-[`docs/design/field-corrections.md`](../design/field-corrections.md) §3.1)
-name is what tooling expects and what keeps files naturally time-ordered.
+The filename pattern, as a literal regular expression, matched
+case-insensitively:
+
+```
+^(\d{8}T\d{6}Z?)-([0-9a-f]{8})\.(?:md|jsonl)$
+```
+
+The first group is the timestamp, the second the uuid8. A test keeps this literal
+equal to the engine's own pattern. A file whose name does not match is still
+discovered (with an empty timestamp and uuid), but the canonical name is what
+tooling expects and what keeps files naturally time-ordered; `athenaeum intake
+check` warns about it. The extension is `.md` for the prose shape (section 2) and
+`.jsonl` for the batch-correction shape (section 3).
 
 **Reserved names.** `raw/answers/` is skipped by discovery — it holds
 resolution *output*, not new intake — as is any `.gitkeep`. Do not write your
@@ -91,15 +112,15 @@ fresh knowledge root is ready to receive intake.
 
 ---
 
-## 2. File shape / frontmatter
+## 2. Prose shape (`.md`)
 
-A raw-intake file is **YAML frontmatter + a markdown body**:
+A prose raw-intake file is **YAML frontmatter + a markdown body**:
 
 ```markdown
 ---
-name: acme-widget-launch
-description: Acme announced the Widget on 2026-01-15.
-source: external:https://example.com/press/widget-launch
+name: "acme-widget-launch"
+description: "Acme announced the Widget on 2026-01-15."
+source: "external:https://example.com/press/widget-launch"
 ---
 
 # Acme Widget launch
@@ -108,20 +129,29 @@ Acme announced the Widget on 2026-01-15. Every claim in the body should be
 traceable to the declared `source`.
 ```
 
-Frontmatter is parsed by `athenaeum.parse_frontmatter` and rendered by
-`athenaeum.render_frontmatter`. The schema is intentionally **open** — unknown
-keys round-trip cleanly (tier-0 passthrough preserves them byte-for-byte), so
-you can carry adapter-specific metadata without breaking the compiler.
+The frontmatter is a YAML mapping between two `---` lines at the very start of
+the file. Quote every string value (a JSON string such as `"a: b # c"` is a valid
+YAML double-quoted scalar), because an unquoted colon, `#` or leading `-` changes
+what the value means. A frontmatter block that does not parse is compiled as
+if it were absent, and `athenaeum intake check` warns about it. The schema is
+intentionally **open** — unknown keys round-trip cleanly (tier-0 passthrough
+preserves them byte-for-byte), so you can carry adapter-specific metadata without
+breaking the compiler.
 
-The keys the compiler actually reads:
+The keys the compiler reads:
 
 | Field | Required | Purpose |
 |---|---|---|
-| `source` | **strongly recommended** | Provenance. Scalar `<type>:<ref>` (e.g. `external:<url>`, `api:<vendor>:<date>`, `document:<path>`). Declares the *ultimate* origin of the fact. |
+| `source` | **strongly recommended** | Provenance. Scalar `<type>:<ref>` (e.g. `external:<url>`, `api:<vendor>:<date>`, `document:<path>`). Declares the *ultimate* origin of the fact. A file without it is compiled without provenance and `intake check` warns. |
 | `name` | optional | Short slug for the entity/topic; helps the compiler place and title the entry. |
 | `description` | optional | One-line summary. |
+| `type` | optional | A page type the deployment declares (its `types.md`, else the built-in list). An undeclared type is warned about by `intake check`. |
+| `uid` | optional | A page uid, only for a file that is already a complete wiki page (`uid`, `type` and `name` all present); such a file is promoted verbatim. Leave it out otherwise. |
 | `field_sources` | optional | Per-field / per-value attribution (see [`docs/design/provenance-shape.md`](../design/provenance-shape.md) §2). |
-| `access` | optional | Read-time audience label (intake screening, see the MCP `remember` tool). |
+| `access` | optional | Read-time audience label. |
+| `intake_format` | optional | The prose format version; absent means `1` (see "Format versions"). |
+
+The body is markdown, free-form. Every claim in it should trace to `source`.
 
 **Cite the ultimate source, never the raw file.** A `source:` of
 `raw/notes/…​.md` is wrong — cite the URL, API, document, or person the fact
@@ -137,7 +167,67 @@ compile. Aim to get it right, but a typo will never wedge the pipeline.
 
 ---
 
-## 3. Idempotency
+## 3. Corrections batch shape (`.jsonl`)
+
+A writer that already knows the exact entity, attribute and value it wants
+changed (a monitor, a bulk graph writer, an enrichment service) writes a
+**corrections batch** instead of prose: a `.jsonl` file in the same
+`raw/<source>/` tree, named as in section 1. Each line is one JSON object. Line 1
+is the batch header; every later line is one correction. Design and rationale:
+[`docs/design/field-corrections.md`](../design/field-corrections.md).
+
+```jsonl
+{"record":"batch","schema_version":1,"submitter":"delivery-monitor","batch_id":"20260806T140211Z-9f3ac1d2","created_at":"2026-08-06T14:02:11Z","defaults":{"source":"script:delivery-monitor","observed_at":"2026-08-06T14:02:11Z"}}
+{"record":"correction","target":{"type":"person","handle":{"email":"sam@example.org"}},"op":"set","field":"bounced","value":"2026-08-06","note":"permanent delivery failure"}
+```
+
+**Batch header (line 1).** The file is a batch only if line 1 parses as JSON,
+`record` is `"batch"`, `schema_version` is an integer the engine accepts, and
+`batch_id` and `created_at` are non-empty.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `record` | yes | The literal `"batch"`. |
+| `schema_version` | yes | Integer, `1` today (see "Format versions"). |
+| `submitter` | yes | Stable name of the writing system; conventionally the `<source>` directory. |
+| `batch_id` | yes | Unique; conventionally `<timestamp>-<uuid8>`. |
+| `created_at` | yes | RFC 3339 UTC timestamp. |
+| `defaults` | optional | Values hoisted into every record: only `source`, `observed_at`, `op` and `field` are read. A record's own key wins. |
+
+**Correction record (lines 2 and later).**
+
+| Key | Required | Meaning |
+|---|---|---|
+| `record` | yes | The literal `"correction"`. |
+| `target` | yes | A non-empty object naming the entity: `{"uid": "…"}`, `{"type": "…", "name": "…"}`, or `{"type": "…", "handle": {"<key>": "<value>"}}`. A proposal the engine resolves; it may refuse it. |
+| `op` | yes, or from `defaults` | `set`, `add` or `remove`. |
+| `field` | yes, or from `defaults` | The attribute. It must be on the deployment's corrections allowlist; otherwise the record is raised to a higher tier instead of applied. |
+| `value` | yes | A scalar, or an object for list-of-object attributes. |
+| `source` | yes, or from `defaults` | Provenance, `<type>:<ref>`, as in section 2. |
+| `observed_at` | yes, or from `defaults` | RFC 3339 UTC: when you observed the fact. |
+| `note` | optional | Free text carried into the audit trail. |
+| `usage_class` | optional | A contact-identifier usage class; valid only for an `add` onto a contact-identifier field. |
+| `bucket` | optional | `daily`, `weekly` or `durable`: the decay bucket of the target page. |
+| `valid_until` | optional | An ISO 8601 date, a suggested expiry for the target page. |
+| `correction_id` | optional, ignored | See below. |
+
+Any other key makes the record non-conformant: it is raised to a higher tier
+rather than silently dropped, and `intake check` reports it as an error. (The
+engine also accepts a few keys it writes itself when it compiles shape rules; a
+producer has no use for them.)
+
+**The engine computes every `correction_id`.** It hashes the effective record
+(after `defaults` are applied): the schema version, the target, the op, the field
+and the value, so `source` and `observed_at` are not part of it. A `correction_id`
+you supply is ignored, never trusted and never compared. The consequence is that a
+repeated correction is recognised by its content: submitting the same change
+again, in the same batch or a later one, is the same correction, and the engine's
+own checks decide whether it still changes anything. Leave `correction_id` out.
+(`intake check` notes it when you send one.)
+
+---
+
+## 4. Idempotency
 
 Idempotency comes from **convention**, not from a shared dedupe helper an
 adapter must call:
@@ -160,12 +250,12 @@ adapter must call:
   so a plain write suffices there; a direct-drop adapter should still prefer the
   atomic pattern shown in the example.)
 - **Stay inside `raw/`.** Resolve your target path and verify it is inside the
-  `raw/` tree (use `Path.is_relative_to`, not a string prefix compare) and never
+  `raw/` tree (in Python `Path.is_relative_to`, not a string prefix compare) and never
   under `wiki/`. The wiki has exactly one writer — the librarian.
 
 ---
 
-## 4. Compilation reconciliation
+## 5. Compilation reconciliation
 
 Once files are in `raw/<source>/`, a single `athenaeum run` reconciles them.
 An adapter does **not** perform any of these steps — it only needs to know they
@@ -207,7 +297,7 @@ reports the same file as `unsupported-version` and prints the accepted versions.
 | Shape | Version key | Current version | Accepted versions | What changed |
 |-------|-------------|-----------------|-------------------|--------------|
 | Prose (`.md`) | `intake_format` in frontmatter; absent means `1` | `1` | `1` | Version 1 is the shape described in section 2. The key is the engine's own: it is read and never copied onto a compiled page. |
-| Corrections batch (`.jsonl`) | `schema_version` on the first line | `1` | `1` | Version 1 is the shape described in the corrections design document. |
+| Corrections batch (`.jsonl`) | `schema_version` on the first line | `1` | `1` | Version 1 is the shape described in section 3. |
 
 For a batch, "declares" means the first line is a JSON object with a `schema_version`
 key whose value is not accepted. A batch header that fails for any other reason
@@ -215,21 +305,38 @@ key whose value is not accepted. A batch header that fails for any other reason
 
 ---
 
-## 5. How to write intake files
+## 6. How to write intake files
 
 There are two supported mechanisms.
 
-### 5a. The MCP `remember` tool (highest level)
+### 6a. Direct file drop
 
-If your integration can speak the MCP protocol, the sanctioned write path is the
-`remember` tool exposed by `athenaeum serve` (see the
-[MCP memory server](../../README.md#quick-start) section of the README). It:
+Write the file following sections 1 to 4. This works from any language, a cron
+job or a shell script, and needs no athenaeum installation. A minimal, synthetic,
+runnable example lives at
+[`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py):
+it uses only the Python standard library (a test asserts it imports nothing from
+`athenaeum`), renders its frontmatter by hand, writes atomically, path-guards, and
+declares provenance. Copy it as a starting point.
 
-- writes to `raw/<source>/<timestamp>-<uuid8>.md` for you,
+```bash
+python -m athenaeum init --path /tmp/kb            # scaffold raw/ + wiki/
+python examples/adapters/minimal_adapter.py /tmp/kb --source press-releases
+athenaeum intake check --path /tmp/kb /tmp/kb/raw/press-releases   # accepted?
+python -m athenaeum run --path /tmp/kb             # compile raw → wiki
+```
+
+### 6b. The MCP `remember` tool
+
+If your integration can speak the MCP protocol, the `remember` tool exposed by
+`athenaeum serve` (see the [MCP memory server](../../README.md#quick-start)
+section of the README) is a convenience that writes the file for you. It:
+
+- writes to `raw/<source>/<timestamp>-<uuid8>.md`,
 - path-guards the write (stays in `raw/`, never `wiki/`),
 - screens content for sensitive material and stamps an `access:` label,
 - routes or discards values a rule names before the raw file exists (see
-  "Screening at write time" below),
+  "Screening" below),
 - injects/merges the `source` / `field_sources` provenance frontmatter.
 
 ```text
@@ -245,50 +352,76 @@ The `sources=` argument grammar (scalar shorthand, `_source`,
 `_model` / `_on_behalf_of` / `_asserter`) is specified in
 [`docs/design/provenance-shape.md`](../design/provenance-shape.md) §4 and §10.4.
 
-### 5b. Direct file drop
+### Screening
 
-If MCP is not available (a cron job, a one-shot importer, a language other than
-Python calling the CLI), write the file directly following §1–§3. A minimal,
-synthetic, runnable example lives at
-[`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py):
-it uses only the public `render_frontmatter` helper and the stdlib, writes
-atomically, path-guards, and declares provenance. Copy it as a starting point.
+A file you drop straight into `raw/` is **not** screened when you write it. It
+is screened by the compile run, by the deployment's rules:
 
-```bash
-python -m athenaeum init --path /tmp/kb            # scaffold raw/ + wiki/
-python examples/adapters/minimal_adapter.py /tmp/kb --source press-releases
-python -m athenaeum run --path /tmp/kb             # compile raw → wiki
-ls /tmp/kb/wiki                                     # see the compiled entity
+- **At the start of each `athenaeum run`**, before the run's first commit, the
+  run applies the deployment's `sensitivity.routing` and `storage.routes` rules
+  to every raw file it has not yet screened: free-text values and declared
+  frontmatter fields are routed to a vault or discarded. The vault record is
+  written first, then the raw file is replaced atomically with the screened text.
+- **While compiling** a file, the run routes free-text values and drops
+  discarded fields again in memory before any tier reads them, so a value a rule
+  names does not reach a wiki page.
+- **Until then**, the file is on disk as you wrote it, and anything that reads the
+  directory sees it: a knowledge directory that is a git repository may commit it,
+  a synced folder copies it, and the recall index may pick it up. With at least
+  one routing or discard rule configured, the default
+  `librarian.hold_unscreened_raw` keeps athenaeum's own whole-directory commits
+  from including a raw file that has not yet been screened or processed.
+- With no rule that applies, screening changes nothing: the file stays exactly
+  as written.
+
+So a producer needs no write helper to be safe: write the file, and the
+deployment's rules are applied at compile. What this does not cover: a value that
+no recogniser and no declared field identifies is written as given, since a rule
+can only act on what it can recognise. The `remember` tool screens earlier, at
+write time, so a value is routed before the raw file exists; use it where that
+matters more than writing a plain file.
+
+---
+
+## Checking what you wrote
+
+`athenaeum intake check` says, ahead of a compile run, how the engine will treat
+each file you wrote, against the real configuration of the deployment you write
+to. It is read-only: it takes no lock, makes no model call and writes nothing, and
+it never prints a value from your file, only the name of a key.
+
+```sh
+athenaeum intake check --path <knowledge-directory> <file-or-directory>...
 ```
 
-### Screening at write time
+A directory argument means the files raw discovery would look at in it. Add
+`--json` for one machine-readable object (`files`, `summary` and `contract`, the
+accepted versions). The exit code is `0` when there is no error (warnings and
+notes do not fail the check), `1` on any error, and `2` if the check could not run.
 
-A raw file is on disk the moment it is written: a knowledge directory that is a
-git repository commits it, a synced folder copies it, and the recall index
-picks it up before any compile. So a value that a rule routes to a vault or
-discards has to be handled at the write, not at the next compile.
+For each file it prints the shape the compile run will treat it as (`prose`,
+`corrections-batch`, `unsupported-version`, or `not-seen` for a file discovery
+ignores), then one line per finding with a severity (`error`, `warning` or
+`note`), a stable code and, for a batch, the record ordinal. A prose file the
+engine accepts:
 
-- `remember` does this for you: after the access-label screen and before the
-  raw file is written, free-text values and declared frontmatter fields are
-  routed or discarded by the `sensitivity.routing` and `storage.routes` rules.
-- A Python intake author calls `athenaeum.storage.write_raw_intake_screened(
-  target_dir, content, config=..., knowledge_root=..., raw_ref=...)` instead of
-  `write_raw_intake`. Pass the same `raw_ref` (any stable, non-secret string
-  that names the item) on a retry. `write_raw_intake` stays for content that is
-  already screened.
-- The order is fixed: vault write, then raw write. A failed vault write raises
-  and nothing is written for the note. A crash between the two leaves a vault
-  record and no raw file; retrying with the same `raw_ref` rewrites the same
-  record.
-- With no rule that applies, the file written is byte-identical to the
-  unscreened one.
+```text
+raw/notes/20261204T001956Z-677e9efe.md: prose (ordinary intake)
+1 file(s): 0 error(s), 0 warning(s), 0 note(s)
+```
 
-What this does not cover:
+A batch whose `field` is not on this deployment's corrections allowlist, and that
+carries a `correction_id`:
 
-- A file placed in raw intake by a program that does not call athenaeum (§5b,
-  or any other writer). Nothing screens it until the compile run.
-- A value that no recogniser and no declared field identifies. A rule can only
-  act on what it can recognise; an unrecognised value is written as given.
+```text
+raw/crm/20260806T140211Z-9f3ac1d2.jsonl: corrections-batch (first line is a valid batch header)
+  error field-not-allowlisted record 0: `field` is not on this deployment's corrections allowlist, so the record is raised to a higher tier instead of applied
+  note correction-id-ignored record 0: the engine computes the correction id itself and ignores the supplied one
+1 file(s): 1 error(s), 0 warning(s), 1 note(s)
+```
+
+Run it on a sample of what your adapter writes before you point the adapter at a
+real knowledge directory, and in your adapter's own tests.
 
 ---
 
@@ -347,7 +480,7 @@ All four accept `--path` for the knowledge directory, and `recall` and
 ## See also
 
 - [`skills/adapter-authoring/SKILL.md`](../../skills/adapter-authoring/SKILL.md) — the bundled, user-invocable adapter-authoring skill (the guided version of this contract).
-- [`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py) — the synthetic worked example (Lane A, direct drop).
+- [`examples/adapters/minimal_adapter.py`](../../examples/adapters/minimal_adapter.py) — the synthetic worked example (Lane A, direct drop, standard library only).
 - [`docs/guides/claude-code.md`](../guides/claude-code.md) — a complete worked adapter for Lane B (auto-memory), including the frontmatter/citation contract.
 - [`docs/design/field-corrections.md`](../design/field-corrections.md) — "Lane C": a conformance format a writer that already knows the target entity, attribute, and value MAY use to arrive with the work already done, entering the tier ladder at its cheapest (LLM-free) rung instead of paying prose compilation per fact. Same `raw/<source>/<timestamp>-<uuid8>` tree as Lane A — no reserved subtree, recognized by shape (`.jsonl` + a `record: "batch"` first line), not by a separate write path.
 - [`docs/design/provenance-shape.md`](../design/provenance-shape.md) — the design lock for on-disk provenance shape and the MCP `remember` API.
