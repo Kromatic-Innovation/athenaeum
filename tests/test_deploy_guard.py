@@ -5,8 +5,8 @@ repo stands in for the deploy checkout, and the script's documented test hooks
 (ATHENAEUM_GUARD_FETCH=0, ATHENAEUM_GUARD_REF_SHA, ATHENAEUM_GUARD_FF_CMD,
 ATHENAEUM_GUARD_INSTALL_CMD, ATHENAEUM_GUARD_STAMP_CMD, ...) keep every case
 fully offline — no network, no `hestia redeploy`, no real deploy dir, no venv
-build. Mirrors the determinism approach of athenaeum-adapters'
-tests/test_deploy_guard.py and athenaeum's own tests/test_write_build_sha.py.
+build. Mirrors the determinism approach of athenaeum's own
+tests/test_write_build_sha.py.
 
 CI runs bash on ubuntu-latest; these tests skip cleanly if bash/git is absent.
 """

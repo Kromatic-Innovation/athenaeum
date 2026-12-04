@@ -1702,8 +1702,7 @@ def check_raw_retention(
       one `raw/<source>/` tree, at or above ``max_source_bytes`` — this is
       the dimension that catches many individually-small files aggregating
       past a ceiling that no single one of them would trip (the corpus that
-      motivated this issue: 943 MB across 2,247 files, ~420 KB average —
-      see `athenaeum-adapters#151`).
+      motivated this issue: 943 MB across 2,247 files, ~420 KB average).
 
     Deliberately walks the raw filesystem tree directly
     (:func:`os.walk`, every regular file, any extension) rather than

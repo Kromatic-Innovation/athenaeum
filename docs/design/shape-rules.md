@@ -259,9 +259,8 @@ librarian:
 cannot catch a source made of many individually-small files that only
 become a repository-hygiene problem in aggregate — the case that motivated
 this mechanism was 943 MB spread across 2,247 files (~420 KB average) under
-`raw/mural/`, found only by a human audit (`athenaeum-adapters#150`,
-`athenaeum-adapters#151`). No per-file threshold sane for a git repository
-would have fired on a single one of those files; only the per-source
+`raw/mural/`, found only by a human audit. No per-file threshold sane for a
+git repository would have fired on a single one of those files; only the per-source
 aggregate does. `athenaeum.intake.check_raw_retention` walks each
 `raw/<source>/` tree directly (every file, any extension — deliberately
 NOT built on top of `discover_raw_files`'s `.md`/`.jsonl` glob, since the
