@@ -33,7 +33,7 @@ No hostnames, tenant names, account identifiers, client ids or tokens are record
 | Identity provider | Auth0, a hosted OIDC provider, on a new free development tenant created for this run. It is named because several findings are specific to its behaviour |
 | Provider configuration | one API whose identifier is the public resource URL (`https://<host>/mcp`), signed RS256, with the permissions `athenaeum:read` and `athenaeum:write`. Dynamic client registration was on for the run. The database connection was promoted to domain level so third-party clients can use it. Public sign-up was off |
 | Users | two users in the tenant's database connection, created in the dashboard: one on the allowlist (matched by `sub`), one not |
-| Corpus | a throwaway store in a scratch directory (`athenaeum init`, then `athenaeum reindex --full`, FTS5): four invented wiki pages and one invented excluded-surface contact record. The pages were a person, a company and a project tagged `audience: [ops]`, plus one `access: confidential` page. The contact record held an email and a phone number, with `pii` routed to `excluded` exactly as in `tests/test_mcp_remote_profile.py` |
+| Corpus | a throwaway store in a scratch directory (`athenaeum init`, then `athenaeum reindex --full`, FTS5): four invented wiki pages and one invented excluded-surface contact record. The pages were a person and a company marked `access: open`, a project tagged `audience: [ops]`, and one `access: confidential` page. The contact record held an email and a phone number, with `pii` routed to `excluded` exactly as in `tests/test_mcp_remote_profile.py` |
 | Serve flags | the guide's "equivalent as flags" block verbatim, with `--audience ops`, `--auth-allowed-identities` set to the allowlisted user's `sub`, an explicit `--cache-dir`, and `--auth-issuer` set to the issuer copied from the tenant's discovery document |
 | Clients | MCP Inspector 2.13.0 (`npx @modelcontextprotocol/inspector`) in a browser, and a Claude.ai custom connector with no pre-registered client id (it registered itself through DCR) |
 
@@ -79,8 +79,11 @@ token. Inspector's network panel showed these timings from the browser, through 
 - the first authenticated request, MCP `initialize`, which includes JWT verification: **169 ms**;
 - the following list calls: 178 to 183 ms each.
 
-So a fresh process answers its first authenticated call within about **1.1 to 1.6 s of
-spawn** over the public path. That is far inside the edge's roughly 125-second read timeout
+No run measured spawn to first authenticated call end to end. On run 4 the `initialize`
+arrived about 13 s after the process was ready, and after it had already answered
+unauthenticated polls, so it may not be fully cold. Adding the separately measured figures
+gives roughly **1.0 to 1.6 s** from spawn to a first authenticated answer over the public
+path. That is an estimate, not a measurement, and either way it is far inside the edge's roughly 125-second read timeout
 and any client deadline seen here. The key set is fetched once at startup, so the provider
 round trip sits inside the spawn-to-`401` figure. As in the local run, the corpus is four
 pages on FTS5, so these numbers bound process start and the network path, not search over a
@@ -174,9 +177,11 @@ Not defects, but worth knowing:
 ## Teardown
 
 - The server, the tunnel and Inspector were stopped, and nothing remained listening.
-- The tenant was created for this run. The operator decides whether to delete it or to undo
-  the run's changes: the API, both users, the DCR clients, turning DCR off, and removing the
-  Claude.ai connector.
+- Dynamic client registration was turned off again at the end of the run. The tenant's
+  discovery document no longer advertises a `registration_endpoint`.
+- The tenant was created for this run. The operator decides whether to delete it, or to
+  remove the API, both users and the DCR clients, one of them an orphan. The Claude.ai
+  connector is removed on the Claude.ai side.
 
 ## Recommendation
 
