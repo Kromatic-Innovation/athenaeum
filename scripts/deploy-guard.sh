@@ -2,8 +2,8 @@
 # Deterministic-deploy drift guard for athenaeum (athenaeum#510).
 #
 # Adopts the shared, language-aware deploy-guard contract (cwc#1470, homed in
-# cron-fleet; mirrors apollo-enrich/scripts/deploy-guard.sh,
-# athenaeum-adapters/scripts/deploy-guard.sh, and hestia/voltaire),
+# cron-fleet; mirrors apollo-enrich/scripts/deploy-guard.sh and
+# hestia/voltaire),
 # CONFIGURED FOR ATHENAEUM'S PYTHON DEPLOY: a main-pinned deploy worktree at
 # `$LOCAL_DEPLOYS_DIR/athenaeum` whose `.venv` runs the athenaeum MCP stdio
 # server (`~/local-deploys/athenaeum/.venv/bin/athenaeum serve`, spawned fresh

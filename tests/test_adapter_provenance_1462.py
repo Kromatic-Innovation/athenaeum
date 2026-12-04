@@ -58,7 +58,7 @@ _MURAL_FIXTURE_CONTENT = (
     "---\n"
     "name: Nebiyou - Innovation Accounting Program (IAP)\n"
     "description: Mural board summary\n"
-    "source: script:athenaeum_adapters\n"
+    "source: script:example_producer\n"
     f"mural_board_id: {_MURAL_BOARD_ID}\n"
     "room: KIT Open Enrollment Workspaces\n"
     "workspace: Kromatic\n"
