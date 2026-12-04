@@ -21,6 +21,7 @@ def test_job_runs_the_upgrade_test_with_pip_and_uv() -> None:
     assert job["strategy"]["matrix"]["tool"] == ["pip", "uv"]
     runs = "\n".join(step.get("run", "") for step in job["steps"])
     assert "tests/test_witness_upgrade.py" in runs
+    assert "--noconftest" in runs
     assert "ATHENAEUM_WITNESS_UPGRADE_WHEEL" in runs
     env = next(step["env"] for step in job["steps"] if "env" in step)
     assert env["ATHENAEUM_WITNESS_UPGRADE_TOOL"] == "${{ matrix.tool }}"

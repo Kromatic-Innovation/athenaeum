@@ -431,12 +431,14 @@ jobs:
       - name: Build the candidate wheel
         run: python -m build --wheel -o dist .
 
+      # `--noconftest`: tests/conftest.py imports athenaeum, which this job
+      # deliberately does not install into the runner's interpreter.
       - name: Upgrade from a release with the in-tree package
         env:
           ATHENAEUM_WITNESS_UPGRADE_TOOL: ${{ matrix.tool }}
         run: |
           export ATHENAEUM_WITNESS_UPGRADE_WHEEL="$(ls "$PWD"/dist/athenaeum-*.whl)"
-          pytest -o addopts="" -p no:cacheprovider -q tests/test_witness_upgrade.py
+          pytest --noconftest -o addopts="" -p no:cacheprovider -q tests/test_witness_upgrade.py
 
   # athenaeum#2909 - the OLDEST releases the declared ranges admit. Every other
   # job here constrains to `requirements-ci.txt` (newest-at-lock) or resolves the
