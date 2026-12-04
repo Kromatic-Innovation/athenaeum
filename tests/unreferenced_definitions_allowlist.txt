@@ -19,8 +19,6 @@
 # --- an open issue mentions the name ---
 retire_operator_dimension, open issue athenaeum#3343
 restore_operator_dimension, open issue athenaeum#3343
-resolve_dimension_proposals_enabled, open issue athenaeum#3647
-resolve_dimension_proposals_dry_run, open issue athenaeum#3647
 retire_batch, open issue athenaeum#3582
 REMOTE_PROFILE_ENABLED_MUTATORS, open issue athenaeum#3691
 TRANSIENT_ERRORS, open issue athenaeum#3383
