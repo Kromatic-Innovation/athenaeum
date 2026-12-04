@@ -697,6 +697,7 @@ wa2-models,tests/test_sensitivity_value_routing.py
 wa1-config,tests/test_serve_auth_allowed_clients.py
 wb05-mcp-memory,tests/test_serve_host_origin_guard.py
 wb05-mcp-memory,tests/test_serve_transport.py
+wb05-mcp-memory,tests/test_serve_unknown_session.py
 wl1-wl3-librarian,tests/test_session_end.py
 wb20-raise-witness,tests/test_shadow_linkage.py
 wb24-metrics,tests/test_shadow_parity.py
