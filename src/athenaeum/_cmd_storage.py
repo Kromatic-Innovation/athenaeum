@@ -458,8 +458,9 @@ def add_storage_subparser(subparsers: argparse._SubParsersAction) -> None:
             "and record the store's layout version. Dry-run by default: lists each "
             "pending step and what it would move, and writes nothing. --apply moves "
             "each location in its own transaction, then stamps the layout version; an "
-            "interrupted apply resumes where it stopped. `athenaeum run` refuses to "
-            "start while a move is pending."
+            "interrupted apply resumes where it stopped. Both modes first print the "
+            "knowledge root and the machine-wide cache dir the data is taken from. "
+            "`athenaeum run` refuses to start while a move is pending."
         ),
     )
     layout_p.add_argument(
@@ -575,8 +576,13 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
     root (opened through the storage package). Logic in :mod:`athenaeum.layout_migrate`.
     """
     from athenaeum import layout_migrate
+    from athenaeum.config import resolve_cache_dir
 
     knowledge_root = _resolve_knowledge_root(args)
+    # The cache dir is global per machine, not per store: the first root migrated takes
+    # every cached ledger line. Name both targets before any plan or move (athenaeum#3678).
+    print(f"storage migrate: knowledge root: {knowledge_root}")
+    print(f"storage migrate: cache dir: {resolve_cache_dir()} (shared by every knowledge root)")
     if not layout_migrate.registered_steps():
         # Nothing this release can move: no store is opened and nothing is written.
         print("storage migrate: nothing to do (no migrate step in this release).")
