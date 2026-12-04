@@ -3620,6 +3620,26 @@ def resolve_decisions_budget_window_days(config: dict[str, Any] | None) -> int:
     )
 
 
+def resolve_undo_window_days(config: dict[str, Any] | None) -> int:
+    """Resolve the one undo window, in days (issue athenaeum#3617).
+
+    Every Athenaeum undo area reads this single setting; entries in the shared undo
+    area (:mod:`athenaeum.storage.undo`) older than it are purged by the nightly run.
+    See ``docs/design/undo-window.md``.
+
+    Precedence: ``ATHENAEUM_UNDO_WINDOW_DAYS`` env > yaml
+    ``librarian.undo_window_days`` > ``7``. See :func:`_resolve_positive_int_knob`
+    for the coercion contract (``bool`` / non-int / ``<= 0`` values fall through to
+    the default).
+    """
+    return _resolve_positive_int_knob(
+        config,
+        "undo_window_days",
+        "ATHENAEUM_UNDO_WINDOW_DAYS",
+        7,
+    )
+
+
 def resolve_decisions_budget_items_per_day_max(config: dict[str, Any] | None) -> int:
     """Resolve the decision queue's items/day effort bound (issue athenaeum#1990).
 

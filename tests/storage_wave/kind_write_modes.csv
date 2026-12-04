@@ -63,6 +63,7 @@ store_access_evidence,umask,baseline
 store_intake_dispatch,umask,baseline
 subject_population_reports,umask,baseline
 topics_trace,private,baseline
+undo_area,private,athenaeum.storage.undo.put_undo (athenaeum#3617: born in storage; no pre-storage writer)
 vector_manifest,umask,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)

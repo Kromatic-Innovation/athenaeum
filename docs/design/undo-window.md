@@ -38,9 +38,30 @@ A delete or a merge older than the window is recovered through the medium: `git 
 directory has no such history, and after the window the content is gone. That is a property of
 the medium the user chose, not something Athenaeum compensates for.
 
-The configuration key is introduced by the implementation work in
-[athenaeum#3582](https://github.com/Kromatic-Innovation/athenaeum/issues/3582). It does not exist
-yet, and this page names it once it does.
+The configuration key is **`librarian.undo_window_days`** (environment override
+`ATHENAEUM_UNDO_WINDOW_DAYS`), a positive whole number of days, default **7**. It is the only
+window setting; see the generated [configuration
+reference](../reference/configuration.md#resolve_undo_window_days).
+
+## The shared undo area
+
+The area is implemented in `athenaeum.storage.undo` (tracked in
+[athenaeum#3617](https://github.com/Kromatic-Innovation/athenaeum/issues/3617)).
+
+- **Where.** The `undo/` directory under the cache directory (the machine-local `undo_area`
+  kind of `athenaeum.storage.local`), never inside a store. The local face refuses an area
+  that resolves inside a store location, so an undo copy is never staged, committed or
+  synced with the store.
+- **Modes.** Entries are `0600` files in a `0700` directory.
+- **Put.** `put_undo` reads the object through the store facade and files an undo copy: the
+  bytes, the original reference and path, the file mode and the time. It returns an id.
+- **Restore.** `restore_undo` writes an entry back through the store facade and re-applies the
+  recorded file mode. The entry stays until it ages out.
+- **Purge.** `purge_undo` removes entries older than the window and nothing newer. It is
+  idempotent, acts only on entry names inside the area (it takes no path and refuses anything
+  else), and runs at the end of every real `athenaeum run`, the nightly run.
+- **Every medium alike.** None of these calls asks whether the store is git, a synced folder
+  or a plain directory.
 
 ## What counts as an undo copy
 
