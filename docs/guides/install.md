@@ -301,6 +301,17 @@ pip install 'athenaeum[vector]'
 
 See [Vector search](vector-search.md) for enabling it and what it buys you.
 
+## I want the erasure key in the macOS Keychain
+
+```bash
+pip install 'athenaeum[keychain]'
+```
+
+The `keychain` extra installs the `keyring` package that the `keychain` value of
+`erasure.key_source.type` needs. It works on macOS only: on any other platform that
+key source refuses to start rather than fall back to a file. Without the extra, a
+`keychain` key source is refused with this same `pip install` line.
+
 ## I want to work from a source checkout
 
 ```bash
