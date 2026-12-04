@@ -45,8 +45,10 @@ Locations moved before the stop stay moved.
 a store location is now refused in every mode, and the apply will not move redaction
 rows into the store while it is there. Move the key file out of every store and point
 `erasure.key_source.path` at its new place, or switch `erasure.key_source` to the
-`keychain` or `1password` type. The `keychain` type needs
-`pip install 'athenaeum[keychain]'` and works on macOS only. Then apply again.
+`keychain` or `1password` type. The `keychain` type needs the `keychain` extra and
+works on macOS only; the
+[install guide](install.md) has the install
+step. Then apply again.
 
 **Other 0.33.0 changes to check in the same pass.**
 
