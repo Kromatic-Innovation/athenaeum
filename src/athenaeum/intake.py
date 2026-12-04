@@ -228,7 +228,8 @@ def _declared_prose_format(path: Path) -> tuple[bool, object]:
             if not closed or INTAKE_FORMAT_KEY.encode() not in data:
                 return False, None
             meta, _body = parse_frontmatter(text)
-            if INTAKE_FORMAT_KEY not in meta:
+            # Non-mapping YAML parses to a non-dict: no declaration (version 1).
+            if not isinstance(meta, dict) or INTAKE_FORMAT_KEY not in meta:
                 return False, None
             return True, meta[INTAKE_FORMAT_KEY]
     return False, None  # pragma: no cover - the last limit is None
@@ -241,7 +242,9 @@ def unsupported_format_key(path: Path) -> str | None:
     The ONE rule discovery, ``status``, backlog counts and ``athenaeum intake check``
     share. A ``.jsonl`` declares when its first line is a JSON object with a
     ``schema_version`` key whose value is not in
-    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`; a ``.md`` declares when its
+    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS` and which declares itself a
+    batch header (``record == "batch"``, as :func:`~athenaeum.corrections.parse_batch_envelope`
+    requires); a ``.md`` declares when its
     frontmatter carries ``intake_format`` with a value not in
     :data:`PROSE_FORMAT_VERSIONS` (a null or non-integer value is not accepted). A
     file that cannot be read is not unsupported: it falls through to ordinary intake.
@@ -257,7 +260,14 @@ def unsupported_format_key(path: Path) -> str | None:
                 obj = json.loads(first_line)
             except ValueError:
                 return None
-            if not isinstance(obj, dict) or "schema_version" not in obj:
+            # Only a line that declares itself a batch header (the same `record`
+            # test `parse_batch_envelope` makes) can be an unsupported batch; any
+            # other `.jsonl` (an event log, say) is ordinary prose intake.
+            if (
+                not isinstance(obj, dict)
+                or obj.get("record") != "batch"
+                or "schema_version" not in obj
+            ):
                 return None
             if _accepted_version(obj["schema_version"], KNOWN_SCHEMA_VERSIONS):
                 return None

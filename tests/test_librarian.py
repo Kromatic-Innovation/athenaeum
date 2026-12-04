@@ -335,12 +335,13 @@ class TestDiscoverRawFilesCorrections:
         files = discover_raw_files(raw, reader=content_reader)
         assert [f.path.name for f in files] == ["20260806T140211Z-22222222.jsonl"]
 
-    def test_unknown_schema_version_reaches_ordinary_intake(
+    def test_unknown_schema_version_is_set_aside_not_compiled(
         self, tmp_path: Path, content_reader
     ) -> None:
-        """Adjudicated contradiction (design doc §3.1 vs §8): an unknown
-        `schema_version` is NOT a valid envelope and MUST reach ordinary
-        intake, not be skipped.
+        """A batch header declaring an unaccepted `schema_version` is set aside
+        (athenaeum#3316): it is neither claimed as a batch nor compiled as
+        ordinary prose, and discovery reports it as unsupported. Before
+        athenaeum#3316 it fell through to ordinary intake.
         """
         from athenaeum.librarian import discover_raw_files
 
@@ -351,8 +352,11 @@ class TestDiscoverRawFilesCorrections:
             '"batch_id":"b1","created_at":"2026-08-06T14:02:11Z"}\n'
         )
 
-        files = discover_raw_files(raw, reader=content_reader)
-        assert [f.path.name for f in files] == ["20260806T140211Z-33333333.jsonl"]
+        unsupported: list[str] = []
+        files = discover_raw_files(raw, reader=content_reader, unsupported=unsupported)
+        assert files == []
+        assert unsupported == ["graph-writer/20260806T140211Z-33333333.jsonl"]
+        assert batch.exists()
 
     def test_zero_byte_jsonl_reaches_ordinary_intake(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files

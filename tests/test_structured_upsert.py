@@ -1610,3 +1610,16 @@ class TestResolveStructuredUpsertDropSections:
                 }
             )
         assert specs["recipe"].drop_sections == ()
+
+
+def test_intake_format_is_dropped_not_refused_and_never_lands_on_the_page(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    """athenaeum#3316: the engine's own `intake_format` key is not producer content."""
+    declared = FULL_RAW.replace("type: recipe\n", "type: recipe\nintake_format: 1\n", 1)
+    out = _upsert(
+        _raw(tmp_path, declared, content_reader=content_reader), wiki, content_reader=content_reader
+    )
+    assert out is not None and out.status == "applied"
+    assert "intake_format" not in _page(wiki)[0]
+    assert "intake_format" not in (wiki / f"{UID}.md").read_text(encoding="utf-8")

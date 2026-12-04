@@ -28,7 +28,7 @@ SCHEMA = json.loads(
 
 # Distinctive values that must never appear in any output.
 S_VALUE = "sentinel-value-7f3a91"
-S_SOURCE = "sentinel-source-2c8d40"
+S_SOURCE = "script:sentinel-source-2c8d40"
 S_FIELD = "sentinel_field_9c1d52"
 S_TYPE = "sentinel-type-4be217"
 S_ID = "sentinel-id-5e0b68"
@@ -347,3 +347,123 @@ def test_contract_reads_versions_from_one_place() -> None:
         "prose": list(intake_check.PROSE_FORMAT_VERSIONS),
         "corrections": sorted(KNOWN_SCHEMA_VERSIONS),
     }
+
+
+def _batch_codes(kb, capsys, *records: Any, envelope: dict[str, Any] | None = None):
+    batch = _put(
+        kb,
+        "20260806T140215Z-aaaaaaa3.jsonl",
+        _jsonl(envelope or _envelope(), *records),
+    )
+    rc, report = _json(kb, capsys, batch)
+    found = {(f["code"], f["record"], f["key"]) for f in report["files"][0]["findings"]}
+    return rc, found
+
+
+def _without(rec: dict[str, Any], key: str) -> dict[str, Any]:
+    return {k: v for k, v in rec.items() if k != key}
+
+
+def test_missing_value_is_flagged(kb, capsys) -> None:
+    rc, found = _batch_codes(kb, capsys, _without(_record(), "value"))
+    assert rc == 1
+    assert ("record-missing-value", 0, "value") in found
+
+
+@pytest.mark.parametrize("bad", [None, "", "   ", 12])
+def test_observed_at_missing_or_empty_is_flagged(kb, capsys, bad) -> None:
+    rc, found = _batch_codes(
+        kb, capsys, _record(observed_at=bad), _without(_record(), "observed_at")
+    )
+    assert rc == 1
+    assert ("record-observed-at-invalid", 0, "observed_at") in found
+    assert ("record-observed-at-invalid", 1, "observed_at") in found
+
+
+def test_source_missing_and_unparseable_are_flagged(kb, capsys) -> None:
+    rc, found = _batch_codes(
+        kb, capsys, _without(_record(), "source"), _record(source={"nope": 1}), _record(source=7)
+    )
+    assert rc == 1
+    assert ("record-source-missing", 0, "source") in found
+    invalid = {r for c, r, _ in found if c == "record-source-invalid"}
+    # whatever parse_source refuses, the checker flags: same function as the applier
+    from athenaeum.corrections import parse_source
+
+    for ordinal, bad in ((1, {"nope": 1}), (2, 7)):
+        try:
+            parse_source(bad)
+            refused = False
+        except ValueError:
+            refused = True
+        assert (ordinal in invalid) == refused
+
+
+def test_envelope_defaults_satisfy_source_and_observed_at(kb, capsys) -> None:
+    rec = {
+        k: v for k, v in _record().items() if k not in ("source", "observed_at")
+    }
+    env = _envelope(
+        defaults={"source": S_SOURCE, "observed_at": "2026-08-06T05:58:40Z"}
+    )
+    rc, found = _batch_codes(kb, capsys, rec, envelope=env)
+    assert rc == 0, found
+
+
+def test_field_name_is_looked_up_unstripped_like_the_processor(kb, capsys) -> None:
+    rc, found = _batch_codes(kb, capsys, _record(field=" current_title "), _record(field=""))
+    assert rc == 1
+    assert ("field-not-allowlisted", 0, "field") in found
+    assert ("record-field-invalid", 1, "field") in found
+
+
+def test_writer_and_op_shape_are_flagged(kb, capsys) -> None:
+    rc, found = _batch_codes(kb, capsys, _record(op="add"))
+    assert rc == 1
+    assert ("record-op-shape-mismatch", 0, "op") in found
+    rc, found = _batch_codes(kb, capsys, _record(), envelope=_envelope(submitter="someone-else"))
+    assert rc == 1
+    assert ("field-writer-not-permitted", 0, "submitter") in found
+
+
+def test_new_codes_never_print_values(kb, capsys) -> None:
+    _batch_codes(kb, capsys, _without(_record(), "value"), _record(observed_at=""))
+    batch = kb / "raw" / "feed" / "20260806T140215Z-aaaaaaa3.jsonl"
+    rc, out, err = _run(kb, capsys, batch)
+    assert rc == 1
+    for sentinel in SENTINELS:
+        assert sentinel not in out + err
+
+
+def test_record_flagged_exactly_when_the_processor_raises_it(kb, capsys) -> None:
+    """A record the checker passes clean is not raised for shape by the applier."""
+    from athenaeum.corrections import hoist_record, record_shape_problems
+
+    good = _record()
+    assert record_shape_problems(good, hoist_record(good, {})) == []
+    bad = _without(good, "value")
+    assert [c for c, _ in record_shape_problems(bad, hoist_record(bad, {}))] == ["value"]
+
+
+def test_local_refusal_exits_two(kb, capsys, monkeypatch) -> None:
+    from athenaeum.storage import local
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise local.LocalRefusal("refused")
+
+    monkeypatch.setattr(intake_check, "check_paths", boom)
+    f = _put(kb, f"{GOOD_NAME}.md", _prose())
+    rc, out, err = _run(kb, capsys, f)
+    assert (rc, out) == (2, "")
+    assert "LocalRefusal" in err
+
+
+def test_non_batch_jsonl_with_schema_version_is_prose_not_unsupported(kb, capsys) -> None:
+    f = _put(
+        kb,
+        "20260806T140216Z-aaaaaaa4.jsonl",
+        json.dumps({"schema_version": S_VERSION, "event": "x"}) + "\n",
+    )
+    rc, report = _json(kb, capsys, f)
+    assert report["files"][0]["shape"] == "prose"
+    assert "unsupported-version" not in _codes(report)
