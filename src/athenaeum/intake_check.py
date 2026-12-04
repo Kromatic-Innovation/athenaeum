@@ -14,8 +14,8 @@ the batch header from :func:`athenaeum.corrections.parse_batch_envelope`, the
 record rules from :data:`athenaeum.corrections.ALLOWED_RECORD_KEYS` and
 :data:`athenaeum.corrections.CORRECTION_OPS`, and the vocabulary from
 :func:`athenaeum.config.resolve_corrections_fields` and the deployment's
-``types.md``. Where the checker has to say *why* a header was refused it reads
-the same constants (:data:`~athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`).
+``types.md``. Whether a file declares a version this build does not accept comes from
+:func:`athenaeum.intake.unsupported_format_key`, the rule discovery applies.
 
 Values from a checked file are never put in a finding: a finding carries a
 stable code, a severity, the file path, an optional record ordinal and the NAME
@@ -48,7 +48,13 @@ from athenaeum.corrections import (
     parse_batch_envelope,
     record_shape_problems,
 )
-from athenaeum.intake import RAW_FILE_RE, _is_claimed_correction_batch, _read_first_line
+from athenaeum.intake import (
+    PROSE_FORMAT_VERSIONS,
+    RAW_FILE_RE,
+    _is_claimed_correction_batch,
+    _read_first_line,
+    unsupported_format_key,
+)
 from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import content_reader_for, load_schema_list, local
@@ -56,15 +62,13 @@ from athenaeum.storage import content_reader_for, load_schema_list, local
 SHAPE_PROSE = "prose"
 SHAPE_CORRECTIONS_BATCH = "corrections-batch"
 SHAPE_NOT_SEEN = "not-seen"
+#: A file declaring a format version this build does not accept (athenaeum#3316):
+#: discovery leaves it in place and compiles nothing from it.
+SHAPE_UNSUPPORTED_VERSION = "unsupported-version"
 
 SEVERITY_ERROR = "error"
 SEVERITY_WARNING = "warning"
 SEVERITY_NOTE = "note"
-
-#: The prose intake-format versions this build accepts. Prose files declare no
-#: version yet, so this is the implied version; the ``contract`` key of the JSON
-#: output reads it from here (the one place per-shape accepted versions live).
-PROSE_FORMAT_VERSIONS: tuple[int, ...] = (1,)
 
 #: Extensions raw discovery picks up. Mirrors the globs in
 #: ``athenaeum.intake._discover_raw_files_in_dir``.
@@ -80,7 +84,9 @@ class IntakeCheckError(Exception):
 
 
 def contract() -> dict[str, list[int]]:
-    """Accepted intake-format versions per shape."""
+    """Accepted intake-format versions per shape, read from the engine's constants
+    (:data:`athenaeum.intake.PROSE_FORMAT_VERSIONS`,
+    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`)."""
     return {
         "prose": list(PROSE_FORMAT_VERSIONS),
         "corrections": sorted(KNOWN_SCHEMA_VERSIONS),
@@ -203,12 +209,19 @@ def _shape(path: Path) -> tuple[str, str]:
         return SHAPE_NOT_SEEN, "raw discovery only picks up .md and .jsonl files"
     if path.suffix.lower() == ".jsonl" and _is_claimed_correction_batch(path):
         return SHAPE_CORRECTIONS_BATCH, "first line is a valid batch header"
+    declared = unsupported_format_key(path)
+    if declared is not None:
+        return SHAPE_UNSUPPORTED_VERSION, (
+            f"`{declared}` declares a version this build does not accept, so the "
+            "compile run sets the file aside: left in place, not compiled"
+        )
     return SHAPE_PROSE, "ordinary intake"
 
 
 def _failed_header_code(first_line: str | None) -> str | None:
     """The finding code when *first_line* is meant as a batch header but was refused,
-    else ``None`` (a ``.jsonl`` whose first line is not a batch header is just prose)."""
+    else ``None`` (a ``.jsonl`` whose first line is not a batch header is just prose).
+    A refused ``schema_version`` never gets here: the file is set aside first."""
     if first_line is None:
         return None
     try:
@@ -217,11 +230,6 @@ def _failed_header_code(first_line: str | None) -> str | None:
         return None
     if not isinstance(obj, dict) or obj.get("record") != "batch":
         return None
-    version = obj.get("schema_version")
-    if isinstance(version, int) and not isinstance(version, bool) and (
-        version not in KNOWN_SCHEMA_VERSIONS
-    ):
-        return "batch-schema-version-unknown"
     return "batch-header-invalid"
 
 
@@ -234,6 +242,14 @@ def check_file(path: Path, vocab: Vocabulary) -> FileReport:
         report.findings.append(Finding(code, severity, name, message, **kw))
 
     if shape == SHAPE_NOT_SEEN:
+        return report
+    if shape == SHAPE_UNSUPPORTED_VERSION:
+        add(
+            "unsupported-version",
+            SEVERITY_ERROR,
+            why,
+            key=unsupported_format_key(path),
+        )
         return report
     try:
         text = _read_text(path)
@@ -258,13 +274,7 @@ def check_file(path: Path, vocab: Vocabulary) -> FileReport:
         except _READ_FAILURES:
             first_line = None
         code = _failed_header_code(first_line)
-        if code == "batch-schema-version-unknown":
-            report.shape_reason = (
-                "first line is meant as a batch header but its schema_version is not "
-                "known to this build, so the compile run treats the file as prose"
-            )
-            add(code, SEVERITY_ERROR, report.shape_reason, key="schema_version")
-        elif code is not None:
+        if code is not None:
             report.shape_reason = (
                 "first line is meant as a batch header but is not a valid one, so the "
                 "compile run treats the file as prose"

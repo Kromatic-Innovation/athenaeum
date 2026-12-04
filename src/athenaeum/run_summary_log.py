@@ -1325,6 +1325,25 @@ def read_refusal_streak(
 #: :data:`STARVATION_FIELD`.
 STALL_FIELD = "stalled"
 
+#: Entity-phase profile fields for raw files set aside because they declare a format
+#: version this build does not accept (athenaeum#3316): the count, and the
+#: ``source/filename`` refs as one comma-joined token (whitespace and commas inside a
+#: name rendered as ``_``). Both are omitted on a run that set nothing aside, so a
+#: healthy line is unchanged; the durable ledger copies them verbatim.
+UNSUPPORTED_FORMAT_FIELD = "unsupported_format"
+UNSUPPORTED_FORMAT_FILES_FIELD = "unsupported_format_files"
+
+
+def render_unsupported_format_fields(refs: "Iterable[str]") -> dict[str, Any]:
+    """The profile fields naming *refs* (``{}`` when there are none)."""
+    names = [re.sub(r"[\s,|]", "_", ref) for ref in refs]
+    if not names:
+        return {}
+    return {
+        UNSUPPORTED_FORMAT_FIELD: len(names),
+        UNSUPPORTED_FORMAT_FILES_FIELD: ",".join(names),
+    }
+
 #: K in "K consecutive runs with pending intake, nonzero slots, and zero
 #: files processed". Reuses :data:`STARVATION_STREAK_THRESHOLD` rather than
 #: defining a separate magic number: the underlying question -- "is this a

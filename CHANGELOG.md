@@ -64,10 +64,16 @@ without notice. From the release after 0.27.2 on, changes to it get their own
 
 ## [Unreleased]
 
+### Changed
+
+- A raw file that declares a format version this build does not accept is now set aside instead of compiled (athenaeum#3316). A prose `.md` may carry `intake_format: <int>` in frontmatter (absent means `1`); a corrections batch declares `schema_version` on its first line. A file of either shape whose declared version is not accepted (only `1` is) stays on disk untouched, is not compiled, is left out of the work list, the backlog count and `athenaeum status`, and is counted as `unsupported_format` (with its file name) in the run summary on every run until it is removed or rewritten. A batch with an unaccepted `schema_version` used to be compiled as prose; a batch header that fails for any other reason still is. `intake_format` is dropped from compiled pages, and no other frontmatter key is.
+- `athenaeum intake check` reports a file with an unaccepted version as shape `unsupported-version`, finding `unsupported-version` (replacing `batch-schema-version-unknown`).
+
 ### Added
 
 - `athenaeum intake check <file-or-directory>... [--path DIR] [--json]` (athenaeum#3315): a read-only command that says whether the raw files a producer wrote will be recognised. For each file it reports what the compile run will treat it as (`prose`, `corrections-batch` or `not-seen`), a name that misses the raw filename pattern, a `.jsonl` batch header the compile run refuses (so the file is compiled as prose), missing prose provenance, unknown record keys, a bad `target` or `op`, a record missing its `value`, `observed_at` or a parseable `source`, a page `type` the deployment does not declare, a corrected field off the corrections allowlist, and a supplied `correction_id` the engine ignores. Findings name keys, never values from the file. Exit 0 with no errors, 1 on an error, 2 when it cannot run; `--json` also reports the accepted format versions per shape. It takes no lock, makes no model call and writes nothing.
 - `athenaeum recall <text> --json` prints a free-text query's hits as one JSON array (athenaeum#3317). Each object carries `score`, `filename`, `preview`, `uid` (null when the page has none), `type` and `uncompiled`, for the same hits as the tab-separated form after the same filters. Without the flag the output is byte-identical, a handle-shaped query prints the same JSON document as before, and `--include-sensitive` values are not joined into the array.
+- Docs: the adapter contract gains a table of each raw file shape, its version key, its current and accepted versions and what changed (athenaeum#3316); a test fails if the table and the engine's accepted-version constants differ.
 - Docs: the adapter contract gains a "Reading back" section showing how a producer asks whether a page already exists (handle lookup, text search, a full read by uid, and a list by type) without opening files under the wiki directory (athenaeum#3317). A test pins the handle document's `resolved`, `reason`, `uid` and `candidate_uids` keys.
 
 ## [0.33.0] - 2026-12-03

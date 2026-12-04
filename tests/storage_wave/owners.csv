@@ -410,6 +410,7 @@ wb14-intake,tests/test_intake_audit.py
 wb14-intake,tests/test_intake_check.py
 wb14-intake,tests/test_intake_decision.py
 wb14-intake,tests/test_intake_destination.py
+wb14-intake,tests/test_intake_format_version.py
 wb14-intake,tests/test_intake_nested_subdirs.py
 wb14-intake,tests/test_intake_root_guard.py
 wb14-intake,tests/test_intake_scheduling_fairness.py

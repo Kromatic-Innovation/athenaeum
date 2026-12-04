@@ -70,7 +70,7 @@ from athenaeum.config import (
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
 )
-from athenaeum.corrections import parse_batch_envelope
+from athenaeum.corrections import KNOWN_SCHEMA_VERSIONS, parse_batch_envelope
 from athenaeum.dimensions import stamp_recorded_time, validate_intake_temporal
 from athenaeum.ephemeral import classify_ephemeral
 from athenaeum.frontmatter_edit import (
@@ -190,6 +190,95 @@ def _read_first_line(path: Path) -> str | None:
             break
     assert data is not None
     return data.split(b"\n", 1)[0].decode("utf-8")
+
+
+#: Prose raw files may declare ``intake_format: <int>`` in frontmatter (athenaeum#3316).
+#: Absent means ``1``. This is the set of versions this build accepts: the current
+#: version is ``1`` and there is no previous one. A file declaring any other value is
+#: set aside by discovery, never compiled on a guess. The corrections-batch counterpart
+#: is :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS`.
+PROSE_FORMAT_VERSIONS: tuple[int, ...] = (1,)
+
+#: The one frontmatter key that is the engine's own: dropped, and nothing else, before
+#: a compiled page is written.
+INTAKE_FORMAT_KEY = "intake_format"
+
+#: Bounded head read when looking for ``intake_format`` (widened if the frontmatter
+#: block is not closed within it).
+_FORMAT_PROBE_LIMITS = (64 * 1024, 1024 * 1024, None)
+
+
+def _accepted_version(value: object, accepted: Iterable[int]) -> bool:
+    # bool is an int subclass; exclude it explicitly.
+    return isinstance(value, int) and not isinstance(value, bool) and value in set(accepted)
+
+
+def _declared_prose_format(path: Path) -> tuple[bool, object]:
+    """``(declared, value)`` for ``intake_format`` in the frontmatter of the ``.md`` *path*."""
+    files = storage.dir_view(path.parent).files
+    for limit in _FORMAT_PROBE_LIMITS:
+        data = files.read(path.name, limit)
+        if data is None:
+            return False, None
+        if not data.lstrip().startswith(b"---"):
+            return False, None
+        text = data.decode("utf-8", errors="replace")
+        closed = _ORIGIN_SESSION_FRONTMATTER_RE.match(text) is not None
+        if closed or limit is None or len(data) < limit:
+            if not closed or INTAKE_FORMAT_KEY.encode() not in data:
+                return False, None
+            meta, _body = parse_frontmatter(text)
+            # Non-mapping YAML parses to a non-dict: no declaration (version 1).
+            if not isinstance(meta, dict) or INTAKE_FORMAT_KEY not in meta:
+                return False, None
+            return True, meta[INTAKE_FORMAT_KEY]
+    return False, None  # pragma: no cover - the last limit is None
+
+
+def unsupported_format_key(path: Path) -> str | None:
+    """The key (``"intake_format"`` or ``"schema_version"``) by which *path* declares a
+    format version this build does not accept, else ``None`` (athenaeum#3316).
+
+    The ONE rule discovery, ``status``, backlog counts and ``athenaeum intake check``
+    share. A ``.jsonl`` declares when its first line is a JSON object with a
+    ``schema_version`` key whose value is not in
+    :data:`athenaeum.corrections.KNOWN_SCHEMA_VERSIONS` and which declares itself a
+    batch header (``record == "batch"``, as :func:`~athenaeum.corrections.parse_batch_envelope`
+    requires); a ``.md`` declares when its
+    frontmatter carries ``intake_format`` with a value not in
+    :data:`PROSE_FORMAT_VERSIONS` (a null or non-integer value is not accepted). A
+    file that cannot be read is not unsupported: it falls through to ordinary intake.
+    A valid batch header is never unsupported.
+    """
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".jsonl":
+            first_line = _read_first_line(path)
+            if first_line is None or not first_line.strip():
+                return None
+            try:
+                obj = json.loads(first_line)
+            except ValueError:
+                return None
+            # Only a line that declares itself a batch header (the same `record`
+            # test `parse_batch_envelope` makes) can be an unsupported batch; any
+            # other `.jsonl` (an event log, say) is ordinary prose intake.
+            if (
+                not isinstance(obj, dict)
+                or obj.get("record") != "batch"
+                or "schema_version" not in obj
+            ):
+                return None
+            if _accepted_version(obj["schema_version"], KNOWN_SCHEMA_VERSIONS):
+                return None
+            return "schema_version"
+        if suffix == ".md":
+            declared, value = _declared_prose_format(path)
+            if declared and not _accepted_version(value, PROSE_FORMAT_VERSIONS):
+                return INTAKE_FORMAT_KEY
+    except (*_READ_ERRORS, ValueError):
+        return None
+    return None
 
 
 def _stamp_in_place(path: Path, plan: Callable[[str], str | None]) -> bool:
@@ -1096,6 +1185,7 @@ def _discover_raw_files_in_dir(
     exempt_refs: Iterable[str] | None,
     raw_file_max_bytes: int | None,
     reader: ContentReader,
+    unsupported: list[str] | None = None,
 ) -> list[RawFile]:
     """Glob `*.md`/`*.jsonl` directly inside *scan_dir* and return the
     resulting :class:`RawFile` list, tagged with *source* (the OWNING
@@ -1133,6 +1223,13 @@ def _discover_raw_files_in_dir(
             # intake, and NOT a second discovery walk: the correction
             # phase reads this exact file directly by path/shape, it is
             # simply not appended to the list this function returns.
+            continue
+        # athenaeum#3316: a file declaring a format version this build does not
+        # accept is left in place and reported, never compiled and never counted
+        # as backlog. The rule lives in ONE place (`unsupported_format_key`).
+        if unsupported_format_key(fpath) is not None:
+            if unsupported is not None:
+                unsupported.append(f"{source}/{fpath.name}")
             continue
         m = RAW_FILE_RE.match(fpath.name)
         if m:
@@ -1194,9 +1291,20 @@ def discover_store_raw_dirs(raw_root: Path) -> tuple[dict[str, Path], list[str]]
 
 
 def discover_raw_files(
-    raw_root: Path, config: dict[str, Any] | None = None, *, reader: ContentReader
+    raw_root: Path,
+    config: dict[str, Any] | None = None,
+    *,
+    reader: ContentReader,
+    unsupported: list[str] | None = None,
 ) -> list[RawFile]:
     """Find all raw intake files, sorted by timestamp.
+
+    Athenaeum#3316: a file declaring a format version this build does not accept
+    (``intake_format`` on a prose file, ``schema_version`` on a batch's first line;
+    see :func:`unsupported_format_key`) is excluded from the result, so every
+    caller's work list, backlog and ``status`` count leaves it out. It stays on
+    disk untouched. When *unsupported* is a list, the ``source/filename`` ref of each
+    such file is appended to it, for the run summary.
 
     Athenaeum#3486: every returned :class:`RawFile` reads its bytes through
     *reader* (a store's ``content_reader()``), which is required and has no default.
@@ -1214,12 +1322,13 @@ def discover_raw_files(
     ordinary `raw/<source>/` tree, no reserved subtree — is visible at all.
     A `.jsonl` is skipped (claimed by the correction phase instead of being
     appended here) ONLY when its first line is a valid batch envelope
-    (:func:`athenaeum.corrections.parse_batch_envelope`); every other
-    `.jsonl` — not JSON, valid JSON but not `record: "batch"`, an unknown
-    `schema_version`, or a zero-byte file — is ordinary intake, appended
-    below exactly like a `.md` file. This is deliberate: a malformed batch
-    must still reach ordinary intake (reasoning classifies its raw text),
-    never disappear.
+    (:func:`athenaeum.corrections.parse_batch_envelope`); a `.jsonl` whose
+    first line declares a `schema_version` this build does not accept is set
+    aside (athenaeum#3316, see above); every other `.jsonl` — not JSON, valid
+    JSON but not `record: "batch"`, a header that fails for any other reason,
+    or a zero-byte file — is ordinary intake, appended below exactly like a
+    `.md` file. This is deliberate: a malformed batch must still reach
+    ordinary intake (reasoning classifies its raw text), never disappear.
 
     Issue athenaeum#898: every returned :class:`RawFile` carries
     ``max_content_bytes`` resolved from ``config`` via
@@ -1321,6 +1430,7 @@ def discover_raw_files(
                 exempt_refs=exempt_refs,
                 raw_file_max_bytes=raw_file_max_bytes,
                 reader=reader,
+                unsupported=unsupported,
             )
         )
         # Issue athenaeum#974: a source directory that is itself a dedicated
@@ -1351,6 +1461,7 @@ def discover_raw_files(
                     exempt_refs=exempt_refs,
                     raw_file_max_bytes=raw_file_max_bytes,
                     reader=reader,
+                    unsupported=unsupported,
                 )
             )
     return files
@@ -1723,6 +1834,9 @@ def tier0_passthrough(
         if index.get_by_uid(uid) is not None:
             return None
         target_root = wiki_root
+
+    # athenaeum#3316: `intake_format` is the engine's own key; drop exactly it.
+    meta.pop(INTAKE_FORMAT_KEY, None)
 
     today = date.today().isoformat()
     if not meta.get("created"):
