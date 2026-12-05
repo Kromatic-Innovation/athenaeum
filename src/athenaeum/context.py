@@ -692,6 +692,10 @@ def _trace_push_detail(
     *trace* for :func:`record_context_push` (issue athenaeum#3731). Keyed by
     filename: the envelope's ``candidates`` carry neither the score nor the
     terms, and are a versioned schema."""
+    # Function-local, like this module's other push_metrics imports: the
+    # caller records the push right after, so the import is paid either way.
+    from athenaeum.push_metrics import WITHHELD_BELOW_FLOOR, WITHHELD_BUDGET, WITHHELD_CAP
+
     pushed = {c.filename for c in packed}
     trace["push_items"] = {
         c.filename: {
@@ -708,12 +712,16 @@ def _trace_push_detail(
             continue
         # A candidate past the cap never reached the budget; one that made
         # the cap and still missed the push was skipped for its token cost.
-        reason = "budget" if c in capped else "cap"
+        reason = WITHHELD_BUDGET if c in capped else WITHHELD_CAP
         withheld.append({"filename": c.filename, "score": _candidate_score(c), "reason": reason})
     for c in pre_floor:
         if c.filename not in kept:
             withheld.append(
-                {"filename": c.filename, "score": _candidate_score(c), "reason": "below_floor"}
+                {
+                    "filename": c.filename,
+                    "score": _candidate_score(c),
+                    "reason": WITHHELD_BELOW_FLOOR,
+                }
             )
     trace["withheld"] = withheld
 
