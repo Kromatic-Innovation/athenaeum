@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 from athenaeum import _cmd_viewer, push_metrics
@@ -124,12 +123,69 @@ def test_iter_reversed_crosses_block_boundaries(tmp_path: Path) -> None:
     assert got == [f"s{i}" for i in reversed(range(200))]
 
 
-def test_recent_read_is_tail_bounded(tmp_path: Path) -> None:
+def test_recent_read_is_tail_bounded(tmp_path: Path, monkeypatch) -> None:
+    """The recent read touches only the end of a large ledger: bytes read are
+    bounded by a couple of blocks, not by the file size (a counter, not a timer)."""
     cache = tmp_path / "cache"
     _write_refs(cache, [_ref(f"s{i}", 5, 2) for i in range(50_000)])
-    start = time.perf_counter()
+    size = (cache / push_metrics.REFERENCE_RECORDS_FILENAME).stat().st_size
+    read_bytes = 0
+    real_open = Path.open
+
+    class _Counting:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def read(self, *a):
+            nonlocal read_bytes
+            data = self._fh.read(*a)
+            read_bytes += len(data)
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._fh, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._fh.__exit__(*exc)
+
+    def _open(self, *a, **kw):
+        fh = real_open(self, *a, **kw)
+        if self.name == push_metrics.REFERENCE_RECORDS_FILENAME:
+            return _Counting(fh)
+        return fh
+
+    monkeypatch.setattr(Path, "open", _open)
     recs = push_metrics.read_recent_reference_records(20, cache)
-    elapsed = time.perf_counter() - start
     assert [r["session_id"] for r in recs][-1] == "s49999"
     assert len(recs) == 20
-    assert elapsed < 0.5
+    assert 0 < read_bytes <= 2 * 65536 < size
+
+
+def _write_raw(cache_dir: Path, data: bytes) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / push_metrics.REFERENCE_RECORDS_FILENAME).write_bytes(data)
+
+
+def test_iter_reversed_multibyte_split_across_blocks(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    rows = [dict(_ref(f"s{i}", 3, 1), note="\u00e9\u6f22\U0001f600" * 5) for i in range(60)]
+    _write_raw(cache, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode())
+    led = local.ledger("push_references", cache_dir=cache)
+    got = list(led.iter_reversed(block_size=7))
+    assert [r["session_id"] for r in got] == [f"s{i}" for i in reversed(range(60))]
+    assert got[0]["note"] == rows[-1]["note"]
+
+
+def test_iter_reversed_crlf_no_trailing_newline_and_empty(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    rows = [_ref(f"s{i}", 3, 1) for i in range(5)]
+    _write_raw(cache, "\r\n".join(json.dumps(r) for r in rows).encode())
+    led = local.ledger("push_references", cache_dir=cache)
+    assert [r["session_id"] for r in led.iter_reversed(block_size=16)] == [
+        f"s{i}" for i in reversed(range(5))
+    ]
+    _write_raw(cache, b"")
+    assert list(led.iter_reversed()) == []
