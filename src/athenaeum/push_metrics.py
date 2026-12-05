@@ -789,6 +789,10 @@ class PushRecord:
     source: str = ""
     session_attribution: str = ""
     skip_reason: str = ""
+    #: Issue athenaeum#3732: set only on a ``skip_reason == "budget"`` row --
+    #: ``{"step", "elapsed_ms", "budget_ms"}`` for the hook step that ran out
+    #: of its foreground budget. ``None`` (key omitted) everywhere else.
+    skipped: dict[str, Any] | None = None
     query_terms: list[str] | None = None
     extractor: str = ""
     #: Issue athenaeum#3070: how many linked-neighbour lines the per-turn push
@@ -835,6 +839,9 @@ class PushRecord:
             d["session_attribution"] = self.session_attribution
         if self.skip_reason:
             d["skip_reason"] = self.skip_reason
+        # Issue athenaeum#3732: optional on read, like ``skip_reason``.
+        if self.skipped is not None:
+            d["skipped"] = dict(self.skipped)
         # Issue athenaeum#2916: optional on read -- rows written before it
         # (and rows with the field switched off) carry neither key.
         if self.query_terms is not None:
@@ -885,6 +892,12 @@ def _withheld_to_dict(w: WithheldItem) -> dict[str, Any]:
         d["score"] = _round_score(w.score)
     d["reason"] = w.reason
     return d
+
+
+#: Issue athenaeum#3732: ``skip_reason`` of a turn whose hook step ran out of
+#: its foreground budget. Lives here (not in ``context``) so the tail shaping
+#: needs no ``context`` import.
+SKIP_REASON_BUDGET = "budget"
 
 
 def _query_hash(query: str) -> str:
@@ -1597,6 +1610,23 @@ def _shape_tail_push_record(raw: dict[str, Any]) -> dict[str, Any]:
     return shaped
 
 
+def _shape_tail_skip_record(raw: dict[str, Any]) -> dict[str, Any]:
+    """Build one ``record_type: "skip"`` tail object from a budget-skip row
+    (issue athenaeum#3732). Content-free: session id, ts and the skip fields."""
+    skipped = raw.get("skipped")
+    skipped = skipped if isinstance(skipped, dict) else {}
+    return {
+        "record_type": "skip",
+        "v": raw.get("v", SCHEMA_VERSION),
+        "session_id": raw.get("session_id", ""),
+        "ts": raw.get("ts", ""),
+        "skip_reason": raw.get("skip_reason", ""),
+        "step": skipped.get("step", ""),
+        "elapsed_ms": skipped.get("elapsed_ms"),
+        "budget_ms": skipped.get("budget_ms"),
+    }
+
+
 def _shape_tail_reference_record(raw: dict[str, Any]) -> dict[str, Any]:
     """Build one ``record_type: "reference"`` tail object from a raw
     reference-determination ledger row. Same explicit-allowlist discipline as
@@ -1680,15 +1710,23 @@ def tail_records(
 
     def _drain() -> list[dict[str, Any]]:
         nonlocal seen_push, seen_ref
-        pushes = read_push_records(cache_dir, wiki_root=wiki_root)
+        # Issue athenaeum#3732: read with skips so a budget-skip row reaches
+        # the tail as ``record_type: "skip"``; every other skip row
+        # (``declared``, ``harness_injected``) is still dropped here, so the
+        # contract is unchanged for them.
+        all_rows = read_push_records(cache_dir, wiki_root=wiki_root, include_skips=True)
         refs = read_reference_records(cache_dir)
-        new_pushes = pushes[seen_push:]
+        new_rows = all_rows[seen_push:]
         new_refs = refs[seen_ref:]
-        seen_push = len(pushes)
+        seen_push = len(all_rows)
         seen_ref = len(refs)
-        batch = [_shape_tail_push_record(r) for r in new_pushes] + [
-            _shape_tail_reference_record(r) for r in new_refs
-        ]
+        batch = [
+            _shape_tail_skip_record(r)
+            if r.get("skip_reason") == SKIP_REASON_BUDGET
+            else _shape_tail_push_record(r)
+            for r in new_rows
+            if not r.get("skip_reason") or r.get("skip_reason") == SKIP_REASON_BUDGET
+        ] + [_shape_tail_reference_record(r) for r in new_refs]
         batch = [rec for rec in batch if _matches(rec)]
         batch.sort(key=_tail_sort_key)
         return batch
