@@ -76,6 +76,18 @@ def test_matched_terms_are_a_subset_of_query_terms(cache: Path) -> None:
     assert row["withheld"] == [] and row["withheld_total"] == 0
 
 
+def test_matched_terms_respect_the_query_terms_opt_out(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`matched_terms` are prompt terms: the opt-out that drops `query_terms`
+    drops them too, while score and rank (not prompt-derived) stay."""
+    monkeypatch.setenv("ATHENAEUM_PUSH_RECORD_QUERY_TERMS", "0")
+    _, row = _push(cache, n=4)
+    assert "query_terms" not in row
+    assert all("matched_terms" not in it for it in row["items"])
+    assert all("rank" in it and "score" in it for it in row["items"])
+
+
 def test_below_floor_and_budget_reasons(cache: Path) -> None:
     # A floor no BM25 rank can clear removes everything: nothing pushed.
     trace: dict[str, Any] = {}
