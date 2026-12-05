@@ -478,6 +478,26 @@ def _remove_path(path: Path) -> None:
         raise FileNotFoundError(2, "No such file or directory", str(path))
 
 
+def _remove_raw_with_undo(
+    store: _storage.StorageFacade, path: Path, cache_dir: Path | None
+) -> None:
+    """Copy the raw file at *path* into the shared undo area, then remove it (athenaeum#3618).
+
+    The copy is the same on every storage medium and is read through the facade, which
+    reads a raw file the hold (athenaeum#3178) still keeps out of history: the held file is
+    copied to the undo area (never to the store, never committed) and removed. If the copy
+    cannot be written the file is not removed and the error propagates like any other
+    failed removal, so no ledger row claims a removal that did not happen.
+    """
+    try:
+        _storage.put_undo(store, store.ref_for_path(path), cache_dir=cache_dir)
+    except Exception as exc:  # fail closed: no undo copy, no removal
+        raise OSError(
+            f"no undo copy of {path} ({type(exc).__name__}: {exc}); not removed"
+        ) from exc
+    _remove_path(path)
+
+
 # Defaults — can be overridden via CLI args or the run() API.
 # The pre-expanded runtime default, derived from the single tilde-template
 # source of truth in ``config`` (issue athenaeum#537). ``.expanduser()`` yields the same
@@ -8182,6 +8202,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
         deadline_check=_deadline_check,
         dry_run=ctx.dry_run,
         unclaimed_candidates=unclaimed_candidates,
+        cache_dir=_resolve_cache_dir(ctx.cache_dir),
     )
     assert ctx.usage.api_calls == _shape_rules_calls_before, (
         "shape-rule phase must make zero LLM calls (issue athenaeum#901) -- "
@@ -9378,6 +9399,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         escalate_one=_escalate_one,
         deadline_check=_deadline_check,
         dry_run=ctx.dry_run,
+        cache_dir=_resolve_cache_dir(ctx.cache_dir),
     )
     assert ctx.usage.api_calls == _corrections_calls_before, (
         "field-correction phase must make zero LLM calls (issue athenaeum#797) — "
@@ -11355,11 +11377,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # leaves the raw in place for the next run.
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             if _is_drop and ctx.drop_action == "quarantine":
-                                drops_mod.quarantine_raw_file(_drops_store, raw)
+                                drops_mod.quarantine_raw_file(
+                                    _drops_store, raw, cache_dir=ctx.cache_dir
+                                )
                                 log.info("  Quarantined (dropped): %s", raw.path)
                                 _delete_after_rows = False
                             elif not _delete_after_rows:
-                                _remove_path(raw.path)
+                                _remove_raw_with_undo(
+                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                )
                                 log.info("  Deleted: %s", raw.path)
                             # Issue athenaeum#2644: the covered items of a MIXED
                             # raw (the rest compiled, so ``_is_drop`` is False
@@ -11410,7 +11436,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 )
                                 ctx.total_drops += 1
                             if _delete_after_rows:
-                                _remove_path(raw.path)
+                                _remove_raw_with_undo(
+                                    _drops_store, raw.path, _resolve_cache_dir(ctx.cache_dir)
+                                )
                                 log.info("  Deleted: %s", raw.path)
                             ctx.processed_count += 1
                             # athenaeum#3178: a raw that could not be screened

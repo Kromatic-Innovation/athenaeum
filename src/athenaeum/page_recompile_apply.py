@@ -57,12 +57,23 @@ cleared.
 :mod:`athenaeum.page_recompile_plan` already owns,
 :func:`~athenaeum.page_recompile_plan.default_page_recompile_ledger_path`)
 gains one new record :data:`APPLY_KIND` per successful apply: pre/post
-content hash and the git blob id of the pre-image for every touched page,
+content hash, the git blob id of the pre-image and the id of its undo-area
+entry for every touched page,
 the created uids, which units landed on which destination, and -- per
 merged group -- the original units' ids and hashes. :func:`write_apply`
 makes exactly ONE :meth:`athenaeum.storage.filestore.FilesystemStore.snapshot` commit of
 its own, after the ledger append, so a merged section's originals (no
 longer live on any page) are reachable from that commit's parent.
+
+**The pre-image is copied to the shared undo area before the page is replaced**
+(athenaeum#3618). Every page this apply rewrites (the parent, each move target, each
+page an attach rewrites) is first copied with :func:`athenaeum.storage.put_undo_for_path`,
+the same on a git store, a synced folder and a plain directory, and the ledger row of
+that page carries the entry's id as ``undo_id``. A copy that cannot be written refuses
+the apply before anything is written (an attach whose pair cannot be copied is reported
+as a refused attach). ``athenaeum recompile undo`` restores from that entry while it is
+inside the undo window (``librarian.undo_window_days``); the apply's snapshot commit, and
+the blob id below, are the git store's own history and the fallback after the window.
 
 **The pre-image blob id names the page's RAW on-disk bytes** (issue
 athenaeum#2541), not a re-render of its parsed frontmatter -- see
@@ -70,10 +81,11 @@ athenaeum#2541), not a re-render of its parsed frontmatter -- see
 One residual limit remains and is deliberate: a blob id only RESOLVES if
 those bytes were ever committed, and this function snapshots AFTER its
 write, so a page that no earlier snapshot ever captured has its pre-image
-in no git object at all. :mod:`athenaeum.page_recompile_undo` treats that
-exactly like a page edited since the apply -- it writes nothing and queues
-a decision item -- which is correct conservative behaviour, not a gap to
-code around here.
+in no git object at all (the undo-area copy above is what covers it within the
+window). :mod:`athenaeum.page_recompile_undo` treats a pre-image that neither
+source can supply exactly like a page edited since the apply -- it writes nothing
+and queues a decision item -- which is correct conservative behaviour, not a gap
+to code around here.
 
 **Cross-page actions, added by issue athenaeum#2548 (slice S7).** This
 module was structure-only: it refused any plan whose
@@ -241,9 +253,11 @@ from athenaeum.storage import (
     SurfaceNotIndexedError,
     content_reader_for,
     dir_view,
+    facade_for,
     load_entity_index,
     note_vault_page,
     open_store,
+    put_undo_for_path,
     read_file,
     refuse_read_only_write,
     remove_file,
@@ -302,6 +316,22 @@ def _reread_page(path: Path) -> str:
     if raw is None:
         raise FileNotFoundError(str(path))
     return decode_page_text(raw)
+
+
+def _undo_copy(
+    knowledge_root: Path,
+    path: Path,
+    config: dict[str, Any] | None,
+    cache_dir: Path | str | None = None,
+) -> str:
+    """Copy the page at *path* into the shared undo area; the entry id (athenaeum#3618).
+
+    The same on every storage medium. Raises when the copy cannot be written, and the
+    caller then replaces nothing.
+    """
+    return put_undo_for_path(
+        facade_for(knowledge_root, config), str(path), cache_dir=cache_dir
+    )
 
 
 def _put_page(path: Path, text: str, *, expect: str | None) -> str:
@@ -2223,6 +2253,12 @@ class ApplyOutcome:
     post_write_issues: tuple[PlanIssue, ...] = field(default_factory=tuple)
 
 
+def _undo_id_field(undo_ids: "Mapping[str, str] | None", uid: str) -> dict[str, str]:
+    """``{"undo_id": id}`` for a page whose pre-image has an undo entry, else ``{}``."""
+    found = (undo_ids or {}).get(uid)
+    return {"undo_id": found} if found else {}
+
+
 def _build_ledger_record(
     *,
     plan_id: str,
@@ -2235,6 +2271,7 @@ def _build_ledger_record(
     sub_page_post_hashes: "Mapping[str, str] | None" = None,
     attach_pages: "Sequence[Mapping[str, Any]]" = (),
     attachments: "Sequence[Attachment] | None" = None,
+    pre_image_undo_ids: "Mapping[str, str] | None" = None,
 ) -> dict[str, Any]:
     """The AC9 record: pre/post content hash and the pre-image git blob id
     for every touched page, the created uids, which units landed where, and
@@ -2258,6 +2295,11 @@ def _build_ledger_record(
     ``via="fold"`` relation), and ``write_apply`` always supplies the
     measured-after-the-fact value for it.
 
+    *pre_image_undo_ids* (athenaeum#3618) maps a page uid to the id of the undo-area entry
+    holding that page's pre-image; each row of a page that has one carries it as
+    ``undo_id``, which is what ``athenaeum recompile undo`` restores from within the
+    window. A created page has no pre-image and no id.
+
     *sub_page_post_hashes* (athenaeum#3225) is the same for a sub-page: its hash is
     measured from the re-read bytes, because a screened write may store a version
     that differs from ``sp.text``.
@@ -2270,6 +2312,7 @@ def _build_ledger_record(
             "post_content_hash": post_parent_hash,
             "pre_blob_id": _git_blob_id(computed.parent_pre_text.encode("utf-8")),
             "units": list(computed.parent_unit_ids),
+            **_undo_id_field(pre_image_undo_ids, uid),
         }
     ]
     for sp in computed.sub_pages:
@@ -2313,6 +2356,7 @@ def _build_ledger_record(
                 "post_content_hash": (target_post_hashes or {}).get(target.uid, ""),
                 "pre_blob_id": _git_blob_id(target.pre_text.encode("utf-8")),
                 "units": list(target.unit_ids),
+                **_undo_id_field(pre_image_undo_ids, target.uid),
             }
         )
     recorded_uids = {str(row.get("uid") or "") for row in pages}
@@ -2475,6 +2519,7 @@ def write_apply(
     ledger_path: Path | None = None,
     now: date | None = None,
     verdict: str = "",
+    cache_dir: Path | str | None = None,
 ) -> ApplyOutcome:
     """Apply ONE recompile plan end to end (issues athenaeum#2540, athenaeum#2548).
 
@@ -2647,6 +2692,27 @@ def write_apply(
                     uid=plan.uid,
                 )
 
+        # athenaeum#3618: every page this apply REPLACES (each existing move target and the
+        # parent) has its pre-image copied into the shared undo area first, on every storage
+        # medium, and the apply records the entry ids. A copy that cannot be written
+        # refuses the whole apply before anything is written.
+        pre_image_undo_ids: dict[str, str] = {}
+        try:
+            for _uid, _path in [(t.uid, t.path) for t in computed.targets] + [
+                (plan.uid, computed.parent_path)
+            ]:
+                pre_image_undo_ids[_uid] = _undo_copy(wiki_root.parent, _path, config, cache_dir)
+        except Exception as exc:  # noqa: BLE001 — any failure to copy must keep every page
+            return ApplyOutcome(
+                ok=False,
+                reason=(
+                    f"undo copy could not be written ({type(exc).__name__}): {exc}; "
+                    "nothing was written"
+                ),
+                plan_id=resolved_plan_id,
+                uid=plan.uid,
+            )
+
         new_paths = [sp.path for sp in computed.sub_pages] + [
             sp.path for sp in computed.standalone_pages
         ]
@@ -2757,10 +2823,26 @@ def write_apply(
     attached: list[Attachment] = []
     for attachment in computed.attachments:
         pair_pre: dict[str, tuple[Path, str]] = {}
+        pair_undo: dict[str, str] = {}
         for pair_uid in (attachment.child_uid, attachment.parent_uid):
             pair_path = index.get_by_uid(pair_uid)
             if pair_path is not None:
                 pair_pre[pair_uid] = (pair_path, _reread_page(pair_path))
+        # athenaeum#3618: the relation rewrites both pages, so each has an undo copy
+        # first; one that cannot be written leaves the pair as it is, reported like any
+        # other refused attach.
+        try:
+            for pair_uid, (pair_path, _pre) in pair_pre.items():
+                pair_undo[pair_uid] = _undo_copy(wiki_root.parent, pair_path, config, cache_dir)
+        except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the pages
+            attach_issues.append(
+                PlanIssue(
+                    "attach-refused",
+                    f"{attachment.child_uid} under {attachment.parent_uid}: undo copy "
+                    f"could not be written ({type(exc).__name__}): {exc}",
+                )
+            )
+            continue
         try:
             set_relation(
                 wiki_root,
@@ -2791,6 +2873,7 @@ def write_apply(
                     "post_content_hash": page_content_hash(post_body),
                     "pre_blob_id": _git_blob_id(pre_text.encode("utf-8")),
                     "units": [],
+                    **_undo_id_field(pair_undo, pair_uid),
                 }
             )
     _remove_journal(wiki_root)
@@ -2955,6 +3038,7 @@ def write_apply(
         # it) but a false audit record either way, and the ledger's whole job
         # is to say what happened.
         attachments=tuple(attached),
+        pre_image_undo_ids=pre_image_undo_ids,
     )
     target_ledger = (
         ledger_path if ledger_path is not None else default_page_recompile_ledger_path(wiki_root)

@@ -494,9 +494,14 @@ response), or when a member is referenced by an open entry in
 `_pending_questions.md` / `_pending_merges.md`. When in doubt, the pass keeps
 the raw.
 
-**Recovery is git-only.** The pass refuses to run when `knowledge_root` is not
-a git repo, and it never hard-`unlink`s. Each retirement lands as two commits
-in your knowledge repo:
+**Recovery is within the undo window, or through the storage medium after it.**
+Before the pass removes a raw file it copies the file into the shared undo area
+(`<cache dir>/undo/`, never inside the knowledge directory) on every kind of
+store, for `librarian.undo_window_days` days (default 7); a file whose undo copy
+cannot be written is kept. A file the raw hold keeps out of commits is copied
+and removed the same way and is never committed. After the window, recovery is
+what the medium keeps. On a git repository each retirement also lands as two
+commits in your knowledge repo:
 
 - **Commit A — provenance snapshot.** The raw intake about to be retired is
   committed first (scoped `git add` of exactly those files) so every deleted
@@ -505,13 +510,14 @@ in your knowledge repo:
   `retired: true` marker) and the raw `git rm`s land in a single commit, so the
   fact is never simultaneously absent from both the raw file and the wiki.
 
-To recover a retired raw file, find commit B (or A) in your knowledge repo and
-`git show`/`git checkout` the path. **Warning:** because recovery depends
-entirely on git history, anything that rewrites or discards that history can
-lose retired raw permanently — `git gc` pruning unreachable objects, a
-squash/rebase that collapses the snapshot commits, or simply never committing
-(running on a dirty repo) / never pushing to a backup remote. If you rely on
-retired-raw recovery, keep the knowledge repo's history intact and pushed.
+To recover a retired raw file after the undo window, find commit B (or A) in
+your knowledge repo and `git show`/`git checkout` the path. **Warning:** after
+the window, recovery depends on the storage medium; on git, anything that
+rewrites or discards that history can lose retired raw permanently — `git gc`
+pruning unreachable objects, a squash/rebase that collapses the snapshot
+commits, or simply never committing (running on a dirty repo) / never pushing to
+a backup remote. If you rely on retired-raw recovery beyond the window, keep the
+medium's history intact and backed up.
 
 **Pushing after every run (opt-in, issue ).** A scheduled nightly run
 commits locally, but does not push by default — so origin silently drifts and

@@ -282,9 +282,17 @@ When in doubt, the pass keeps the raw file.
 
 ## I want to recover a retired raw file
 
-Recovery is git-only. The pass refuses to run when `knowledge_root` isn't
-a git repo, and it never hard-`unlink`s. Each retirement lands as two
-commits in your knowledge repo:
+Recovery is within the undo window, or through your storage medium after it.
+Before the pass removes a raw file it copies the file into the shared undo
+area (under the cache directory, never inside the knowledge directory), on
+every kind of store: a git repository, a synced folder or a plain directory.
+The copy stays for `librarian.undo_window_days` days (default 7) and can be
+written back with `athenaeum.storage.restore_undo`. A file whose undo copy
+cannot be written is kept, not removed. A raw file that the raw hold keeps out
+of commits is copied and removed the same way, and is never committed.
+
+After the window, recovery is whatever your storage medium keeps. On a git
+repository each retirement also lands as two commits in your knowledge repo:
 
 - **Commit A — provenance snapshot.** The raw intake about to be retired
   is committed first (a scoped `git add` of exactly those files), so every
@@ -294,15 +302,16 @@ commits in your knowledge repo:
   so the fact is never simultaneously absent from both the raw file and
   the wiki.
 
-To recover, find commit B (or A) in your knowledge repo and
-`git show`/`git checkout` the path.
+To recover after the undo window, find commit B (or A) in your knowledge repo
+and `git show`/`git checkout` the path.
 
-**Warning:** recovery depends entirely on git history. Anything that
-rewrites or discards that history can lose retired raw permanently — `git
-gc` pruning unreachable objects, a squash/rebase that collapses the
-snapshot commits, or simply never committing (running on a dirty repo) or
-never pushing to a backup remote. If you rely on retired-raw recovery,
-keep the knowledge repo's history intact and pushed.
+**Warning:** after the undo window, recovery depends on your storage medium.
+On git, anything that rewrites or discards that history can lose retired raw
+permanently — `git gc` pruning unreachable objects, a squash/rebase that
+collapses the snapshot commits, or simply never committing (running on a dirty
+repo) or never pushing to a backup remote. On a synced folder, use the folder's
+own version history. If you rely on retired-raw recovery beyond the window,
+keep that history intact and backed up.
 
 ## I want the knowledge repo pushed automatically after a run
 

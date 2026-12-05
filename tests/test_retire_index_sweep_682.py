@@ -235,14 +235,10 @@ class TestRunRetirePassIndexSweep:
         assert member.exists()
 
 
-class TestRetireNeverDeletesWhatHistoryDoesNotHold:
-    def test_a_held_member_is_not_deleted_and_nothing_is_committed(
+class TestRetireNeverCommitsWhatHistoryDoesNotHold:
+    def test_a_held_member_is_removed_with_an_undo_copy_and_never_committed(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        import pytest
-
-        from athenaeum.storage import HistoryError
-
         kr, member, scope_name = _knowledge_root(tmp_path)
         member.write_text("---\nname: c\n---\nEdited since the seed.\n", encoding="utf-8")
         # The store registers its own raw hold when the pass opens it, so name the held
@@ -251,11 +247,16 @@ class TestRetireNeverDeletesWhatHistoryDoesNotHold:
             "athenaeum.storage.backends.git.held_raw_paths_for_commit",
             lambda _repo, rels: [r for r in rels if r.endswith(member.name)],
         )
-        head = _git(kr, "rev-parse", "HEAD").stdout
-        with pytest.raises(HistoryError, match="does not hold"):
-            run_retire_pass([_landed_entry(scope_name)], kr, config=_config(), projects_root=None)
-        assert member.read_text(encoding="utf-8").endswith("Edited since the seed.\n")
-        assert _git(kr, "rev-parse", "HEAD").stdout == head
+        report = run_retire_pass(
+            [_landed_entry(scope_name)], kr, config=_config(), projects_root=None
+        )
+        # athenaeum#3618: a held member is not refused; its undo copy is taken, then it is
+        # removed. The hold keeps it out of history: the edit is in no commit.
+        assert len(report.moved) == 1 and not member.exists()
+        entries = sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+        assert len(entries) == 1
+        assert entries[0].read_bytes().endswith(b"Edited since the seed.\n")
+        assert "Edited since the seed" not in _git(kr, "log", "--all", "-p").stdout
 
     def test_a_member_behind_a_symlinked_scope_is_never_deleted_through_it(
         self, tmp_path: Path

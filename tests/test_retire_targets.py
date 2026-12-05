@@ -325,13 +325,19 @@ class TestAccess:
         _declare(kr / "excluded", _decl(["read", "compile"]))
         assert target_access(path, kr, _config(kr))[0] == ACCESS_OK
 
-    def test_page_cascade_skipped_when_contacts_hidden(self, kr: Path, tmp_path: Path) -> None:
+    def test_page_retire_fails_closed_when_contacts_hidden(
+        self, kr: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # athenaeum#3618: the undo copy is read through a store facade, and a live
+        # facade gates every repository commit that covers a location this install may
+        # not write. The page is refused whole, never removed without its commit gate.
         _declare(kr / "excluded", _decl(["propose"]))
         _git(kr, "add", "-A")
         _git(kr, "commit", "-m", "declare")
         code = _retire(kr, tmp_path, "--uids", "aaaa1111", "--apply")
-        assert code == 0
-        assert not (kr / "wiki" / "aaaa1111-alpha.md").exists()
+        assert code == 1
+        assert "history.commit refused on location 'excluded'" in capsys.readouterr().err
+        assert (kr / "wiki" / "aaaa1111-alpha.md").exists()
         # The unreadable store was never written to.
         assert (kr / "excluded" / "aaaa1111.md").exists()
 

@@ -259,6 +259,7 @@ def apply_retract(
     mounts: Any = None,
     asserter: Any = None,
     now: datetime | None = None,
+    cache_dir: Path | str | None = None,
 ) -> Outcome:
     """Apply one ``retract`` to the target's copy (§7.2, §7.3, §7.4).
 
@@ -361,7 +362,9 @@ def apply_retract(
     )
     protection = _protection(knowledge_root, found, uid)
     if untouched and protection is None:
-        commit = _remove(root, found, uid, msg, knowledge_root=knowledge_root)
+        commit = _remove(
+            root, found, uid, msg, knowledge_root=knowledge_root, cache_dir=cache_dir
+        )
         row = _record(
             store, msg, target_store_id, location,
             disposition=DISPOSITION_ACCEPTED, now=now,
@@ -439,6 +442,7 @@ def _remove(
     *,
     knowledge_root: Path,
     forced: bool = False,
+    cache_dir: Path | str | None = None,
 ) -> str | None:
     """Remove the copy with the retirement mechanics; the removal commit carries the line.
 
@@ -461,6 +465,7 @@ def _remove(
         reason="raised page withdrawn at its origin",
         trailer=commit_line(msg.raise_id, msg.seq),
         forced_protected=overridden or None,
+        cache_dir=cache_dir,
     )
     if report.errors or not report.committed:
         # Nothing is recorded: the message is read again and the removal retried.
@@ -528,6 +533,7 @@ def answer_retract(
     decision_id: str,
     keep: bool,
     now: datetime | None = None,
+    cache_dir: Path | str | None = None,
 ) -> Outcome:
     """Apply the compile role's answer to a pending ``raise_retract`` decision.
 
@@ -601,7 +607,9 @@ def answer_retract(
         return Outcome(IGNORED, _REASON_KEPT, None, row, uid, commit)
     # An operator answering "remove" on a protected copy is the explicit override
     # (the counterpart of ``retire-pages --force-retire``): it is recorded in the commit.
-    commit = _remove(root, found, uid, msg, knowledge_root=knowledge_root, forced=True)
+    commit = _remove(
+        root, found, uid, msg, knowledge_root=knowledge_root, forced=True, cache_dir=cache_dir
+    )
     row = _record(
         store, msg, target_store_id, location, disposition=DISPOSITION_ACCEPTED, now=now
     )
@@ -626,6 +634,7 @@ def handle_retract(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any
         location=ctx.location,
         mounts=dict(ctx.mounts),
         asserter=ctx.asserter,
+        cache_dir=ctx.cache_dir,
     )
     return HandlerResult(detail=f"{outcome.status}:{outcome.reason or ''}")
 

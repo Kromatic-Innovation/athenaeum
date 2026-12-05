@@ -1463,10 +1463,11 @@ Resolve what happens to a dropped raw file's bytes on disk from ``librarian.drop
 
 One of `VALID_DROP_ACTIONS`: ``"delete"`` (today's behaviour, and
 the DEFAULT — unlinked exactly as before this issue) or ``"quarantine"``
-(moved into the store's quarantine, ``wiki/_quarantine/drop-quarantine/``,
-so the whole file — not just the drop ledger's capped excerpt, though as
-the store's privacy screening stored it — survives for
-``athenaeum drops restore`` to recover). This key does not
+(copied into the shared undo area before the raw file is removed, so the
+whole file — not just the drop ledger's capped excerpt — survives for
+``athenaeum drops restore`` to recover within the undo window,
+``librarian.undo_window_days``; after it, recovery is through the storage
+medium). This key does not
 change WHETHER a drop ledger row is written — only what happens to the
 file; see `resolve_drop_log` for the separate off switch.
 

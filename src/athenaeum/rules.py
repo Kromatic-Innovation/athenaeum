@@ -140,11 +140,12 @@ from athenaeum.storage import (
     available_adapters,
     content_reader_for,
     dir_view,
+    facade_for,
     has_repository,
     load_config,
     local,
-    note_no_restore_point,
     open_store,
+    put_undo,
     read_file,
     remove_file,
     repository,
@@ -1031,20 +1032,20 @@ def retire_compiled_raw_file(
     *,
     rule_tag: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Retire a raw intake file the shape-rule engine has fully compiled
-    into a correction batch (`emit`, live mode) — `git rm` after a
-    provenance-snapshot commit, recoverable from git history, never
-    hard-deleted. Same two-commit pattern as
+    into a correction batch (`emit`, live mode): copied into the shared undo
+    area, then removed (see :func:`_retire_raw_file`), never hard-deleted
+    without a restore point. Same pattern as
     `corrections.retire_batch`/`adapter-contract.md` §4.5, with its OWN
     commit wording (see module docstring "Decisions" for why this is not a
     call to `corrections.retire_batch`).
 
-    Refuses (returns `False`) against a store that is not versioned (design
-    note §4.4 R1; issue athenaeum#978) — no unlink fallback outside a git
-    repo. *store* is injectable for tests; defaults to a
-    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*. Returns
-    `True` on success.
+    Does not refuse because the store has no history (athenaeum#3618); returns
+    `False` only when the undo copy or the removal itself fails, leaving the
+    file in place. *store* is injectable for tests; defaults to the store
+    opened over *knowledge_root*. Returns `True` on success.
     """
     return _retire_raw_file(
         knowledge_root,
@@ -1052,6 +1053,7 @@ def retire_compiled_raw_file(
         snapshot_reason="before compile",
         retire_reason=f"compiled into a correction batch by {rule_tag}",
         store=store,
+        cache_dir=cache_dir,
     )
 
 
@@ -1061,22 +1063,21 @@ def drop_raw_file(
     *,
     rule_tag: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
     """Retire a raw intake file a `drop` rule judged information-free
-    (issue athenaeum#903) — the SAME two-commit provenance-snapshot-then-`git rm`
+    (issue athenaeum#903) — the SAME copy-to-the-undo-area-then-remove
     convention :func:`retire_compiled_raw_file` uses, with drop wording.
 
     The distinction from `emit`'s retirement is the reason, not the mechanism,
     and the mechanism is the point: a `drop` is an **audited discard**, never a
-    hard delete. The content is committed before it is removed, so it stays
-    recoverable from history (athenaeum#903 AC: "the discard is recoverable from
-    history") and the audit counter in the ledger says how many were discarded
-    and by which rule.
+    hard delete. The content is copied to the shared undo area before it is
+    removed, so it stays recoverable within the undo window, on any storage
+    medium (athenaeum#903 AC: "the discard is recoverable"), and the audit
+    counter in the ledger says how many were discarded and by which rule.
 
-    Refuses (returns `False`) against a store that is not versioned (design
-    note §4.4 R1; issue athenaeum#978) — no unlink fallback outside a git
-    repo. *store* is injectable for tests; defaults to a
-    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*.
+    Does not refuse because the store has no history (athenaeum#3618). *store* is
+    injectable for tests; defaults to the store opened over *knowledge_root*.
     """
     return _retire_raw_file(
         knowledge_root,
@@ -1084,6 +1085,7 @@ def drop_raw_file(
         snapshot_reason="before drop",
         retire_reason=f"dropped as information-free by {rule_tag}",
         store=store,
+        cache_dir=cache_dir,
     )
 
 
@@ -1283,6 +1285,7 @@ def preserve_raw_file_via_store(
     source: str,
     rule_tag: str,
     store: Store,
+    cache_dir: Path | None = None,
 ) -> PreserveViaStoreOutcome:
     """MOVE a log-shaped raw file into a configured storage adapter's surface
     (issue athenaeum#1132) — the ``librarian.preserved_log_adapter``-routed
@@ -1321,17 +1324,10 @@ def preserve_raw_file_via_store(
     comparison would let a genuinely different, unrelated artifact silently
     block (or worse, appear to satisfy) preservation.
 
-    Removal of the (now-durably-copied) source mirrors
-    :func:`_retire_raw_file`'s existing git-recoverable pattern when
-    *knowledge_root* is a versioned store (`store.capabilities.versioned`):
-    the source's own content is snapshotted and then `git rm` + committed, so
-    its disappearance is itself recorded in git history — identical to how
-    `drop`/`emit` retirement already works. When *knowledge_root* is NOT a
-    git repo, a plain ``unlink()`` is used instead: unlike
-    :func:`_retire_raw_file`'s own refusal in that case, there is no data-loss
-    risk here to refuse against — the artifact is already confirmed durable
-    at the adapter's surface by the time removal is attempted, so recovering
-    the SOURCE's deletion via git is a nice-to-have, not a safety requirement.
+    Removal of the (now-durably-copied) source is :func:`_retire_raw_file`'s:
+    the source is copied into the shared undo area first, on every storage
+    medium (athenaeum#3618), and a source whose undo copy cannot be written is
+    left in place, reported as orphaned, like any other failed removal.
 
     **Ledger honesty (QA follow-up on issue athenaeum#1132).** This function
     never itself tallies anything — it reports outcome via the returned
@@ -1389,21 +1385,16 @@ def preserve_raw_file_via_store(
             raw_path,
             dest_path,
         )
-    if store.capabilities.declares_no_history:
-        note_no_restore_point(log, knowledge_root, "shape-rules")
-        removed = _unlink_quietly(raw_path)
-    elif store.capabilities.versioned:
-        removed = _retire_raw_file(
-            knowledge_root,
-            raw_path,
-            snapshot_reason=f"before preservation via storage adapter {adapter_name!r}",
-            retire_reason=(
-                f"preserved via storage adapter {adapter_name!r} by {rule_tag}"
-            ),
-            store=store,
-        )
-    else:
-        removed = _unlink_quietly(raw_path)
+    removed = _retire_raw_file(
+        knowledge_root,
+        raw_path,
+        snapshot_reason=f"before preservation via storage adapter {adapter_name!r}",
+        retire_reason=(
+            f"preserved via storage adapter {adapter_name!r} by {rule_tag}"
+        ),
+        store=store,
+        cache_dir=cache_dir,
+    )
     if not removed:
         log.warning(
             "shape-rules: %s preserved %s to %s via storage adapter %r but "
@@ -1428,60 +1419,61 @@ def _retire_raw_file(
     snapshot_reason: str,
     retire_reason: str,
     store: Store | None = None,
+    cache_dir: Path | None = None,
 ) -> bool:
-    """Shared two-commit retirement: snapshot the content, then `git rm` it.
+    """Shared retirement: copy the file into the shared undo area, then remove it.
 
-    Committing BEFORE the removal is what makes every retirement recoverable —
-    a file that was never committed would be unrecoverable once unlinked, which
-    is the difference between an audited discard and a deletion.
+    The undo copy (:func:`athenaeum.storage.put_undo`, athenaeum#3618) is written
+    BEFORE the removal on every storage medium, so every retirement is recoverable
+    within the undo window, or through the storage medium after it. A file whose undo
+    copy cannot be written is not removed (returns ``False``). Nothing here refuses
+    because the store has no history.
 
-    Refuses (returns ``False``) against a store that is not versioned
-    (design note §4.4 R1; issue athenaeum#978): the plain-``unlink`` fallback
-    this used to fall through to when ``knowledge_root`` was not a git repo
-    is REMOVED — that was exactly the silent degradation to an unrecoverable
-    delete R1 prohibits, "documented as a best-effort fallback for test
-    fixtures" until a non-git surface became the normal case. A ``git rm``
-    that itself fails (rather than "no git repo" at all) also now refuses
-    rather than falling through to ``unlink`` — the old fallback covered
-    both cases identically, so removing it removes both. *store* is
-    injectable for tests; defaults to a
-    :class:`~athenaeum.storage.filestore.FilesystemStore` over *knowledge_root*.
+    On a versioned store the removal is still the two-commit pattern (snapshot the
+    content, then `git rm`): the medium's own backup, no longer the gate. A file the raw
+    hold keeps out of history (athenaeum#3178), or a ``git`` step that fails, falls back
+    to a plain removal, the undo copy being in place. *store* is injectable for tests;
+    defaults to the store opened over *knowledge_root*.
     """
     if not _exists(raw_path):
         return True
     store = store if store is not None else open_store(load_config(knowledge_root), knowledge_root)
-    if store.capabilities.declares_no_history:
-        note_no_restore_point(log, knowledge_root, "shape-rules")
-        return _unlink_quietly(raw_path)
-    if not store.capabilities.versioned:
-        log.warning(
-            "shape-rules: store at %s is not versioned — refusing to retire "
-            "%s (recovery is git-only)",
-            knowledge_root,
-            raw_path,
-        )
-        return False
     try:
-        rel = str(local.probe(raw_path).resolved.relative_to(local.probe(knowledge_root).resolved))
-    except ValueError:
-        rel = str(raw_path)
-    repo = repository(knowledge_root)
-    try:
-        if repo is None:
-            raise HistoryError(f"{knowledge_root} is not inside a git repository")
-        repo.commit_paths(
-            [raw_path], f"shape-rules: raw-intake provenance snapshot {snapshot_reason} ({rel})"
-        )
-        repo.remove_paths([raw_path], f"shape-rules: {rel} {retire_reason}")
-    except (HistoryError, ValueError) as exc:  # ValueError: a path outside the repository
+        facade = facade_for(knowledge_root)
+        put_undo(facade, facade.ref_for_path(raw_path), cache_dir=cache_dir)
+    except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
         log.warning(
-            "shape-rules: git rm failed for %s — refusing to retire (no "
-            "unlink fallback): %s",
+            "shape-rules: could not write the undo copy of %s (%s: %s) — "
+            "leaving it in place (not retired)",
             raw_path,
+            type(exc).__name__,
             exc,
         )
         return False
-    return True
+    if store.capabilities.versioned and not store.capabilities.declares_no_history:
+        try:
+            rel = str(
+                local.probe(raw_path).resolved.relative_to(local.probe(knowledge_root).resolved)
+            )
+        except ValueError:
+            rel = str(raw_path)
+        repo = repository(knowledge_root)
+        if repo is not None:
+            try:
+                repo.commit_paths(
+                    [raw_path],
+                    f"shape-rules: raw-intake provenance snapshot {snapshot_reason} ({rel})",
+                )
+                repo.remove_paths([raw_path], f"shape-rules: {rel} {retire_reason}")
+                return True
+            except (HistoryError, ValueError) as exc:  # ValueError: a path outside the repository
+                log.warning(
+                    "shape-rules: git rm failed for %s (%s) — removing it with its undo "
+                    "copy in place",
+                    raw_path,
+                    exc,
+                )
+    return _unlink_quietly(raw_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1891,6 +1883,7 @@ def run_shape_rule_phase(
     dry_run: bool = False,
     store: Store | None = None,
     unclaimed_candidates: list[RawFile] | None = None,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Load rules, evaluate every candidate raw file from
     `intake.discover_raw_files` PLUS `intake.discover_shape_rule_extra_intake_files`
@@ -2128,7 +2121,9 @@ def run_shape_rule_phase(
             if not is_live:
                 _tally(rule_tag, matched_rule.mode, "observed-drop", raw=raw, record=record)
                 continue
-            if not drop_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+            if not drop_raw_file(
+                knowledge_root, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+            ):
                 _tally(
                     rule_tag, matched_rule.mode, "drop-retire-refused", raw=raw, record=record
                 )
@@ -2265,6 +2260,7 @@ def run_shape_rule_phase(
                         source=raw.source,
                         rule_tag=rule_tag,
                         store=resolved_store,
+                        cache_dir=cache_dir,
                     )
                 except (OSError, StoreConflictError) as exc:
                     # AC5 fail-closed: `put` refused or failed (a genuine,
@@ -2445,7 +2441,9 @@ def run_shape_rule_phase(
             submitter=f"shape-rule:{rule_tag}",
             records=[corr_record],
         )
-        if not retire_compiled_raw_file(knowledge_root, raw.path, rule_tag=rule_tag):
+        if not retire_compiled_raw_file(
+            knowledge_root, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+        ):
             _tally(rule_tag, matched_rule.mode, "emit-retire-refused", raw=raw, record=record)
             continue
         _tally(rule_tag, matched_rule.mode, "emit", raw=raw, record=record)
@@ -2500,7 +2498,9 @@ def run_shape_rule_phase(
         )
         refused = 0
         for _rule, _rec, member_raw in members:
-            if not retire_compiled_raw_file(knowledge_root, member_raw.path, rule_tag=rule_tag):
+            if not retire_compiled_raw_file(
+                knowledge_root, member_raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+            ):
                 refused += 1
         if refused:
             summary["rollup_retire_refused"] = summary.get("rollup_retire_refused", 0) + refused

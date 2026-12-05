@@ -492,7 +492,7 @@ def _cmd_undo(args: argparse.Namespace) -> int:
     (``EXIT_LOCK_HELD``) another process holds the run lock.
 
     The lock is taken for ``--dry-run`` too, unlike ``plan --dry-run``: a
-    dry run reads page hashes and git pre-images to decide direct-vs-queued,
+    dry run reads page hashes and pre-images to decide direct-vs-queued,
     and reading those mid-apply would report an answer that was never true.
     """
     import json as _json

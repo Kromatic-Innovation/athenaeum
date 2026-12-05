@@ -2956,8 +2956,8 @@ class TestRetirement:
 
 class TestRetireHeldBatch:
     """A batch the raw hold keeps out of history is adopted (screened) before it is
-    retired. One that screening cannot clear stays in place and is reported: the hold
-    is never bypassed and nothing about it is committed."""
+    retired. One that screening cannot clear is copied to the undo area and removed
+    (athenaeum#3618): the hold is never bypassed and nothing about it is committed."""
 
     _FIELD_ROUTE = {
         "storage": {
@@ -3009,35 +3009,46 @@ class TestRetireHeldBatch:
         log = self._history(root)
         assert "provenance snapshot" in log and "retired" in log
 
-    def test_batch_that_needs_processing_stays_and_is_reported(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        batch = self._batch(tmp_path, self._WHOLE_TYPE)
-        root = batch.parents[2]
-        with caplog.at_level("WARNING"):
-            assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
-        assert batch.exists()
-        assert "held by the raw screen" in caplog.text
+    @staticmethod
+    def _undo_entries() -> list[Path]:
+        import os
+
+        return sorted((Path(os.environ["ATHENAEUM_CACHE_DIR"]) / "undo").glob("*.undo"))
+
+    def _assert_undone_never_committed(self, root: Path, batch_bytes: bytes) -> None:
+        """The batch is gone, its undo copy holds its bytes, and no commit names it."""
+        entries = self._undo_entries()
+        assert len(entries) == 1 and entries[0].read_bytes().endswith(batch_bytes)
         history = self._history(root)
         assert "retired" not in history and "provenance" not in history
 
-    def test_batch_that_fails_screening_stays_and_is_reported(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    def test_batch_that_needs_processing_is_removed_with_an_undo_copy_never_committed(
+        self, tmp_path: Path
+    ) -> None:
+        # athenaeum#3618: the hold is not a refusal. The held batch is copied to the undo
+        # area and removed; it is never committed.
+        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        root = batch.parents[2]
+        before = batch.read_bytes()
+        assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is True
+        assert not batch.exists()
+        self._assert_undone_never_committed(root, before)
+
+    def test_batch_that_fails_screening_is_removed_with_an_undo_copy_never_committed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from athenaeum.storage.facade import RawSpace
         from athenaeum.storage.screen import AdoptionReport
 
         batch = self._batch(tmp_path, self._FIELD_ROUTE)
         root = batch.parents[2]
+        before = batch.read_bytes()
         monkeypatch.setattr(
             RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
         )
-        with caplog.at_level("WARNING"):
-            assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is False
-        assert batch.exists()
-        assert "held by the raw screen" in caplog.text
-        history = self._history(root)
-        assert "retired" not in history and "provenance" not in history
+        assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is True
+        assert not batch.exists()
+        self._assert_undone_never_committed(root, before)
 
     def test_hold_comes_from_the_run_config_not_the_on_disk_one(self, tmp_path: Path) -> None:
         """The run's config activates the hold; athenaeum.yaml on disk has no rule. An
@@ -3046,32 +3057,39 @@ class TestRetireHeldBatch:
 
         batch = self._batch(tmp_path, self._WHOLE_TYPE)
         root = batch.parents[2]
+        before = batch.read_bytes()
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
         injected = open_store({}, root)
-        assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is False
-        assert batch.exists()
-        history = self._history(root)
-        assert "retired" not in history and "provenance" not in history
+        assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is True
+        assert not batch.exists()
+        self._assert_undone_never_committed(root, before)
 
     def test_public_retire_batch_reads_the_on_disk_config_not_the_run_config(
         self, tmp_path: Path
     ) -> None:
         """Negative control: the frozen public ``retire_batch`` has no config, so with
-        no hold in the on-disk config it screens and retires the batch the run config
-        holds. That is why ``run_correction_phase`` must call ``_retire_batch`` with
-        the run's config."""
-        batch = self._batch(tmp_path, self._WHOLE_TYPE)
+        no hold in the on-disk config it screens and snapshot-commits the batch the run
+        config holds (a held one is removed without a commit). That is why
+        ``run_correction_phase`` must call ``_retire_batch`` with the run's config."""
+        (tmp_path / "held").mkdir()
+        (tmp_path / "open").mkdir()
+        held = self._batch(tmp_path / "held", self._WHOLE_TYPE)
+        assert _retire_batch(held.parents[2], held, config=self._WHOLE_TYPE) is True
+        assert "retired" not in self._history(held.parents[2])
+
+        batch = self._batch(tmp_path / "open", self._WHOLE_TYPE)
         root = batch.parents[2]
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
-        assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is False
-        assert batch.exists()
         assert retire_batch(root, batch) is True
         assert not batch.exists()
+        assert "retired" in self._history(root)
 
-    def test_run_correction_phase_keeps_an_unscreenable_held_batch(self, tmp_path: Path) -> None:
+    def test_run_correction_phase_removes_an_unscreenable_held_batch_with_an_undo_copy(
+        self, tmp_path: Path
+    ) -> None:
         """With the raw hold on in the run's config, a batch that cannot be screened
-        without being processed is applied but NOT retired: it stays on disk and no
-        snapshot or removal commit reaches history."""
+        without being processed is applied, then copied to the undo area and removed:
+        no snapshot or removal commit reaches history."""
         root = tmp_path / "knowledge"
         root.mkdir()
         _git_init(root)
@@ -3106,6 +3124,7 @@ class TestRetireHeldBatch:
                 batch_id="20260806T140211Z-9f3ac1d2",
             )
         )
+        before = batch.read_bytes()
         from athenaeum import raw_screening
 
         raw_screening.install_raw_hold(config, root)
@@ -3119,9 +3138,8 @@ class TestRetireHeldBatch:
             escalate_one=lambda result, outcome: False,
         )
         assert summary["dispositions"] == {"applied": 1}
-        assert batch.exists()
-        history = self._history(root)
-        assert "retired" not in history and "provenance" not in history
+        assert not batch.exists()
+        self._assert_undone_never_committed(root, before)
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ ranking (`athenaeum.mcp_server._is_deprioritized_for_currency`) deprioritizes
 an EXPIRED one so it stops competing with current facts. This module is the
 THIRD leg: a periodic, **fully deterministic, zero-LLM-call** sweep that
 actually removes an expired daily-bucket page from the live wiki tree —
-"a rapidly-overwritten daily status collapses to its latest value plus git
+"a rapidly-overwritten daily status collapses to its latest value plus its
 history, instead of N stale pages competing in recall" (issue text).
 
 **No LLM calls — structurally, not just in practice.** Every function in this
@@ -20,8 +20,8 @@ call chains; this module has no such parameter because it makes no such
 call. ``tests/test_decay_sweep.py::TestNoLLMCalls`` asserts this via
 ``inspect.signature``.
 
-**Archive (git-rm), not tombstone.** AC6 says "archives or tombstones" — this
-module picks git-rm removal, for three reasons:
+**Archive (removal), not tombstone.** AC6 says "archives or tombstones" — this
+module picks removal from the tree, for three reasons:
 
 1. It is the EXISTING precedent this codebase already uses for exactly this
    shape of removal (:func:`athenaeum.retire`'s move-then-retire pass,
@@ -36,18 +36,22 @@ module picks git-rm removal, for three reasons:
    ever surfacing as a hit — exactly the "second storage surface" /
    parallel-mechanism sprawl the issue's Out of scope section forbids ("Same
    wiki, marked differently — there is no second store").
-3. "Collapses to its latest value plus git history" (the issue's own framing
+3. "Collapses to its latest value plus history" (the issue's own framing
    of the intended effect) literally describes removal-from-tree +
-   git-recoverable history, not an in-tree marker.
+   recoverable history, not an in-tree marker.
 
-**Two-commit + refuse-without-git**, mirroring
-:func:`athenaeum.pending_merges._apply_fold_into_existing` exactly (issue
-athenaeum#947 is the freshest instance of this discipline in the repo):
-Commit A snapshots the kill-list's CURRENT on-disk content (in case a page
-was written/edited since its last commit) before anything is touched; Commit
-B is the ``git rm`` + removal commit. :func:`apply_sweep` refuses outright —
-never degrades to a bare ``Path.unlink()`` — when ``knowledge_root`` is not a
-git repository, exactly like :func:`athenaeum.pending_merges._apply_fold_into_existing`.
+**Recovery is the undo area, within the window.** Before a page is removed it is
+copied into the shared rolling undo area (:func:`athenaeum.storage.put_undo`, the same
+on a git store, a synced folder and a plain directory); a copy that cannot be written
+leaves every page in place. Within the undo window
+(``librarian.undo_window_days``) a swept page comes back with
+:func:`athenaeum.storage.restore_undo`; after it, recovery is through the storage
+medium (a git store's own history, the synced folder's version history, a backup). The
+sweep has no restore command of its own. On a git store the removal is also the
+two-commit shape of :func:`athenaeum.pending_merges._apply_fold_into_existing`: Commit A
+snapshots the kill-list's CURRENT on-disk content before anything is touched, Commit B
+is the removal commit. That history is the medium's own backup, no longer a gate:
+:func:`apply_sweep` does not refuse on a store without a repository.
 
 **Sweep ledger (issue athenaeum#969, reconciling athenaeum#904 with the memory
 model).** The two-commit pattern above is *recoverability*, not a ledger —
@@ -59,11 +63,12 @@ store; a ledger object is never a page and never enters the recall index. It mov
 there from the cache dir in athenaeum#3662; ``athenaeum storage migrate`` moves an
 older install's file. :func:`apply_sweep` writes one
 :class:`SweepLedgerRecord` per kill-list page — which page, why (bucket +
-``valid_until``), the sweep timestamp, and the RECOVERING commit SHA (the
-commit whose tree still holds the page's full content, i.e. ``HEAD`` right
-after Commit A / its no-op) — via :func:`write_sweep_ledger`, and does so
-**before** Commit B ever runs. A ledger-write failure is never swallowed: it
-aborts the sweep before ``git rm``, so a page can never be archived without a
+``valid_until``), the sweep timestamp, and the RECOVERING commit SHA (on a
+git store the commit whose tree still holds the page's full content, i.e. ``HEAD``
+right after Commit A / its no-op; the empty string on a store with no repository) — via
+:func:`write_sweep_ledger`, and does so **before** the removal ever runs. A
+ledger-write failure is never swallowed: it
+aborts the sweep before the removal, so a page can never be archived without a
 durable record of why (see :func:`write_sweep_ledger`'s docstring for why
 this, unlike :func:`athenaeum.push_metrics.record_push`, must not be
 best-effort). "That-and-why, never content" — the ledger records metadata
@@ -76,14 +81,16 @@ path that can select one. "Expired" reuses the EXISTING athenaeum#308
 currency ranking uses — never a parallel validity concept.
 
 Layering: L4 domain/pipeline, mirroring :mod:`athenaeum.auto_memory_prune`
-exactly (dry-run-by-default report + separate apply, ``git rm`` in one
-labeled commit pair, refuse-without-git).
+exactly (dry-run-by-default report + separate apply, an undo copy before every
+removal, one labeled commit pair on a git store).
 """
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -97,6 +104,7 @@ from athenaeum.contact_record_fold import (
 )
 from athenaeum.models import EntityIndex, parse_bucket, parse_frontmatter, valid_until_expired
 from athenaeum.storage import (
+    AccessDenied,
     BackendKeyError,
     HistoryError,
     Repository,
@@ -105,6 +113,7 @@ from athenaeum.storage import (
     facade_for,
     has_repository,
     local,
+    put_undo_for_path,
     read_file,
     repository,
 )
@@ -143,6 +152,43 @@ def _repository_at(root: Path) -> Repository | None:
     store root that is not itself a repository has none.
     """
     return repository(root) if has_repository(root) else None
+
+
+def _put_undo_copies(
+    knowledge_root: Path,
+    rel_paths: list[str],
+    config: dict[str, Any] | None,
+    cache_dir: Path | str | None,
+) -> str | None:
+    """Copy each of *rel_paths* into the shared undo area; an error message on failure.
+
+    The copies are read through a store facade (athenaeum#3618), so a page on any
+    storage medium has one. A failure here means the caller removes nothing.
+
+    The facade is private to this call and dropped before it returns: a live facade
+    gates every repository operation that touches its locations, and the commits that
+    follow must be gated exactly as they were before an undo copy existed, not by a
+    handle this function happened to leave open.
+    """
+    from athenaeum.storage import load_config, open_facade
+
+    base = os.path.abspath(knowledge_root)
+    error: str | None = None
+    store = open_facade(config if config is not None else load_config(Path(base)), Path(base))
+    try:
+        for rel in rel_paths:
+            try:
+                put_undo_for_path(store, os.path.join(base, rel), cache_dir=cache_dir)
+            except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the page
+                error = (
+                    f"{rel}: undo copy could not be written ({type(exc).__name__}): {exc} "
+                    "- nothing was removed"
+                )
+                break
+    finally:
+        del store
+        gc.collect()
+    return error
 
 
 @dataclass
@@ -438,12 +484,21 @@ def archive_via_two_commit_git_rm(
     archive_message: str,
     before_remove: Callable[[str], str | None] | None = None,
     after_remove: Callable[[], tuple[list[str], str | None]] | None = None,
+    config: dict[str, Any] | None = None,
+    cache_dir: Path | str | None = None,
 ) -> TwoCommitArchiveResult:
-    """Shared two-commit git-archive mechanics (issue athenaeum#1625): Commit A
-    snapshots *rel_paths*' current on-disk content, then Commit B removes
-    them via ``git rm``. Refuses when *knowledge_root* is not a git
-    repository (archival is git-only for recoverability, issue athenaeum#904
-    AC7) and is a no-op when *rel_paths* is empty.
+    """Shared archive mechanics (issue athenaeum#1625, athenaeum#3618): every page is
+    first copied into the shared undo area (:func:`athenaeum.storage.put_undo`; a copy
+    that cannot be written aborts before anything is touched), then, on a git store,
+    Commit A snapshots *rel_paths*' current on-disk content and Commit B removes them.
+    A store with no repository (a synced folder, a plain directory) skips both commits
+    and just removes the pages once their undo copies exist. A no-op when *rel_paths*
+    is empty.
+
+    *config* is the store configuration the undo copy is read through
+    (``load_config`` when ``None``); *cache_dir* is the cache directory the undo area lives
+    under (the default cache directory when ``None``). ``committed`` on the result means the archive
+    completed: a commit was made on a git store, the pages were removed elsewhere.
 
     Factored out of :func:`apply_sweep`'s kill-list archive (issue
     athenaeum#1625) so ``athenaeum retire-pages``
@@ -454,7 +509,7 @@ def archive_via_two_commit_git_rm(
     unchanged in behavior from before this factoring.
 
     *before_remove*, when given, is called with the recovering commit's SHA
-    AFTER Commit A (or its legitimate no-op) and BEFORE ``git rm`` — it may
+    AFTER Commit A (or its legitimate no-op) and BEFORE the removal — it may
     return an error message to ABORT before any removal (used by
     :func:`apply_sweep` to write the sweep ledger fail-closed, issue
     athenaeum#969 AC1, before Commit B ever runs).
@@ -470,35 +525,40 @@ def archive_via_two_commit_git_rm(
     if not rel_paths:
         return result
 
+    # The undo copy first, on every medium (athenaeum#3618): nothing is snapshotted,
+    # ledgered or removed until every page has a copy in the shared undo area, and a
+    # copy that cannot be written leaves every page where it is.
+    undo_error = _put_undo_copies(knowledge_root, rel_paths, config, cache_dir)
+    if undo_error is not None:
+        log.error("archive: %s", undo_error)
+        result.errors.append(undo_error)
+        return result
+
+    # A git store keeps its own history as well (the medium's backup); it is no longer
+    # the gate. A store with no repository has no snapshot and no recovering commit.
     repo = _repository_at(knowledge_root)
-    if repo is None:
-        msg = (
-            f"no .git in {knowledge_root} - refusing to archive (archival is "
-            "git-only for recoverability, issue athenaeum#904 AC7)"
-        )
-        log.warning("archive: %s", msg)
-        result.errors.append(msg)
-        return result
+    recovering_sha = ""
+    if repo is not None:
+        try:
+            repo.commit_paths(rel_paths, snapshot_message)
+        except (HistoryError, AccessDenied) as exc:
+            msg = f"provenance-snapshot commit failed: {exc}"
+            log.error("archive: %s", msg)
+            result.errors.append(msg)
+            return result
 
-    try:
-        repo.commit_paths(rel_paths, snapshot_message)
-    except HistoryError as exc:
-        msg = f"provenance-snapshot commit failed: {exc}"
-        log.error("archive: %s", msg)
-        result.errors.append(msg)
-        return result
-
-    try:
-        recovering_sha = repo.head()
-        head_error = "the repository has no commit"
-    except HistoryError as exc:
-        recovering_sha, head_error = None, str(exc)
-    if recovering_sha is None:
-        msg = f"could not resolve recovering commit SHA: {head_error}"
-        log.error("archive: %s", msg)
-        result.errors.append(msg)
-        return result
-    result.recovering_commit = recovering_sha
+        try:
+            head_sha = repo.head()
+            head_error = "the repository has no commit"
+        except (HistoryError, AccessDenied) as exc:
+            head_sha, head_error = None, str(exc)
+        if head_sha is None:
+            msg = f"could not resolve recovering commit SHA: {head_error}"
+            log.error("archive: %s", msg)
+            result.errors.append(msg)
+            return result
+        recovering_sha = head_sha
+    result.recovering_commit = recovering_sha or None
 
     if before_remove is not None:
         err = before_remove(recovering_sha)
@@ -506,34 +566,23 @@ def archive_via_two_commit_git_rm(
             result.errors.append(err)
             return result
 
-    if after_remove is None:
-        # Nothing to fold into the removal commit: ``git rm`` and the commit are one call.
+    # A page git never tracked (a held raw file, athenaeum#3178) has nothing to record
+    # once deleted; naming it in Commit B would make ``git add`` fail. Found BEFORE the
+    # delete, because the hold skips a path whose file is gone.
+    untracked: set[str] = set()
+    if repo is not None:
         try:
-            repo.remove_paths(rel_paths, archive_message)
-        except HistoryError as exc:
-            msg = f"archive removal failed: {exc}"
+            untracked = {p for code, p in repo.status(rel_paths) if code == "??"}
+        except (HistoryError, AccessDenied) as exc:
+            msg = f"archive: could not read the tracked state of the pages: {exc}"
             log.error("archive: %s", msg)
             result.errors.append(msg)
             return result
-        result.committed = True
-        return result
 
-    # The hook rebuilds files from the state after the removal, and its changes join the
-    # removal's commit, so the pages go first and one scoped commit takes everything.
-    # All or nothing, as ``git rm`` was: a page the snapshot does not hold (a held raw file)
-    # is never deleted, because history could not bring it back.
-    try:
-        unheld = repo.uncommitted(rel_paths)
-    except HistoryError as exc:
-        unheld = [f"(status failed: {exc})"]
-    if unheld:
-        msg = "archive removal refused, the provenance commit does not hold: " + ", ".join(
-            sorted(unheld)
-        )
-        log.error("archive: %s", msg)
-        result.errors.append(msg)
-        return result
-
+    # The pages go first; the hook rebuilds files from the state after the removal, and
+    # on a git store its changes join the removal's one scoped commit. A page the
+    # snapshot does not hold (a held raw file) is still removed: the undo copy above
+    # holds it, so history is not what makes the removal safe.
     removed = 0
     view = dir_view(knowledge_root)
     try:
@@ -543,22 +592,28 @@ def archive_via_two_commit_git_rm(
     except (OSError, BackendKeyError) as exc:
         msg = (
             f"archive removal failed after {removed} of {len(rel_paths)} page(s): {exc} "
-            "(the provenance commit holds every page; nothing was committed)"
+            "(the undo area holds every page)"
         )
         log.error("archive: %s", msg)
         result.errors.append(msg)
         return result
 
-    commit_paths = list(rel_paths)
-    extra_paths, err = after_remove()
-    if err is not None:
-        result.errors.append(err)
+    commit_paths = [p for p in rel_paths if p not in untracked]
+    if after_remove is not None:
+        extra_paths, err = after_remove()
+        if err is not None:
+            result.errors.append(err)
+            return result
+        commit_paths.extend(extra_paths)
+
+    if repo is None:
+        # No repository, no commit: the archive is complete once the pages are gone.
+        result.committed = True
         return result
-    commit_paths.extend(extra_paths)
 
     try:
         made = repo.commit_paths(commit_paths, archive_message)
-    except HistoryError as exc:
+    except (HistoryError, AccessDenied) as exc:
         msg = f"archive commit failed: {exc}"
         log.error("archive: %s", msg)
         result.errors.append(msg)
@@ -721,23 +776,25 @@ def apply_sweep(
     report: SweepReport,
     *,
     config: dict[str, Any] | None = None,
+    cache_dir: Path | str | None = None,
 ) -> SweepReport:
-    """Archive the kill-list via a two-commit git-rm (issue athenaeum#904, AC6/AC7).
+    """Archive the kill-list (issue athenaeum#904, AC6/AC7; athenaeum#3618).
 
-    Mirrors :func:`athenaeum.pending_merges._apply_fold_into_existing`'s
-    Commit A (provenance snapshot) / Commit B (``git rm`` + removal) shape —
-    see the module docstring for why this convention rather than a new one.
-    Refuses to act (never degrades to a bare ``unlink``, exactly like
-    :func:`athenaeum.pending_merges._apply_fold_into_existing`) when
-    *knowledge_root* is not a git repository. A no-op (no commit) when the
-    kill-list is empty.
+    Every page is copied into the shared undo area first, on every storage
+    medium; a copy that cannot be written leaves the page in place. On a git
+    store the removal is also the two-commit shape of
+    :func:`athenaeum.pending_merges._apply_fold_into_existing` (Commit A
+    provenance snapshot, Commit B removal); a synced folder or a plain
+    directory has no commits and its pages are removed once their undo copies
+    exist. No medium refuses the sweep. A no-op when the kill-list is empty.
     Mutates and returns *report*.
 
     Issue athenaeum#969 AC1: between Commit A and Commit B, this function
     writes one durable ledger record per kill-list page
     (:func:`write_sweep_ledger`, into the store of *knowledge_root*, opened with
     *config* by :func:`athenaeum.storage.facade_for`) and REFUSES to run Commit B —
-    the actual ``git rm`` — when that write fails.
+    the actual removal — when that write fails. On a store with no repository the
+    record's ``recovering_commit`` is the empty string (the row format is unchanged).
 
     Issue athenaeum#1116 AC3: ``report.routed_off_corpus`` (built by
     :func:`build_sweep_report` when the active retention pack is
@@ -752,15 +809,6 @@ def apply_sweep(
 
     if not report.kill:
         log.info("decay-sweep: kill-list empty - nothing to archive")
-        return report
-
-    if not has_repository(knowledge_root):
-        msg = (
-            f"no .git in {knowledge_root} - refusing to sweep (archival is "
-            "git-only for recoverability, issue athenaeum#904 AC7)"
-        )
-        log.warning("decay-sweep: %s", msg)
-        report.errors.append(msg)
         return report
 
     kr = local.probe(knowledge_root).resolved
@@ -832,6 +880,8 @@ def apply_sweep(
             f"daily-bucket page(s) (athenaeum#904)"
         ),
         before_remove=_write_ledger_before_remove,
+        config=config,
+        cache_dir=cache_dir,
     )
     report.errors.extend(archive_result.errors)
     if archive_result.committed:
