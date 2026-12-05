@@ -153,7 +153,8 @@ athenaeum ingest-answers --path ~/knowledge
 
 `ingest-merges` moves every resolved block out of
 `wiki/_pending_merges.md` into `wiki/_pending_merges_archive.md`
-(newest-first, append-only). `ingest-answers` rewrites each answered
+(newest-first, append-only). The archive is a decision record: it keeps who decided
+what, when and why, and drops the proposed draft body. `ingest-answers` rewrites each answered
 question as a raw intake file under `raw/answers/`, then moves it into
 `wiki/_pending_questions_archive.md`; the next `athenaeum run` folds the
 answer into the wiki entity. See [Answering pending questions](decisions.md)
