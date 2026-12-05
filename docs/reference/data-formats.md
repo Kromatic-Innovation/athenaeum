@@ -635,6 +635,27 @@ derives it from the key or credential. It must be 1 to 64 letters, digits,
 records its spend without a label. One label covers the whole installation.
 Existing records are not relabelled.
 
+## Push-record ledger: why a page was pushed (`_push_records.jsonl`)
+
+Each push is one JSON line. Beside `query_terms`, `backend` and `items[]`
+(`id`, `tier`, `scope`, `token_cost`), a row written by the per-turn push can
+say why each page was pushed and what nearly was. Every key below is optional
+on read: a row written before it existed lacks the key, and a reader must not
+treat absence as zero or as "none withheld". The ledger `v` is unchanged.
+
+| Key | Where | Type | Meaning |
+|---|---|---|---|
+| `score` | `items[]` | number | The ranking path's own relevance score, rounded to 4 significant figures, in the backend's native scale. `fts5`: the BM25 rank, more negative is better. `vector`: cosine distance, lower is better. The two are not comparable. |
+| `rank` | `items[]` | integer | 1-based position of the page in this push. |
+| `matched_terms` | `items[]` | array of strings | The subset of the row's `query_terms` found as whole words in the page's name or description. Written only for pages answered by the `fts5` backend. A stemmed match is not attributed, so the list is a lower bound. Omitted for a `vector` hit, where nothing is attributable, when no term matched, and when query-term recording is off (`ATHENAEUM_PUSH_RECORD_QUERY_TERMS=0` or `push_metrics.record_query_terms: false`), since these are prompt terms. |
+| `withheld` | row | array | Up to 10 candidates the push did not carry, best-ranked first: those cut by the cap or the token budget in rank order, then those below the relevance floor. Each is `{id, score, reason}`; `id` is the same opaque id as a pushed item's, never a name or snippet. `reason` is `below_floor`, `cap` or `budget`. `[]` means the writer knew and nothing was withheld. |
+| `withheld_total` | row | integer | How many candidates were withheld, including those past the 10 listed. It counts only the candidates the push fetched, so it is a lower bound when the candidate window was full. |
+
+Only the per-turn sidecar push (`athenaeum context`, the Claude Code adapter)
+writes these keys. The MCP `recall` path and rows reported through
+`push-metrics record` carry none of them. `athenaeum push-metrics tail --json`
+passes all of the keys through when present.
+
 ## Viewer payload (`athenaeum viewer --json`)
 
 The recall viewer's data, as one JSON object. `athenaeum viewer --json
@@ -713,6 +734,16 @@ Otherwise `present` (true), `ts`, `backend`, `query_hash`, `token_cost`,
 `items` (page rows without `referenced`), `topics` (array of strings, or
 `null`), `topics_status` (`"ok"` or `"not_instrumented"`, the latter exactly
 when `topics` is `null`) and `extractor` (string, `""` when not recorded).
+
+**Why pushed / why not.** Additive keys, so `schema_version` stays `1`. Each
+`last_turn.items[]` entry carries `score`, `rank` and `matched_terms` when the
+push record had them (see the push-record ledger section above for scales and
+for which backends attribute terms). `last_turn.withheld` (array of
+`{id, score, reason}`) and `last_turn.withheld_total` (integer) are present only
+when the push record carried them. Each `pages[]` entry carries `push_turns`:
+one `{ts, score, rank, matched_terms}` object per push record in scope that
+pushed the page, oldest first. A field the record lacked is `null`; a page
+that was only pulled has `push_turns: []`.
 
 **`server_state`**: `state` is `current`, `stale-server` (the running server
 is older than the installed code) or `unknown` (liveness could not be read),

@@ -4262,6 +4262,10 @@ exec "$REAL_AWK" "$@"
             "extractor",
             # athenaeum#3070: how many linked-neighbour lines the push carried.
             "neighbour_lines",
+            # athenaeum#3731: the candidates this push did not carry, and
+            # their full count (written by the sidecar path even when empty).
+            "withheld",
+            "withheld_total",
         }, f"push record shape changed: {sorted(rec)}"
         assert "topics" not in rec
 
@@ -4274,11 +4278,15 @@ exec "$REAL_AWK" "$@"
             # `backend`; the packaged writer never did, and since the hook
             # delegates to it (issue athenaeum#1363) the sidecar row and the
             # MCP row now have one shape between them, not two.
-            assert set(item) == {
+            # athenaeum#3731 added `score` and `rank` on every sidecar item,
+            # and `matched_terms` only when a query term matched the page.
+            assert set(item) - {"matched_terms"} == {
                 "id",
                 "tier",
                 "scope",
                 "token_cost",
+                "score",
+                "rank",
             }, f"push record item shape changed: {sorted(item)}"
             assert "topics" not in item
 

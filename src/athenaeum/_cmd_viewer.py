@@ -589,6 +589,7 @@ def shape_viewer_payload(
         "unknown_ids": sorted(unknown_only),
         "all_items": {**unknown, **deliberate, **unbidden},
         "last_turn_record": last_turn_record,
+        "push_turns": _collect_push_turns(records),
     }
 
 
@@ -651,6 +652,7 @@ def enrich_payload(
     referenced_ids = set(payload.pop("referenced_ids", []))
     unknown_ids = set(payload.pop("unknown_ids", []))
     last_turn_record = payload.pop("last_turn_record", None)
+    push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
     knowledge_root = Path(wiki_root).parent  # athenaeum#3730: auto-memory ids
     info = {uid: load_page_info(uid, index, knowledge_root=knowledge_root) for uid in all_items}
@@ -680,6 +682,7 @@ def enrich_payload(
         page = info[uid]
         row.update(page.to_dict())
         row["id"] = uid
+        row["push_turns"] = push_turns.get(uid, [])
         row["classification"] = classify(
             uid,
             pushed_ids=pushed_ids,
@@ -767,11 +770,50 @@ def enrich_payload(
             "topics": topics,
             "topics_status": "ok" if topics is not None else "not_instrumented",
             "extractor": last_turn_record.get("extractor", ""),
+            **_last_turn_withheld(last_turn_record),
         }
 
     payload["pages"] = pages
     payload["last_turn"] = last_turn
     return payload
+
+
+# Issue athenaeum#3731: why-pushed / why-not. Reads only the shaped tail
+# contract's push records (never the ledger), so a consumer needs no access to
+# the private file.
+def _collect_push_turns(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Per page id, one ``{ts, score, rank, matched_terms}`` entry per push
+    record in *records* that pushed it, oldest first. A record written before
+    the fields existed yields ``null`` for each of the three."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if rec.get("record_type") != "push":
+            continue
+        for item in rec.get("items") or []:
+            uid = item.get("id") if isinstance(item, dict) else None
+            if not uid:
+                continue
+            out.setdefault(uid, []).append(
+                {
+                    "ts": rec.get("ts", ""),
+                    "score": item.get("score"),
+                    "rank": item.get("rank"),
+                    "matched_terms": item.get("matched_terms"),
+                }
+            )
+    for turns in out.values():
+        turns.sort(key=lambda t: str(t["ts"]))
+    return out
+
+
+def _last_turn_withheld(record: dict[str, Any]) -> dict[str, Any]:
+    """The ``last_turn`` keys for the withheld set; absent on a legacy row."""
+    out: dict[str, Any] = {}
+    if isinstance(record.get("withheld"), list):
+        out["withheld"] = [w for w in record["withheld"] if isinstance(w, dict)]
+    if isinstance(record.get("withheld_total"), int):
+        out["withheld_total"] = record["withheld_total"]
+    return out
 
 
 #: Version of the documented viewer payload (``/data.json`` and
