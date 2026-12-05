@@ -75,6 +75,13 @@ def add_drops_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=DEFAULT_KNOWLEDGE_ROOT,
         help="Knowledge directory (default: ~/knowledge)",
     )
+    restore_p.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Cache directory the shared undo area lives under "
+        "(default: ~/.cache/athenaeum); use the one the run that dropped the file used.",
+    )
     _add_lock_args(restore_p)
 
 
@@ -137,7 +144,12 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        dest = restore_drop(facade_for(knowledge_root, config), raw_root, args.ref)
+        dest = restore_drop(
+            facade_for(knowledge_root, config),
+            raw_root,
+            args.ref,
+            cache_dir=getattr(args, "cache_dir", None),
+        )
     except LookupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

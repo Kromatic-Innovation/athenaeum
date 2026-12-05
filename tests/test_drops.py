@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -15,6 +16,7 @@ import pytest
 
 from athenaeum.config import VALID_DROP_ACTIONS, resolve_drop_action, resolve_drop_log
 from athenaeum.drops import (
+    DROP_EXCERPT_MAX_CHARS,
     DROP_LEDGER_FILENAME,
     DROP_STAGE_CLASSIFY,
     DROP_STAGE_OTHER,
@@ -30,8 +32,8 @@ from athenaeum.drops import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
-from athenaeum.storage import facade_for, load_entity_index
-from athenaeum.storage.facade import StorageFacade
+from athenaeum.storage import facade_for, load_entity_index, purge_undo, read_undo
+from athenaeum.storage.facade import StorageFacade, open_store
 from tests.storage.facade_support import facade
 
 
@@ -205,7 +207,7 @@ class TestDropLedger:
 
 class TestQuarantineAndRestore:
     def _raw_file(self, tmp_path: Path, content: str, content_reader) -> RawFile:
-        raw_root = tmp_path / "raw"
+        raw_root = tmp_path / "knowledge" / "raw"
         (raw_root / "sessions").mkdir(parents=True)
         path = raw_root / "sessions" / "20260101T000000Z-aaaaaaaa.md"
         path.write_text(content, encoding="utf-8")
@@ -217,32 +219,80 @@ class TestQuarantineAndRestore:
             reader=content_reader,
         )
 
-    def test_quarantine_moves_file(
+    def test_quarantine_undo_copy_moves_file(
         self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         raw = self._raw_file(tmp_path, "dropped content", content_reader=content_reader)
         original_path = raw.path
-        dest = quarantine_raw_file(store, raw)
+        undo_id = quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
         assert not original_path.exists()
-        assert dest == quarantine_name(raw.ref) == f"drop-quarantine/{raw.ref}"
-        assert store.quarantine.read(dest) == b"dropped content"
-        held = tmp_path / "knowledge" / "wiki" / "_quarantine" / "drop-quarantine" / raw.ref
-        assert held.read_bytes() == b"dropped content"
+        # The recoverable copy is in the shared undo area, not in the store.
+        assert (tmp_path / "cache" / "undo" / f"{undo_id}.undo").is_file()
+        assert store.quarantine.meta(quarantine_name(raw.ref)) is None
+        assert not (tmp_path / "knowledge" / "wiki" / "_quarantine" / "drop-quarantine").exists()
+        assert read_undo(undo_id, cache_dir=tmp_path / "cache") == b"dropped content"
 
-    def test_quarantined_files_are_private(
+    def test_quarantined_undo_copies_are_private(
         self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         raw = self._raw_file(tmp_path, "secret-ish", content_reader=content_reader)
-        quarantine_raw_file(store, raw)
-        held = tmp_path / "knowledge" / "wiki" / "_quarantine" / "drop-quarantine" / raw.ref
+        undo_id = quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
+        held = tmp_path / "cache" / "undo" / f"{undo_id}.undo"
         assert held.stat().st_mode & 0o777 == 0o600
+
+    def test_quarantine_undo_copy_failure_keeps_the_raw_file(
+        self,
+        tmp_path: Path,
+        store: StorageFacade,
+        content_reader,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import athenaeum.storage as storage_mod
+
+        def _refuse(*_a: object, **_k: object) -> str:
+            raise OSError("undo area is read-only")
+
+        monkeypatch.setattr(storage_mod, "put_undo", _refuse)
+        raw = self._raw_file(tmp_path, "keep me", content_reader=content_reader)
+        with pytest.raises(OSError, match="read-only"):
+            quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
+        assert raw.path.read_text(encoding="utf-8") == "keep me"
+
+    @pytest.mark.parametrize("kind", ["git", "synced-folder", "plain-directory"])
+    def test_quarantine_undo_restores_on_every_store_kind(
+        self, tmp_path: Path, kind: str, content_reader
+    ) -> None:
+        """One undo copy and one restore, the same on a git store, a synced folder
+        (history declared none) and a plain directory."""
+        root = tmp_path / "knowledge"
+        cache = tmp_path / "cache"
+        config = {"storage": {"history": "none"}} if kind == "synced-folder" else {}
+        if kind == "git":
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "develop", str(root)], check=True)
+        full = "B" * 900
+        raw = self._raw_file(tmp_path, full, content_reader=content_reader)
+        kind_store = open_store(config, root, create=True, cache_dir=cache)
+        record_drop(
+            kind_store,
+            raw_ref=raw.ref,
+            content=full,
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
+        )
+        quarantine_raw_file(kind_store, raw, cache_dir=cache)
+        assert not raw.path.exists()
+
+        dest = restore_drop(kind_store, root / "raw", raw.ref, cache_dir=cache)
+        assert dest.read_text(encoding="utf-8") == full  # not the 500-char excerpt
 
     def test_restore_normalises_line_endings_and_follows_the_umask(
         self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         import os
 
-        raw_root = tmp_path / "raw"
+        raw_root = tmp_path / "knowledge" / "raw"
         raw = self._raw_file(tmp_path, "x", content_reader=content_reader)
         raw.path.write_bytes(b"one\r\ntwo\rthree\n")
         record_drop(
@@ -253,10 +303,10 @@ class TestQuarantineAndRestore:
             reason=None,
             run_id="run-1",
         )
-        quarantine_raw_file(store, raw)
+        quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
         old = os.umask(0o027)
         try:
-            dest = restore_drop(store, raw_root, raw.ref)
+            dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
         finally:
             os.umask(old)
         assert dest.read_bytes() == b"one\ntwo\nthree\n"
@@ -266,13 +316,13 @@ class TestQuarantineAndRestore:
         with pytest.raises(LookupError):
             restore_drop(store, tmp_path / "raw", "sessions/none.md")
 
-    def test_restore_from_quarantine_recovers_full_content(
+    def test_restore_from_undo_copy_recovers_full_content(
         self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
         """Restore re-queues the dropped file's content as raw intake —
         when quarantined, the FULL original content (not the capped
         excerpt) is what gets re-queued."""
-        raw_root = tmp_path / "raw"
+        raw_root = tmp_path / "knowledge" / "raw"
         full_content = "A" * 900  # exceeds DROP_EXCERPT_MAX_CHARS (500)
         raw = self._raw_file(tmp_path, full_content, content_reader=content_reader)
         record_drop(
@@ -283,21 +333,56 @@ class TestQuarantineAndRestore:
             reason=None,
             run_id="run-1",
         )
-        quarantine_raw_file(store, raw)
+        quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
 
-        dest = restore_drop(store, raw_root, raw.ref)
+        dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
         assert dest.parent == raw_root / "sessions"
         assert dest.name != raw.path.name  # a fresh re-queue, not an undelete
         assert dest.read_text(encoding="utf-8") == full_content
-        # The quarantined copy is consumed on restore.
-        assert store.quarantine.meta(quarantine_name(raw.ref)) is None
+
+    def test_restore_after_the_window_falls_back_to_the_ledger_excerpt(
+        self, tmp_path: Path, store: StorageFacade, content_reader
+    ) -> None:
+        raw_root = tmp_path / "knowledge" / "raw"
+        full_content = "C" * 900
+        raw = self._raw_file(tmp_path, full_content, content_reader=content_reader)
+        record_drop(
+            store,
+            raw_ref=raw.ref,
+            content=full_content,
+            stage=DROP_STAGE_CLASSIFY,
+            reason=None,
+            run_id="run-1",
+        )
+        quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
+        purge_undo(None, window_days=1, cache_dir=tmp_path / "cache", now=time.time() + 8 * 86400)
+
+        dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
+        assert dest.read_text(encoding="utf-8") == "C" * DROP_EXCERPT_MAX_CHARS
+
+    def test_restore_reads_a_file_an_earlier_release_quarantined_in_the_store(
+        self, tmp_path: Path, store: StorageFacade
+    ) -> None:
+        """athenaeum#3661 wrote the quarantine into the store; it stays recoverable (a
+        read-only fallback) and is consumed on restore, as it always was."""
+        raw_root = tmp_path / "knowledge" / "raw"
+        ref = "sessions/20260101T000000Z-cccccccc.md"
+        record_drop(
+            store, raw_ref=ref, content="short", stage=DROP_STAGE_CLASSIFY, reason=None,
+            run_id="run-1",
+        )
+        store.quarantine.put(quarantine_name(ref), b"the older quarantined bytes")
+
+        dest = restore_drop(store, raw_root, ref, cache_dir=tmp_path / "cache")
+        assert dest.read_text(encoding="utf-8") == "the older quarantined bytes"
+        assert store.quarantine.meta(quarantine_name(ref)) is None
 
     def test_restore_from_ledger_excerpt_when_deleted(
         self, tmp_path: Path, store: StorageFacade
     ) -> None:
         """Default (delete) disposition: only the ledger's own excerpt
         survives, and restore re-queues exactly that."""
-        raw_root = tmp_path / "raw"
+        raw_root = tmp_path / "knowledge" / "raw"
         record_drop(
             store,
             raw_ref="sessions/20260101T000000Z-bbbbbbbb.md",
@@ -685,13 +770,16 @@ class TestEntityLoopIntegration:
 
         raw_path = root / "raw" / "sessions" / "20260410T120000Z-aabbccdd.md"
         assert not raw_path.exists()
-        # athenaeum#3661: the quarantined copy is in the store, and nothing went to the
-        # cache dir.
+        # athenaeum#3618: the recoverable copy is in the shared undo area, under the
+        # cache dir; nothing is written to the store's quarantine or the old cache path.
         name = quarantine_name("sessions/20260410T120000Z-aabbccdd.md")
-        assert facade_for(root).quarantine.read(name) == b"Nothing worth keeping here.\n"
-        assert (root / "wiki" / "_quarantine" / name).exists()
+        assert facade_for(root).quarantine.meta(name) is None
+        assert not (root / "wiki" / "_quarantine" / name).exists()
         assert not (cache_dir / "drop-quarantine").exists()
         assert not (cache_dir / DROP_LEDGER_FILENAME).exists()
+        entries = sorted((cache_dir / "undo").glob("*.undo"))
+        assert len(entries) == 1
+        assert entries[0].read_bytes().endswith(b"\nNothing worth keeping here.\n")
 
     def test_quarantine_failure_leaves_no_lying_ledger_row(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -720,7 +808,7 @@ class TestEntityLoopIntegration:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
 
-        def _quarantine_always_fails(store: object, raw: object) -> str:
+        def _quarantine_always_fails(store: object, raw: object, **_kw: object) -> str:
             raise OSError("simulated: destination disk full")
 
         monkeypatch.setattr(drops_module, "quarantine_raw_file", _quarantine_always_fails)

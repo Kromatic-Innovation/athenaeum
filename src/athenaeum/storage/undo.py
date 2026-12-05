@@ -12,6 +12,8 @@ one window setting (``librarian.undo_window_days``, default 7 days).
 * :func:`put_undo_file` is the same for a file by its path alone, for one that lies in no
   namespace of any store (a store's own root); the entry records the path and no
   reference.
+* :func:`read_undo` returns an entry's bytes without writing them anywhere, for a
+  restore that re-queues the content rather than putting it back where it was.
 * :func:`restore_undo` writes an entry back through the store facade (an entry recorded
   by path is written back to that path) and re-applies the recorded mode.
 * :func:`find_undo` lists the entry ids recorded for one reference, newest first, so a
@@ -57,6 +59,7 @@ __all__ = [
     "purge_undo",
     "put_undo",
     "put_undo_file",
+    "read_undo",
     "restore_undo",
 ]
 
@@ -225,6 +228,12 @@ def find_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
         }:
             found.append(undo_id)
     return found
+
+
+def read_undo(undo_id: str, *, cache_dir: Path | str | None = None) -> bytes:
+    """The bytes of entry *undo_id*; nothing is written. Raises :class:`UndoError` for an
+    unknown, purged or damaged entry."""
+    return _read_entry(undo_id, cache_dir)[1]
 
 
 def restore_undo(

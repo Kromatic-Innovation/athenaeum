@@ -230,6 +230,7 @@ __all__ = [
     "purge_undo",
     "put_undo",
     "put_undo_file",
+    "read_undo",
     "restore_undo",
 ]
 
@@ -318,7 +319,15 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     ),
     # athenaeum#3617: the shared rolling undo area.
     **dict.fromkeys(
-        ("UndoError", "find_undo", "purge_undo", "put_undo", "put_undo_file", "restore_undo"),
+        (
+            "UndoError",
+            "find_undo",
+            "purge_undo",
+            "put_undo",
+            "put_undo_file",
+            "read_undo",
+            "restore_undo",
+        ),
         ("athenaeum.storage.undo", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),

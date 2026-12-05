@@ -11355,7 +11355,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # leaves the raw in place for the next run.
                             _delete_after_rows = _is_drop and ctx.drop_log_enabled
                             if _is_drop and ctx.drop_action == "quarantine":
-                                drops_mod.quarantine_raw_file(_drops_store, raw)
+                                drops_mod.quarantine_raw_file(
+                                    _drops_store, raw, cache_dir=ctx.cache_dir
+                                )
                                 log.info("  Quarantined (dropped): %s", raw.path)
                                 _delete_after_rows = False
                             elif not _delete_after_rows:
