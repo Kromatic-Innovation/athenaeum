@@ -580,6 +580,7 @@ wb24-metrics,tests/test_push_metrics_cli.py
 wb17-recall-surfaces,tests/test_push_relevance_floor.py
 wb24-metrics,tests/test_push_used_scoring.py
 wb24-metrics,tests/test_push_used_scoring_cli.py
+wb17-recall-surfaces,tests/test_push_why_pushed_3731.py
 wb09-retire-erasure,tests/test_quarantine.py
 wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
