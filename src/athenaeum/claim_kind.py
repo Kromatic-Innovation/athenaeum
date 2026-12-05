@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from athenaeum._retry import with_retry
-from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
+from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     CLAIM_KINDS,
@@ -109,14 +109,6 @@ must never be overridden by another opinion on authority alone).
 Return STRICT JSON, no prose, no markdown fence:
 {"claim_kind": "fact" | "observation" | "opinion" | "decision" | "policy" | "definition"}"""
 )
-
-
-def _get_classify_model(config: dict[str, Any] | None = None) -> str:
-    # Same knob as tier2_classify / the detector: env ATHENAEUM_CLASSIFY_MODEL
-    # > yaml models.classify > code default (issue athenaeum#232).
-    return resolve_model(
-        "classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, config
-    )
 
 
 def _snippet(text: str) -> str:

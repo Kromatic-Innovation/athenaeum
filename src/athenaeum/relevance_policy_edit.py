@@ -50,6 +50,7 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.relevance_policy import (
     POLICY_FILENAME,
     RelevancePolicy,
@@ -494,10 +495,6 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def read_proposals_ledger(wiki_root: Path) -> list[dict[str, Any]]:
     return _read_jsonl(proposals_path(wiki_root))
-
-
-def _resolved_ids(records: list[dict[str, Any]]) -> set[str]:
-    return {str(r.get("id")) for r in records if r.get("kind") in (APPROVE_KIND, REJECT_KIND)}
 
 
 def list_pending_proposals(wiki_root: Path) -> list[dict[str, Any]]:

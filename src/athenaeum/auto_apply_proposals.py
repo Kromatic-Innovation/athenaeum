@@ -116,6 +116,8 @@ from athenaeum.config import (
     resolve_auto_apply_proposals_disagreement_trigger,
     resolve_auto_apply_proposals_widen_step,
 )
+from athenaeum.ledger_records import kind_ids as _kind_ids
+from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.pii_attribution import threshold_for_class
 from athenaeum.resolutions import resolve_auto_apply_threshold_for
 from athenaeum.storage import local as _local_storage
@@ -148,10 +150,6 @@ _WIDENING_TIER = "T1"
 def default_auto_apply_proposals_ledger_path(wiki_root: Path) -> Path:
     """Default ledger path: ``<wiki_root>/_auto_apply_proposals.jsonl``."""
     return Path(wiki_root) / AUTO_APPLY_PROPOSALS_LEDGER_FILENAME
-
-
-def _now_iso(now: datetime | None = None) -> str:
-    return now_iso(now)
 
 
 def proposal_item_id(action: str, current_threshold: float, proposed_threshold: float) -> str:
@@ -211,14 +209,6 @@ def read_auto_apply_proposals_ledger(
     return records
 
 
-def _kind_ids(records: list[dict[str, Any]], kind: str) -> set[str]:
-    return {str(r.get("id")) for r in records if r.get("kind") == kind}
-
-
-def _resolved_ids(records: list[dict[str, Any]]) -> set[str]:
-    return _kind_ids(records, APPROVE_KIND) | _kind_ids(records, REJECT_KIND)
-
-
 def list_pending_auto_apply_threshold_proposals(
     wiki_root: Path, *, ledger_path: Path | None = None
 ) -> list[dict[str, Any]]:
@@ -270,7 +260,7 @@ class AutoApplyThresholdProposalDraft:
             "v": AUTO_APPLY_PROPOSALS_LEDGER_VERSION,
             "kind": PROPOSAL_KIND,
             "id": self.id,
-            "created_at": _now_iso(now),
+            "created_at": now_iso(now),
             "action": self.action,
             "tier": self.tier,
             "current_threshold": self.current_threshold,
@@ -490,7 +480,7 @@ class AttributionThresholdProposalDraft:
             "v": AUTO_APPLY_PROPOSALS_LEDGER_VERSION,
             "kind": PROPOSAL_KIND,
             "id": self.id,
-            "created_at": _now_iso(now),
+            "created_at": now_iso(now),
             "action": self.action,
             "tier": ATTRIBUTION_TIER_NAME,
             "question_class": self.question_class,
@@ -733,8 +723,8 @@ def approve_auto_apply_threshold_proposal(
         "v": AUTO_APPLY_PROPOSALS_LEDGER_VERSION,
         "kind": APPROVE_KIND,
         "id": proposal_id,
-        "created_at": _now_iso(now),
-        "answered_at": _now_iso(now),
+        "created_at": now_iso(now),
+        "answered_at": now_iso(now),
         "action": proposal.get("action"),
         "proposed_threshold": proposal.get("proposed_threshold"),
         "note": note,
@@ -783,8 +773,8 @@ def reject_auto_apply_threshold_proposal(
         "v": AUTO_APPLY_PROPOSALS_LEDGER_VERSION,
         "kind": REJECT_KIND,
         "id": proposal_id,
-        "created_at": _now_iso(now),
-        "answered_at": _now_iso(now),
+        "created_at": now_iso(now),
+        "answered_at": now_iso(now),
         "note": note,
     }
     target = (

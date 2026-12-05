@@ -79,6 +79,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from athenaeum.config import parse_config_env
 from athenaeum.storage import BackendKeyError, dir_view, has_repository, local
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
@@ -133,23 +134,14 @@ def _read_cached_config_env(cache_dir: Path) -> dict[str, str]:
     being run. ``KEY=VALUE`` lines only; blank lines and ``#``-comments are
     skipped; a missing or unreadable file returns ``{}``.
     """
-    out: dict[str, str] = {}
     try:
         raw = local.secret("config_env", cache_dir=cache_dir).read()
         if raw is None:
-            return out
-        lines = raw.decode("utf-8").splitlines()
+            return {}
+        text = raw.decode("utf-8")
     except (OSError, local.LocalRefusal):
-        return out
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        if key:
-            out[key] = value.strip()
-    return out
+        return {}
+    return parse_config_env(text)
 
 
 # ---------------------------------------------------------------------------

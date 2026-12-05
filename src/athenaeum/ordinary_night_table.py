@@ -66,7 +66,9 @@ from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import observed_calls_per_file
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import librarian_max_api_calls, librarian_max_runtime
-from athenaeum.measurement_docs import append_measurement_section, code_revision
+from athenaeum.measurement_docs import append_measurement_section
+from athenaeum.measurement_docs import get_git_sha as _get_git_sha
+from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
 from athenaeum.storage import content_reader_for, load_config
@@ -89,17 +91,6 @@ DOCUMENTED_NON_CLOSURE_OPTIONS: tuple[str, ...] = (
 )
 
 ClosureVerdict = Literal["closes", "does-not-close", "indeterminate"]
-
-
-def _get_version() -> str:
-    from athenaeum import __version__
-
-    return __version__
-
-
-def _get_git_sha(repo_root: Path | None = None) -> str:
-    """The revision stamp for the report's ``git_sha`` line (*repo_root* is no longer used)."""
-    return code_revision()
 
 
 def measure_files_per_day(

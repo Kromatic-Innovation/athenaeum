@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum import schema_migrations, storage
+from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import parse_frontmatter
 
 log = logging.getLogger(__name__)
@@ -110,10 +111,7 @@ class MigrateReport:
         return [o for o in self.outcomes if o.migrated]
 
     def counts_by_reason(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for outcome in self.outcomes:
-            counts[outcome.reason] = counts.get(outcome.reason, 0) + 1
-        return dict(sorted(counts.items()))
+        return count_by_reason(self.outcomes)
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -125,14 +125,13 @@ src/athenaeum/tiers.py::PERSON_HINT_VERIFY_NOTE
 # --- machine-derived D3: the model-routing seam — `resolve_model`, every
 # module-level DEFAULT_*_MODEL, every `_get_*model`, the max-tokens and
 # thinking resolvers, and the prompt registry's own knob table ---
-src/athenaeum/claim_kind.py::_get_classify_model
+src/athenaeum/config.py::get_classify_model
 src/athenaeum/config.py::DEFAULT_CLASSIFY_MODEL
 src/athenaeum/config.py::DEFAULT_REASONING_T2_MODEL
 src/athenaeum/config.py::DEFAULT_VERIFY_MODEL
 src/athenaeum/config.py::resolve_model
 src/athenaeum/contradictions.py::DEFAULT_CONTRADICTION_MODEL
 src/athenaeum/contradictions.py::_get_model
-src/athenaeum/decay_bucket.py::_get_classify_model
 src/athenaeum/page_recompile_plan.py::_get_label_model
 src/athenaeum/page_recompile_plan.py::_get_page_recompile_model
 src/athenaeum/page_recompile_plan.py::_get_verify_model
@@ -150,7 +149,6 @@ src/athenaeum/rule_proposals.py::DEFAULT_RULE_PROPOSALS_MODEL
 src/athenaeum/rule_proposals.py::_get_rule_proposals_model
 src/athenaeum/search.py::DEFAULT_EMBEDDING_MODEL
 src/athenaeum/tiers.py::DEFAULT_WRITE_MODEL
-src/athenaeum/tiers.py::_get_classify_model
 src/athenaeum/tiers.py::_get_write_model
 
 # --- hand-curated: R3/R4 — reasoning entry points that take an `LLMBackend` and call through the

@@ -85,6 +85,8 @@ from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_decisions_budget_items_per_day_max
 from athenaeum.dimensions import SCOPE, DimensionKind, NullMeans
+from athenaeum.ledger_records import kind_ids as _kind_ids
+from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.signal_mining import MinedShape, ShapeKey
 from athenaeum.storage import local as _local_storage
 
@@ -120,10 +122,6 @@ BackfillAction = Literal["auto", "ask"]
 def default_dimension_proposals_ledger_path(wiki_root: Path) -> Path:
     """Default ledger path: ``<wiki_root>/_dimension_proposals.jsonl``."""
     return Path(wiki_root) / DIMENSION_PROPOSALS_LEDGER_FILENAME
-
-
-def _now_iso(now: datetime | None = None) -> str:
-    return now_iso(now)
 
 
 def proposal_item_id(dimension_name: str, key: ShapeKey) -> str:
@@ -185,14 +183,6 @@ def read_dimension_proposals_ledger(
         if isinstance(record, dict):
             records.append(record)
     return records
-
-
-def _kind_ids(records: list[dict[str, Any]], kind: str) -> set[str]:
-    return {str(r.get("id")) for r in records if r.get("kind") == kind}
-
-
-def _resolved_ids(records: list[dict[str, Any]]) -> set[str]:
-    return _kind_ids(records, APPROVE_KIND) | _kind_ids(records, REJECT_KIND)
 
 
 def list_pending_dimension_proposals(
@@ -444,7 +434,7 @@ class DimensionProposalDraft:
             "v": DIMENSION_PROPOSALS_LEDGER_VERSION,
             "kind": PROPOSAL_KIND,
             "id": self.id,
-            "created_at": _now_iso(now),
+            "created_at": now_iso(now),
             "name": self.name,
             "dimension_kind": self.kind,
             "null_semantics": self.null_semantics,

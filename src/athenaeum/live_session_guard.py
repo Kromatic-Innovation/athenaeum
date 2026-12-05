@@ -134,7 +134,7 @@ def record_session_end(
     return scope
 
 
-def _parse_ts(raw: str) -> float | None:
+def _parse_ts_epoch(raw: str) -> float | None:
     text = raw.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
@@ -254,7 +254,7 @@ def is_live(
         marker = _read_marker(cache_dir, scope)
         if marker is not None and marker.get("session") == owner_session_id:
             ts = marker.get("ts")
-            marker_ts = _parse_ts(ts) if isinstance(ts, str) else None
+            marker_ts = _parse_ts_epoch(ts) if isinstance(ts, str) else None
             if marker_ts is not None and marker_ts >= int(file_mtime):
                 # The file's OWNING session has positively closed AFTER this
                 # file was last written -- released regardless of transcript

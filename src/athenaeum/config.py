@@ -5543,6 +5543,15 @@ def resolve_model(
     return default
 
 
+def get_classify_model(config: dict[str, Any] | None = None) -> str:
+    """The ``classify`` knob's model: env ``ATHENAEUM_CLASSIFY_MODEL`` > yaml
+    ``models.classify`` > :data:`DEFAULT_CLASSIFY_MODEL` (issue athenaeum#232).
+
+    The one definition behind ``tiers``, ``claim_kind`` and ``decay_bucket``'s
+    ``_get_classify_model`` (athenaeum#3385)."""
+    return resolve_model("classify", "ATHENAEUM_CLASSIFY_MODEL", DEFAULT_CLASSIFY_MODEL, config)
+
+
 #: The page-size invariant's threshold (issue athenaeum#1182). Atomic pages must
 #: not be merged into indefinitely. Corpus shape (23,534 pages,
 #: non-``_``-prefixed ``*.md``, re-measured 2026-08-30): median 1,544 bytes,
@@ -11761,3 +11770,23 @@ def resolve_serve_audit_log(
             if isinstance(candidate, str) and candidate.strip():
                 return Path(candidate).expanduser()
     return None
+
+
+def parse_config_env(text: str) -> dict[str, str]:
+    """Parse ``KEY=VALUE`` lines of a ``config.env`` into a plain dict.
+
+    Blank lines, ``#`` comments and lines without ``=`` are skipped; keys and
+    values are stripped. Pure string parsing: it reads no file and touches no
+    environment (athenaeum#3385; the one parser behind the doctor and schedule
+    readers, which differ only in how they treat an unreadable file).
+    """
+    out: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key:
+            out[key] = value.strip()
+    return out

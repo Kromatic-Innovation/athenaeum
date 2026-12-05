@@ -275,7 +275,7 @@ def queue_plan_for_approval(
         ),
         None,
     )
-    if existing is not None and plan_id not in _resolved_ids(records):
+    if existing is not None and plan_id not in _resolved_plan_ids(records):
         return existing
 
     record: dict[str, Any] = {
@@ -298,7 +298,7 @@ def queue_plan_for_approval(
     return record
 
 
-def _resolved_ids(records: "Sequence[Mapping[str, Any]]") -> set[str]:
+def _resolved_plan_ids(records: "Sequence[Mapping[str, Any]]") -> set[str]:
     return {
         str(r.get("id")) for r in records if r.get("kind") in RESOLUTION_KINDS
     }
@@ -318,7 +318,7 @@ def list_pending_page_recompile_plans(
     ``max_open_items``.
     """
     records = read_page_recompile_ledger(wiki_root, ledger_path=ledger_path)
-    resolved = _resolved_ids(records)
+    resolved = _resolved_plan_ids(records)
     pending: dict[str, dict[str, Any]] = {}
     for record in records:
         if record.get("kind") != QUEUE_KIND:
@@ -525,7 +525,7 @@ def _require_open(
         raise UnknownPageRecompileItem(
             f"unknown page-recompile item id: {plan_id!r}"
         )
-    if plan_id in _resolved_ids(records):
+    if plan_id in _resolved_plan_ids(records):
         raise PageRecompileItemAlreadyResolved(
             f"page-recompile item already resolved: {plan_id!r}"
         )
